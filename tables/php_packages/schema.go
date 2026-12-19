@@ -1,6 +1,9 @@
 package php_packages
 
-import "strconv"
+import (
+	"math"
+	"strconv"
+)
 
 // Factory::createComposer validates a composer.json against res/composer-schema.json with
 // JsonFile::validateSchema(LAX_SCHEMA) before it reads any setting, and refuses the file when the
@@ -70,6 +73,25 @@ var configMemberTypes = map[string]jsonType{
 	"htaccess-protect": typeBoolean, "sort-packages": typeBoolean, "lock": typeBoolean,
 	"platform-check": typeBoolean | typeString, "bump-after-update": typeString | typeBoolean,
 	"allow-missing-requirements": typeBoolean, "update-with-minimal-changes": typeBoolean,
+}
+
+// castIntegers are the `config` integer members Config::get casts with (int) or (string) at
+// 2.11.4 (Config.php:431-462), so an integral float, which the schema check reads as an integer,
+// is one Composer uses. process-timeout is not cast, and ProcessExecutor::setTimeout(int) refuses
+// a float under strict_types.
+var castIntegers = map[string]bool{"cache-ttl": true, "cache-files-ttl": true, "cache-files-maxsize": true}
+
+// integralFloat reports whether raw is a JSON number json_decode makes a float that
+// JsonFile::validateJsonSchema's json_encode round trip (JsonFile.php:260 at 2.11.4) turns into
+// an integer: finite and integral, written without an exponent by json_encode, so below 1e14, and
+// not negative zero.
+func integralFloat(raw []byte) bool {
+	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
+		return false
+	}
+	value, err := strconv.ParseFloat(string(raw), 64)
+	return err == nil && math.Trunc(value) == value && math.Abs(value) < 1e14 &&
+		!(value == 0 && math.Signbit(value))
 }
 
 // configMemberEnums are the members of the schema's `config` object at 2.11.4 with an `enum` and
@@ -161,7 +183,8 @@ func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]
 		return true
 	})
 	for key, value := range last {
-		if allowed, typed := types[key]; typed && typeOf(value)&allowed == 0 {
+		if allowed, typed := types[key]; typed && typeOf(value)&allowed == 0 &&
+			!(castIntegers[key] && integralFloat(value)) {
 			return schemaRefused
 		}
 		if allowed, enumerated := enums[key]; enumerated {
