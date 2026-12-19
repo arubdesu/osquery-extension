@@ -1,6 +1,7 @@
 package swift_packages
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -541,6 +542,71 @@ func TestDroppedEntryValuesNotCounted(t *testing.T) {
 	if result.Malformed || len(result.Entries) != 0 || result.Dropped != 2 || result.DroppedValues != 0 ||
 		result.UncheckedValues != 0 {
 		t.Errorf("parsed %+v, want two entries dropped and no values counted", result)
+	}
+}
+
+// TestWindowsPaths: on Windows a drive path is an absolute local path, a `\` in a version 1
+// location or a relative path, and an absolute path in another form, are not read, and a path
+// starting with `/` is not taken as absolute.
+func TestWindowsPaths(t *testing.T) {
+	defer func(saved bool) { windowsPaths = saved }(windowsPaths)
+	for _, windows := range []bool{false, true} {
+		windowsPaths = windows
+		for path, want := range map[string][2]error{
+			"/opt/lib":       {nil, errUnsupported},
+			`C:\lib`:         {errMalformed, nil},
+			`c:\lib`:         {errMalformed, nil},
+			`C:lib`:          {errMalformed, errUnsupported},
+			`C:/lib`:         {errMalformed, errUnsupported},
+			`\\server\share`: {errMalformed, errUnsupported},
+			"lib":            {errMalformed, errMalformed},
+			"https://h/lib":  {errMalformed, errMalformed},
+		} {
+			index := 0
+			if windows {
+				index = 1
+			}
+			if got := checkAbsolutePath(path); !errors.Is(got, want[index]) || (got == nil) != (want[index] == nil) {
+				t.Errorf("windows %v: checkAbsolutePath(%q) = %v, want %v", windows, path, got, want[index])
+			}
+		}
+	}
+	art := artifact("a", "T", `{"type":"local"}`, `C:\\Users\\placeholder\\T.artifactbundle`,
+		`{"typedArtifactsArchive":{"_0":["executable"]}}`)
+	good := dependency("b", "remoteSourceControl", "https://h/b",
+		`{"checkoutState":{"revision":"`+revisionA+`"},"name":"checkout"}`)
+	backslashSubpath := strings.Replace(good, `"subpath":"b"`, `"subpath":"C:\\b"`, 1)
+	v1Local := `{"object":{"pins":[{"repositoryURL":"C:\\Users\\placeholder\\lib",` +
+		`"state":{"revision":"` + revisionA + `"}}]},"version":1}`
+	state := func(dependencies, artifacts []string) func() parseResult {
+		return func() parseResult { return parseState([]byte(stateV7(dependencies, artifacts))) }
+	}
+	for _, testCase := range []struct {
+		name    string
+		windows bool
+		parse   func() parseResult
+		entries int
+		want    parseResult
+	}{
+		{"a drive artifact path on Windows", true, state(nil, []string{art}), 1, parseResult{}},
+		{"a drive artifact path elsewhere", false, state(nil, []string{art}), 0,
+			parseResult{Malformed: true}},
+		{"a backslash subpath on Windows", true, state([]string{backslashSubpath}, nil), 0,
+			parseResult{FormUnsupported: true}},
+		{"a backslash subpath elsewhere", false, state([]string{backslashSubpath}, nil), 1,
+			parseResult{}},
+		{"a version 1 drive location on Windows", true,
+			func() parseResult { return parseResolved([]byte(v1Local)) }, 0,
+			parseResult{FormUnsupported: true}},
+	} {
+		windowsPaths = testCase.windows
+		got := testCase.parse()
+		entries := len(got.Entries)
+		got.Entries, got.FileVersion = nil, ""
+		if entries != testCase.entries || !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: parsed %d entries %+v, want %d %+v", testCase.name, entries, got,
+				testCase.entries, testCase.want)
+		}
 	}
 }
 

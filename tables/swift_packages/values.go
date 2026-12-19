@@ -2,6 +2,7 @@ package swift_packages
 
 import (
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -110,8 +111,12 @@ func checkVersion(version string) versionVerdict {
 // derivedIdentity is the identity SwiftPM derives from a version 1 pin's repositoryURL
 // (PackageIdentityParser.computeDefaultName in Sources/PackageModel/PackageIdentity.swift): the
 // text after the last `/`, a trailing `/` passed over, with a .git suffix removed, lowercased.
-// Only an ASCII location is derived, so lowercasing it is the same in Swift and Go.
+// Only an ASCII location is derived, so lowercasing it is the same in Swift and Go. On Windows
+// SwiftPM also splits at `\`, so a location there with one is not derived.
 func derivedIdentity(location string) (string, bool) {
+	if windowsPaths && strings.Contains(location, `\`) {
+		return "", false
+	}
 	for _, char := range []byte(location) {
 		if char >= 0x80 {
 			return "", false
@@ -180,9 +185,29 @@ func locationHost(location string) (string, hostVerdict) {
 	return authority, hostRead
 }
 
-// localPath reports whether a location is a path Basics.AbsolutePath(validating:) reads as
-// absolute on macOS and Linux, a path starting with `/`. SwiftPM refuses a local package whose
-// location is not one.
-func localPath(location string) bool {
-	return strings.HasPrefix(location, "/")
+// windowsPaths is whether SwiftPM on this system reads paths by Windows rules.
+var windowsPaths = runtime.GOOS == "windows"
+
+// checkAbsolutePath checks a path Basics.AbsolutePath(validating:) reads, which SwiftPM refuses a
+// local package, a local path or an artifact path not being. On macOS and Linux it is a path
+// starting with `/`, and anything else is errMalformed. On Windows, WindowsPath in
+// Sources/TSCBasic/Path.swift (swift-tools-support-core at swift-6.4.4-RELEASE) converts the path
+// with fileSystemRepresentation and asks PathIsRelativeW, which this table models only for a
+// drive letter, a colon and a backslash. A path there starting with `\` or `/`, or with a colon
+// second, is errUnsupported, and any other is errMalformed.
+func checkAbsolutePath(path string) error {
+	if !windowsPaths {
+		if strings.HasPrefix(path, "/") {
+			return nil
+		}
+		return errMalformed
+	}
+	switch {
+	case len(path) >= 3 && (path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z') &&
+		path[1] == ':' && path[2] == '\\':
+		return nil
+	case strings.HasPrefix(path, `\`), strings.HasPrefix(path, "/"), len(path) >= 2 && path[1] == ':':
+		return errUnsupported
+	}
+	return errMalformed
 }

@@ -147,15 +147,19 @@ func readPinV1(raw []byte, result *parseResult) (pin entry, identityKey string, 
 	}
 	identity, derived := derivedIdentity(location)
 	if !derived {
-		// A location that is not ASCII, whose identity Swift lowercases by Unicode rules: two
-		// such pins may or may not be one identity to SwiftPM.
+		// A location that is not ASCII, whose identity Swift lowercases by Unicode rules, so two
+		// such pins may or may not be one identity to SwiftPM, or one on Windows with a `\`.
 		return entry{}, "", errUnsupported
 	}
 	identityKey = identity
-	pin.Kind = kindRemote
-	if localPath(location) {
+	// SwiftPM reads the location as a local path when AbsolutePath(validating:) reads it.
+	switch err := checkAbsolutePath(location); {
+	case err == nil:
 		pin.Kind = kindLocal
-	} else {
+	case errors.Is(err, errUnsupported):
+		return entry{}, "", err
+	default:
+		pin.Kind = kindRemote
 		readHost(location, &pin, result)
 	}
 	if hasName {
@@ -206,8 +210,8 @@ func readPinV2(raw []byte, result *parseResult) (pin entry, identityKey string, 
 	}
 	switch kind {
 	case refLocalSourceControl:
-		if !localPath(location) {
-			return entry{}, "", errMalformed
+		if err := checkAbsolutePath(location); err != nil {
+			return entry{}, "", err
 		}
 		pin.Kind = kindLocal
 	case refRemoteSourceControl:

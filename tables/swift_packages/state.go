@@ -1,7 +1,6 @@
 package swift_packages
 
 import (
-	"runtime"
 	"strconv"
 	"strings"
 )
@@ -194,8 +193,8 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 	reported := true
 	switch kind {
 	case refRoot, refFileSystem, refLocalSourceControl:
-		if !localPath(location) {
-			return "", errMalformed
+		if err := checkAbsolutePath(location); err != nil {
+			return "", err
 		}
 		target.Kind = kindLocal
 		// A root package is the project itself, not a dependency, and an artifact's package is
@@ -228,8 +227,14 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 
 // checkRelativePath checks a path SwiftPM decodes as a RelativePath. RelativePath(validating:)
 // refuses an absolute path, and how it reads an empty one or one starting with ~ is not modeled.
+// On Windows it reads the path with PathIsRelativeW and refuses one starting with `\`
+// (WindowsPath in Sources/TSCBasic/Path.swift in swift-tools-support-core at
+// swift-6.4.4-RELEASE), which is not modeled, so a path there with `\`, `:` or a leading `/` is
+// not read.
 func checkRelativePath(path string) error {
 	switch {
+	case windowsPaths && (strings.ContainsAny(path, `\:`) || strings.HasPrefix(path, "/")):
+		return errUnsupported
 	case strings.HasPrefix(path, "/"):
 		return errMalformed
 	case path == "", strings.HasPrefix(path, "~"):
@@ -270,15 +275,17 @@ func readPrebuilt(raw []byte) (key string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if !localPath(path) {
-		return "", errMalformed
+	if err := checkAbsolutePath(path); err != nil {
+		return "", err
 	}
 	checkout, hasCheckout, err := optionalString(members, "checkoutPath")
 	if err != nil {
 		return "", err
 	}
-	if hasCheckout && !localPath(checkout) {
-		return "", errMalformed
+	if hasCheckout {
+		if err := checkAbsolutePath(checkout); err != nil {
+			return "", err
+		}
 	}
 	for _, list := range []string{"products", "cModules", "includePath"} {
 		raw := members[list]
@@ -356,8 +363,8 @@ func readDependency(raw []byte, version int, outer bool, result *parseResult) (d
 		if err != nil {
 			return entry{}, "", err
 		}
-		if !localPath(path) {
-			return entry{}, "", errMalformed
+		if err := checkAbsolutePath(path); err != nil {
+			return entry{}, "", err
 		}
 		dependency.State = stateLocal
 	case "checkout", "sourceControlCheckout":
@@ -392,8 +399,8 @@ func readDependency(raw []byte, version int, outer bool, result *parseResult) (d
 			if err != nil {
 				return entry{}, "", err
 			}
-			if !localPath(text) {
-				return entry{}, "", errMalformed
+			if err := checkAbsolutePath(text); err != nil {
+				return entry{}, "", err
 			}
 		}
 		dependency.State = stateEdited
@@ -406,8 +413,8 @@ func readDependency(raw []byte, version int, outer bool, result *parseResult) (d
 		if err != nil {
 			return entry{}, "", err
 		}
-		if !localPath(path) {
-			return entry{}, "", errMalformed
+		if err := checkAbsolutePath(path); err != nil {
+			return entry{}, "", err
 		}
 		if err := readVersion(customVersion, &dependency, result); err != nil {
 			return entry{}, "", err
@@ -474,8 +481,8 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	if err != nil {
 		return entry{}, "", err
 	}
-	if !localPath(path) {
-		return entry{}, "", errMalformed
+	if err := checkAbsolutePath(path); err != nil {
+		return entry{}, "", err
 	}
 	sourceType, err := requiredString(source, "type")
 	if err != nil {
@@ -562,7 +569,7 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 // normalizes first, one with an empty, `.` or `..` component or a trailing `/`, and for any path
 // on Windows, where the path rules differ, so the kind is not reported.
 func kindForPath(path string) (string, bool) {
-	if runtime.GOOS == "windows" || strings.Contains(path, "//") || strings.Contains(path, "/./") ||
+	if windowsPaths || strings.Contains(path, "//") || strings.Contains(path, "/./") ||
 		strings.Contains(path, "/../") || strings.HasSuffix(path, "/") ||
 		strings.HasSuffix(path, "/.") || strings.HasSuffix(path, "/..") {
 		return "", false
