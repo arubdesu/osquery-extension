@@ -3,6 +3,7 @@ package php_packages
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -77,6 +78,10 @@ type composerHome struct {
 	// auth is set when auth.json is present, or its presence could not be ruled out, and config
 	// is then opaque.
 	auth bool
+	// manifestChanged is set when a project's scan read a different composer.json from the one
+	// the home's read gave, so the global install's plugin_allowed, which the project's snapshot
+	// would decide, may disagree with the lock file's rows the first read decided.
+	manifestChanged bool
 }
 
 // homeState is what one account's Composer homes gave, read once per query.
@@ -184,6 +189,8 @@ func (state *homeState) useManifest(rel string, manifest parseResult) {
 func (dir *composerHome) withManifest(manifest parseResult) {
 	switch {
 	case manifest.Present:
+		dir.manifestChanged = dir.manifestChanged || !dir.manifestPresent ||
+			!reflect.DeepEqual(dir.manifest, manifest.Settings)
 		dir.manifest, dir.manifestPresent, dir.manifestFinding = manifest.Settings, true, nil
 		if manifest.Settings.unusable() {
 			dir.manifestFinding = &projectscan.Warning{Code: warnSettingsUnusable}
@@ -191,6 +198,7 @@ func (dir *composerHome) withManifest(manifest parseResult) {
 	case manifest.Noted:
 		dir.manifest, dir.manifestPresent = opaqueLayer, true
 	default:
+		dir.manifestChanged = dir.manifestChanged || dir.manifestPresent
 		dir.manifest, dir.manifestPresent, dir.manifestFinding = settingsLayer{}, false, nil
 	}
 }
@@ -605,7 +613,12 @@ func globalSettings(report *reporter, dir composerHome, undecided bool,
 		report.note(manifestFile, *dir.manifestFinding, dir.manifest.unknownSettings())
 	}
 	allow := settings.allow
-	if !dir.manifestPresent {
+	if dir.manifestChanged {
+		// The vendor-dir is still followed, as the install record there is on disk.
+		report.note(manifestFile, projectscan.Warning{Code: warnSettingsChanged}, settingAllow)
+		allow = allowLayer{state: layerUnknown}
+		settings.allowFrom, settings.homeAllowUnknown = manifestFile, false
+	} else if !dir.manifestPresent {
 		allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
 		settings.allowFrom, settings.homeAllowUnknown = "", false
 	} else if undecided {

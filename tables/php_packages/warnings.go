@@ -17,6 +17,7 @@ const (
 	warnLockfileDisabled    warnCode = "php_lockfile_disabled"
 	warnLockfileNoDevList   warnCode = "php_lockfile_no_dev_list"
 	warnSettingsUnusable    warnCode = "php_settings_unusable"
+	warnSettingsChanged     warnCode = "php_settings_changed"
 	warnVendorDirUnread     warnCode = "php_vendor_dir_unread"
 	warnHomeUndecided       warnCode = "php_composer_home_undecided"
 	warnHomeUnread          warnCode = "php_composer_home_unread"
@@ -59,6 +60,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"Composer may stop on, or a config.json with a form Composer may stop on, so a value that depends on it, a " +
 		"plugin_allowed, a vendor-dir, whether Composer reads composer.lock, or the location " +
 		"preferred-install decides, is not reported",
+	warnSettingsChanged: "this Composer home's composer.json changed between the two reads this " +
+		"scan made of it, for the home's settings and for the home as a project, so a global " +
+		"plugin's plugin_allowed is not reported",
 	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +
 		"table reads, or depends on a Composer file that could not be read or parsed, so the " +
 		"install record is not read and none of its packages are listed",

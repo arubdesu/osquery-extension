@@ -1188,7 +1188,7 @@ func TestAComposerHomeAsAProjectReadsOneComposerJSON(t *testing.T) {
 // TestAComposerHomeAsAProjectUsesOneComposerJSON: the global install of a Composer home that is
 // also a project is decided from the composer.json the project's scan read, so a file saved
 // between the two reads cannot give its lock file and its install record two plugin_allowed
-// values.
+// values, and as the home's settings came from the other read, its plugin_allowed is withheld.
 func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	composerHome := filepath.Join(home, composerHomeRel())
@@ -1211,8 +1211,31 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 			got = append(got, map[string]string{"name": r.Entry.Name, "allowed": r.Entry.PluginAllowed})
 		}
 	}
-	if len(got) != 1 || got[0]["allowed"] != "0" {
+	if len(got) != 1 || got[0]["allowed"] != "" {
 		t.Errorf("global rows = %v", got)
+	}
+}
+
+// TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins: when the Composer home's
+// composer.json a project's scan read differs from the one the home's read gave, the lock file's
+// rows came from the first and the install record would come from the second, so a global
+// plugin's plugin_allowed is withheld, beside php_settings_changed.
+func TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins(t *testing.T) {
+	first := readSettings([]byte(`{"config":{"0":"x"}}`), true)
+	second := readSettings([]byte(allowInstallers), true)
+	for _, manifest := range []parseResult{{Present: true, Settings: second}, {}} {
+		dir := composerHome{rel: dotComposerDir, exists: true, manifest: first, manifestPresent: true}
+		dir.withManifest(manifest)
+		report := newReporter("")
+		_, allow := globalSettings(report, dir, false, homeReported{})
+		if value, unknown := newAllowMatcher(allow).pluginAllowed("composer/installers"); value != "" || !unknown {
+			t.Errorf("present %v: plugin_allowed = %q, unknown %v", manifest.Present, value, unknown)
+		}
+	}
+	dir := composerHome{rel: dotComposerDir, exists: true, manifest: second, manifestPresent: true}
+	dir.withManifest(parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)})
+	if _, allow := globalSettings(newReporter(""), dir, false, homeReported{}); allow.state != layerSet {
+		t.Errorf("an unchanged composer.json: %+v", allow)
 	}
 }
 
