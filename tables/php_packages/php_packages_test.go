@@ -593,6 +593,23 @@ func TestAHomeComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 	}
 }
 
+// TestAHomeComposerJSONIsReportedBesideAnInstallRecord: a Composer home's composer.json that
+// leaves the home's settings unknown is named beside a project's install record, when the
+// project has no lock file.
+func TestAHomeComposerJSONIsReportedBesideAnInstallRecord(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: allowInstallers,
+		installedDefaultFile: installedWith(nil, installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), manifestFile),
+		`{"config":{"allow-plugins":{"0":true}}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0" {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, manifestFile, warnSettingsUnusable) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the

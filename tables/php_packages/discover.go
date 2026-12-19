@@ -128,6 +128,8 @@ func projectRows(states homeStates,
 		for _, finding := range state.manifestFindings {
 			report.note(manifestFile, finding.warning, finding.settings)
 		}
+		// The home's composer.json, not only its config.json, made the home's values unknown.
+		report.homeManifest = len(state.manifestFindings) > 0
 		project := settingsLayer{}
 		switch {
 		case manifest.Present:
@@ -164,10 +166,6 @@ func projectRows(states homeStates,
 					Warning: projectscan.Warning{Code: warnLockfileDisabled}})
 			case lockUnknown:
 				report.blame(settings.lockFrom, settingLock)
-				if len(state.manifestFindings) > 0 {
-					// The home's composer.json, not only its config.json, made the lock unknown.
-					report.blame(manifestFile, settingLock)
-				}
 			}
 			if allowStops {
 				report.blame(settings.allowFrom, settingAllow)
@@ -239,6 +237,9 @@ type reporter struct {
 	settingsFindings map[string][]notedFinding
 	// reported names each settings file with a finding reported.
 	reported map[string]bool
+	// homeManifest is set on a project's reporter when the Composer home's composer.json made the
+	// home's values unknown, so blaming the home's config.json blames composer.json too.
+	homeManifest bool
 }
 
 // notedFinding is a finding about a settings file, the settings it left unknown, and whether it
@@ -288,6 +289,9 @@ func (report *reporter) reportedFinding(file string, finding *projectscan.Warnin
 func (report *reporter) blame(file string, setting settingMask) {
 	if file == "" {
 		return
+	}
+	if file == homeConfigFile && report.homeManifest {
+		report.blame(manifestFile, setting)
 	}
 	findings := report.settingsFindings[file]
 	for index := range findings {
