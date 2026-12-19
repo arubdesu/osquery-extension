@@ -480,7 +480,11 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 	if expand != nil {
 		values = expand(values)
 	}
-	listed := scan.Build(project, values)
+	// A Scanner that lists only ProjectRows' rows can leave Build unset.
+	var listed []Row[E, P]
+	if scan.Build != nil {
+		listed = scan.Build(project, values)
+	}
 	rows := make([]Row[E, P], 0, len(listed)+findings)
 	for _, r := range listed {
 		r.Home, r.ProjectPath, r.ScanComplete = home, project.Abs, complete

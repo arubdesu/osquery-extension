@@ -220,3 +220,20 @@ func TestProjectRowsCountAgainstTheCaps(t *testing.T) {
 		t.Errorf("rows = %+v, want Build's row and %s", found, WarnRowLimitInHome)
 	}
 }
+
+// TestAScannerWithOnlyProjectRowsNeedsNoBuild: a Scanner with no Files, Parse or Build that lists
+// a project's rows only through ProjectRows lists them, complete, rather than calling a nil Build.
+func TestAScannerWithOnlyProjectRowsNeedsNoBuild(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	scan := fixtureScanner()
+	scan.Files, scan.Parse, scan.Build = nil, nil, nil
+	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "env"}, ScanComplete: true}}
+	}
+	found := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil)
+	if len(found) != 1 || found[0].Entry.Name != "env" || found[0].ProjectPath != project ||
+		!found[0].ScanComplete {
+		t.Errorf("rows = %+v, want ProjectRows' one complete row", found)
+	}
+}

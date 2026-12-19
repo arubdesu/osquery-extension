@@ -82,7 +82,8 @@ type Scanner[E Entry, P, F any] struct {
 	// about any of its files, or a stop before all were read, says otherwise.
 	// With CompletePerSource, Build sets each row's SourceFile to the file it comes from. Build
 	// can also return a diagnostic row about one of the files, with SourceFile and Warning set, and
-	// marks a row Incomplete when its listing depends on a file other than its own.
+	// marks a row Incomplete when its listing depends on a file other than its own. A Scanner
+	// whose project rows are all ProjectRows' can leave it nil.
 	Build func(project devclients.Project, values []F) []Row[E, P]
 	// Noted, when set, is applied to the value of each file that has a finding before Build sees
 	// it, so Build can tell a file that is there but was not read or not usable, such as one over
