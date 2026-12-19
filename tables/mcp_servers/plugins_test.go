@@ -1491,7 +1491,11 @@ func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
 			for _, row := range discoverForTest("alice", home) {
 				seen[row.ServerName] = row
 			}
-			srv1, srv2 := seen["srv1"], seen["srv2"]
+			srv1 := seen["srv1"]
+			srv2, listed := seen["srv2"]
+			if !listed {
+				t.Fatal("srv2 not listed")
+			}
 			if srv1.ScanComplete || !slices.Contains(append([]warnCode{srv1.Warning.Code},
 				srv1.Warning.Also...), warnPluginShadowedDecl) {
 				t.Errorf("srv1 scan_complete=%v warning=%+v, want 0 and %s (fixture wrong)",
