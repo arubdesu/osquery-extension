@@ -806,26 +806,58 @@ func TestCheckVersion(t *testing.T) {
 	}
 }
 
+// TestPublishedHost: publish reports a host only in the form validHost accepts, so a host written
+// as another address or port is never reported.
+func TestPublishedHost(t *testing.T) {
+	for host, want := range map[string]string{
+		"github.com":            "github.com",
+		"127.1":                 "",
+		"github.com:0443":       "",
+		"xn--bcher-kva.example": "",
+	} {
+		published := publish(row{Entry: entry{Identity: "demo", Source: sourceResolved, Kind: kindRemote,
+			Host: host}})
+		if published["resolved_host"] != want {
+			t.Errorf("publish with host %q: resolved_host = %q, want %q", host, published["resolved_host"], want)
+		}
+	}
+}
+
 // TestLocationHost: the host is read from each location form this table reads.
 func TestLocationHost(t *testing.T) {
 	for location, want := range map[string]struct {
 		host    string
 		verdict hostVerdict
 	}{
-		"https://github.com/a/b.git":        {"github.com", hostRead},
-		"http://corp.example.com:8080/a/b":  {"corp.example.com:8080", hostRead},
-		"ssh://git@corp.example.com/a/b":    {"corp.example.com", hostRead},
-		"git://corp.example.com/a/b":        {"corp.example.com", hostRead},
-		"git@github.com:a/b.git":            {"github.com", hostRead},
-		"https://github.com":                {"github.com", hostRead},
-		"ssh://deploy@corp.example.com/a/b": {"", hostDropped},
-		"deploy@github.com:a/b.git":         {"", hostDropped},
-		"https://u:p@github.com/a/b":        {"", hostDropped},
-		"https://github.com/a/b#frag":       {"", hostDropped},
-		"github.com:a/b":                    {"", hostUnchecked},
-		"ftp://github.com/a/b":              {"", hostUnchecked},
-		"https://github.com/a b":            {"", hostUnchecked},
-		"https://[::1]/a/b":                 {"", hostUnchecked},
+		"https://github.com/a/b.git":                      {"github.com", hostRead},
+		"http://corp.example.com:8080/a/b":                {"corp.example.com:8080", hostRead},
+		"ssh://git@corp.example.com/a/b":                  {"corp.example.com", hostRead},
+		"git://corp.example.com/a/b":                      {"corp.example.com", hostRead},
+		"git@github.com:a/b.git":                          {"github.com", hostRead},
+		"https://github.com":                              {"github.com", hostRead},
+		"ssh://deploy@corp.example.com/a/b":               {"", hostDropped},
+		"deploy@github.com:a/b.git":                       {"", hostDropped},
+		"https://u:p@github.com/a/b":                      {"", hostDropped},
+		"https://github.com/a/b#frag":                     {"", hostDropped},
+		"github.com:a/b":                                  {"", hostUnchecked},
+		"ftp://github.com/a/b":                            {"", hostUnchecked},
+		"https://github.com/a b":                          {"", hostUnchecked},
+		"https://[::1]/a/b":                               {"", hostUnchecked},
+		"https://127.0.0.1/a/b":                           {"127.0.0.1", hostRead},
+		"https://github.com:443/a/b":                      {"github.com:443", hostRead},
+		"https://127.1/a/b":                               {"", hostUnchecked},
+		"https://0x7f.0.0.1/a/b":                          {"", hostUnchecked},
+		"https://1.2.3.04/a/b":                            {"", hostUnchecked},
+		"https://2130706433/a/b":                          {"", hostUnchecked},
+		"git@127.1:a/b.git":                               {"", hostUnchecked},
+		"https://xn--bcher-kva.example/a/b":               {"", hostUnchecked},
+		"https://github.com:0443/a/b":                     {"", hostUnchecked},
+		"https://github.com:0/a/b":                        {"", hostUnchecked},
+		"https://github.com:99999/a/b":                    {"", hostUnchecked},
+		"https://github..com/a/b":                         {"", hostUnchecked},
+		"https://a-.example.com/a/b":                      {"", hostUnchecked},
+		"https://a.-b.com/a/b":                            {"", hostUnchecked},
+		"https://" + strings.Repeat("a", 64) + ".com/a/b": {"", hostUnchecked},
 	} {
 		host, verdict := locationHost(location)
 		if host != want.host || verdict != want.verdict {

@@ -1,6 +1,7 @@
 package swift_packages
 
 import (
+	"net/netip"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -166,7 +167,7 @@ func locationHost(location string) (string, hostVerdict) {
 			}
 			return "", hostUnchecked
 		}
-		if !hostRe.MatchString(host) || strings.Contains(host, ":") || !pathRe.MatchString(path) {
+		if !validHost(host) || strings.Contains(host, ":") || !pathRe.MatchString(path) {
 			return "", hostUnchecked
 		}
 		return host, hostRead
@@ -183,10 +184,46 @@ func locationHost(location string) (string, hostVerdict) {
 		}
 		authority = host
 	}
-	if !hostRe.MatchString(authority) || !pathRe.MatchString(path) {
+	if !validHost(authority) || !pathRe.MatchString(path) {
 		return "", hostUnchecked
 	}
 	return authority, hostRead
+}
+
+// validHost reports whether a host is reported as git and Foundation's URL loading use it: hostRe's
+// characters, each dot-separated label 1 to 63 bytes with a letter or digit at both ends, as a DNS
+// name has, no label that starts with `xn--`, which a URL parser decodes with its own IDNA rules, a
+// port, when there is one, from 1 to 65535 with no leading zero, and an IPv4 address in dotted
+// decimal when the last label is a number. libcurl's URL parser and inet_aton read `127.1`,
+// `0x7f.0.0.1` and `2130706433` as 127.0.0.1, and libcurl reads the port `0443` as 443, so a host
+// written so connects to one this table would not report. The same rule as js_packages'
+// validHost, with both of its URL and getaddrinfo cases applied.
+func validHost(host string) bool {
+	if !hostRe.MatchString(host) {
+		return false
+	}
+	name, port, hasPort := strings.Cut(host, ":")
+	if hasPort {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 || port[0] == '0' {
+			return false
+		}
+	}
+	labels := strings.Split(name, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.HasPrefix(label, "xn--") {
+			return false
+		}
+	}
+	// A last label of digits, or `0x` and hexadecimal digits, makes the host an address.
+	last := labels[len(labels)-1]
+	if strings.Trim(last, "0123456789") != "" &&
+		!(strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "") {
+		return true
+	}
+	address, err := netip.ParseAddr(name)
+	return err == nil && address.Is4() && address.String() == name
 }
 
 // windowsPaths is whether SwiftPM on this system reads paths by Windows rules.

@@ -166,7 +166,9 @@ func publish(r row) map[string]string {
 	published["file_version"] = projectscan.ClosedValue(entry.FileVersion, allowedFileVersions)
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
 	if published["resolved_kind"] == kindRemote {
-		published["resolved_host"] = checked(entry.Host, hostRe)
+		if validHost(entry.Host) {
+			published["resolved_host"] = checked(entry.Host, hostRe)
+		}
 	}
 	switch published["source"] {
 	case sourceInstalled:
