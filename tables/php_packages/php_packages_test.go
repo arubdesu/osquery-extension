@@ -621,6 +621,38 @@ func TestAComposerHomeAsAProjectReportsItsComposerJSONOnce(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeRecordedInAnotherCaseReportsItsComposerJSON: a Composer home recorded as a
+// project in another letter case, on a volume where both spellings open one directory, still has
+// its unread composer.json reported beside its own install record.
+func TestAComposerHomeRecordedInAnotherCaseReportsItsComposerJSON(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	outside := filepath.Join(t.TempDir(), manifestFile)
+	testutil.WriteFile(t, outside, allowInstallers)
+	if err := os.Symlink(outside, filepath.Join(composerHome, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	recorded := filepath.Join(home, ".COMPOSER")
+	if _, err := os.Stat(recorded); err != nil {
+		t.Skip("this filesystem tells letter case apart")
+	}
+	claudeList(t, home, recorded)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	refused := manifestFile + ": " + warnSentences[projectscan.WarnSourceLinkRefused]
+	found := false
+	for _, r := range rows {
+		found = found || r["project_path"] == composerHome && strings.HasPrefix(r["warning"], refused)
+	}
+	if !found || !hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
 // TestAComposerHomeAsAProjectReportsEachSettingsFindingOnce: a Composer home that is also a
 // project, whose lock file and install record both depend on an unusable settings file, has that
 // file reported once under its project_path.

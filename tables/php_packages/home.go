@@ -148,8 +148,9 @@ func (state *homeState) useManifest(rel string, manifest parseResult) {
 }
 
 // withManifest sets the directory's composer.json from a project's scan of it: the layer and the
-// unusable finding of one it parsed, an unknown layer for one it reported as not read, which the
-// scan's finding names, and an absent one otherwise.
+// unusable finding of one it parsed, an unknown layer for one it reported as not read, keeping
+// the home's own finding about it, which the global install reports unless the project's rows
+// reported it under the same project_path, and an absent one otherwise.
 func (dir *composerHome) withManifest(manifest parseResult) {
 	switch {
 	case manifest.Present:
@@ -158,7 +159,7 @@ func (dir *composerHome) withManifest(manifest parseResult) {
 			dir.manifestFinding = &projectscan.Warning{Code: warnSettingsUnusable}
 		}
 	case manifest.Noted:
-		dir.manifest, dir.manifestPresent, dir.manifestFinding = opaqueLayer, true, nil
+		dir.manifest, dir.manifestPresent = opaqueLayer, true
 	default:
 		dir.manifest, dir.manifestPresent, dir.manifestFinding = settingsLayer{}, false, nil
 	}
