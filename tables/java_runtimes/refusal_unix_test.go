@@ -316,20 +316,53 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
 	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2, with one before
 	// its release file and one before the probe of its Contents, which is not there, and zulu,
-	// with one before each of its two release files, one after the probes of its Contents and
+	// with one before each of its two release files, one after each probe of its Contents and
 	// Contents/Home and one before its Info.plist. The links are read after them.
-	for _, limit := range []int{10, 11} {
+	for _, limit := range []int{11, 12} {
 		calls := 0
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(intellij)
 		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
 			!rows[0].Entry.Found || rows[0].Entry.JavaHome != filepath.Join(folder, "17.0.2") ||
 			!rows[1].Entry.Found || rows[1].Entry.JavaHome != filepath.Join(folder, "zulu", bundleHome) ||
-			(limit == 10 && rows[1].Entry.BundleVersion != "") ||
-			(limit == 11 && rows[1].Entry.BundleVersion != "1") {
+			(limit == 11 && rows[1].Entry.BundleVersion != "") ||
+			(limit == 12 && rows[1].Entry.BundleVersion != "1") {
 			t.Errorf("limit %d: stopped %v rows %+v, want a stop, both runtimes incomplete and the "+
-				"Info.plist value read only at limit 11", limit, stopped, rows)
+				"Info.plist value read only at limit 12", limit, stopped, rows)
 		}
+	}
+}
+
+// TestABudgetStopAfterABundleContentsProbeProbesNothingMore: a stop for the budget while a
+// bundle's Contents is probed is reported, and its Contents/Home is not probed, whatever that
+// probe would find.
+func TestABudgetStopAfterABundleContentsProbeProbesNothingMore(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	runtimeDir := filepath.Join(home, intellij.folder, "jdk-21")
+	testutil.WriteFile(t, filepath.Join(runtimeDir, bundleHome, releaseFile), zuluRelease)
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	expired, late := false, []string{}
+	seams.ProbeProject = func(base, rel string) error {
+		path := filepath.Join(base, rel)
+		if expired {
+			late = append(late, path)
+		}
+		switch path {
+		case filepath.Join(runtimeDir, "Contents"):
+			expired = true
+		case filepath.Join(runtimeDir, bundleHome):
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rd := reader{base: home, home: true, proceed: func() bool { return !expired }}
+	rows, stopped := rd.read(intellij)
+	if !stopped || len(late) > 0 || slices.ContainsFunc(rows, func(r row) bool {
+		return r.Warning.Code == warnFolderElsewhere
+	}) {
+		t.Errorf("stopped %v, probed after the stop %v, rows %+v, want a stop with nothing probed "+
+			"after it", stopped, late, rows)
 	}
 }
 

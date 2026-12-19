@@ -1147,10 +1147,11 @@ func (rd reader) runtime(loc location, homeRel string, bundled bool) (rows []row
 			} else if finding != nil {
 				return []row{about("", *finding)}, false, true, false
 			}
-		}
-		// A probe can end past the deadline, so the budget is checked again before the read.
-		if !rd.proceed() {
-			return nil, false, false, true
+			// A probe can end past the deadline, so the budget is checked again before the next
+			// probe or the read.
+			if !rd.proceed() {
+				return nil, false, false, true
+			}
 		}
 	}
 	data, err := fsscan.ReadProjectFile(rd.base, homeRel, releaseFile,
