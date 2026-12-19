@@ -37,8 +37,8 @@ var integerRe = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,8})$`)
 
 // checkDocument checks that data is a JSON document in the narrow form, in one pass that keeps
 // only the keys of the objects it is inside: errMalformed for one that is not JSON, and
-// errUnsupported for a byte order mark, invalid UTF-8, nesting past maxJSONDepth, an unpaired
-// surrogate escape or a key repeated in an object.
+// errUnsupported for a byte order mark, invalid UTF-8, nesting past maxJSONDepth, a trailing
+// comma, an unpaired surrogate escape or a key repeated in an object.
 func checkDocument(data []byte) error {
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !utf8.Valid(data) {
 		return errUnsupported
@@ -47,6 +47,9 @@ func checkDocument(data []byte) error {
 		return errUnsupported
 	}
 	if !json.Valid(data) {
+		if json.Valid(withoutTrailingCommas(data)) {
+			return errUnsupported
+		}
 		return errMalformed
 	}
 	if unpairedSurrogate(data) {
@@ -124,6 +127,46 @@ func tooDeep(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// withoutTrailingCommas returns a copy of data with each comma outside a string that only white
+// space separates from a closing `}` or `]`, and that follows a value, left out. Foundation's JSONScanner (scanArray and
+// _scanObjectLoop in Sources/FoundationEssentials/JSON/JSONScanner.swift in swift-foundation at
+// swift-6.4.4-RELEASE) reads one trailing comma in an array or object, which Go refuses, so a
+// document valid without them is one Foundation reads and this table does not.
+func withoutTrailingCommas(data []byte) []byte {
+	out := make([]byte, 0, len(data))
+	inString, escaped := false, false
+	// previous is the last byte outside white space before this one.
+	var previous byte
+	for index, char := range data {
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch char {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+		case char == '"':
+			inString = true
+		case char == ',':
+			next := space(data, index+1)
+			afterValue := previous != 0 && previous != '[' && previous != '{' && previous != ',' &&
+				previous != ':'
+			if afterValue && next < len(data) && (data[next] == '}' || data[next] == ']') {
+				previous = char
+				continue
+			}
+		}
+		if inString || !(char == ' ' || char == '\t' || char == '\n' || char == '\r') {
+			previous = char
+		}
+		out = append(out, char)
+	}
+	return out
 }
 
 // unpairedSurrogate reports whether a valid JSON document has a \u escape of a UTF-16 surrogate

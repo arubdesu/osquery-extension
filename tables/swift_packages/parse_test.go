@@ -205,6 +205,13 @@ func TestResolvedRefused(t *testing.T) {
 			`{"repositoryURL":"https://a/b","state":{"revision":"` + revisionA + `"}},` +
 			`{"repositoryURL":"https://c/B.git","state":{"revision":"` + revisionA + `"}}]},"version":1}`,
 			parseResult{Malformed: true}},
+		"a trailing comma in an array": {`{"pins":[` + good + `,],"version":2}`,
+			parseResult{FormUnsupported: true}},
+		"a trailing comma in an object": {`{"pins":[` + good + `],"version":2 , }`,
+			parseResult{FormUnsupported: true}},
+		"two trailing commas": {`{"pins":[` + good + `,,],"version":2}`, parseResult{Malformed: true}},
+		"a comma alone":       {`{"pins":[,],"version":2}`, parseResult{Malformed: true}},
+		"a comma in a string": {`{"pins":[` + good + `],"version":2,"x":",]"`, parseResult{Malformed: true}},
 		"an unpaired high surrogate": {`{"originHash":"\uD800","pins":[` + good + `],"version":3}`,
 			parseResult{FormUnsupported: true}},
 		"a high surrogate before a character": {`{"originHash":"\uD800x","pins":[],"version":3}`,
