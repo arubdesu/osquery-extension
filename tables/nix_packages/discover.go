@@ -105,7 +105,8 @@ func buildRows(_ devclients.Project, files []lockResult) []row {
 // incomplete.
 func homeRows(scope projectscan.HomeScope) []row {
 	dir := filepath.Join(scope.Home, homeProfilesRel)
-	if !scope.Wanted(dir) {
+	// A spent budget or a cancellation opens nothing, and the scan reports the stop.
+	if !scope.Wanted(dir) || !scope.Continue() {
 		return nil
 	}
 	probeErr := seams.ProbeProject(scope.Home, homeProfilesRel)

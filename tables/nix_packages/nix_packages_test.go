@@ -1620,3 +1620,23 @@ func TestUserProfileLinksNotReadPastTheCap(t *testing.T) {
 		t.Errorf("user profile links read for %v, want alice's alone", read)
 	}
 }
+
+// TestHomeRowsStopBeforeTheProbe: a spent budget stops an account's profiles before the storage
+// probe of its profiles directory.
+func TestHomeRowsStopBeforeTheProbe(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	old := seams
+	probed := false
+	seams.ProbeProject = func(home, rel string) error {
+		probed = true
+		return old.ProbeProject(home, rel)
+	}
+	t.Cleanup(func() { seams = old })
+	rows := homeRows(projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },
+		Continue: func() bool { return false }})
+	if probed || len(rows) != 0 {
+		t.Errorf("probed = %v, rows = %v", probed, rows)
+	}
+}
