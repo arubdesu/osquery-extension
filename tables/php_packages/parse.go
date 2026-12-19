@@ -326,13 +326,16 @@ func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malform
 // https scheme is remote with its host, and one with no scheme or a file scheme, such as an
 // artifact repository's, is local. A git source is git, with the host of an http, https, ssh or
 // git URL or an scp-style address. A source of type hg, svn, fossil or perforce, and any other
-// form, is not modeled and reports false with no kind. A URL with a user name, password or query
-// is reported as its host, and reports false when that part contains a credential format.
+// form, is not modeled and reports false with no kind. Package::setDistType and setDistUrl store
+// an empty string as null, so a dist with an empty type is no dist and the source decides, and
+// one with an empty URL, like a source with one, is not modeled. A URL with a user name, password
+// or query is reported as its host, and reports false when that part contains a credential
+// format.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
-	if dist[0] != nil {
-		distType, typeOK := jsonString(dist[0])
+	distType, typeOK := jsonString(dist[0])
+	if dist[0] != nil && (!typeOK || distType != "") {
 		location, urlOK := jsonString(dist[1])
-		if !typeOK || !urlOK {
+		if !typeOK || !urlOK || location == "" {
 			return false
 		}
 		if distType == "path" {
@@ -358,7 +361,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	}
 	sourceType, typeOK := jsonString(source[0])
 	location, urlOK := jsonString(source[1])
-	if !typeOK || !urlOK || sourceType != "git" {
+	if !typeOK || !urlOK || sourceType != "git" || location == "" {
 		return false
 	}
 	scheme, _, hasScheme := strings.Cut(location, "://")

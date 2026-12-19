@@ -60,6 +60,27 @@ func TestACutDevNameListWithholdsProd(t *testing.T) {
 	}
 }
 
+// TestAnEmptyDistIsNoDist: Package::setDistType stores an empty type as null, so the source
+// decides, and an empty URL is not modeled.
+func TestAnEmptyDistIsNoDist(t *testing.T) {
+	source := `"source":{"type":"git","url":"https://github.com/a/b.git","reference":"` + strings.Repeat("a", 40) + `"}`
+	for name, testCase := range map[string]struct {
+		entry, kind, host string
+		dropped           int
+	}{
+		"an empty dist":       {`{"name":"a/b","version":"1.0.0",` + source + `,"dist":{"type":"","url":""}}`, kindGit, "github.com", 0},
+		"an empty dist url":   {`{"name":"a/b","version":"1.0.0",` + source + `,"dist":{"type":"zip","url":""}}`, "", "", 1},
+		"an empty source url": {`{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"","reference":"x"}}`, "", "", 2},
+		"an empty dist alone": {`{"name":"a/b","version":"1.0.0","dist":{"type":"","url":"x"}}`, "", "", 0},
+	} {
+		got := parseLock([]byte(`{"packages":[` + testCase.entry + `]}`))
+		if len(got.Entries) != 1 || got.Entries[0].Kind != testCase.kind ||
+			got.Entries[0].Host != testCase.host || got.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
 // TestGlobMatch: a pattern matches the whole name, ASCII case ignored, with `*` as any run.
 func TestGlobMatch(t *testing.T) {
 	for _, testCase := range []struct {

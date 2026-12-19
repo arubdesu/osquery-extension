@@ -56,7 +56,7 @@ Each file is read as plain JSON as `JsonFile::parseJson` decodes it with PHP's `
 | `source` | `lockfile`, `installed` or `phar`. |
 | `source_file` | `composer.lock`, `vendor/composer/installed.json`, `composer/installed.json` or `composer.phar`. |
 | `plugin_api_version` | The Plugin API version of the Composer that wrote a lock file, from `plugin-api-version`. |
-| `resolved_kind` | `remote`, `git` or `local`: the `dist` Composer downloads by default, as `preferred-install` defaults to `dist` (`Config::$defaultConfig`), else the `source`. A `path` dist, or a dist URL with no scheme or a `file` scheme, is `local`. |
+| `resolved_kind` | `remote`, `git` or `local`: the `dist` Composer downloads by default, as `preferred-install` defaults to `dist` (`Config::$defaultConfig`), else the `source`. A `path` dist, or a dist URL with no scheme or a `file` scheme, is `local`. A dist with an empty `type` is no dist, as `Package::setDistType` stores it as null, and an empty dist or source URL is not modeled, so `resolved_kind` is empty and counts in `values_dropped`. |
 | `resolved_host` | The host of that URL, never the URL itself. |
 | `composer_plugin` | `1` when `package_type` is `composer-plugin` or `composer-installer` in any case, as `ArrayLoader` lowercases the type, `0` for another type, NULL when the type is not reported and on `phar` rows. |
 | `plugin_allowed` | On a plugin row, `1`, `0` or NULL as above. NULL on every other row. |
