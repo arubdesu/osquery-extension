@@ -34,8 +34,10 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // pipes, so a row without them is still a rendered row and is checked, and a code documented
 // twice fails, so a second sentence cannot sit beside the checked one. A header is matched by
 // its cells, so one without outer pipes or with other spacing starts a checked table. A table
-// still ends at a blank line or at another block, but a row may start with an inline tag or with
-// a # that is not a heading. A header not followed at once by a three-cell delimiter row is not
+// still ends at a blank line or at another block, as cmark-gfm ends it: a line indented four
+// columns or more, a thematic break, and an empty or ordered list item starting at any number all
+// end it. A row may start with an inline tag, a # that is not a heading, or ten digits and a
+// period. A header not followed at once by a three-cell delimiter row is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -58,6 +60,15 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"row starting with an inline tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n<code>one</code> | a wrong sentence | none\n", true},
 		{"row starting with a hash that is not a heading", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n#one | a wrong sentence | none\n", true},
 		{"ended by an HTML block", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n<details>\n`one` | a wrong sentence | none\n", false},
+		{"ended by a thematic break of asterisks", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n***\n", false},
+		{"ended by a thematic break of hyphens", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n- - -\n", false},
+		{"ended by a thematic break of underscores", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n___\n", false},
+		{"ended by an indented code line", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n    `one` | a wrong sentence | none\n", false},
+		{"ended by a tab-indented code line", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\t`one` | a wrong sentence | none\n", false},
+		{"ended by an empty list item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n-\n", false},
+		{"ended by an ordered item not starting at one", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n2. `one` | a wrong sentence | none\n", false},
+		{"row starting with ten digits and a period", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n1234567890. | a wrong sentence | none\n", true},
+		{"row indented three spaces", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n   `one` | a wrong sentence | none\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},

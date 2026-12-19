@@ -123,12 +123,27 @@ func delimiterRow(cells []string) bool {
 	return true
 }
 
-// startsBlock reports whether line starts a block that ends a table: a heading, a block quote,
-// a fenced code block, an HTML block or a list item. A # that is not an ATX heading, such as
-// #5, and an inline tag, such as <code>, start no block, so a row may begin with either.
+// startsBlock reports whether line starts a block that ends a table, as cmark-gfm's
+// open_new_blocks does for a line under an open table: a line indented four columns or more,
+// which opens an indented code block, a heading, a block quote, a fenced code block, an HTML
+// block, a thematic break or a list item. A table is not a paragraph, so the list items and
+// HTML blocks that cannot interrupt a paragraph end it too: an ordered item starting at any
+// number, an empty item and a line holding one whole tag. A # that is not an ATX heading, such
+// as #5, and an inline tag, such as <code>, start no block, so a row may begin with either.
 func startsBlock(line string) bool {
-	trimmed := strings.TrimLeft(line, " ")
-	for _, prefix := range []string{">", "```", "~~~", "- ", "* ", "+ "} {
+	columns, index := 0, 0
+	for ; index < len(line) && (line[index] == ' ' || line[index] == '\t'); index++ {
+		if line[index] == '\t' {
+			columns += 4 - columns%4
+		} else {
+			columns++
+		}
+	}
+	if columns >= 4 {
+		return true
+	}
+	trimmed := line[index:]
+	for _, prefix := range []string{">", "```", "~~~"} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true
 		}
@@ -137,13 +152,26 @@ func startsBlock(line string) bool {
 		(hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t') {
 		return true
 	}
-	if htmlBlock.MatchString(trimmed) {
+	if htmlBlock.MatchString(trimmed) || thematicBreak.MatchString(trimmed) {
+		return true
+	}
+	// A list marker is followed by a space, a tab or the end of the line. An ordered marker has
+	// one to nine digits.
+	markerEnds := func(rest string) bool {
+		return rest == "" || rest[0] == ' ' || rest[0] == '\t'
+	}
+	if trimmed != "" && strings.ContainsRune("-*+", rune(trimmed[0])) && markerEnds(trimmed[1:]) {
 		return true
 	}
 	digits := len(trimmed) - len(strings.TrimLeft(trimmed, "0123456789"))
 	rest := trimmed[digits:]
-	return digits > 0 && (strings.HasPrefix(rest, ". ") || strings.HasPrefix(rest, ") "))
+	return digits >= 1 && digits <= 9 && rest != "" && (rest[0] == '.' || rest[0] == ')') &&
+		markerEnds(rest[1:])
 }
+
+// thematicBreak matches a line of three or more *, - or _ characters of one kind, with spaces or
+// tabs between them.
+var thematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 
 // htmlBlock matches the start of a GitHub-flavored Markdown HTML block: a comment, a processing
 // instruction, a declaration, CDATA, one of the block-level tag names, or a line holding one
