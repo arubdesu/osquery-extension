@@ -94,10 +94,10 @@ Every rule is taken from Nix 2.36.1.
 
 | Code | Meaning |
 | --- | --- |
-| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, an unpaired UTF-16 surrogate escape, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a `github`, `gitlab` or `sourcehut` `locked` or `original`, with `info` laid over `locked`, whose `owner` or `repo` is absent or not a string, a `type`, `ref` or `dir` that is not a string or a `revCount` or `lastModified` that is not a number, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
+| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, invalid UTF-8, at any nesting depth, an unpaired UTF-16 surrogate escape, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a `github`, `gitlab` or `sourcehut` `locked` or `original`, with `info` laid over `locked`, whose `owner` or `repo` is absent or not a string, or that the forge refuses as the source list above says, a `type`, `ref` or `dir` that is not a string or a `revCount` or `lastModified` that is not a number, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
 | `nix_lockfile_version_unsupported` | a version outside 5 to 7 |
 | `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer that fits in 32 bits |
-| `nix_lockfile_unmodeled` | nesting deeper than 16 |
+| `nix_lockfile_unmodeled` | nesting deeper than 16 in a file that is otherwise valid UTF-8 |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, manifest store paths in `/nix/store` written other than as `/nix/store/<name>`, and generations whose store path contains a credential format, withheld |
 | `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `nar_hash`, `priority` or `default_profile` |

@@ -1051,3 +1051,21 @@ func TestParseAllocationEachField(t *testing.T) {
 		}
 	}
 }
+
+// TestParseDeepInvalidUTF8: a document nested past maxJSONDepth that also has invalid UTF-8 is one
+// nlohmann::json refuses whatever the depth, so both readers report it malformed, not unmodeled.
+func TestParseDeepInvalidUTF8(t *testing.T) {
+	deep := strings.Repeat("[", maxJSONDepth+2) + strings.Repeat("]", maxJSONDepth+2)
+	lock := []byte(`{"version":7,"root":"root","nodes":{"root":{}},"x":` + deep + `,"y":"` + "\xff" + `"}`)
+	if result := parseLock(lock); !result.Malformed || result.Unmodeled {
+		t.Errorf("flake.lock: %+v, want malformed", result)
+	}
+	manifest := []byte(`{"version":2,"elements":[],"x":` + deep + `,"y":"` + "\xff" + `"}`)
+	if result := parseManifest(manifest, testStore); !result.Malformed || result.Unmodeled {
+		t.Errorf("manifest.json: %+v, want malformed", result)
+	}
+	valid := []byte(`{"version":7,"root":"root","nodes":{"root":{}},"x":` + deep + `}`)
+	if result := parseLock(valid); !result.Unmodeled {
+		t.Errorf("valid deep flake.lock: %+v, want unmodeled", result)
+	}
+}

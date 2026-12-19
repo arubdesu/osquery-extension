@@ -308,16 +308,15 @@ func beforeNUL(data []byte) []byte {
 
 // classifyJSON reports how a document stands against nlohmann::json, once skipBOM has removed a
 // leading byte order mark and beforeNUL has ended it at a NUL. Each check is a linear pass that
-// keeps nothing.
+// keeps nothing. Invalid UTF-8 is checked before the depth, since nlohmann::json refuses it at
+// any depth, so a document both too deep and invalid is one Nix refuses, not one this table does
+// not model.
 func classifyJSON(data []byte) jsonForm {
-	if loneSurrogate(data) {
+	if loneSurrogate(data) || !utf8.Valid(data) {
 		return jsonMalformed
 	}
 	if jsonTooDeep(data) {
 		return jsonUnmodeled
-	}
-	if !utf8.Valid(data) {
-		return jsonMalformed
 	}
 	if !json.Valid(data) || numberOverflows(data) {
 		return jsonMalformed
