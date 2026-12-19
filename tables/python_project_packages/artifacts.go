@@ -115,14 +115,15 @@ func uvFileURL(location string) bool {
 // (`Wheel::to_registry_wheel`, `Package::to_source_dist`), failing on a value such as `https://[`
 // or `https://pypi.org/a:b@c` (`InvalidUrl`). A value with no scheme `split_scheme` finds, and no
 // control character or space at either end, which uv trims before it looks, is an index on the
-// disk. Every other value is not decided: another scheme `Scheme::parse` knows, such as `file` or
+// disk, unless it has a NUL byte, which fails the file system calls that read the index. Every
+// other value is not decided: another scheme `Scheme::parse` knows, such as `file` or
 // `git+https`, which uv reads as a URL index this table does not model, and a scheme it does not
 // know, such as `HTTPS` or a Windows drive letter, which uv reads as a path.
 func uvRegistryForm(value string) (urlIndex, decided bool) {
 	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
 		return true, uvFileURL(value)
 	}
-	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' {
+	if value == "" || value[0] <= ' ' || value[len(value)-1] <= ' ' || strings.ContainsRune(value, 0) {
 		return false, false
 	}
 	letters := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -152,7 +153,8 @@ func uvExtractedSdist(name string) bool {
 // entry (`Package::to_source_dist`, `SourceDist::filename` and `RemoteSource for UrlString` in
 // crates/uv-distribution-types/src/lib.rs), and reports whether this table decides it. A `url`
 // with no `?`, `#` or `%`, which uvFileURL accepts, names the part after its last `/`. An index on
-// the disk also takes a `path` when there is no `url`, and names its part after the last `/`. A
+// the disk also takes a `path` with no NUL byte when there is no `url`, and names its part after
+// the last `/`. A
 // URL index with no `url` fails (`MissingUrl`), as does a disk index with neither (`MissingPath`),
 // and so does a name uvPlainFileNameRe does not match, which this table does not decide.
 func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
@@ -162,7 +164,8 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 			!uvFileURL(location) {
 			return "", false
 		}
-	} else if location, isURL = sdist["path"].(string); urlIndex || !isURL {
+	} else if location, isURL = sdist["path"].(string); urlIndex || !isURL ||
+		strings.ContainsRune(location, 0) {
 		return "", false
 	}
 	name := location[strings.LastIndexByte(location, '/')+1:]
@@ -192,8 +195,9 @@ func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string
 	}
 	for _, wheel := range wheels {
 		location, hasURL := wheel["url"].(string)
-		_, hasPath := wheel["path"].(string)
-		if (hasURL && !uvFileURL(location)) || (!hasURL && (urlIndex || !hasPath)) {
+		path, hasPath := wheel["path"].(string)
+		if (hasURL && !uvFileURL(location)) ||
+			(!hasURL && (urlIndex || !hasPath || strings.ContainsRune(path, 0))) {
 			return 0, false
 		}
 	}

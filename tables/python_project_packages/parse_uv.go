@@ -2577,13 +2577,27 @@ func uvLocation(read uvPackage) (resolution, bool, string) {
 		if read.sourceKind == "registry" {
 			identity = ""
 		}
-		return location, ok, identity
+		return location, ok && !uvSourceNUL(read), identity
 	}
 	// A URL outside the allowlist may name another host as rust-url reads it.
 	if uvSourceUnsure(read.sourceKind, read.sourceValue) {
 		location.Host = ""
 	}
+	if uvSourceNUL(read) {
+		location.Host, ok = "", false
+	}
 	return location, ok, identity
+}
+
+// uvSourceNUL reports whether a package's source value or subdirectory has a NUL byte, or a git
+// source has `%00`, which uv decodes in a `subdirectory` query value. uv keeps
+// both as strings when it reads the file (`PortablePathBuf`, `UrlString`), and a NUL byte fails
+// the file system call that takes a path or is fetched as `%00` in a URL, so the host is
+// withheld and counted.
+func uvSourceNUL(read uvPackage) bool {
+	return strings.ContainsRune(read.sourceValue, 0) ||
+		(read.sourceKind == "git" && strings.Contains(read.sourceValue, "%00")) ||
+		strings.ContainsRune(strings.TrimPrefix(read.sourceSubdirectory, "\x00"), 0)
 }
 
 // uvRegistryURL reports whether uv reads a registry source as a URL, which it does when the

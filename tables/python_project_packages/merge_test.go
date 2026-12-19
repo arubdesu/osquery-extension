@@ -278,7 +278,8 @@ func TestPoetrySubdirectoryIsIdentity(t *testing.T) {
 
 // TestPoetryGitIdentityFields: a `#`, a NUL or a colon in a git subdirectory or reference does not
 // make two sources one identity, as Poetry compares each field on its own
-// (`PackageSpecification.is_same_source_as`).
+// (`PackageSpecification.is_same_source_as`). A NUL in the subdirectory withholds the host
+// (TestLocationNUL).
 func TestPoetryGitIdentityFields(t *testing.T) {
 	source := func(subdirectory, reference string) string {
 		return "[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\n" +
@@ -297,8 +298,12 @@ func TestPoetryGitIdentityFields(t *testing.T) {
 			continue
 		}
 		for _, entry := range result.Entries {
-			if len(entry.Groups) != 1 || entry.Host != "github.com" {
-				t.Errorf("%s: entry %+v, want the host and one group", name, entry)
+			wantHost := "github.com"
+			if name == "nul" && len(entry.Groups) == 1 && entry.Groups[0] == "main" {
+				wantHost = ""
+			}
+			if len(entry.Groups) != 1 || entry.Host != wantHost {
+				t.Errorf("%s: entry %+v, want host %q and one group", name, entry, wantHost)
 			}
 		}
 	}
@@ -4604,6 +4609,51 @@ func TestPoetryLocalSourceNUL(t *testing.T) {
 			if !result.Malformed || len(result.Entries) != 0 {
 				t.Errorf("%s %s: %+v, want malformed", version, kind, result)
 			}
+		}
+	}
+}
+
+// TestLocationNUL: a NUL byte in a location the tool reads without refusing the file, which fails
+// the path or process call that later takes it, withholds the host or the artifact kinds and is
+// counted.
+func TestLocationNUL(t *testing.T) {
+	poetry := func(source string) parseResult {
+		return parsePoetry([]byte(poetryLock("2.1", poetryPackage("demo", "1.0.0",
+			`groups = ["main"]`, "files = []", "[package.source]\n"+source))))
+	}
+	uv := func(source string, extra ...string) parseResult {
+		return parseUV([]byte(uvLock("[[package]]\nname = \"demo\"\nversion = \"1.0\"\nsource = " +
+			source + "\n" + strings.Join(extra, "\n") + "\n\n")))
+	}
+	sdist := "sdist = { url = \"https://files.example.com/demo-1.0.tar.gz\", hash = \"" + sdistHash + "\" }"
+	pipenv := func(meta, entry string) parseResult {
+		return parsePipenv([]byte(`{"_meta": {"hash": {"sha256": "x"}, "pipfile-spec": 6, ` +
+			`"requires": {}, "sources": [` + meta + `]}, "default": {"demo": ` + entry + `}}`))
+	}
+	pypi := `{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}`
+	for name, result := range map[string]parseResult{
+		"poetry git":              poetry("type = \"git\"\nurl = \"https://github.com/o/r\\u0000.git\"\nresolved_reference = \"" + strings.Repeat("a", 40) + "\""),
+		"poetry legacy":           poetry("type = \"legacy\"\nurl = \"https://pypi.example.com/simple\\u0000\"\nreference = \"corp\""),
+		"poetry subdir":           poetry("type = \"git\"\nurl = \"https://github.com/o/r.git\"\nresolved_reference = \"" + strings.Repeat("a", 40) + "\"\nsubdirectory = \"pkg\\u0000\""),
+		"poetry directory subdir": poetry("type = \"directory\"\nurl = \"vendor/demo\"\nsubdirectory = \"pkg\\u0000\""),
+		"uv directory":            uv(`{ directory = "vendor\u0000demo" }`),
+		"uv editable":             uv(`{ editable = "vendor\u0000demo" }`),
+		"uv path":                 uv(`{ path = "vendor/demo\u0000-1.0.tar.gz" }`),
+		"uv registry path":        uv(`{ registry = "../vendor\u0000" }`, sdist),
+		"uv url":                  uv(`{ url = "https://files.example.com/demo\u0000-1.0.tar.gz" }`, sdist),
+		"uv url subdir":           uv(`{ url = "https://files.example.com/demo-1.0.tar.gz", subdirectory = "pkg\u0000" }`, sdist),
+		"uv git":                  uv(`{ git = "https://github.com/o/r\u0000?rev=main#` + strings.Repeat("a", 40) + `" }`),
+		"uv git subdir":           uv(`{ git = "https://github.com/o/r?subdirectory=pkg%00&rev=main#` + strings.Repeat("a", 40) + `" }`),
+		"uv disk wheel path":      uv(`{ registry = "../vendor" }`, `wheels = [{ path = "sub\u0000/demo-1.0-py3-none-any.whl", hash = "sha256:`+strings.Repeat("b", 64)+`" }]`),
+		"uv disk sdist path":      uv(`{ registry = "../vendor" }`, `sdist = { path = "sub\u0000/demo-1.0.tar.gz", hash = "`+sdistHash+`" }`),
+		"pipenv index":            pipenv(`{"name": "corp", "url": "https://pypi.example.com/simple\u0000", "verify_ssl": true}`, `{"version": "==1.0", "index": "corp", "hashes": ["`+sdistHash+`"]}`),
+		"pipenv path":             pipenv(pypi, `{"version": "==1.0", "path": "vendor\u0000demo"}`),
+		"pipenv file":             pipenv(pypi, `{"version": "==1.0", "file": "https://files.example.com/demo\u0000-1.0.tar.gz"}`),
+	} {
+		entries := result.Entries
+		if result.Malformed || len(entries) != 1 || entries[0].Host != "" || entries[0].ArtifactKinds != 0 ||
+			result.DroppedValues+result.Unchecked == 0 {
+			t.Errorf("%s: %+v, want one entry with no host or artifact kinds, counted", name, result)
 		}
 	}
 }

@@ -1429,7 +1429,8 @@ type pipenvIndex struct {
 }
 
 // newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
-// disk. pipenv stops an install from a source with an empty URL
+// disk, with the host of a URL with a NUL byte withheld. pipenv stops an install from a source
+// with an empty URL
 // (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a source has no kind and is
 // counted, as is one whose kind depends on an environment variable (pipenvKind).
 func newPipenvIndex(location string) pipenvIndex {
@@ -1439,6 +1440,11 @@ func newPipenvIndex(location string) pipenvIndex {
 		index.location, index.ok = resolution{}, false
 	} else if index.location.Kind != kindLocal {
 		index.location.Kind = kindRemote
+	}
+	// pipenv hands the URL to pip, where a NUL byte fails the process call or is fetched as
+	// `%00`, so the host is withheld and counted.
+	if strings.ContainsRune(location, 0) {
+		index.location.Host, index.ok = "", false
 	}
 	sum := sha256.Sum256([]byte(location))
 	index.identity = string(sum[:])
@@ -1547,7 +1553,7 @@ func readPipenvSources(decoder *json.Decoder, raw []byte, wanted map[string]stru
 			sources.local, sources.remote = true, true
 		case kind == kindLocal:
 			sources.local = true
-			if _, ok := remoteLocation(location, nil); !ok {
+			if _, ok := remoteLocation(location, nil); !ok || strings.ContainsRune(location, 0) {
 				sources.localWithheld = true
 			}
 		default:

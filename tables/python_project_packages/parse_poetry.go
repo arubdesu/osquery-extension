@@ -237,6 +237,12 @@ func readPoetryPackage(table map[string]any, version string,
 		found.location, found.locationOK = resolution{}, false
 		found.identity = source.identity
 	}
+	// A NUL byte in a url or subdirectory Poetry fetches, clones or builds from, which it does
+	// not refuse when it reads the file, fails the path or process call that takes it, so the
+	// host is withheld and counted.
+	if strings.ContainsRune(source.url, 0) || strings.ContainsRune(source.subdirectory, 0) {
+		found.location.Host, found.locationOK = "", false
+	}
 	// `PackageSpecification` parses a git source's URL with `ParsedUrl.parse` and keeps the URL
 	// `ParsedUrl.url` writes, and Poetry fetches an index or an archive at its URL, so a URL
 	// outside the allowlist, whose host may differ or which Poetry may refuse, has its host
