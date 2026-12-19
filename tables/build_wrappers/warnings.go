@@ -89,9 +89,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"decided, because the project root has no MODULE.bazel, REPO.bazel, WORKSPACE.bazel or " +
 		"WORKSPACE, a wrapper Bazelisk tries first is there, or tools/bazel was not read, so " +
 		"wrapper_file_sha256 is not reported",
-	warnBazeliskLegacy: "recorded project Bazel binaries that Bazelisk 1.17.0 and earlier " +
-		"downloaded are beside this folder, in a layout later releases neither read nor run, so " +
-		"they are counted and not listed",
+	warnBazeliskLegacy: "recorded project directories for Bazel binaries that Bazelisk 1.17.0 " +
+		"and earlier downloaded are beside this folder, in a layout later releases neither read " +
+		"nor run, so they are counted, whether or not each still holds its binary, and not listed",
 	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
 		"were not read, so they are not listed",
