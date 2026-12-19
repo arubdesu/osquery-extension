@@ -600,8 +600,8 @@ func poetryIdentityFields(fields ...string) string {
 // poetrySource reads a package's [package.source] table, which Poetry reads with `.get`, so it must
 // be a table, and reports whether its type and url are strings or absent and whether Poetry reads
 // it (`Locker._get_locked_package` and poetry-core 2.5.0's `PackageSpecification`). A `file` or
-// `directory` source's url is joined to the lock file's directory, which fails unless it is a
-// string, and a git source's url Python reads as true is parsed with `ParsedUrl.parse`, which
+// `directory` source's url is joined to the lock file's directory and resolved, which fails unless
+// it is a string with no NUL byte, and a git source's url Python reads as true is parsed with `ParsedUrl.parse`, which
 // fails unless it is a string. Poetry keeps every other field as written, so a reference or
 // subdirectory of another type tells packages apart by its value as written.
 func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
@@ -638,7 +638,9 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 	_, urlIsText := table["url"].(string)
 	switch source.kind {
 	case "file", "directory":
-		if !urlIsText {
+		// `joinpath(url).resolve()` raises ValueError for a NUL byte in the url, as
+		// `os.lstat` refuses it and `os.path.realpath` ignores only OSError.
+		if !urlIsText || strings.ContainsRune(source.url, 0) {
 			return source, typed, false
 		}
 	case "git":

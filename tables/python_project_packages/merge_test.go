@@ -4592,3 +4592,18 @@ func TestUVURLSubdirectoryIdentitySeparate(t *testing.T) {
 		t.Errorf("%+v, want two entries", result)
 	}
 }
+
+// TestPoetryLocalSourceNUL: Poetry 2.5.3's `_get_locked_package` resolves a `file` or `directory`
+// source's url, which raises ValueError for a NUL byte, so the file is malformed (Gemini).
+func TestPoetryLocalSourceNUL(t *testing.T) {
+	for _, version := range []string{"1.1", "2.0", "2.1"} {
+		for _, kind := range []string{"file", "directory"} {
+			result := parsePoetry([]byte(poetryLock(version, poetryPackage("demo", "1.0.0",
+				`groups = ["main"]`, "files = []", "[package.source]\ntype = \""+kind+
+					"\"\nurl = \"vendor\\u0000demo\""))))
+			if !result.Malformed || len(result.Entries) != 0 {
+				t.Errorf("%s %s: %+v, want malformed", version, kind, result)
+			}
+		}
+	}
+}
