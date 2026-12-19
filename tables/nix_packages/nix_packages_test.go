@@ -1640,3 +1640,20 @@ func TestHomeRowsStopBeforeTheProbe(t *testing.T) {
 		t.Errorf("probed = %v, rows = %v", probed, rows)
 	}
 }
+
+// TestGenerationNamedFileIsNoEvidence: a regular file named like a generation of a generation
+// link, such as `work-1-link-2-link`, does not make `work-1-link` a profile, so the generation
+// link is not read as one.
+func TestGenerationNamedFileIsNoEvidence(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "work", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	onPath(t, home, dir, "work")
+	testutil.WriteFile(t, filepath.Join(dir, "work-1-link-2-link"), "not a link")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["name"] != "work" || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+}

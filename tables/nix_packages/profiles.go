@@ -194,13 +194,21 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 	tally := profileTally{entriesTruncated: truncated}
 	// makeName in profiles.cc appends `-<N>-link` to whatever the profile is named, so a profile
 	// named like a generation link, such as `work-1-link`, has generations `work-1-link-2-link`.
-	// A name in the generation link form is a generation unless another entry is a generation of
-	// it.
-	hasGenerations := map[string]bool{}
+	// A name in the generation link form is a generation unless another entry, a symbolic link
+	// rather than a file of that name, is a generation of it.
+	generationsOf := map[string][]string{}
 	for _, name := range names {
-		if match := generationLinkRe.FindStringSubmatch(name); match != nil {
-			hasGenerations[match[1]] = true
+		if match := generationLinkRe.FindStringSubmatch(name); match != nil && generationLinkRe.MatchString(match[1]) {
+			generationsOf[match[1]] = append(generationsOf[match[1]], name)
 		}
+	}
+	hasGenerations := func(name string) bool {
+		for _, generation := range generationsOf[name] {
+			if _, err := fsscan.ReadLinkBeneath(reader.base, reader.rel, generation); err == nil {
+				return true
+			}
+		}
+		return false
 	}
 	profiles := 0
 	// onPath is the entry the user profile link on PATH names, when it is in this directory, and
@@ -209,7 +217,7 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 	onPath := ""
 	confirmed, linksRead := false, false
 	for _, name := range names {
-		if generationLinkRe.MatchString(name) && !hasGenerations[name] {
+		if generationLinkRe.MatchString(name) && !hasGenerations(name) {
 			continue
 		}
 		if !reader.proceed() {
