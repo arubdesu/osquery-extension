@@ -458,7 +458,7 @@ func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, 
 
 // readBazelVersionSpec reads the version text Bazelisk takes: the version to report, empty for a
 // relative one or a commit, the host Bazelisk downloads it from when no URL is set, and whether
-// Bazelisk fails on it. A path, absolute or starting with ~, names a local binary Bazelisk links
+// Bazelisk fails on it or this table does not report it. A path, absolute or starting with ~, names a local binary Bazelisk links
 // and never downloads, which this table does not model, so it is counted as failed.
 func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	text := spec.text
@@ -489,7 +489,12 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	default:
 		host = "releases.bazel.build"
 	}
-	if exact && validBazelVersion(value) {
+	if exact {
+		if !validBazelVersion(value) {
+			// A fixed version this table does not report, too long or with a known credential
+			// format, is counted with its host, so the row is not complete without it.
+			return "", "", true
+		}
 		version = value
 	}
 	return version, host, false
