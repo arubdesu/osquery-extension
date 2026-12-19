@@ -963,6 +963,32 @@ func TestPerUserDirectoryConstraintKeepsTheUnattributedCount(t *testing.T) {
 	}
 }
 
+// TestUserConstraintKeepsTheUnattributedCountOnItsUser: a query naming the per-user directory and
+// two users, of whom only bob has a per-user directory no rostered account has, reports that
+// directory's count under bob alone, so alice gets no warning about bob's directory.
+func TestUserConstraintKeepsTheUnattributedCountOnItsUser(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	generationIn(t, filepath.Join(perUserDir, "bob"), "profile", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	query := constrained("project_path", perUserDir)
+	query.Constraints["user"] = constrained("user", "alice", "bob").Constraints["user"]
+	rows := run(t, roster(map[string]string{"alice": home}), query)
+	var counted []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], "per-user Nix profiles are not listed") {
+			counted = append(counted, r["user"]+" "+r["project_path"]+" "+r["warning"])
+		}
+	}
+	if len(counted) != 1 || !strings.HasPrefix(counted[0], "bob "+perUserDir+" ") ||
+		!strings.Contains(counted[0], "[count=1]") {
+		t.Errorf("unattributed rows = %q, want one for bob", counted)
+	}
+}
+
 // TestPerUserChildConstraintKeepsTheUnattributedCountOnItsDirectory: a project_path constraint
 // naming a rostered account's per-user directory and one that is not a rostered account, and not
 // the per-user directory, reports the count under the unattributed directory alone.
