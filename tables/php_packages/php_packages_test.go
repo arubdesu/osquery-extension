@@ -755,6 +755,18 @@ func TestAProjectAuthJSONLeavesTheLockIncomplete(t *testing.T) {
 	}
 }
 
+// TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported: a home auth.json may set vendor-dir,
+// so an absent install record below the default one is reported as php_vendor_dir_unread, not
+// taken as no install record.
+func TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(monologEntry)})
+	testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), authFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if !hasWarning(rows, installedOtherFile, warnVendorDirUnread) || !hasWarning(rows, authFile, warnHomeAuthUnread) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the

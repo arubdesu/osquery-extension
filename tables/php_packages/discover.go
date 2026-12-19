@@ -436,7 +436,14 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 	data, finding, present, stopped := read(filepath.Join(filepath.FromSlash(rel), "composer",
 		"installed.json"))
 	switch {
-	case stopped || (!present && finding == nil):
+	case stopped:
+		return
+	case !present && finding == nil:
+		if settings.vendorUnsure {
+			// The install record may be below another vendor-dir the home's settings give.
+			report.rows = append(report.rows, unread)
+			report.blame(homeConfigFile, settingVendor)
+		}
 		return
 	case finding != nil:
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
