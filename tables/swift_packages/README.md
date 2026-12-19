@@ -193,7 +193,8 @@ Packages fetched from a host other than GitHub:
 
 ```sql
 SELECT DISTINCT resolved_host, package_identity FROM swift_packages
-WHERE resolved_kind = 'remote' AND resolved_host NOT IN ('', 'github.com');
+WHERE resolved_kind = 'remote' AND resolved_host NOT IN ('', 'github.com')
+  AND resolved_host NOT LIKE 'github.com:%';
 ```
 
 Packages a project's workspace state records at a different version from its `Package.resolved`:
