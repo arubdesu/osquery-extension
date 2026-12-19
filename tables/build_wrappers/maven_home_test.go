@@ -32,10 +32,11 @@ func TestMavenInstalledTable(t *testing.T) {
 		{"64 digits, no bin", []string{"lib/"}, "apache-maven-3.9.6", long, "1", true},
 		{"64 digits, jar's files", []string{"apache-maven-3.9.6-bin.zip", "apache-maven-3.9.6/"},
 			"apache-maven-3.9.6-bin", long, "1", true},
-		// only-mvnw alone, as a bin directory is the distribution's root, which the jar never
-		// unpacks to: [ -d "$MAVEN_HOME" ].
-		{"bin/mvn", []string{"bin/mvn", "lib/"}, "apache-maven-3.9.9", "7f8e9d0c", "1", true},
-		{"bin without the command", []string{"bin/", "lib/"}, "apache-maven-3.9.6", "2b2b2b2b", "1", true},
+		// A distribution's root: only-mvnw reuses it ([ -d "$MAVEN_HOME" ]), and the jar, which
+		// unpacks an archive with no top directory into the URL directory and keeps the archive
+		// in another zipStorePath, fails on more than one directory (Installer.createDist).
+		{"bin/mvn", []string{"bin/mvn", "lib/"}, "apache-maven-3.9.9", "7f8e9d0c", "", false},
+		{"bin without the command", []string{"bin/", "lib/"}, "apache-maven-3.9.6", "2b2b2b2b", "", false},
 		// A bin directory alone can also be the jar's one directory, unpacked from an archive
 		// whose top directory is bin, with the archive in another zipStorePath, which the jar
 		// downloads again when it is gone (Installer.createDist).
@@ -161,9 +162,9 @@ func TestMavenShortHashWithALeadingZero(t *testing.T) {
 		m + "0/lib":        "/",
 		m + sha + "/bin":   "/",
 	}, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "  0,  0,0 1 1,"+sha+" 1 1" ||
+	if strings.Join(got, ",") != "  0,  0,0  0,"+sha+" 1 1" ||
 		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
-		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=3]") {
 		t.Errorf("rows = %q, warnings = %s", got, found)
 	}
 }
@@ -186,25 +187,20 @@ func TestMavenCustomNameUnderAHashNoWrapperWrites(t *testing.T) {
 	}
 }
 
-// TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, a bin directory
-// beside another directory excludes the jar, a file the jar writes includes the jar, and only the
-// jar's layout, its archive beside one directory, excludes only-mvnw.
+// TestMavenWhoRuns: only-mvnw.cmd alone names a directory with 64 hex digits, the jar can run
+// against any other, and only the jar's layout, its archive beside one directory, excludes
+// only-mvnw.
 func TestMavenWhoRuns(t *testing.T) {
 	for _, test := range []struct {
-		windows, bin, jarFiles, jarLayout, unsure bool
-		jar, script                               bool
+		windows, jarLayout bool
+		jar, script        bool
 	}{
 		{windows: true, script: true},
-		{windows: true, bin: true, jarFiles: true, script: true},
-		{bin: true, script: true},
-		{jarFiles: true, jarLayout: true, jar: true},
-		{jarFiles: true, jar: true, script: true},
+		{windows: true, jarLayout: true, script: true},
+		{jarLayout: true, jar: true},
 		{jar: true, script: true},
-		{bin: true, jarFiles: true, jar: true, script: true},
-		{bin: true, unsure: true, jar: true, script: true},
-		{jarFiles: true, unsure: true, jar: true, script: true},
 	} {
-		jar, script := mavenWhoRuns(test.windows, test.bin, test.jarFiles, test.jarLayout, test.unsure)
+		jar, script := mavenWhoRuns(test.windows, test.jarLayout)
 		if jar != test.jar || script != test.script {
 			t.Errorf("%+v: jar %v script %v", test, jar, script)
 		}
@@ -230,22 +226,23 @@ func TestMavenInstalledAgreement(t *testing.T) {
 	}
 }
 
-// TestMavenListingCutShortWithADecidedInstall: a link beside bin leaves only-mvnw the only reader,
-// so installed is 1, but the directory was not listed in full, so the row is incomplete and the
-// refused link is a warning, not an undecided install.
+// TestMavenListingCutShortWithADecidedInstall: a 64-digit directory is only-mvnw.cmd's, which
+// reuses it whatever it holds, so installed is 1, but the directory was not listed in full, so the
+// row is incomplete and the refused link is a warning, not an undecided install.
 func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test account may not have")
 	}
 	home := filepath.Join(t.TempDir(), "alice")
-	m := ".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/"
-	homeLayout(t, home, map[string]string{m + "bin/mvn": "#!/bin/sh",
+	long := strings.Repeat("a", 64)
+	m := ".m2/wrapper/dists/apache-maven-3.9.6/" + long + "/"
+	homeLayout(t, home, map[string]string{m + "bin/mvn.cmd": "@echo off",
 		m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"), "elsewhere": ""})
 	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"NOTICE"))); err != nil {
 		t.Fatal(err)
 	}
 	got, found := homeRowsIn(t, home, "distribution_hash", "distribution_version", "installed", "scan_complete")
-	if strings.Join(got, ",") != "1a1a1a1a 3.9.6 1 0" || strings.Contains(found, warnSentences[warnInstallUndecided]) ||
+	if strings.Join(got, ",") != long+" 3.9.6 1 0" || strings.Contains(found, warnSentences[warnInstallUndecided]) ||
 		!strings.Contains(found, "symbolic link") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
@@ -310,7 +307,7 @@ func TestMavenDecidedListingTruncatedAndLink(t *testing.T) {
 		return names, links, truncated, err
 	}
 	got, found := homeRowsIn(t, home, "version", "installed", "scan_complete")
-	if strings.Join(got, ",") != "3.9.6 1 0,3.9.9 1 1" || !strings.Contains(found, "symbolic link") ||
+	if strings.Join(got, ",") != "3.9.6 1 0,3.9.9  0" || !strings.Contains(found, "symbolic link") ||
 		!strings.Contains(found, warnSentences[warnEntriesTruncated]) ||
 		!strings.Contains(warnSentences[warnEntriesTruncated], "distribution directory") {
 		t.Errorf("rows = %v, warnings = %s", got, found)

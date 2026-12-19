@@ -316,7 +316,9 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 		// included, so a name outside the official rule is not reported.
 		"maven  3.9.11   " + cmdHash + " 1 0 home .m2/wrapper/dists",
 		"maven 3.9.6 3.9.6 bin apache-maven-3.9.6-bin 1a2b3c4d 1 1 home .m2/wrapper/dists",
-		"maven 3.9.9   apache-maven-3.9.9 7f8e9d0c 1 1 home .m2/wrapper/dists",
+		// A root, which only-mvnw reuses and the jar, from an archive with no top directory,
+		// fails on.
+		"maven 3.9.9   apache-maven-3.9.9 7f8e9d0c  0 home .m2/wrapper/dists",
 	}
 	sort.Strings(got)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -394,7 +396,7 @@ func TestDistributionFilesThatDoNotSettleAVersion(t *testing.T) {
 	}
 	sort.Strings(got)
 	// aaa111's receipt jars are named 8.5 and 8.5.1, which state different versions.
-	want := []string{"1a0b0c0d   1 0", "aaa111   1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
+	want := []string{"1a0b0c0d    0", "aaa111   1 0", "bbb222 8.5  1 0", "ccc333 8.5  0 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -500,12 +502,12 @@ func TestMavenLayouts(t *testing.T) {
 	}, "distribution_name", "distribution_hash", "distribution_version", "installed", "scan_complete")
 	want := []string{
 		"apache-maven-3.9.6-bin 1a1a1a1a 3.9.6 1 1",
-		// only-mvnw runs the directory itself, whose files state 9.9.9.
-		"apache-maven-3.9.6-bin 2b2b2b2b  1 0",
+		// A root, whose files state 9.9.9: only-mvnw reuses it and the jar fails on it.
+		"apache-maven-3.9.6-bin 2b2b2b2b   0",
 		"apache-maven-3.9.6-bin 3c3c3c3c 3.9.6  0",
 		"apache-maven-3.9.6-bin.tar 4d4d4d4d  1 1",
 		"corp-maven 6f6f6f6f 3.9.6 1 1",
-		"maven-mvnd-1.0.2-darwin-aarch64 5e5e5e5e  1 1",
+		"maven-mvnd-1.0.2-darwin-aarch64 5e5e5e5e   0",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -554,28 +556,29 @@ func TestMavenArchiveDirectory(t *testing.T) {
 }
 
 // TestMavenLinksAreUndecided: an archive that is a symbolic link, which the jar follows and this
-// scan does not, leaves installed NULL. A command that is one does not, as only-mvnw reuses the
-// directory without looking at it.
+// scan does not, leaves installed NULL. A command that is one does not, as only-mvnw.cmd reuses
+// the directory without looking at it.
 func TestMavenLinksAreUndecided(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating a symbolic link needs a privilege the test account may not have")
 	}
 	home := filepath.Join(t.TempDir(), "alice")
 	m := filepath.Join(home, ".m2", "wrapper", "dists")
+	long := strings.Repeat("a", 64)
 	homeLayout(t, home, map[string]string{
-		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin":                    "/",
-		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":                    "/",
+		".m2/wrapper/dists/apache-maven-3.9.6/" + long + "/bin":                "/",
+		".m2/wrapper/dists/apache-maven-3.9.6/" + long + "/lib":                "/",
 		".m2/wrapper/dists/apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6": "/",
 		"elsewhere": "",
 	})
-	for _, link := range []string{"apache-maven-3.9.6/1a1a1a1a/bin/mvn",
+	for _, link := range []string{"apache-maven-3.9.6/" + long + "/bin/mvn.cmd",
 		"apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6-bin.zip"} {
 		if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(m, filepath.FromSlash(link))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "1a1a1a1a 1 1,2b2b2b2b  0" ||
+	if strings.Join(got, ",") != "2b2b2b2b  0,"+long+" 1 1" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
@@ -766,7 +769,8 @@ func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
 // URL's last /, so for https://h/a.zip?token=/private123-bin.zip it creates private123. A name
 // outside the official rule is reported only in the jar's layout, with its one directory and its
 // archive, and otherwise is not reported and is counted in values_dropped, including when the
-// script's command is gone, which only-mvnw still reuses.
+// script's command is gone. A root is installed NULL, as only-mvnw reuses it and the jar fails
+// on it.
 func TestScriptLayoutNameFromAQuery(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
 		".m2/wrapper/dists/private123/d860c766/bin/mvn":         "#!/bin/sh",
@@ -778,7 +782,7 @@ func TestScriptLayoutNameFromAQuery(t *testing.T) {
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin/mvn": "#!/bin/sh",
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":     "/",
 	}, "distribution_name", "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != " aabbccdd 1 0, d860c766 1 0,apache-maven-3.9.6 1a1a1a1a 1 1,corp-maven 1b1b1b1b 1 1" ||
+	if strings.Join(got, ",") != " aabbccdd  0, d860c766  0,apache-maven-3.9.6 1a1a1a1a  0,corp-maven 1b1b1b1b 1 1" ||
 		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
 		strings.Contains(found, "private123") || strings.Contains(found, "private456") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
@@ -838,8 +842,8 @@ func caseInsensitive(t *testing.T, dir string) bool {
 // TestCaseOfMarkerAndCommand: the marker is opened by the path Java opens, so a filesystem that
 // matches names in any case decides, as it does for Gradle. On a case-sensitive one there is then
 // no marker and no lock, so the marker can be in another zipStorePath and installed is NULL.
-// only-mvnw reuses a directory whatever its bin holds, so BIN/MVN is installed on either
-// filesystem.
+// only-mvnw reuses a directory whatever its bin holds and the jar fails on one with BIN beside
+// lib, so BIN/MVN is installed NULL on either filesystem.
 func TestCaseOfMarkerAndCommand(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	layout := map[string]string{
@@ -854,14 +858,15 @@ func TestCaseOfMarkerAndCommand(t *testing.T) {
 		want = "1"
 	}
 	got, _ := homeRowsIn(t, home, "distribution_hash", "installed")
-	if strings.Join(got, ",") != "1a1a1a1a 1,aaa111 "+want {
+	if strings.Join(got, ",") != "1a1a1a1a ,aaa111 "+want {
 		t.Errorf("rows = %v, want installed %s", got, want)
 	}
 }
 
-// TestMvndLayouts: only-mvnw reuses a directory with bin whatever command it holds, so bin/mvn
-// under a maven-mvnd- name is installed, a custom maven-mvnd- name is mvnd with no version, and a
-// jar layout whose one directory is named mvn is read as Maven.
+// TestMvndLayouts: only-mvnw reuses a directory with bin whatever command it holds and the jar
+// fails on a root, so bin/mvn under a maven-mvnd- name is installed NULL, a custom maven-mvnd-
+// name is mvnd with no version, and a jar layout whose one directory is named mvn is read as
+// Maven.
 func TestMvndLayouts(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	got, _ := homeRows(t, map[string]string{
@@ -873,7 +878,7 @@ func TestMvndLayouts(t *testing.T) {
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
 	}, "distribution_hash", "tool", "version", "distribution_version", "installed")
-	want := []string{"1a0b0c0d mvnd   1", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  1"}
+	want := []string{"1a0b0c0d mvnd   ", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -1081,7 +1086,7 @@ func TestMavenCoreJarNameOutsideTheGrammar(t *testing.T) {
 		m + "bin/mvn":                       "#!/bin/sh",
 		m + "lib/maven-core-3.8.1-corp.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"),
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
-	if strings.Join(got, ",") != "1a1a1a1a   1 0" || !strings.Contains(found, warnSentences[warnVersionDiffers]) {
+	if strings.Join(got, ",") != "1a1a1a1a    0" || !strings.Contains(found, warnSentences[warnVersionDiffers]) {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
 }
@@ -1100,8 +1105,8 @@ func TestMavenTimestampedSnapshotHome(t *testing.T) {
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                           "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.0.0-SNAPSHOT.jar":                                 core("4.0.0-SNAPSHOT"),
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
-	want := []string{"1a1a1a1a 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1",
-		"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c   1 0"}
+	want := []string{"1a1a1a1a 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT  0",
+		"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c    0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
 		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") {
 		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
@@ -1123,8 +1128,8 @@ func TestMavenTimestampedSnapshotsDiffer(t *testing.T) {
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                          "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.1.0-20250710.120440-1.jar":                       core("4.1.0-20250710.120440-1"),
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
-	want := []string{"1a1a1a1a   1 0", "2b2b2b2b   1 0",
-		"3c3c3c3c 4.1.0-20250710.120440-1 4.1.0-20250710.120440-1 1 1"}
+	want := []string{"1a1a1a1a    0", "2b2b2b2b   1 0",
+		"3c3c3c3c 4.1.0-20250710.120440-1 4.1.0-20250710.120440-1  0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
 		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=2]") {
 		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
@@ -1208,7 +1213,7 @@ func TestADirectoryGradleLockFails(t *testing.T) {
 // TestMavenHashSelectsTheScript: only-mvnw.cmd names a URL directory with 64 hex digits and reuses
 // it whenever it is a directory, and the only-script mvnw and the jar name theirs with at most 8,
 // so every 64-digit directory is installed whatever it holds, and a bin directory beside lib with
-// only a .cmd command at 8 digits is the only-script mvnw's, which reuses it.
+// only a .cmd command at 8 digits is a root, which only-mvnw reuses and the jar fails on.
 func TestMavenHashSelectsTheScript(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	long := func(digit string) string { return strings.Repeat(digit, 64) }
@@ -1222,7 +1227,7 @@ func TestMavenHashSelectsTheScript(t *testing.T) {
 		m + "maven-mvnd-1.0.2-windows-amd64/" + long("d") + "/bin/mvnd.sh":        "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-windows-amd64/" + long("e") + "/bin/mvnd.cmd":       "@echo off",
 	}, "distribution_hash", "installed", "scan_complete")
-	want := []string{"1a1a1a1a 1 1", long("a") + " 1 1", long("b") + " 1 1", long("c") + " 1 1",
+	want := []string{"1a1a1a1a  0", long("a") + " 1 1", long("b") + " 1 1", long("c") + " 1 1",
 		long("d") + " 1 1", long("e") + " 1 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

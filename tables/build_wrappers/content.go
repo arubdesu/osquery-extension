@@ -202,7 +202,8 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 }
 
 // mavenContent reads the lib directory of a Maven distribution. inner is the archive's top
-// directory, or empty when only a script can run, as the URL directory is then the distribution.
+// directory, or empty when only a script can run or the URL directory is a root, as the URL
+// directory is then the distribution.
 // The jar runs the one directory whatever its name, so a top directory named maven-mvnd-* is read
 // too. The callers skip a distribution the URL directory's name makes mvnd, whose embedded Maven
 // is not the version that runs.
