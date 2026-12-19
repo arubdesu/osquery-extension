@@ -750,7 +750,7 @@ func TestParseLockNumbersNotModeled(t *testing.T) {
 func TestParseLockYankedPastInt(t *testing.T) {
 	source := `"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
 	for _, key := range []string{"a@2147483648", "a@1.0-2147483648", "a@1.2147483648.0"} {
-		for _, version := range []string{"11", "13", "16", "18"} {
+		for _, version := range []string{"11", "12", "13", "14", "16", "18"} {
 			result := parseLock([]byte(lockWith(version, source, `"`+key+`": "bad"`)))
 			if !result.NotModeled || len(result.Entries) != 0 {
 				t.Errorf("%s in %s: %+v", key, version, result)
