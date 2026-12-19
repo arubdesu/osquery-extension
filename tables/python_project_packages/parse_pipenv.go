@@ -1917,11 +1917,13 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 				// onlyGroups is decided by the marker's structure, which `ast.literal_eval` does not
 				// change, and a quoted string it refuses stops pipenv too, so a marker of only group
 				// conditions beside a true `os_markers` that is not a string fails either way.
+				// When conditions other than group ones are left, `str(Marker)` writes them into the
+				// line, where pip's requirements file reader may rewrite them as it may a plain part.
 				parsed, onlyGroups, decided := pipMarkerGroups(text)
 				switch {
 				case (!parsed && decided) || (onlyGroups && other):
 					return false, false
-				case !decided:
+				case !decided || (!onlyGroups && pipenvMarkerRewritten(text)):
 					unchecked = true
 				}
 			}

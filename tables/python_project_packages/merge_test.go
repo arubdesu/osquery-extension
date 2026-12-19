@@ -2003,6 +2003,11 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 		`"markers": "'de\rv' in dependency_groups"`:       "dropped",
 		`"markers": "'de\u0000v' in dependency_groups"`:   "dropped",
 		`"markers": "'de\u000bv' in dependency_groups"`:   "unchecked",
+		// Conditions left after the group ones are written into the line with `str(Marker)`, where pip's
+		// requirements file reader reads ` -b` as an option (Gemini).
+		`"markers": "os_name == 'a -b' and 'dev' in dependency_groups"`: "unchecked",
+		`"markers": "os_name == 'dependency_groups -b'"`:                "unchecked",
+		`"markers": "'a -b' in dependency_groups"`:                      "listed",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
