@@ -195,3 +195,39 @@ func TestACancellationBeforeSharedRowsIsReported(t *testing.T) {
 		t.Errorf("SharedRows called %d times, told %v, want none and %v", sharedCalls, told, want)
 	}
 }
+
+// TestAProjectPathConstraintSkipsSharedRows: no row of a directory outside every home has a
+// project_path a constraint can name, so a query with one does not list the shared directory. A
+// named path outside every home gets only the finding that nothing was read for it, and one in a
+// project gets only the project's rows.
+func TestAProjectPathConstraintSkipsSharedRows(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	shared := filepath.Join(filepath.Dir(home), "shared", "bin")
+	sharedCalls := 0
+	scan := fixtureScanner()
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		sharedCalls++
+		return []Row[testEntry, struct{}]{{User: accounts[0].Name, ProjectPath: shared,
+			Entry: testEntry{Name: "tool"}, ScanComplete: true}}
+	}
+	roster := fixtureRoster(map[string]string{"alice": home})
+	for named, want := range map[string][]string{
+		shared:  {string(WarnNamedPathOutsideHomes)},
+		project: {"one"},
+	} {
+		found := scan.DiscoverAll(context.Background(), roster, nil, map[string]struct{}{named: {}})
+		var got []string
+		for _, r := range found {
+			if r.Entry.Listed() {
+				got = append(got, r.Entry.Name)
+			} else {
+				got = append(got, string(r.Warning.Code))
+			}
+		}
+		if sharedCalls != 0 || !reflect.DeepEqual(got, want) {
+			t.Errorf("project_path = %s: SharedRows called %d times, rows %v, want none and %v",
+				named, sharedCalls, got, want)
+		}
+	}
+}
