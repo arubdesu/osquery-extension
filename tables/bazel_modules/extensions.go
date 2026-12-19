@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strings"
 )
 
 // moduleExtensions is read only to decide whether Bazel uses the lock file, and nothing in it is
@@ -19,21 +20,71 @@ import (
 //     null, or a repo spec has no repoRuleId.
 //
 // The table models a narrow form of each and lists nothing from a file outside it: a canonical
-// label of letters, digits and _.+- path segments, with no isolation key, factors written as
+// label of letters, digits and _.+- path segments, whose repo name RepositoryName.validate
+// accepts in every Bazel that writes the version, with no isolation key and no main repo ID
+// written both with and without @@, factors written as
 // ModuleExtensionEvalFactors.toString writes them, each with an object, and, for lockFileVersion 28, a
 // generatedRepoSpecs object in every extension and a string repoRuleId in every repo spec.
 
 var (
 	// extensionIDRe is a canonical label, @@<repo>//<package>:<target> or //<package>:<target>,
-	// then % and the extension's name.
-	extensionIDRe = regexp.MustCompile(`^(?:@@[A-Za-z0-9_.+~-]*)?//` +
+	// then % and the extension's name. Its first group is the repo name, which validRepoName
+	// checks.
+	extensionIDRe = regexp.MustCompile(`^(?:@@([A-Za-z0-9_.+~-]*))?//` +
 		`(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)?` +
 		`:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*` +
 		`%[A-Za-z_][A-Za-z0-9_]*$`)
 	// extensionFactorsRe is what ModuleExtensionEvalFactors.toString writes.
 	extensionFactorsRe = regexp.MustCompile(
 		`^(?:general|os:[A-Za-z0-9_]+|arch:[A-Za-z0-9_]+|os:[A-Za-z0-9_]+,arch:[A-Za-z0-9_]+)$`)
+	// tildeRepoNameRe is RepositoryName.VALID_REPO_NAME at Bazel 7.2.0, without the + that 7.4.1
+	// adds, as both write lock file version 11, and plusRepoNameRe is the one at 8.0.0 and later,
+	// which has no ~. Java's \w matches ASCII only.
+	tildeRepoNameRe = regexp.MustCompile(`^(?:[A-Za-z0-9_.-][A-Za-z0-9_.~-]*)?$`)
+	plusRepoNameRe  = regexp.MustCompile(`^[A-Za-z0-9_.+-]*$`)
 )
+
+// The lock file versions whose Bazel's repo names allow ~, those of Bazel 7, and +, those of
+// Bazel 8.0.0 and later. A version between them is read with neither.
+const (
+	lastTildeRepoNameVersion = 13
+	firstPlusRepoNameVersion = 16
+)
+
+// validRepoName reports whether RepositoryName.validate accepts name in each Bazel that writes
+// the lock file version: never . or .., and ~ or + as the patterns above allow.
+func validRepoName(name string, version int) bool {
+	switch {
+	case name == "." || name == "..":
+		return false
+	case version <= lastTildeRepoNameVersion:
+		return tildeRepoNameRe.MatchString(name)
+	case version >= firstPlusRepoNameVersion:
+		return plusRepoNameRe.MatchString(name)
+	}
+	return !strings.ContainsAny(name, "~+") && plusRepoNameRe.MatchString(name)
+}
+
+// modeledExtensionID reports whether id is an extension ID in the modeled form for the lock file
+// version, and returns the label's main repo form, the ID without a leading @@, when its repo is
+// the main repo, which Label.parseCanonical reads the same with or without @@.
+func modeledExtensionID(id string, version int) (mainID string, ok bool) {
+	match := extensionIDRe.FindStringSubmatchIndex(id)
+	if match == nil {
+		return "", false
+	}
+	repo := ""
+	if match[2] >= 0 {
+		repo = id[match[2]:match[3]]
+	}
+	if !validRepoName(repo, version) {
+		return "", false
+	}
+	if repo == "" {
+		return strings.TrimPrefix(id, "@@"), true
+	}
+	return "", true
+}
 
 // repoSpecsCheckedVersion is the lock file version whose readers check the repo specs.
 const repoSpecsCheckedVersion = 28
@@ -45,9 +96,19 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 		return false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	// The IDs in the main repo, where //x:y.bzl%e and @@//x:y.bzl%e are one map key twice, which
+	// Gson's map adapter refuses.
+	mainIDs := map[string]struct{}{}
 	return eachMember(decoder, func(id string) bool {
-		if !extensionIDRe.MatchString(id) {
+		mainID, ok := modeledExtensionID(id, version)
+		if !ok {
 			return false
+		}
+		if mainID != "" {
+			if _, seen := mainIDs[mainID]; seen {
+				return false
+			}
+			mainIDs[mainID] = struct{}{}
 		}
 		return eachMember(decoder, func(factors string) bool {
 			if !extensionFactorsRe.MatchString(factors) {
