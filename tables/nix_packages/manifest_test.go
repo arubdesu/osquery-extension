@@ -96,6 +96,11 @@ func TestParseManifestRefusals(t *testing.T) {
 		"no originalUrl":        {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") + `,"url":"x","attrPath":"a"}}}`, "malformed"},
 		"elements a string":     {`{"version":3,"elements":"x"}`, "unmodeled"},
 		"store paths a string":  {`{"version":3,"elements":{"a":{"active":true,"storePaths":"x"}}}`, "unmodeled"},
+		// get<StringSet> refuses a member that is not a string.
+		"outputs null member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
+			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":[null]}}}`, "malformed"},
+		"outputs number member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
+			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":["out",1]}}}`, "malformed"},
 	} {
 		result := parseManifest([]byte(test.data), testStore)
 		got := "ok"

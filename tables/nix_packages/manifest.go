@@ -20,7 +20,7 @@ import (
 //   - Each element's `storePaths` is a list of strings, each one parseStorePath must accept, and
 //     `active` must be a boolean. `priority`, when present, is an integer, read as an int. When the locked
 //     reference is a non-empty string, the original reference and `attrPath` must be strings,
-//     `outputs` null or a list of output names, and both references flake references
+//     `outputs` null or a list of strings, and both references flake references
 //     parseFlakeRef accepts.
 //
 // This table models the forms of flake reference `nix profile` writes for GitHub, GitLab,
@@ -297,7 +297,10 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 	if !originalIsString || !attrPathIsString {
 		return nil, "", formMalformed, ""
 	}
-	if !modeledOutputs(fields["outputs"]) {
+	switch outputsForm(fields["outputs"]) {
+	case formMalformed:
+		return nil, "", formMalformed, ""
+	case formUnmodeled:
 		return nil, "", formUnmodeled, attrPath
 	}
 	locked, lockedOK := parseFlakeURL(lockedURL, true)
@@ -308,14 +311,28 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 	return &locked, original.ref, formModeled, attrPath
 }
 
-// modeledOutputs reports whether `outputs` is in a form this table models: absent or null, the
-// default outputs, or a non-empty list of output names (src/libstore/outputs-spec.cc).
-func modeledOutputs(raw json.RawMessage) bool {
+// outputsForm classifies `outputs` as ExtendedOutputsSpec's from_json in
+// src/libstore/outputs-spec.cc reads it: absent or null is the default outputs, and a non-empty
+// list of strings is modeled. A list with a member that is not a string is one get<StringSet>
+// refuses. An empty list, whose OutputsSpec::Names asserts it is not empty, and any other value
+// are unmodeled.
+func outputsForm(raw json.RawMessage) form {
 	if len(raw) == 0 || isNull(raw) {
-		return true
+		return formModeled
 	}
-	var names []string
-	return raw[0] == '[' && json.Unmarshal(raw, &names) == nil && len(names) > 0
+	var members []json.RawMessage
+	if raw[0] != '[' || json.Unmarshal(raw, &members) != nil {
+		return formUnmodeled
+	}
+	for _, member := range members {
+		if _, isString := jsonString(member); !isString {
+			return formMalformed
+		}
+	}
+	if len(members) == 0 {
+		return formUnmodeled
+	}
+	return formModeled
 }
 
 // flakeURLQuery are the query parameters modeled in each form of flake reference: those
