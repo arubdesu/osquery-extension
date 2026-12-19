@@ -357,6 +357,10 @@ func TestStateForms(t *testing.T) {
 // TestStateVersions: version 5 takes an artifact's kind from its path, version 6 from a string,
 // versions 1 to 4 and 8 are not read, and version 7 counts its prebuilts as dropped.
 func TestStateVersions(t *testing.T) {
+	prebuilt := `{"cModules":["_SwiftSyntaxCShims"],"checkoutPath":null,"identity":"swift-syntax",` +
+		`"includePath":["Sources/_SwiftSyntaxCShims/include"],"libraryName":"SwiftSyntax",` +
+		`"path":"/Users/placeholder/App/.build/prebuilts/swift-syntax/600.0.1/lib",` +
+		`"products":["SwiftSyntax"],"version":"600.0.1"}`
 	art := `{"packageRef":{"identity":"a","kind":"remoteSourceControl","location":"https://h/a",` +
 		`"name":"a"},"path":"/x/A.artifactbundle","source":{"type":"local"},"targetName":"A"%s}`
 	for name, testCase := range map[string]struct {
@@ -374,7 +378,8 @@ func TestStateVersions(t *testing.T) {
 		"version 7 with two kinds": {stateV7(nil, []string{strings.Replace(art, "%s",
 			`,"kind":{"xcframework":{},"unknown":{}}`, 1)}), "", parseResult{FormUnsupported: true}},
 		"version 7 with prebuilts": {`{"object":{"artifacts":[],"dependencies":[],` +
-			`"prebuilts":[{},{}]},"version":7}`, "", parseResult{Dropped: 2}},
+			`"prebuilts":[` + prebuilt + `,` + strings.Replace(prebuilt, `"SwiftSyntax"`, `"SwiftParser"`, 1) +
+			`]},"version":7}`, "", parseResult{Dropped: 2}},
 		"version 7 with no prebuilts": {`{"object":{"artifacts":[],"dependencies":[]},"version":7}`,
 			"", parseResult{Malformed: true}},
 		"version 4": {`{"object":{"artifacts":[],"dependencies":[]},"version":4}`, "",
@@ -473,6 +478,49 @@ func TestArtifactPackageLocationUnread(t *testing.T) {
 	if got := summary(result.Entries); !reflect.DeepEqual(got, want) || result.UncheckedValues != 0 ||
 		result.DroppedValues != 0 {
 		t.Errorf("parsed %q (%+v), want %q with nothing counted", got, result, want)
+	}
+}
+
+// TestPrebuiltsChecked: SwiftPM decodes each version 7 prebuilt and refuses the file for one it
+// cannot decode, or two with one identity and library name.
+func TestPrebuiltsChecked(t *testing.T) {
+	prebuilt := `{"cModules":[],"identity":"swift-syntax","libraryName":"SwiftSyntax",` +
+		`"path":"/opt/p/lib","products":["SwiftSyntax"],"version":"600.0.1"}`
+	good := dependency("b", "remoteSourceControl", "https://h/b",
+		`{"checkoutState":{"revision":"`+revisionA+`"},"name":"checkout"}`)
+	for name, testCase := range map[string]struct {
+		prebuilts string
+		want      parseResult
+	}{
+		"a minimal prebuilt": {prebuilt, parseResult{Dropped: 1}},
+		"a number":           {`123`, parseResult{Malformed: true}},
+		"an empty object":    {`{}`, parseResult{Malformed: true}},
+		"a relative path": {strings.Replace(prebuilt, `"/opt/p/lib"`, `"lib"`, 1),
+			parseResult{Malformed: true}},
+		"a version SwiftPM refuses": {strings.Replace(prebuilt, `"600.0.1"`, `"600.0"`, 1),
+			parseResult{Malformed: true}},
+		"a relative checkout path": {strings.Replace(prebuilt, `"cModules"`, `"checkoutPath":"c","cModules"`, 1),
+			parseResult{Malformed: true}},
+		"an absolute include path": {strings.Replace(prebuilt, `"cModules"`, `"includePath":["/i"],"cModules"`, 1),
+			parseResult{Malformed: true}},
+		"a numeric product": {strings.Replace(prebuilt, `["SwiftSyntax"]`, `[1]`, 1),
+			parseResult{Malformed: true}},
+		"no cModules": {strings.Replace(prebuilt, `"cModules":[],`, ``, 1), parseResult{Malformed: true}},
+		"two with one library": {prebuilt + `,` + strings.Replace(prebuilt, `"swift-syntax"`, `"Swift-Syntax"`, 1),
+			parseResult{Malformed: true}},
+		"a non-ASCII identity": {strings.Replace(prebuilt, `"swift-syntax"`, `"swift-sýntax"`, 1),
+			parseResult{FormUnsupported: true}},
+	} {
+		file := `{"object":{"artifacts":[],"dependencies":[` + good + `],"prebuilts":[` +
+			testCase.prebuilts + `]},"version":7}`
+		got := parseState([]byte(file))
+		if !got.Malformed && !got.FormUnsupported {
+			got.Entries = nil
+		}
+		got.FileVersion = ""
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
+		}
 	}
 }
 

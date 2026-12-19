@@ -40,7 +40,7 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 - SwiftPM's shared cache (`~/Library/Caches/org.swift.swiftpm` on macOS, `~/.cache/org.swift.swiftpm` on Linux). Its `repositories/` are bare git mirrors that contain every fetched tag and record no version in use, and the workspace state already names what each project checked out from them. Its registry downloads are not read either.
 - Compiled plugins in `.build/plugins/cache`.
 - A dependency mirror (`.swiftpm/configuration/mirrors.json`, the shared one, or `SWIFTPM_MIRROR_CONFIG`), which makes SwiftPM fetch a pin from another location. `resolved_host` is the host the file records, and a version 1 pin's identity is derived from the location the file records.
-- A workspace state of versions 1 to 4, which SwiftPM 6.4.4 still reads, and the `prebuilts` of version 7, prebuilt swift-syntax libraries for macros, which are counted in `entries_dropped`.
+- A workspace state of versions 1 to 4, which SwiftPM 6.4.4 still reads, and the `prebuilts` of version 7, prebuilt swift-syntax libraries for macros, which are counted in `entries_dropped`. Each prebuilt is still checked as SwiftPM decodes it (an `identity`, a `version` SwiftPM reads, a `libraryName`, an absolute `path`, an optional absolute `checkoutPath`, `products` and `cModules` arrays of strings, and an optional `includePath` array of relative paths, no two with one identity and library name), and one SwiftPM refuses makes the file malformed.
 
 ## Columns
 

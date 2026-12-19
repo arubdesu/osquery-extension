@@ -65,9 +65,28 @@ func parseState(data []byte) parseResult {
 		return refusal(err)
 	}
 	if version == 7 {
-		// Prebuilt swift-syntax libraries for macros, which this table does not list.
-		if !elements(container["prebuilts"], func([]byte) bool { result.Dropped++; return true }) {
+		// Prebuilt swift-syntax libraries for macros, which this table does not list. SwiftPM
+		// decodes each, so each is checked, and counted as dropped.
+		prebuilts := make(map[string]struct{})
+		var failure error
+		isArray := elements(container["prebuilts"], func(raw []byte) bool {
+			var key string
+			if key, failure = readPrebuilt(raw); failure != nil {
+				return false
+			}
+			if _, duplicate := prebuilts[key]; duplicate {
+				failure = errMalformed
+				return false
+			}
+			prebuilts[key] = struct{}{}
+			result.Dropped++
+			return true
+		})
+		if !isArray {
 			return parseResult{Malformed: true}
+		}
+		if failure != nil {
+			return refusal(failure)
 		}
 	}
 	seen := make(map[string]struct{})
@@ -201,6 +220,86 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 	return identityKey, nil
 }
 
+// checkRelativePath checks a path SwiftPM decodes as a RelativePath. RelativePath(validating:)
+// refuses an absolute path, and how it reads an empty one or one starting with ~ is not modeled.
+func checkRelativePath(path string) error {
+	switch {
+	case strings.HasPrefix(path, "/"):
+		return errMalformed
+	case path == "", strings.HasPrefix(path, "~"):
+		return errUnsupported
+	}
+	return nil
+}
+
+// readPrebuilt checks one version 7 prebuilt as the synthesized decoder of V7.Prebuilt in
+// Workspace+State.swift reads it: an identity, a version Version reads, a libraryName, an
+// absolute path, an optional absolute checkoutPath, products and cModules arrays of strings, and
+// an optional includePath array of relative paths. key is its identity lowercased and its library
+// name, which ManagedPrebuilts refuses two prebuilts sharing (ManagedPrebuilt.swift).
+func readPrebuilt(raw []byte) (key string, err error) {
+	members, ok := objectOf(raw)
+	if !ok {
+		return "", errMalformed
+	}
+	identity, err := requiredString(members, "identity")
+	if err != nil {
+		return "", err
+	}
+	if !asciiOnly(identity) {
+		return "", errUnsupported
+	}
+	version, err := requiredString(members, "version")
+	if err != nil {
+		return "", err
+	}
+	if checkVersion(version) == versionRefused {
+		return "", errMalformed
+	}
+	library, err := requiredString(members, "libraryName")
+	if err != nil {
+		return "", err
+	}
+	path, err := requiredString(members, "path")
+	if err != nil {
+		return "", err
+	}
+	if !localPath(path) {
+		return "", errMalformed
+	}
+	checkout, hasCheckout, err := optionalString(members, "checkoutPath")
+	if err != nil {
+		return "", err
+	}
+	if hasCheckout && !localPath(checkout) {
+		return "", errMalformed
+	}
+	for _, list := range []string{"products", "cModules", "includePath"} {
+		raw := members[list]
+		if list == "includePath" && isNull(raw) {
+			continue
+		}
+		var failure error
+		isArray := elements(raw, func(element []byte) bool {
+			var text string
+			if text, failure = requiredString(object{list: element}, list); failure != nil {
+				return false
+			}
+			if list == "includePath" {
+				failure = checkRelativePath(text)
+			}
+			return failure == nil
+		})
+		if !isArray {
+			return "", errMalformed
+		}
+		if failure != nil {
+			return "", failure
+		}
+	}
+	return strings.ToLower(identity) + "\x00" + library, nil
+}
+
 // readDependency reads one dependency of a file of the given version. outer is false for an
 // edited dependency's basedOn, which SwiftPM writes as a dependency whose own basedOn is null, the
 // one form of it this table reads.
@@ -218,13 +317,8 @@ func readDependency(raw []byte, version int, outer bool, result *parseResult) (d
 	if err != nil {
 		return entry{}, "", err
 	}
-	// RelativePath(validating:) refuses an absolute path, and how it reads an empty one or one
-	// starting with ~ is not modeled.
-	switch {
-	case strings.HasPrefix(subpath, "/"):
-		return entry{}, "", errMalformed
-	case subpath == "", strings.HasPrefix(subpath, "~"):
-		return entry{}, "", errUnsupported
+	if err := checkRelativePath(subpath); err != nil {
+		return entry{}, "", err
 	}
 	// The decoder reads basedOn with decode rather than decodeIfPresent, so the key must be there,
 	// and SwiftPM writes it, null unless the dependency is edited.
