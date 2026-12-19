@@ -135,7 +135,7 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") ||
-			clineRemoteProxy(command, args, env) || clineCommandSplit(command) {
+			clineRemoteProxy(command, args, env) || clineShellSplit(command, args) {
 			return rawServerEntry{}, false
 		}
 		out.Command, out.Type, out.Args = command, "stdio", args
@@ -160,14 +160,30 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	return out, true
 }
 
-// clineCommandSplit reports whether a stdio command contains white space or a double quote. The
-// extension's StdioClientTransport and the CLI on macOS and Linux spawn the whole command as one
-// executable, while the CLI on Windows spawns it through a shell, which splits it at white space
-// and reads quotes, and commandFields splits some such commands into a launcher and arguments,
-// so the readers and command_basename can each name a different executable. Such an entry is
-// counted rather than listed.
-func clineCommandSplit(command string) bool {
-	return containsWhitespace(command) || strings.ContainsRune(command, '"')
+// clineShellMetacharacters are the characters cmd.exe reads as quoting, an operator, an escape or
+// a variable expansion.
+const clineShellMetacharacters = `"&|<>^%!()`
+
+// clineShellSplit reports whether a stdio command or any of its args contains white space or one
+// of clineShellMetacharacters, or the command contains one of cmd.exe's other token delimiters
+// (`;`, `,` or `=`), which end the command name. The extension's StdioClientTransport passes the
+// command and each argument whole (cross-spawn with shell: false), and so does the CLI on macOS
+// and Linux, while the CLI on Windows spawns with shell: true (StdioMcpClient.spawnProcess in
+// sdk/packages/core/src/extensions/mcp/client.ts at cline/cline v4.1.26), which joins the
+// command and args with spaces, unquoted, for cmd.exe to read. commandFields also splits some
+// such commands into a launcher and arguments. The readers and command_basename can then each
+// name a different executable or package, so such an entry is counted rather than listed, on
+// every platform, because the table reports what the file says.
+func clineShellSplit(command string, args []string) bool {
+	if strings.ContainsAny(command, ";,=") {
+		return true
+	}
+	for _, value := range append([]string{command}, args...) {
+		if containsWhitespace(value) || strings.ContainsAny(value, clineShellMetacharacters) {
+			return true
+		}
+	}
+	return false
 }
 
 // clineRemoteProxy reports whether a stdio entry may be one the CLI loads as a streamableHttp
