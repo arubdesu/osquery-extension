@@ -39,8 +39,9 @@ func BazelModulesColumns() []table.ColumnDefinition {
 		// only for the version resolution selected, and 0 when it records only the MODULE.bazel.
 		// NULL when the registry file hashes were cut short before a source.json was read.
 		table.IntegerColumn("selected"),
-		// 1 when selectedYankedVersions lists this version, which the project allows although
-		// the registry yanked it, NULL when a key there could not be read.
+		// 1 when selectedYankedVersions lists this version and it is selected, which the project
+		// allows although the registry yanked it, NULL when it is not selected or a key there
+		// could not be read.
 		table.IntegerColumn("yanked"),
 		// The host of the registry, empty for a file: registry or a URL this table does not read.
 		table.TextColumn("registry_host"),

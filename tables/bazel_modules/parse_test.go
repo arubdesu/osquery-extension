@@ -86,6 +86,19 @@ func TestParseLockMalformed(t *testing.T) {
 	}
 }
 
+// TestParseLockYankedOtherRegistry: a version selectedYankedVersions lists has yanked NULL in a
+// registry it was not selected from, as the map lists only selected versions.
+func TestParseLockYankedOtherRegistry(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://reg.corp.example.com/modules/foo/1.0.0/MODULE.bazel": "not found",
+    "https://bcr.bazel.build/modules/foo/1.0.0/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build/modules/foo/1.0.0/source.json": "`+sumA+`"`, `"foo@1.0.0": "CVE-2026-0001"`)))
+	want := []string{"foo@1.0.0 true 1 bcr.bazel.build " + sumA + " " + sumA, "foo@1.0.0 false  reg.corp.example.com  "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows\n%s", strings.Join(got, "\n"))
+	}
+}
+
 // TestParseLockNullMaps: a null registryFileHashes or selectedYankedVersions is an empty map, as
 // BazelLockFileValue's type adapter skips a null member and its builder sets an empty map.
 func TestParseLockNullMaps(t *testing.T) {
@@ -623,8 +636,9 @@ func TestParseLockVersion11BuildPart(t *testing.T) {
 	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}
-	result = parseLock([]byte(lockWith("28", hashes, `"a@1.0+build": "CVE"`)))
-	if got := summary(result); len(got) != 1 || got[0] != "a@1.0 false 1 bcr.bazel.build "+sumA+" " {
+	selected := hashes + `, "https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
+	result = parseLock([]byte(lockWith("28", selected, `"a@1.0+build": "CVE"`)))
+	if got := summary(result); len(got) != 1 || got[0] != "a@1.0 true 1 bcr.bazel.build "+sumA+" "+sumA {
 		t.Errorf("version 28: %s", strings.Join(got, "\n"))
 	}
 	// Bazel 7.2 reads keys that differ in a build part as two module versions, 7.3 as one.

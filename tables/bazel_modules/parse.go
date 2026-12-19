@@ -209,13 +209,13 @@ func parseLock(data []byte) lockResult {
 		entry := *modules[key]
 		entry.Name, entry.Version, entry.LockfileVersion = key.name, key.version, version
 		entry.SelectedUnknown = result.RecordsTruncated && !entry.Selected
-		// selectedYankedVersions lists only selected versions, so its silence about a version
-		// that is not selected says nothing.
+		// selectedYankedVersions lists only selected versions, by name and version and not by
+		// registry, so it says nothing about a version in a registry it was not selected from.
 		entry.Yanked = ""
-		if yankedKnown {
+		if yankedKnown && entry.Selected {
 			if _, found := yanked[nameVersion{key.name, key.version}]; found {
 				entry.Yanked = "1"
-			} else if entry.Selected {
+			} else {
 				entry.Yanked = "0"
 			}
 		}
