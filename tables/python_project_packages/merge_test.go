@@ -3435,6 +3435,14 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 		`"markers": "python_version === '3.8'"`:      {true, true},
 		`"markers": "extra == 'dev'"`:                {true, false},
 		`"markers": "'linux' in sys_platform"`:       {true, false},
+		// packaging's `Version` converts each number with `int`, which refuses more than 4,300
+		// digits from Python 3.11 on, so a quoted string with a longer run is unchecked (Gemini,
+		// Sol, CodeRabbit).
+		`"markers": "python_version == '` + strings.Repeat("9", 4301) + `'"`:                                {true, true},
+		`"markers": "python_version == '` + strings.Repeat("9", 4300) + `'"`:                                {true, false},
+		`"os_markers": "'3.` + strings.Repeat("0", 4301) + `' < python_full_version"`:                       {true, true},
+		`"markers": "python_version == '3.10+` + strings.Repeat("1", 4301) + `'"`:                           {true, true},
+		`"markers": "'dev' in dependency_groups and python_version == '` + strings.Repeat("9", 4301) + `'"`: {true, true},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +

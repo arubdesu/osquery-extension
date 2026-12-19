@@ -123,9 +123,13 @@ func (parser *pipMarkerParser) atom() (dropped, ok bool) {
 // packaging's "metadata" context, where `_evaluate_markers` reads every condition and raises for
 // `extras` or a second quoted string, which it looks up as an environment name, and `_eval_op`
 // raises for `~=` or `===` unless the variable takes a version and the right side is a valid
-// specifier. Rather than follow those rules, such a condition other than a group one, which
-// `_pip_marker` drops, sets unevaluated.
+// specifier. `_eval_op` also reads a version variable's comparison with `Specifier` and
+// `Version`, which convert each number with `int`, refused past Python's digit limit. Rather than
+// follow those rules, such a condition other than a group one, which `_pip_marker` drops, sets
+// unevaluated, and so does one with a quoted string that has a run of more than
+// maxPythonIntDigits ASCII digits, whatever its variable and operator.
 func (parser *pipMarkerParser) item() (group, ok bool) {
+	start := parser.position
 	left, ok := parser.variable()
 	if !ok {
 		return false, false
@@ -147,7 +151,8 @@ func (parser *pipMarkerParser) item() (group, ok bool) {
 	right, ok := parser.variable()
 	group = left == "dependency_groups" || right == "dependency_groups"
 	if ok && !group && (left == "extras" || right == "extras" || (left == "" && right == "") ||
-		operator == "~=" || operator == "===") {
+		operator == "~=" || operator == "===" ||
+		longDigitRun(parser.source[start:parser.position], maxPythonIntDigits)) {
 		parser.unevaluated = true
 	}
 	return group, ok
@@ -182,4 +187,19 @@ func (parser *pipMarkerParser) variable() (string, bool) {
 		parser.quotedUndecided = true
 	}
 	return "", true
+}
+
+// longDigitRun reports whether text has a run of more than limit ASCII digits.
+func longDigitRun(text string, limit int) bool {
+	run := 0
+	for index := 0; index < len(text); index++ {
+		if text[index] < '0' || text[index] > '9' {
+			run = 0
+			continue
+		}
+		if run++; run > limit {
+			return true
+		}
+	}
+	return false
 }
