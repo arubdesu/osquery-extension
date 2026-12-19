@@ -325,6 +325,25 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 	}
 }
 
+// TestAWithheldLocationIsCountedOnce: a dist location whose host is already withheld and counted
+// is not counted again when preferred-install withholds the location.
+func TestAWithheldLocationIsCountedOnce(t *testing.T) {
+	entry := `{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://0x7f000001/a.zip"},` +
+		`"source":{"type":"git","url":"https://github.com/a/b.git","reference":"` + refA + `"}}`
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"preferred-install":"source"}}`,
+		lockFile: lockWith(entry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := lockFile + ": " + warnSentences[warnValuesDropped]
+	for _, warning := range warnings(rows) {
+		if strings.HasPrefix(warning, want) && !strings.Contains(warning, "count=1") {
+			t.Errorf("warning = %q", warning)
+		}
+	}
+	if !hasWarning(rows, lockFile, warnValuesDropped) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAComposerJSONOutsideTheSchemaDecidesNothing: a composer.json with a top-level or config
 // member of a type the schema does not allow, such as a config of null or an empty list, an
 // allow-plugins of an empty list, a vendor-dir that is a number or a require that is a list, is

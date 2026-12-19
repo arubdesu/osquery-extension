@@ -299,9 +299,12 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 	for index := range result.Entries {
 		entry := &result.Entries[index]
 		if entry.ByPreference && entry.Kind != "" && !settings.preferDist() {
-			// Composer may take the source first, so the dist's location is withheld.
+			// Composer may take the source first, so the dist's location is withheld, counted
+			// once.
 			entry.Kind, entry.Host = "", ""
-			dropped++
+			if !entry.LocationDropped {
+				dropped++
+			}
 			report.blame(settings.preferFrom, settingPrefer)
 		}
 		if entry.plugin() != "1" {

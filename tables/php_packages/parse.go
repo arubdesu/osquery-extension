@@ -40,6 +40,9 @@ type phpEntry struct {
 	// also has because preferred-install is `dist`, the default, so another value of it withholds
 	// them.
 	ByPreference bool
+	// LocationDropped is set when the location is already counted in DroppedValues, so withholding
+	// it for preferred-install does not count it again.
+	LocationDropped bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -350,6 +353,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		}
 	}
 	if !locateInstalled(&entry, source, dist, installed, members.installationSource) {
+		entry.LocationDropped = true
 		result.DroppedValues++
 	}
 	// The source reference is the commit Composer checks out, and the dist reference the one its
