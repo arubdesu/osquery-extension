@@ -444,3 +444,14 @@ func TestHomeBazeliskrcCloudPlaceholder(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelVersionReadersDifferUnused: a .bazelversion the two readers read differently does not
+// matter when USE_BAZEL_VERSION is set, so the row is complete.
+func TestBazelVersionReadersDifferUnused(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\r\n", "MODULE.bazel": "",
+		bazeliskrcFile: "USE_BAZEL_VERSION=8.0.0\n"})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "8.0.0" || rows[0]["scan_complete"] != "1" || warned != "" {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}

@@ -181,6 +181,9 @@ func settleBazelRows(found []row, homes map[string]*bazelHome) []row {
 			out = append(out, row{User: r.User, UID: r.UID, UserID: r.UserID, Home: r.Home,
 				ProjectPath: r.ProjectPath, NamedPath: r.NamedPath, SourceFile: file, Warning: w})
 		}
+		if result.readersDiffer {
+			note(bazelVersionFile, projectscan.Warning{Code: warnBazelReadersDiffer})
+		}
 		if result.dropped > 0 {
 			note(bazelVersionFile, projectscan.Warning{Code: warnValuesDropped, Count: result.dropped})
 		}

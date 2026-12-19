@@ -177,26 +177,24 @@ type bazelVersionLine struct {
 }
 
 // parseBazelVersionFile reads the first line of .bazelversion as bufio.Scanner's ScanLines
-// returns it, and reports a finding when Bazel's packaged launcher, scripts/packages/bazel.sh at
-// Bazel 9.3.3, reads it differently. The launcher reads it with `read -r`, which keeps a carriage
-// return, drops NUL bytes and removes leading and trailing spaces and tabs.
+// returns it, and notes when Bazel's packaged launcher, scripts/packages/bazel.sh at Bazel 9.3.3,
+// reads it differently. The launcher reads it with `read -r`, which keeps a carriage return, drops
+// NUL bytes and removes leading and trailing spaces and tabs. The finding is reported when the row
+// is settled, and only when the version comes from this file.
 func parseBazelVersionFile(data []byte) projectscan.Parsed[parsed] {
 	raw := data
 	if end := bytes.IndexByte(raw, '\n'); end >= 0 {
 		raw = raw[:end]
 	}
 	line := bytes.TrimSuffix(raw, []byte("\r"))
-	var findings []projectscan.Warning
-	if bytes.HasSuffix(raw, []byte("\r")) || bytes.IndexByte(raw, 0) >= 0 ||
-		len(bytes.Trim(line, " \t")) != len(line) {
-		findings = append(findings, projectscan.Warning{Code: warnBazelReadersDiffer})
-	}
+	differ := bytes.HasSuffix(raw, []byte("\r")) || bytes.IndexByte(raw, 0) >= 0 ||
+		len(bytes.Trim(line, " \t")) != len(line)
 	value := bazelVersionLine{oversized: len(line) > maxSettingLen}
 	if !value.oversized {
 		value.text = string(line)
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{present: true, bazelVersion: value,
-		bazelReadersDiffer: len(findings) > 0}, Findings: findings}
+		bazelReadersDiffer: differ}}
 }
 
 // bazeliskrc is what the table kept of a .bazeliskrc: the value of each key it reads, after the
@@ -294,6 +292,7 @@ type bazelResolution struct {
 	dropped, notModeled int
 	wrapperUndecided    bool
 	configUnread        bool
+	readersDiffer       bool
 	complete            bool
 }
 
@@ -332,9 +331,13 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		if !versionFailed {
 			version, defaultHost, versionFailed = readBazelVersionSpec(spec)
 		}
+		result.readersDiffer = fromFile && project.readersDiffer
+		if result.readersDiffer {
+			result.complete = false
+		}
 		if versionFailed {
 			result.dropped++
-		} else if version != "" && !(fromFile && project.readersDiffer) {
+		} else if version != "" && !result.readersDiffer {
 			entry.Version = version
 		}
 	} else {
