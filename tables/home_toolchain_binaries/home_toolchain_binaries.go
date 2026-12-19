@@ -27,8 +27,10 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/osquery/osquery-go/plugin/table"
+	"golang.org/x/mod/semver"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -260,8 +262,19 @@ func validSigningID(value string) bool {
 	return signingID.MatchString(value) && !redact.ContainsDistinctiveToken(value)
 }
 
+// validVersion also asks for a valid semantic version, as golang.org/x/mod/semver checks, since
+// the go command writes only those: a tag, a pseudo-version, either with +dirty, or (devel). A
+// version with a leading zero, such as v01.2.3, or an empty pre-release identifier, is not one.
+// Go 1.24 toolchains before go.dev/issue/71971 wrote +incompatible+dirty, which semver refuses,
+// for an uncommitted checkout of a +incompatible version, so that suffix is accepted on a valid
+// +incompatible version.
 func validVersion(value string) bool {
-	return moduleVersion.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+	if !moduleVersion.MatchString(value) || redact.ContainsDistinctiveToken(value) {
+		return false
+	}
+	incompatible, dirty := strings.CutSuffix(value, "+dirty")
+	return value == "(devel)" || semver.IsValid(value) ||
+		dirty && strings.HasSuffix(incompatible, "+incompatible") && semver.IsValid(incompatible)
 }
 
 // validModulePath leaves out redact.Secret. A module path has no assignment for it to find, and

@@ -210,6 +210,18 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 	if published := publish(row{Entry: binaryEntry{Name: "tool", Version: token}}); published["version"] != "" {
 		t.Errorf("publish reported version %q, want it dropped", published["version"])
 	}
+	// Versions inside the grammar that are not semantic versions, which the go command never
+	// writes, are dropped. The ones it writes are kept, Go 1.24's +incompatible+dirty included.
+	for version, want := range map[string]bool{"v01.2.3": false, "v1.2.3-01": false,
+		"v1.2.3-a..b": false, "v1.2.3+dirty+dirty": false, "v1.2.3+incompatible.dirty": true,
+		"v2.0.0+incompatible+dirty": true, "v1.2.3-rc.1+dirty": true, "(devel)": true,
+		"v0.0.0-20260101000000-abcdef123456": true} {
+		entry = binaryEntry{Version: version}
+		kept := checkValues(&entry) == 0 && entry.Version == version
+		if kept != want || (publish(row{Entry: binaryEntry{Name: "tool", Version: version}})["version"] == version) != want {
+			t.Errorf("version %s kept = %v, want %v", version, kept, want)
+		}
+	}
 	// A toolchain inside the grammar with an access key ID as its experiment, after either
 	// separator.
 	for _, toolchain := range []string{"go1.27.3-X:AKIA" + strings.Repeat("Q7", 8),
