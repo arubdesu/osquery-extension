@@ -354,25 +354,28 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	// The download host and whether its URL looks like a credential.
 	base, baseKnown := config.get(keyBaseURL)
 	format, formatKnown := config.get(keyFormatURL)
+	formatCredential, formatCredentialUnknown := false, false
+	if formatKnown {
+		formatCredential, formatCredentialUnknown = formatURLCredential(format, config)
+	}
 	switch {
 	case !baseKnown || !formatKnown:
 		// A setting that was read and looks like a credential is reported as one.
-		entry.URLCredential = (baseKnown && rcCredential(base)) || (formatKnown && rcCredential(format))
+		entry.URLCredential = (baseKnown && rcCredential(base)) || formatCredential
 		entry.URLCredentialUnknown = true
 		unknown()
 	case base.set() && format.set():
 		// Bazelisk refuses both at once when it downloads.
-		entry.URLCredential = rcCredential(base) || rcCredential(format)
+		entry.URLCredential = rcCredential(base) || formatCredential
+		entry.URLCredentialUnknown = formatCredentialUnknown
+		if formatCredentialUnknown {
+			unknown()
+		}
 		result.droppedSettings++
 	case format.set():
-		checksum, checksumKnown := config.get(keyVerifySHA256)
-		if strings.Contains(format.text, "%h") && !checksumKnown {
-			// %h is BAZELISK_VERIFY_SHA256, from a layer that was not read.
-			entry.URLCredential = rcCredential(format)
-			entry.URLCredentialUnknown = true
-			unknown()
-			break
-		}
+		// Both URL settings are known and the base URL is not set, so every layer was read and
+		// BAZELISK_VERIFY_SHA256 is known.
+		checksum, _ := config.get(keyVerifySHA256)
 		host, credential, ok := formatURLHost(format, checksum)
 		entry.URLCredential = credential
 		if ok {
@@ -582,6 +585,25 @@ func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 		return "", credential, false
 	}
 	return host, credential, true
+}
+
+// formatURLCredential reports whether a format URL setting looks like a credential, as written
+// or as expanded with BAZELISK_VERIFY_SHA256 for %h, as formatURLHost checks it, and unknown when
+// %h is in it and BAZELISK_VERIFY_SHA256 comes from a layer that was not read, and the URL does
+// not look like a credential with %h expanded to nothing.
+func formatURLCredential(format rcValue, config bazelConfig) (credential, unknown bool) {
+	if !format.set() {
+		return false, false
+	}
+	checksum, checksumKnown := config.get(keyVerifySHA256)
+	if !checksumKnown {
+		checksum = rcValue{}
+	}
+	_, credential, _ = formatURLHost(format, checksum)
+	if credential || checksumKnown {
+		return credential, false
+	}
+	return false, expandFormatURL(format.text, "").usesChecksum
 }
 
 // expandedFormat is a format URL as expandFormatURL makes it.

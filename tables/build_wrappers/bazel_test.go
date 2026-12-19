@@ -537,6 +537,33 @@ func TestBazelURLCredentialWithoutHost(t *testing.T) {
 	}
 }
 
+// TestBazelFormatURLCredentialExpanded: a format URL is checked as %h expands it beside a base URL
+// and beside an unread layer, is NULL when an unread layer could set the checksum %h takes, and
+// %%h takes no checksum.
+func TestBazelFormatURLCredentialExpanded(t *testing.T) {
+	base := rcValue{text: "https://mirror.example.com/bazel"}
+	format := rcValue{text: "https://mirror.example.com/bazel?%h"}
+	secret := rcValue{text: "token=opaqueSecret"}
+	read := &bazelHome{settings: bazeliskrc{}}
+	for name, test := range map[string]struct {
+		nearest bazeliskrc
+		home    *bazelHome
+		want    string
+	}{
+		"beside a base URL":                  {bazeliskrc{keyBaseURL: base, keyFormatURL: format, keyVerifySHA256: secret}, read, "1"},
+		"beside a base URL, checksum unread": {bazeliskrc{keyBaseURL: base, keyFormatURL: format}, nil, ""},
+		"base URL unread":                    {bazeliskrc{keyFormatURL: format, keyVerifySHA256: secret}, nil, "1"},
+		"escaped %h, checksum unread": {bazeliskrc{keyBaseURL: base,
+			keyFormatURL: {text: "https://mirror.example.com/bazel?%%h"}}, nil, "0"},
+	} {
+		project := &bazelProject{version: bazelVersionLine{text: "7.4.1"}, nearest: test.nearest}
+		entry, _ := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project}, test.home)
+		if published := publish(row{Entry: entry}); published["distribution_url_credential"] != test.want {
+			t.Errorf("%s: distribution_url_credential = %q, want %q", name, published["distribution_url_credential"], test.want)
+		}
+	}
+}
+
 // TestBazelFormatURLUnusedChecksum: an oversized BAZELISK_VERIFY_SHA256 leaves the host of a
 // format URL without %h, which Bazelisk requests before it compares the checksum, and is counted.
 func TestBazelFormatURLUnusedChecksum(t *testing.T) {
