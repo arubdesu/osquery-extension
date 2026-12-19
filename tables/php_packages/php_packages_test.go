@@ -1288,7 +1288,7 @@ func TestACraftedValueNeverReachesAColumn(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	for _, r := range rows {
 		for column, value := range r {
-			if strings.Contains(value, token) || strings.Contains(value, userMarker) && column != "warning" {
+			if strings.Contains(value, token) || strings.Contains(value, userMarker) {
 				t.Errorf("%s = %q contains the credential", column, value)
 			}
 		}
