@@ -1421,8 +1421,9 @@ func TestPerUserBudgetStop(t *testing.T) {
 }
 
 // TestScopeDiagnosticsPerUserChild: a diagnostic about a per-user directory whose name is a
-// requested user is copied to that user alone, and one about no account's directory, such as a
-// budget stop, to every requested user.
+// requested user is copied to that user alone, one about a per-user directory of a user not
+// requested is not copied to another user, and one about no account's directory, such as a
+// budget stop, goes to every requested user.
 func TestScopeDiagnosticsPerUserChild(t *testing.T) {
 	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	alice, carol := filepath.Join(perUserDir, "alice"), filepath.Join(perUserDir, "carol")
@@ -1440,7 +1441,6 @@ func TestScopeDiagnosticsPerUserChild(t *testing.T) {
 	want := []string{
 		"nix_profiles_unattributed|alice|alice",
 		"nix_profile_dir_unreadable|alice|alice",
-		"nix_profile_dir_unreadable|alice|carol", "nix_profile_dir_unreadable|bob|carol",
 		string(warnSystemBudget) + "|alice|alice", string(warnSystemBudget) + "|alice|carol",
 		string(warnSystemBudget) + "|bob|alice", string(warnSystemBudget) + "|bob|carol",
 	}
