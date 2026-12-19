@@ -202,7 +202,9 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 			return nil, formMalformed, false, 0
 		}
 	}
-	if element.name != "" {
+	// A version 3 element's key is its name, including an empty key, which is counted rather than
+	// reported as the empty name of an array element, which has none.
+	if element.keyed {
 		if validAttrPath(element.name) {
 			base.ElementName = element.name
 		} else {

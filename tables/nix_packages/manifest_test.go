@@ -50,6 +50,20 @@ func TestParseManifestVersion3(t *testing.T) {
 	}
 }
 
+// TestParseManifestEmptyElementKey: a version 3 element whose key is empty, which Nix uses as its
+// name, is listed with the name left out and counted, while an array element, which has no name,
+// counts nothing.
+func TestParseManifestEmptyElementKey(t *testing.T) {
+	result := parseManifest([]byte(`{"version":3,"elements":{"":`+element([]string{ripgrepPath}, "")+`}}`), testStore)
+	if len(result.Entries) != 1 || result.Entries[0].ElementName != "" || result.DroppedValues != 1 {
+		t.Errorf("keyed: %+v", result)
+	}
+	result = parseManifest([]byte(`{"version":2,"elements":[`+element([]string{ripgrepPath}, "")+`]}`), testStore)
+	if len(result.Entries) != 1 || result.DroppedValues != 0 {
+		t.Errorf("array: %+v", result)
+	}
+}
+
 // TestParseManifestVersions1And2: version 1 names the locked reference uri, and 2 url, both in an
 // array with no element names.
 func TestParseManifestVersions1And2(t *testing.T) {
