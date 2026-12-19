@@ -261,13 +261,16 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			note(Warning{Code: budgetCode(ctx)})
 			partial = true
 		}
-		// Rows read below the root at paths that depend on what is there. A stop during the last
-		// Parse, with no check after it, is found before ProjectRows runs, so a ProjectRows that
+		// A stop during Expand's last read or the last Parse, with no check after it, is found
+		// here: it marks the project's rows incomplete when Expand ran, and a ProjectRows that
 		// reads nothing is not run with a stopped budget.
-		if !stopped && scan.ProjectRows != nil && !fsscan.BudgetRemains(ctx, deadline) {
+		if !stopped && (expand != nil || scan.ProjectRows != nil) &&
+			!fsscan.BudgetRemains(ctx, deadline) {
 			note(Warning{Code: budgetCode(ctx)})
 			stopped = true
+			partial = partial || expand != nil
 		}
+		// Rows read below the root at paths that depend on what is there.
 		// Without CompletePerSource, a finding about any file Files names marks ProjectRows' rows
 		// incomplete too, as projectRows marks Build's.
 		if scan.ProjectRows != nil && !scan.CompletePerSource {

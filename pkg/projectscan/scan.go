@@ -136,8 +136,9 @@ type Scanner[E Entry, P, F any] struct {
 	// workspace manifest lists, after Files, Nearest, Stat and Observe and before Build. It gets a
 	// scope to read in and the values Build would get, and returns the values Build gets instead.
 	// It calls scope.Continue before each listing and read, and once that returns false it stops:
-	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan. A
-	// stop before it, which leaves it unread, such as one before Observe, marks the project's rows
+	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan.
+	// The scan checks the budget once more after it returns, so a stop during its last read does
+	// the same. A stop before it, which leaves it unread, such as one before Observe, marks the project's rows
 	// incomplete too.
 	Expand func(scope ProjectScope, values []F) []F
 	// ProjectRows, when set, lists rows read below each recorded project's root at paths that
