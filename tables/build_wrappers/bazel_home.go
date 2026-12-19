@@ -218,8 +218,16 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 
 // countLegacy counts the binary directories Bazelisk v1.17.0 and earlier created in the downloads
 // folder, under any directory other than metadata, sha256 and _tmp. The count is descriptive: the
-// binaries are on disk, and no later Bazelisk runs them.
+// binaries are on disk, and no later Bazelisk runs them. The downloads folder and each origin
+// directory are probed before they are listed, as the metadata folder is, so one stored elsewhere
+// is reported and not enumerated.
 func (scan *folderScan) countLegacy(downloads string) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return
+	}
+	if scan.elsewhere(downloads) {
+		return
+	}
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return
 	}
@@ -232,11 +240,17 @@ func (scan *folderScan) countLegacy(downloads string) {
 		if origin == "metadata" || origin == "sha256" || origin == "_tmp" {
 			continue
 		}
+		originRel := filepath.Join(downloads, origin)
 		if scan.stopped = !scan.scope.Continue(); scan.stopped {
 			return
 		}
-		names, _, _, err := listSubdirNames(scan.scope.Home, filepath.Join(downloads, origin),
-			maxBazeliskLegacy)
+		if scan.elsewhere(originRel) {
+			continue
+		}
+		if scan.stopped = !scan.scope.Continue(); scan.stopped {
+			return
+		}
+		names, _, _, err := listSubdirNames(scan.scope.Home, originRel, maxBazeliskLegacy)
 		if err != nil {
 			continue
 		}

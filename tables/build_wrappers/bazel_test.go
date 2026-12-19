@@ -582,3 +582,30 @@ func TestBazelDroppedSettingSource(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazeliskLegacyStoredElsewhere: a downloads folder or legacy origin directory on a network
+// filesystem is reported and not listed, also when the cache has no metadata folder.
+func TestBazeliskLegacyStoredElsewhere(t *testing.T) {
+	downloads := filepath.Dir(bazeliskFolderFor(runtime.GOOS))
+	for name, remote := range map[string]string{"downloads": downloads,
+		"origin": filepath.Join(downloads, "bazelbuild")} {
+		home := filepath.Join(t.TempDir(), "alice")
+		homeLayout(t, home, map[string]string{
+			filepath.ToSlash(downloads) + "/bazelbuild/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/bazel": "old",
+		})
+		saved := seams
+		seams = projectscan.DefaultSeams()
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == filepath.FromSlash(remote) {
+				return fsscan.ErrNetworkFilesystem
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		rows, warned := bazelRows(t, home)
+		seams = saved
+		if len(rows) != 0 || strings.Contains(warned, "Bazelisk 1.17.0 and earlier downloaded") ||
+			!strings.Contains(warned, warnSentences[warnDistsElsewhere]) {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+}
