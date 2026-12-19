@@ -177,6 +177,7 @@ const (
 	refB = "3d37e8597c2290c095433b4260563986f857a274"
 	// installersEntry is a plugin as Packagist writes it, with an empty shasum.
 	installersEntry = `{"name":"composer/installers","version":"v2.3.0","type":"composer-plugin",` +
+		`"require":{"composer-plugin-api":"^1.0 || ^2.0"},"extra":{"class":"Composer\\Installers\\Plugin"},` +
 		`"source":{"type":"git","url":"https://github.com/composer/installers.git","reference":"` + refA + `"},` +
 		`"dist":{"type":"zip","url":"https://api.github.com/repos/composer/installers/zipball/` + refA +
 		`","reference":"` + refA + `","shasum":""}}`
@@ -2120,6 +2121,12 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	deprecated := strings.Replace(installersEntry, "composer/installers",
 		"composer/package-versions-deprecated", 1)
 	badName := strings.Replace(installersEntry, `"composer/installers"`, `"Not A Name"`, 1)
+	withExtra := func(entry, extra string) string {
+		return strings.Replace(entry, `"extra":{"class":"Composer\\Installers\\Plugin"},`, extra, 1)
+	}
+	noClass := withExtra(installersEntry, "")
+	installer := strings.Replace(noClass, `"composer-plugin"`, `"composer-installer"`, 1)
+	noAPI := strings.Replace(installersEntry, `"composer-plugin-api"`, `"php"`, 1)
 	for name, testCase := range map[string]struct {
 		manifest, pluginAPI, installed string
 		// homeManifest and homeInstalled are the Composer home's composer.json and install
@@ -2151,6 +2158,23 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 			homeManifest: `{}`, homeInstalled: `{bad`, incomplete: true},
 		"a global record without a home composer.json": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", homeInstalled: `{bad`},
+		"an allowed installer with no class": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, installer), incomplete: true},
+		"an allowed plugin with no class": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, noClass), incomplete: true},
+		"a denied plugin with no class": {manifest: `{"config":{"allow-plugins":false}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, noClass), incomplete: true},
+		"an empty class": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, withExtra(installersEntry, `"extra":{"class":"0"},`)), incomplete: true},
+		"an empty class list": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, withExtra(installersEntry, `"extra":{"class":[]},`)), incomplete: true},
+		"a class list": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, withExtra(installersEntry, `"extra":{"class":["A\\B","C\\D"]},`))},
+		"a plugin with no composer-plugin-api": {manifest: `{"config":{"allow-plugins":false}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, noAPI), incomplete: true},
+		"a global installer with no class": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", homeManifest: `{"config":{"allow-plugins":true}}`,
+			homeInstalled: installedWith(nil, installer), incomplete: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lock := strings.Replace(lockWith(monologEntry), `"2.6.0"`, strconv.Quote(testCase.pluginAPI), 1)

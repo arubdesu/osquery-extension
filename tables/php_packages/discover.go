@@ -220,7 +220,8 @@ func projectRows(states homeStates,
 		// the global one, and runs isPluginAllowed on each plugin, before any command reads
 		// composer.lock (Factory.php:444-457 and PluginManager.php:107-117,542-586 at 2.11.4).
 		// recordsSure is set when each was fully read and lists no plugin that no allow-plugins
-		// value or rule decides, as installed reports it. The skip of a local plugin the root
+		// value or rule decides or whose registration members pluginRegistrable does not confirm,
+		// as installed reports it. The skip of a local plugin the root
 		// package no longer requires is not modeled, so such a plugin leaves the rows
 		// incomplete too.
 		checkRecords := lock.Present && !notSelected
@@ -396,7 +397,8 @@ func (report *reporter) blame(file string, setting settingMask) {
 // settings.homeUnsure is set, every plugin_allowed is NULL and every row incomplete, and the
 // findings about the home's files are already reported. Its rows are complete when nothing was
 // left out and neither incomplete nor settings.homeUnsure is set. undecided is set when a plugin
-// row's plugin_allowed is NULL or a package's type is withheld.
+// row's plugin_allowed is NULL, a plugin's registration members are not confirmed, or a package's
+// type is withheld.
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
 	incomplete bool) (undecided bool) {
 	dropped := result.DroppedValues
@@ -418,6 +420,10 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		case "":
 			undecided = true
 			continue
+		}
+		if !entry.Registrable {
+			// registerPackage may stop on the plugin, whatever plugin_allowed reads.
+			undecided = true
 		}
 		value, unknown := matcher.pluginAllowed(entry.Name)
 		if settings.homeUnsure {
@@ -475,9 +481,11 @@ func (report *reporter) installedPluginBlocks() {
 // unless quiet is set, for a project with no composer.json or composer.lock, which reports only
 // an install record it found. It reports whether the install record was fully read, absent or
 // read with no entry dropped and none past the limit, below a vendor-dir no unread settings file
-// can move, and every plugin it lists has a plugin_allowed of 1 or 0, with no package's type
-// withheld. Composer loads that record's plugins before it reads composer.lock, and stops on one
-// it cannot read or on a plugin no rule decides (PluginManager::loadInstalledPlugins at 2.11.4).
+// can move, and every plugin it lists has a plugin_allowed of 1 or 0 and the registration
+// members pluginRegistrable confirms, with no package's type withheld. Composer loads that
+// record's plugins before it reads composer.lock, and stops on one it cannot read, on a plugin no
+// rule decides, or on a plugin registerPackage refuses (PluginManager::loadInstalledPlugins and
+// registerPackage at 2.11.4).
 func (report *reporter) installed(settings merged, allow allowLayer,
 	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool),
 	quiet bool) (sure bool) {

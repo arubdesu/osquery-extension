@@ -43,6 +43,9 @@ type phpEntry struct {
 	// LocationDropped is set when the location is already counted in DroppedValues, so withholding
 	// it for preferred-install does not count it again.
 	LocationDropped bool
+	// Registrable is set when the entry has what PluginManager::registerPackage needs to load it as
+	// a plugin without stopping, as pluginRegistrable confirms.
+	Registrable bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -234,6 +237,8 @@ type packageMembers struct {
 	// for their type.
 	targetDir, bin, autoload, autoloadDev, includePath, phpExt, notificationURL, archive,
 	suggest, keywords []byte
+	// The members registerPackage reads before it loads a plugin.
+	require, extra []byte
 }
 
 // readMembers returns an entry's members, and reports false when it is not an object.
@@ -273,6 +278,10 @@ func readMembers(raw []byte) (packageMembers, bool) {
 			members.suggest = value
 		case "keywords":
 			members.keywords = value
+		case "require":
+			members.require = value
+		case "extra":
+			members.extra = value
 		}
 		return true
 	})
@@ -355,6 +364,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		result.DroppedValues++
 	}
 	entry = phpEntry{Name: name, Version: version}
+	entry.Registrable = pluginRegistrable(members)
 	if !jsonNull(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
 		if validType(packageType) {
@@ -489,6 +499,41 @@ func checkTypedMembers(members packageMembers) schemaResult {
 		return schemaUndecided
 	}
 	return schemaPassed
+}
+
+// pluginRegistrable reports whether a plugin entry has what PluginManager::registerPackage checks
+// before it loads the plugin at 2.11.4 (PluginManager.php:181-192,224-228), so Composer does not
+// stop on it: a `composer-plugin` requires `composer-plugin-api`, written in lowercase with a
+// string constraint, as parseLinks keeps only string constraints, or registerPackage throws whether
+// or not the plugin is allowed, and `extra` is an object whose `class` is a string other than ""
+// and "0", or a non-empty list of strings, as registerPackage throws on an empty `class` for an
+// allowed plugin. Any other form, including a `class` object, is not confirmed.
+func pluginRegistrable(members packageMembers) bool {
+	if len(members.extra) == 0 || members.extra[0] != '{' {
+		return false
+	}
+	class := lastMember(members.extra, "class")
+	switch {
+	case jsonIsString(class):
+		text, ok := jsonString(class)
+		if !ok || text == "" || text == "0" {
+			return false
+		}
+	case len(class) > 0 && class[0] == '[' && !phpEmptyArray(class):
+		if all, _ := phpValuesAll(class, jsonIsString); !all {
+			return false
+		}
+	default:
+		return false
+	}
+	packageType, _ := jsonString(members.packageType)
+	if strings.ToLower(packageType) != "composer-plugin" {
+		return true
+	}
+	if len(members.require) == 0 || members.require[0] != '{' {
+		return false
+	}
+	return jsonIsString(lastMember(members.require, "composer-plugin-api"))
 }
 
 // listsMirrors reports whether a `source` or `dist` object has a `mirrors` member that is a
