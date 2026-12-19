@@ -52,7 +52,7 @@ Each file is read as plain JSON as `JsonFile::parseJson` decodes it with PHP's `
 | `version` | The version as written, such as `v6.4.3` or `dev-main`. |
 | `package_type` | The type as written, such as `library`, `composer-plugin` or `wordpress-plugin`, empty when the entry has none, which Composer reads as `library`. |
 | `relationship` | Empty in this version: only `composer.json` records what the root package requires, and its `require` and `require-dev` are not read. |
-| `dependency_type` | `prod` or `dev`, from `packages` or `packages-dev` in a lock file and `dev-package-names` in an install record, empty when the file does not record it, as in Composer 1's install record. Past 20,000 names in `dev-package-names` the rest are not read, and a package the names read do not match has an empty `dependency_type`, counted in `values_dropped`. |
+| `dependency_type` | `prod` or `dev`, from `packages` or `packages-dev` in a lock file and `dev-package-names` in an install record, where a name must match the lowercase package name exactly, as `FilesystemRepository` compares them, empty when the file does not record it, as in Composer 1's install record. Past 20,000 names in `dev-package-names` the rest are not read, and a package the names read do not match has an empty `dependency_type`, counted in `values_dropped`. |
 | `source` | `lockfile`, `installed` or `phar`. |
 | `source_file` | `composer.lock`, `vendor/composer/installed.json`, `composer/installed.json` or `composer.phar`. |
 | `plugin_api_version` | The Plugin API version of the Composer that wrote a lock file, from `plugin-api-version`. |

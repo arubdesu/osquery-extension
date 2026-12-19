@@ -563,10 +563,13 @@ func parseLock(data []byte) parseResult {
 // object without `packages` is read as the list of packages itself. `packages` must be an array,
 // and each of its values an entry ArrayLoader::load reads. `dev-package-names`, when set, must be
 // an array, as setDevPackageNames takes one, and a package it names is dev and any other prod,
-// matched on the lowercase name, which Package::getName returns and write() records. Past
+// the lowercase name Package::getName returns compared exactly with each name, as
+// FilesystemRepository matches them with in_array strict and array_flip, so a name written with
+// an uppercase letter matches no package. Past
 // maxEntriesPerFile names the rest are not read, and a package the names read do not match then
-// has no dependency type and counts in DroppedValues. A record without it, such as Composer 1's, does not record dependency types. installed.php has the
-// same packages and is PHP code Composer includes, so it is never read.
+// has no dependency type and counts in DroppedValues. A record without it, such as Composer 1's,
+// does not record dependency types. installed.php has the same packages and is PHP code Composer
+// includes, so it is never read.
 func parseInstalled(data []byte, sourceFile string) parseResult {
 	if !phpJSONValid(data) {
 		return parseResult{Malformed: true}
@@ -597,7 +600,7 @@ func parseInstalled(data []byte, sourceFile string) parseResult {
 				}
 				visited++
 				if name, ok := jsonString(value); ok {
-					devNames[strings.ToLower(name)] = struct{}{}
+					devNames[name] = struct{}{}
 				}
 				return true
 			})

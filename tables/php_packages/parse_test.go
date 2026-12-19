@@ -289,6 +289,7 @@ func TestParseInstalledForms(t *testing.T) {
 		depType   string
 	}{
 		"composer 2":                 {`{"packages":[` + entry + `],"dev-package-names":["a/b"]}`, false, "dev"},
+		"an uppercase dev name":      {`{"packages":[` + entry + `],"dev-package-names":["A/B"]}`, false, "prod"},
 		"composer 2 prod":            {`{"packages":[` + entry + `],"dev-package-names":[]}`, false, "prod"},
 		"composer 1":                 {`[` + entry + `]`, false, ""},
 		"keyed packages":             {`{"packages":{"x":` + entry + `}}`, false, ""},
