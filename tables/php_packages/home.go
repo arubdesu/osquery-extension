@@ -126,12 +126,24 @@ var samePathKey = fsscan.SamePathKey
 // directory, as two spellings that differ in letter case are on a case-insensitive volume. Tests
 // substitute it.
 var sameDirectory = func(home, first, second string) bool {
-	firstInfo, err := os.Lstat(filepath.Join(home, first))
+	firstInfo, err := lstatBelow(home, first)
 	if err != nil || !firstInfo.IsDir() {
 		return false
 	}
-	secondInfo, err := os.Lstat(filepath.Join(home, second))
+	secondInfo, err := lstatBelow(home, second)
 	return err == nil && secondInfo.IsDir() && os.SameFile(firstInfo, secondInfo)
+}
+
+// lstatBelow describes rel, relative to home, without following a symbolic link in its last
+// component. It resolves the path below home with os.Root, so a component replaced by a link
+// after the directory was probed cannot make it look at anything outside home.
+func lstatBelow(home, rel string) (os.FileInfo, error) {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Lstat(rel)
 }
 
 // composerHomeOf returns the Composer home a directory, relative to the home, is among those
@@ -455,9 +467,10 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 }
 
 // authPresent reports whether the Composer home rel has an auth.json, or one may be there: it is
-// looked at with Lstat, never opened or followed, and any answer but absent counts as present.
+// looked at with lstatBelow, never opened or followed, and any answer but absent, such as a path
+// that leaves home, counts as present.
 func authPresent(home, rel string) bool {
-	_, err := os.Lstat(filepath.Join(home, rel, authFile))
+	_, err := lstatBelow(home, filepath.Join(rel, authFile))
 	return err == nil || fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
 }
 

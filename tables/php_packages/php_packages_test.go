@@ -1228,6 +1228,31 @@ func TestAComposerHomeNamedInAnotherCaseListsItsInstallRecord(t *testing.T) {
 	}
 }
 
+// TestHomeMetadataChecksStayBelowTheHome: the auth.json and same-directory checks never follow a
+// symbolic link in a parent component out of the home, so a home whose path leaves it counts as
+// having an auth.json, and two such paths are not the same directory.
+func TestHomeMetadataChecksStayBelowTheHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links needs a privilege on Windows")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	outside := filepath.Join(root, "outside")
+	testutil.WriteFile(t, filepath.Join(outside, "composer", homeConfigFile), `{}`)
+	testutil.WriteFile(t, filepath.Join(home, "keep"), "")
+	for _, link := range []string{"first", "second"} {
+		if err := os.Symlink(outside, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !authPresent(home, filepath.Join("first", "composer")) {
+		t.Error("a Composer home path that leaves the home is taken as having no auth.json")
+	}
+	if sameDirectory(home, filepath.Join("first", "composer"), filepath.Join("second", "composer")) {
+		t.Error("two paths that leave the home are taken as one directory")
+	}
+}
+
 // TestAComposerHomeNamedInAnotherCaseIsTheSameDirectory: on a case-insensitive volume, where
 // letter case is part of the path key, a project_path naming the Composer home in another letter
 // case opens the same directory, so its install record has the global install's rules: no
