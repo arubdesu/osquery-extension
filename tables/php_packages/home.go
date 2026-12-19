@@ -624,6 +624,6 @@ func globalRows(scope projectscan.HomeScope, dir composerHome, path string, unsu
 			maxLockfileSize)
 		return data, finding, present, false
 	}
-	report.installed(settings, allow, read)
+	report.installed(settings, allow, read, false)
 	return report.rows
 }

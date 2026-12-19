@@ -2062,3 +2062,44 @@ func TestAFileOwnedByAnotherAccountIsRefused(t *testing.T) {
 		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
+
+// TestAnUnsureHomeIsReportedOnlyBesideRows: an unsure Composer home's findings, and an install
+// record its vendor-dir leaves unread, are not reported for a project with no Composer files or
+// only a composer.phar, and are reported beside an install record a project lists.
+func TestAnUnsureHomeIsReportedOnlyBesideRows(t *testing.T) {
+	for name, homeFile := range map[string][2]string{
+		"config.json": {homeConfigFile, `{"config":{"github-oauth":{"github.com":"x"}}}`},
+		"auth.json":   {authFile, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			goApp, pharOnly, site := filepath.Join(home, "go-app"), filepath.Join(home, "phar-only"),
+				filepath.Join(home, "site")
+			testutil.WriteFile(t, filepath.Join(goApp, "go.mod"), "module example.com/app\n")
+			testutil.WriteFile(t, filepath.Join(pharOnly, pharFile), "phar")
+			testutil.WriteFile(t, filepath.Join(site, filepath.FromSlash(installedDefaultFile)),
+				installedWith(nil, monologEntry))
+			testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeFile[0]), homeFile[1])
+			claudeList(t, home, goApp, pharOnly, site)
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			byProject := map[string][]string{}
+			for _, r := range rows {
+				byProject[r["project_path"]] = append(byProject[r["project_path"]],
+					r["source_file"]+" "+r["package_name"]+" "+r["phar_sha256"]+" "+r["warning"])
+			}
+			if got := byProject[goApp]; len(got) != 0 {
+				t.Errorf("go-app rows = %v", got)
+			}
+			if got := byProject[pharOnly]; len(got) != 1 || !strings.HasPrefix(got[0], pharFile+"  ") {
+				t.Errorf("phar-only rows = %v", got)
+			}
+			found := false
+			for _, line := range byProject[site] {
+				found = found || strings.Contains(line, " "+homeFile[0]+": ")
+			}
+			if !found {
+				t.Errorf("site rows = %v, want the %s finding", byProject[site], homeFile[0])
+			}
+		})
+	}
+}

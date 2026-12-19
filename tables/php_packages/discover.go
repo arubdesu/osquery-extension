@@ -216,8 +216,15 @@ func projectRows(states homeStates,
 		path := filepath.Join(scope.Home, dir.rel)
 		switch {
 		case !isHome:
-			reportHome()
-			report.installed(settings, settings.allow, read)
+			// A project with no composer.json or composer.lock, which may be no PHP project,
+			// reports no install record it did not find, and the home's findings are reported
+			// only beside an install record row.
+			composerFiles := manifest.Present || manifest.Noted || lock.Present || lock.Noted
+			before := len(report.rows)
+			report.installed(settings, settings.allow, read, !composerFiles)
+			if len(report.rows) > before {
+				reportHome()
+			}
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
 			// with the composer.json the lock file's rows were decided from.
@@ -252,7 +259,7 @@ func projectRows(states homeStates,
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
 				homeConfigFile: report.reportedFinding(homeConfigFile, dir.configFinding),
 				authFile:       dir.auth && report.reported[authFile]})
-			globalReport.installed(global, allow, read)
+			globalReport.installed(global, allow, read, false)
 			report.rows = append(report.rows, globalReport.rows...)
 		}
 		if phar.Present {
@@ -414,22 +421,30 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 // installed lists the install record below the merged vendor-dir, which read reads relative to
 // the project root or Composer home. A vendor-dir that is unknown, or outside the relative paths
 // vendorDirRel accepts, is not followed: php_vendor_dir_unread says so, beside the finding about
-// the settings file that made it unknown or a values_dropped row about the one that set it.
+// the settings file that made it unknown or a values_dropped row about the one that set it,
+// unless quiet is set, for a project with no composer.json or composer.lock, which reports only
+// an install record it found. It reports whether it listed a plugin, or a package whose type is
+// withheld.
 func (report *reporter) installed(settings merged, allow allowLayer,
-	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool)) {
+	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool),
+	quiet bool) bool {
 	unread := row{ProjectPath: report.path, SourceFile: installedOtherFile,
 		Warning: projectscan.Warning{Code: warnVendorDirUnread}}
 	if settings.vendor.state == layerUnknown {
-		report.rows = append(report.rows, unread)
-		report.blame(settings.vendorFrom, settingVendor)
-		return
+		if !quiet {
+			report.rows = append(report.rows, unread)
+			report.blame(settings.vendorFrom, settingVendor)
+		}
+		return false
 	}
 	rel, ok := vendorDirRel(settings.vendor.value)
 	if !ok {
-		report.rows = append(report.rows, unread, row{ProjectPath: report.path,
-			SourceFile: settings.vendorSetBy,
-			Warning:    projectscan.Warning{Code: warnValuesDropped, Count: 1}})
-		return
+		if !quiet {
+			report.rows = append(report.rows, unread, row{ProjectPath: report.path,
+				SourceFile: settings.vendorSetBy,
+				Warning:    projectscan.Warning{Code: warnValuesDropped, Count: 1}})
+		}
+		return false
 	}
 	sourceFile := installedOtherFile
 	if rel == "vendor" {
@@ -439,28 +454,34 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 		"installed.json"))
 	switch {
 	case stopped:
-		return
+		return false
 	case !present && finding == nil:
-		if settings.vendorUnsure {
+		if settings.vendorUnsure && !quiet {
 			// The install record may be below another vendor-dir the home's settings give.
 			report.rows = append(report.rows, unread)
 			report.blame(homeConfigFile, settingVendor)
 		}
-		return
+		return false
 	case finding != nil:
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: *finding})
-		return
+		return false
 	}
 	result := parseInstalled(data, sourceFile)
 	if result.Malformed {
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: projectscan.Warning{Code: warnInstalledMalformed}})
-		return
+		return false
 	}
 	settings.allow = allow
 	if settings.vendorUnsure {
 		report.blame(homeConfigFile, settingVendor)
 	}
 	report.entries(result, sourceFile, settings, settings.vendorUnsure)
+	for _, entry := range result.Entries {
+		if entry.plugin() != "0" {
+			return true
+		}
+	}
+	return false
 }
