@@ -570,7 +570,7 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 	_, hasRev := values["rev"]
 	_, hasRef := values["ref"]
 	_, hasNarHash := values["narHash"]
-	if (hasRev && !revRe.MatchString(model.rev)) || (hasRef && !validRef(model.ref)) ||
+	if (hasRev && !revRe.MatchString(model.rev)) || (hasRef && !refForm(model.ref)) ||
 		(hasNarHash && !validNarHash(model.narHash)) {
 		return inputModel{}, false
 	}
@@ -702,6 +702,13 @@ func (model inputModel) entry(isFlake, originalRef string) (nixEntry, int) {
 		entry.Ref = originalRef
 	}
 	dropped := 0
+	// The ref is the locked one, or the original's when the locked input has none. One that
+	// contains a credential format is left out and counted, and the other is not reported in
+	// its place.
+	if entry.Ref != "" && !credentialFree(entry.Ref) {
+		entry.Ref = ""
+		dropped++
+	}
 	resolved := resolution{Kind: model.kind}
 	if model.hostKnown {
 		var clean bool

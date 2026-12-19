@@ -610,3 +610,32 @@ func TestParseLockSharedNode(t *testing.T) {
 		t.Errorf("first name dropped: %s, %+v", got, badFirst)
 	}
 }
+
+// TestParseLockCredentialRef: a ref that contains a credential format is a name Nix reads, so the
+// input is listed with the ref left out and counted. A valid locked ref is reported over an
+// original one with a credential, and a locked one that is left out is not replaced by the
+// original's.
+func TestParseLockCredentialRef(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("A", 36)
+	for name, testCase := range map[string]struct {
+		lockedExtra, originalExtra, wantRef string
+		wantDropped                         int
+	}{
+		"original":     {"", `,"ref":"` + secret + `"`, "", 1},
+		"locked":       {`,"ref":"` + secret + `"`, `,"ref":"main"`, "", 1},
+		"locked valid": {`,"ref":"main"`, `,"ref":"` + secret + `"`, "main", 0},
+	} {
+		node := githubNode("o", "r", testCase.lockedExtra, testCase.originalExtra)
+		if testCase.lockedExtra != "" {
+			// A forge input with both a ref and a revision is outside the modeled form, so the
+			// locked ref is written on a git input.
+			node = `{"locked":{"narHash":"` + narHashA + `","rev":"` + revA + `","type":"git","url":"https://git.corp.example.com/r"` +
+				testCase.lockedExtra + `},"original":{"type":"git","url":"https://git.corp.example.com/r"` + testCase.originalExtra + `}}`
+		}
+		result := parseLock([]byte(lockWith(`"a":"a"`, `"a":`+node)))
+		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 ||
+			result.Entries[0].Ref != testCase.wantRef || result.DroppedValues != testCase.wantDropped {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}

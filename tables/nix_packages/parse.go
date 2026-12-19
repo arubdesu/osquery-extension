@@ -128,9 +128,17 @@ func credentialFree(values ...string) bool {
 	return true
 }
 
-// validRef reports whether a branch or tag name is in the form this table models.
+// validRef reports whether a branch or tag name is in the form this table models and contains no
+// credential format, so it can be reported.
 func validRef(ref string) bool {
-	if len(ref) > 255 || !refRe.MatchString(ref) || !credentialFree(ref) {
+	return refForm(ref) && credentialFree(ref)
+}
+
+// refForm reports whether a branch or tag name is in the form this table models, which Nix
+// accepts. A name in this form that contains a credential format is still a name Nix reads, so
+// the input is listed and the name is left out and counted.
+func refForm(ref string) bool {
+	if len(ref) > 255 || !refRe.MatchString(ref) {
 		return false
 	}
 	for _, component := range strings.Split(ref, "/") {
