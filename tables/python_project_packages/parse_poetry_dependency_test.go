@@ -255,6 +255,15 @@ func TestPoetryDependencyMarkerExpansion(t *testing.T) {
 			`python = ">=3.8,!=3.9.7"}`, true},
 		{`{version = "*", markers = 'os_name == "nt" and sys_platform == "win32"', ` +
 			`python = ">=3.8,<4"}`, false},
+		// `*` is AnyMarker, which adds no comparison, but a MultiMarker's `intersect` with it
+		// still runs `intersection` on the marker, so the marker is estimated alone. `markers =
+		// "*"` no longer clears the estimate of the `python` and `platform` markers (CodeRabbit).
+		{fmt.Sprintf(`{version = "*", markers = '%s', python = "*"}`, cnf), true},
+		{fmt.Sprintf(`{version = "*", markers = '%s', platform = "*"}`, cnf), true},
+		{`{version = "*", markers = 'os_name == "nt" or os_name == "posix"', python = "*", ` +
+			`platform = "*"}`, false},
+		{fmt.Sprintf(`{version = "*", markers = "*", python = "%s", platform = "linux"}`,
+			strings.Join(branches[:2], " || ")), true},
 	} {
 		lock := poetryLock("2.0", poetryPackage("demo", "1.0",
 			"dependencies = {idna = "+testCase.dependency+"}", "files = []"))

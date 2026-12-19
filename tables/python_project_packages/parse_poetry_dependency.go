@@ -202,6 +202,11 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 			return false, false
 		}
 		unchecked = unchecked || flagged
+		if marker == "*" {
+			// `parse_marker` reads `*` as AnyMarker, which leaves the other markers as they are,
+			// while `<empty>` is EmptyMarker, which makes the intersection empty.
+			estimate = poetryAnyForms
+		}
 		built = append(built, estimate)
 	}
 	if value := constraint["python"]; pythonTrue(value) {
@@ -216,6 +221,11 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 		estimate, expanded := poetryPythonMarker(python)
 		unchecked = unchecked || flagged || !poetryPlainParts(python) || expanded ||
 			estimate.unionExpands()
+		if python == "*" {
+			// `create_nested_marker` writes nothing for an any constraint, which `parse_marker`
+			// reads as AnyMarker.
+			estimate = poetryAnyForms
+		}
 		built = append(built, estimate)
 	}
 	if value := constraint["platform"]; pythonTrue(value) {
@@ -227,7 +237,11 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 			return false, false
 		}
 		unchecked = unchecked || !poetrySimplePlatformRe.MatchString(platform)
-		built = append(built, poetryLeaf)
+		if platform == "*" {
+			built = append(built, poetryAnyForms)
+		} else {
+			built = append(built, poetryLeaf)
+		}
 	}
 	// The markers are intersected when there are two or more, and the intersection may expand
 	// where none of them does alone.
@@ -324,6 +338,10 @@ func poetryPythonMarker(constraint string) (forms poetryForms, expanded bool) {
 	forms, last := group.end()
 	return forms, expanded || last
 }
+
+// poetryAnyForms are the poetryForms of AnyMarker, which an intersection leaves out: one term of no
+// comparisons.
+var poetryAnyForms = poetryForms{terms: 1, cnfThenDNF: 1}
 
 // poetrySimplePlatformRe is a platform of one value that `create_nested_marker` writes as a
 // `sys_platform` comparison `parse_marker` reads.
