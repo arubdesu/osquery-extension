@@ -39,6 +39,10 @@ type manifestResult struct {
 	// Unchecked counts the elements whose flake references, or outputs, are in a form this table
 	// does not model. Their store paths are listed without a source.
 	Unchecked int
+	// NameUnchecked counts the elements of an `elements` array whose name this table has not
+	// established that Nix parses, so whether Nix reads the manifest is not established. Their
+	// store paths are listed.
+	NameUnchecked int
 	// Dropped counts store paths whose name cannot be reported, which are not listed.
 	Dropped int
 	// DroppedValues counts values left out of a listed row: an element name, an attrPath, a priority,
@@ -110,6 +114,9 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 		if read.unchecked {
 			result.Unchecked++
 		}
+		if read.nameUnchecked {
+			result.NameUnchecked++
+		}
 		result.Dropped += read.dropped
 		result.Truncated = result.Truncated || read.truncated
 		for _, row := range read.rows {
@@ -171,6 +178,9 @@ type elementRead struct {
 	// values left out of each row.
 	unchecked     bool
 	droppedValues int
+	// nameUnchecked reports an element of an `elements` array whose name this table has not
+	// established that Nix parses.
+	nameUnchecked bool
 }
 
 // readElement reads one element, and returns a row for each store path whose name can be
@@ -186,7 +196,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 	if pathsForm != formModeled {
 		return elementRead{}, pathsForm
 	}
-	droppedValues, unchecked := 0, false
+	droppedValues, unchecked, nameUnchecked := 0, false, false
 	base := nixEntry{Source: sourceProfile}
 	switch string(fields["active"]) {
 	case "true":
@@ -228,8 +238,13 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 	case formUnmodeled:
 		unchecked = true
 	}
-	if !element.keyed && !nameFragmentModeled(fields, urlKey) {
-		return elementRead{}, formUnmodeled
+	if !element.keyed {
+		switch nameFragmentForm(fields, urlKey) {
+		case nameRefused:
+			return elementRead{}, formUnmodeled
+		case nameUnsure:
+			nameUnchecked = true
+		}
 	}
 	if attrPath != "" {
 		if validAttrPath(attrPath) {
@@ -246,7 +261,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 		base.Rev, base.Ref, base.NarHash = sourceEntry.Rev, sourceEntry.Ref, sourceEntry.NarHash
 		base.LastModified = sourceEntry.LastModified
 	}
-	read = elementRead{unchecked: unchecked, droppedValues: droppedValues}
+	read = elementRead{unchecked: unchecked, nameUnchecked: nameUnchecked, droppedValues: droppedValues}
 	for _, storeBase := range paths {
 		name, version, named := "", "", false
 		if storeBase != "" {
@@ -351,42 +366,75 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 	return &locked, original.ref, formModeled, attrPath
 }
 
-// nameFragmentModeled reports whether an element of an `elements` array has a name this table
-// knows Nix derives. Nix names such an element with a locked reference by parsing
+// nameForm is what this table knows of how Nix parses an array element's name.
+type nameForm int
+
+const (
+	// nameAccepted is a name Nix accepts.
+	nameAccepted nameForm = iota
+	// nameRefused is a name Nix refuses, so it refuses the manifest.
+	nameRefused
+	// nameUnsure is a name this table has not established either way.
+	nameUnsure
+)
+
+// nameFragmentForm reports what this table knows of the name Nix derives for an element of an
+// `elements` array. Nix names such an element with a locked reference by parsing
 // `<original>#<attrPath>^<outputs>`, with no `^<outputs>` when `outputs` is null, with parseURL in
-// src/libutil/url.cc in its lenient mode, which percent-encodes a space, `"` and `^` in the
-// fragment and then refuses any other fragment character RFC 3986 does not allow, throwing out of
-// the ProfileManifest constructor. The lenient parsing looks for `?` before `#`. When the
-// re-rendered original has no query, a `?` in the fragment is taken as the query's start: the text
-// before it is left as written, so a space, `"` or `^` there is refused, and the text after it has
-// only a space and `"` encoded, so a `^` there, the one before the outputs included, is refused.
-// When the original has a query, the whole fragment is encoded as usual. So an attrPath with a `?`
-// is modeled only when `outputs` is null or absent, the text before its first `?` has no space,
-// `"` or `^`, and the text after it has no `^`, which Nix accepts whether or not the original has a
-// query. An attrPath or output with a character outside fragmentChars, an output with a `?`, and
-// any other attrPath with a `?` are outside the modeled form, so the manifest is unmodeled. An
-// element with no locked reference is named without parseURL.
-func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool {
+// src/libutil/url.cc in its lenient mode, which throws out of the ProfileManifest constructor when
+// the parse fails. The lenient parsing looks for `?` before `#`, percent-encodes a space and `"`
+// in the query it finds, and a space, `"` and `^` in the fragment, and boost::urls then parses the
+// result, whose fragment rule allows the characters RFC 3986 allows plus `#`.
+//
+// With no `?` in the attrPath or outputs, all of them is fragment text, whether or not the
+// original has a query. Text made only of characters RFC 3986 allows in a fragment, valid percent
+// escapes, a space, `"`, `^` and `#` is accepted. Text with `<`, `>`, `[`, `\`, `]`, a backquote,
+// `{`, `|`, `}` or a `%` not followed by two hexadecimal digits is refused, as boost::urls refuses
+// them. An attrPath with a `?`, null or absent outputs, no space, `"`, `^` or `#` before its first
+// `?`, and only fragment characters and no `^` or `#` after it, is accepted whether or not the
+// original has a query. Any other name, such as one with another `?`, a character outside ASCII or
+// a control character, is not established either way. An element with no locked reference is
+// named without parseURL.
+func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm {
 	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
-		return true
+		return nameAccepted
 	}
 	attrPath, _ := jsonString(fields["attrPath"])
-	if !fragmentChars(attrPath) {
-		return false
-	}
+	text := attrPath
 	raw := fields["outputs"]
 	var outputs []json.RawMessage
 	if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
 		for _, member := range outputs {
-			if output, _ := jsonString(member); !fragmentChars(output) || strings.Contains(output, "?") {
-				return false
-			}
+			output, _ := jsonString(member)
+			text += "^" + output
 		}
 	}
-	if beforeQuery, afterQuery, found := strings.Cut(attrPath, "?"); found {
-		return (len(raw) == 0 || isNull(raw)) && urlChars(beforeQuery) && !strings.Contains(afterQuery, "^")
+	beforeQuery, afterQuery, hasQuery := strings.Cut(attrPath, "?")
+	switch {
+	case !strings.Contains(text, "?") && fragmentChars(strings.ReplaceAll(text, "#", "x")):
+		return nameAccepted
+	case !strings.Contains(text, "?") && fragmentRefused(text):
+		return nameRefused
+	case hasQuery && (len(raw) == 0 || isNull(raw)) && urlChars(beforeQuery) && fragmentChars(afterQuery) &&
+		!strings.ContainsAny(afterQuery, "^#"):
+		return nameAccepted
 	}
-	return true
+	return nameUnsure
+}
+
+// fragmentRefused reports whether text has a character boost::urls refuses in a URL fragment and
+// the lenient parseURL leaves unencoded: `<`, `>`, `[`, `\`, `]`, a backquote, `{`, `|`, `}`, or a
+// `%` not followed by two hexadecimal digits.
+func fragmentRefused(text string) bool {
+	for index := 0; index < len(text); index++ {
+		switch char := text[index]; {
+		case strings.IndexByte("<>[\\]`{|}", char) >= 0:
+			return true
+		case char == '%' && (index+2 >= len(text) || !isHex(text[index+1]) || !isHex(text[index+2])):
+			return true
+		}
+	}
+	return false
 }
 
 // outputsForm classifies `outputs` as ExtendedOutputsSpec's from_json in

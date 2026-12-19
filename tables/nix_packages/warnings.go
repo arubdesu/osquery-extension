@@ -31,6 +31,7 @@ const (
 	warnManifestVersionUnmodeled warnCode = "nix_manifest_version_unmodeled"
 	warnManifestUnmodeled        warnCode = "nix_manifest_unmodeled"
 	warnManifestSourceUnchecked  warnCode = "nix_manifest_source_unchecked"
+	warnManifestNameUnchecked    warnCode = "nix_manifest_name_unchecked"
 	warnManifestNixUnmodeled     warnCode = "nix_manifest_nix_unmodeled"
 
 	warnSystemBudget     warnCode = "system_budget_exhausted"
@@ -102,6 +103,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnManifestSourceUnchecked: "elements of this manifest.json name a flake reference or " +
 		"outputs in a form this table does not model, so whether Nix reads this manifest is not " +
 		"established, and their packages are listed without a source",
+	warnManifestNameUnchecked: "elements of this manifest.json have an attrPath or outputs with " +
+		"characters this table has not established that Nix accepts in the name it derives, so " +
+		"whether Nix reads this manifest is not established, and their packages are listed",
 	warnManifestNixUnmodeled: "this profile's generation has a manifest.nix, the Nix expression " +
 		"nix-env evaluates, which this table does not read, so its packages are not listed",
 

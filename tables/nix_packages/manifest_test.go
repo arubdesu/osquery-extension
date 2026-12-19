@@ -375,10 +375,10 @@ func TestParseFlakeURLPlus(t *testing.T) {
 }
 
 // TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
-// `<original>#<attrPath>^<outputs>` as a URL, so an output or attrPath with a character a URL
-// fragment cannot have makes the manifest unmodeled, apart from the space, `"` and `^` the lenient
-// parser accepts, and so does a `?` unless the outputs are null and the parse accepts it whether
-// or not the original has a query. A keyed element is not named that way.
+// `<original>#<attrPath>^<outputs>` as a URL. A name with a character boost::urls refuses in a
+// fragment makes the manifest unmodeled. A name with a character the table has not established
+// either way, such as a `?` in an output, lists the element and counts it in NameUnchecked. A
+// keyed element is not named that way.
 func TestParseManifestArrayElementName(t *testing.T) {
 	withOutputs := func(attrPath, outputs string) string {
 		return `,"attrPath":"` + attrPath + `","originalUrl":"flake:nixpkgs","url":"` + lockedRipgrep +
@@ -386,51 +386,66 @@ func TestParseManifestArrayElementName(t *testing.T) {
 	}
 	for name, extra := range map[string]string{
 		"output brackets": withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out[0]"]`),
-		"output hash":     withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out#x"]`),
 		"output escape":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["%zz"]`),
 		"attrPath brace":  withOutputs("legacyPackages.{x}", `null`),
-		// With no query in the original, lenient parseURL takes the `?` as the query's start and
-		// leaves the `^` before the outputs unencoded, which boost::urls refuses.
-		"output question mark":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out?x"]`),
-		"attrPath question mark": withOutputs("legacyPackages.x86_64-linux.rip?grep", `["out"]`),
-		// A space before the `?` stays unencoded, and so does a `^` after it.
-		"space before question mark": withOutputs(`legacyPackages.my tool?x`, `null`),
-		"caret after question mark":  withOutputs(`legacyPackages.rip?grep^x`, `null`),
+		"attrPath pipe":   withOutputs("legacyPackages.a|b", `["out"]`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want unmodeled", name, result)
 		}
 		keyed := `{"version":3,"elements":{"ripgrep":` + element([]string{ripgrepPath}, extra) + `}}`
-		if result := parseManifest([]byte(keyed), testStore); result.Unmodeled || len(result.Entries) != 1 {
+		if result := parseManifest([]byte(keyed), testStore); result.Unmodeled || len(result.Entries) != 1 ||
+			result.NameUnchecked != 0 {
 			t.Errorf("%s keyed: %+v, want listed", name, result)
+		}
+	}
+	// Whether Nix accepts these depends on whether the original as Nix writes it again has a
+	// query, or on a character no rule here covers, so the element is listed and counted.
+	for name, extra := range map[string]string{
+		"output question mark":       withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out?x"]`),
+		"attrPath question mark":     withOutputs("legacyPackages.x86_64-linux.rip?grep", `["out"]`),
+		"space before question mark": withOutputs(`legacyPackages.my tool?x`, `null`),
+		"caret after question mark":  withOutputs(`legacyPackages.rip?grep^x`, `null`),
+		"hash after question mark":   withOutputs(`legacyPackages.rip?grep#x`, `null`),
+		"non-ASCII":                  withOutputs("legacyPackages.caf\u00e9", `null`),
+		"control character":          withOutputs(`legacyPackages.a\u0001b`, `["out"]`),
+	} {
+		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
+		if result := parseManifest([]byte(data), testStore); result.Unmodeled || result.Malformed ||
+			len(result.Entries) != 1 || result.NameUnchecked != 1 {
+			t.Errorf("%s: %+v, want listed and counted", name, result)
 		}
 	}
 	lenient := `{"version":2,"elements":[` + element([]string{ripgrepPath},
 		withOutputs(`packages.x86_64-linux.\"my tool\"`, `["bin"]`)) + `]}`
 	if result := parseManifest([]byte(lenient), testStore); result.Unmodeled || len(result.Entries) != 1 ||
-		result.DroppedValues != 1 {
+		result.DroppedValues != 1 || result.NameUnchecked != 0 {
 		t.Errorf("attrPath with a space and quotes: %+v, want listed with the attrPath dropped", result)
 	}
 	// With no `?` in the string, the parse finds the `#` and encodes a space, `"` and `^` in the
-	// fragment, so the name is accepted whether the outputs are null or a list. With null or absent
-	// outputs no `^` follows a `?`, so Nix accepts the name whether or not the original has a query.
+	// fragment, and boost::urls allows a `#` there, so the name is accepted whether the outputs are
+	// null or a list. With null or absent outputs no `^` follows a `?`, so Nix accepts the name
+	// whether or not the original has a query.
 	for name, extra := range map[string]string{
 		"caret, null outputs":          withOutputs("legacyPackages.foo^bar", `null`),
 		"space, outputs":               withOutputs("legacyPackages.foo bar", `["out"]`),
+		"hash, null outputs":           withOutputs("legacyPackages.foo#bar", `null`),
+		"output hash":                  withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out#x"]`),
 		"question mark, null outputs":  withOutputs("legacyPackages.x86_64-linux.rip?grep", `null`),
 		"question mark, no outputs":    strings.TrimSuffix(withOutputs("legacyPackages.x86_64-linux.rip?grep", ``), `,"outputs":`),
 		"question mark, quoted suffix": withOutputs(`legacyPackages.rip?my \"tool\"`, `null`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); result.Unmodeled || result.Malformed ||
-			len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" {
+			len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" || result.NameUnchecked != 0 {
 			t.Errorf("%s: %+v, want listed", name, result)
 		}
 	}
 	data := `{"version":2,"elements":[` + element([]string{ripgrepPath},
 		withOutputs("legacyPackages.x86_64-linux.ripgrep", `["bin","out"]`)) + `]}`
-	if result := parseManifest([]byte(data), testStore); len(result.Entries) != 1 || result.Unchecked != 0 {
+	if result := parseManifest([]byte(data), testStore); len(result.Entries) != 1 || result.Unchecked != 0 ||
+		result.NameUnchecked != 0 {
 		t.Errorf("plain outputs: %+v", result)
 	}
 }

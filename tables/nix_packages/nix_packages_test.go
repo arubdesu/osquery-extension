@@ -285,6 +285,29 @@ func TestProfileLinkFindings(t *testing.T) {
 	}
 }
 
+// TestManifestNameUnchecked: a version 2 element whose attrPath has a character the table has
+// not established Nix accepts in the name it derives is listed incomplete, with one counted
+// warning, and the manifest is not dropped.
+func TestManifestNameUnchecked(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	manifest := `{"version":2,"elements":[{"active":true,"storePaths":["` +
+		filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0") + `"],` +
+		`"attrPath":"legacyPackages.x86_64-linux.rip?grep","originalUrl":"flake:nixpkgs","url":"` +
+		lockedRipgrep + `","outputs":["out"]}]}`
+	generationIn(t, dir, "profile", 1, "5c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", manifest)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	packages := bySource(rows, sourceProfile)
+	if len(packages) != 1 || packages[0]["name"] != "ripgrep" || packages[0]["scan_complete"] != "0" {
+		t.Fatalf("package rows = %v", packages)
+	}
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") ||
+		!strings.Contains(joined, "has not established that Nix accepts") {
+		t.Errorf("warnings = %s", joined)
+	}
+}
+
 // TestSystemProfiles: the system profiles are listed with no account, a per-user directory is
 // attributed to the rostered account of its name, and one for an account not in the roster is
 // counted.
@@ -408,7 +431,7 @@ func TestCatalogueCoversEveryCode(t *testing.T) {
 		warnEntriesTruncated, warnProfileDirUnreadable, warnProfileLinkMalformed,
 		warnProfileLinkUnmodeled, warnStoreDirUnmodeled, warnProfilesTruncated,
 		warnProfilesUnattributed, warnManifestMalformed, warnManifestUnsupported,
-		warnManifestVersionUnmodeled, warnManifestUnmodeled, warnManifestSourceUnchecked,
+		warnManifestVersionUnmodeled, warnManifestUnmodeled, warnManifestSourceUnchecked, warnManifestNameUnchecked,
 		warnManifestNixUnmodeled, warnSystemBudget, warnSystemCancelled, warnSystemRowLimit,
 		warnSystemOutputSize} {
 		if warnSentences[code] == "" {

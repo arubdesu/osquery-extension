@@ -462,6 +462,9 @@ func (reader profileReader) manifestRows(profile, storeBase string) []row {
 	if result.Unchecked > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnManifestSourceUnchecked, Count: result.Unchecked})
 	}
+	if result.NameUnchecked > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnManifestNameUnchecked, Count: result.NameUnchecked})
+	}
 	if result.Truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntriesPerFile})
 	}
