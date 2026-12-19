@@ -281,7 +281,8 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	}
 	for reads, stage := range []string{".git is opened", "FETCH_HEAD is read",
 		".gitmodules is looked for", "HEAD's log is read", ".git/shallow is read",
-		"FETCH_HEAD's time is read", "HEAD's log's time is read", ".git/logs/refs is looked for",
+		"FETCH_HEAD's time is read", "HEAD's log's time is read", "HEAD's time is read",
+		".git/logs/refs is looked for",
 		"HEAD is read", ".git/config's time is read", "FETCH_HEAD's time is read again",
 		".git/config is read"} {
 		if rows, stopped := cloneRows(scope(budget(reads)), "", cloneRel, maxRows+1); !stopped ||
@@ -289,7 +290,7 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 			t.Errorf("rows = %+v, stopped %v, want no rows before %s", rows, stopped, stage)
 		}
 	}
-	rows, stopped := cloneRows(scope(budget(12)), "", cloneRel, maxRows+1)
+	rows, stopped := cloneRows(scope(budget(13)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].Entry.Language != "" || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete", rows, stopped)
 	}
@@ -297,12 +298,12 @@ func TestCloneStopsWhenTheBudgetRunsOut(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, cloneRel, "py_env-python3.9", "lib"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	rows, stopped = cloneRows(scope(budget(17)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(18)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the listing", rows, stopped)
 	}
 	// .install_state_v1 is read only when Continue allows it after the .install_state_v2 probe.
-	rows, stopped = cloneRows(scope(budget(16)), "", cloneRel, maxRows+1)
+	rows, stopped = cloneRows(scope(budget(17)), "", cloneRel, maxRows+1)
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("rows = %+v, stopped %v, want the clone incomplete before the v1 read", rows, stopped)
 	}
@@ -338,8 +339,8 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		return dir == first
 	}, Continue: counted})
 	if len(rows) != 1 || rows[0].ProjectPath != first || rows[0].Entry.CachePath != first ||
-		!rows[0].ScanComplete || reads != 18 {
-		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 18 reads", rows, reads)
+		!rows[0].ScanComplete || reads != 19 {
+		t.Errorf("rows = %+v, %d reads, want the first clone alone, complete, after 19 reads", rows, reads)
 	}
 	for name, wanted := range map[string]func(string) bool{
 		"another directory": func(dir string) bool { return dir == filepath.Join(home, "code") },
@@ -361,10 +362,10 @@ func TestCacheRowsFollowTheScope(t *testing.T) {
 		t.Errorf("rows = %+v, want both clones listed in full", rows)
 	}
 	// The store's probe and listing, the first clone's probe, listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD and HEAD's log, whether
-	// .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD and .git/config, and
-	// its one environment's probe and install state are allowed.
-	allowed := 18
+	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log and HEAD,
+	// whether .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD and
+	// .git/config, and its one environment's probe and install state are allowed.
+	allowed := 19
 	rows = cacheRows(projectscan.HomeScope{Home: home, Wanted: all, Continue: func() bool {
 		allowed--
 		return allowed >= 0
@@ -996,7 +997,8 @@ func TestALaterFetchGivesNoRevision(t *testing.T) {
 // TestAReflogRewriteAfterALaterFetchGivesNoRevision: `git reflog expire` rewrites HEAD's log
 // with a new modification time and the entry's own time, so a later fetch whose FETCH_HEAD is
 // older than the rewritten log but newer than the second the checkout entry records gives no
-// revision.
+// revision, and neither does a later fetch in the checkout's second, whose FETCH_HEAD is newer
+// than .git/HEAD, followed by a rewrite of the log in that second.
 func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	installed := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
@@ -1005,6 +1007,7 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	logFile := filepath.Join(".git", "logs", "HEAD")
 	// checkoutEntry records 1700000000, the second of fetchTime.
 	setModTime(t, filepath.Join(installed, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second/2))
+	setModTime(t, filepath.Join(installed, ".git", "HEAD"), fetchTime.Add(time.Second*5/8))
 	setModTime(t, filepath.Join(installed, logFile), fetchTime.Add(time.Second*3/4))
 	setModTime(t, filepath.Join(rewritten, ".git", "FETCH_HEAD"), fetchTime.Add(24*time.Hour))
 	setModTime(t, filepath.Join(rewritten, logFile), fetchTime.Add(48*time.Hour))
@@ -1013,6 +1016,13 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 		"v2", 1), commitA+"\n")
 	setModTime(t, filepath.Join(inSecond, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*4/5))
 	setModTime(t, filepath.Join(inSecond, logFile), fetchTime.Add(48*time.Hour))
+	// Round 25, CodeRabbit: the checkout, a later fetch and a rewrite of the log, all in the
+	// second the checkout entry records.
+	sameSecond := writeClone(t, home, "repodddddddd", strings.Replace(shallowFetchHead, "v1.25.1",
+		"v2", 1), commitA+"\n")
+	setModTime(t, filepath.Join(sameSecond, ".git", "HEAD"), fetchTime.Add(time.Second/5))
+	setModTime(t, filepath.Join(sameSecond, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*2/5))
+	setModTime(t, filepath.Join(sameSecond, logFile), fetchTime.Add(time.Second*3/5))
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
@@ -1021,7 +1031,7 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 		" [count=1]", configDropped}
 	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld,
-		inSecond: withheld} {
+		inSecond: withheld, sameSecond: withheld} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}
@@ -1352,12 +1362,12 @@ func TestCacheReadingStopsPastTheRowCap(t *testing.T) {
 		t.Errorf("cap 1: rows = %q, want %q", got, want)
 	}
 	// The store's probe and listing, and for each clone its probe, its listing, .git, FETCH_HEAD,
-	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD and HEAD's log, whether
-	// .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD, .git/config and its
-	// environments' probes and install states: the first clone's one, and the second clone's
-	// first.
-	if reads != 34 {
-		t.Errorf("cap 1: %d reads, want 34", reads)
+	// .gitmodules, HEAD's log, .git/shallow, the times of FETCH_HEAD, HEAD's log and HEAD,
+	// whether .git/logs/refs exists, HEAD, the times of .git/config and FETCH_HEAD, .git/config
+	// and its environments' probes and install states: the first clone's one, and the second
+	// clone's first.
+	if reads != 36 {
+		t.Errorf("cap 1: %d reads, want 36", reads)
 	}
 
 }

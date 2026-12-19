@@ -677,10 +677,13 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // too. git records that time in whole seconds, so a FETCH_HEAD modified in the same second
 // passes that bound, and is then taken as earlier only when HEAD's log was last modified in that
 // second too: a log rewritten in a later second no longer orders a fetch made in the checkout's
-// second. Two equal modification times, which a file system that keeps times to the
-// second can give, or a time that cannot be read, leave the order undecided. proceed is called
-// before each time is read, and stopped is set when it returned false. fetchTime is FETCH_HEAD's
-// modification time as read.
+// second. A log rewritten in that same second still passes, so a FETCH_HEAD modified in the
+// checkout's second must also be older than .git/HEAD, which the checkout writes before its log
+// entry (files_transaction_prepare and files_transaction_finish in refs/files-backend.c) and the
+// log rewrite does not touch. Two equal modification times, which a file system that keeps times
+// to the second can give, or a time that cannot be read, leave the order undecided. proceed is
+// called before each time is read, and stopped is set when it returned false. fetchTime is
+// FETCH_HEAD's modification time as read.
 func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
 	proceed func() bool) (ordered bool, fetchTime time.Time, stopped bool) {
 	if !proceed() {
@@ -694,10 +697,20 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
 		return false, time.Time{}, true
 	}
 	logTime, ok := modTime(home, filepath.Join(cloneRel, headLogFile))
-	if !ok || (fetchTime.Unix() == checkedAt && logTime.Unix() != checkedAt) {
+	inSecond := fetchTime.Unix() == checkedAt
+	if !ok || (inSecond && logTime.Unix() != checkedAt) || !fetchTime.Before(logTime) {
 		return false, time.Time{}, false
 	}
-	return fetchTime.Before(logTime), fetchTime, false
+	if inSecond {
+		if !proceed() {
+			return false, time.Time{}, true
+		}
+		headTime, ok := modTime(home, filepath.Join(cloneRel, headFile))
+		if !ok || !fetchTime.Before(headTime) {
+			return false, time.Time{}, false
+		}
+	}
+	return true, fetchTime, false
 }
 
 // configBeforeFetch reports whether .git/config was last modified before fetchedAt, the
