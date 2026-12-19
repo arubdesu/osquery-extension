@@ -249,7 +249,8 @@ func TestBundlePathIn(t *testing.T) {
 		cases[`\work\web\gems`], cases["/work/web/gems"] = "gems", "gems"
 		cases[`\gems`], cases["/gems"], cases[`\work\web\..\gems`] = "", "", ""
 		cases[volume+"gems"], cases[strings.ToLower(volume)+"vendor/gems"] = "gems", "vendor/gems"
-		cases[volume], cases[volume+"../gems"], cases[other+"gems"] = ".", "", ""
+		// A drive alone is outside, as Bundler joins `ruby/<ABI version>` to it first.
+		cases[volume], cases[volume+"../gems"], cases[other+"gems"] = "", "", ""
 		// The drive letter is never case sensitive, so it alone in another case is inside.
 		cases[strings.ToLower(volume)+`\work\web\g`] = "g"
 		// Two separators with a `..` in the server or share, which Go does not read as a

@@ -1156,7 +1156,10 @@ func bundlePathIn(root, bundlePath string) (rel string, inside bool) {
 		volume := filepath.VolumeName(path)
 		switch {
 		case volume != "":
-			if len(volume) != 2 || !strings.EqualFold(volume, filepath.VolumeName(root)) {
+			// A drive alone is outside, as Bundler joins `<engine>/<ABI version>` to it before
+			// expand_path, and File.join writes `C:/ruby/3.4.0`, rooted at that drive.
+			if len(volume) != 2 || len(path) == len(volume) ||
+				!strings.EqualFold(volume, filepath.VolumeName(root)) {
 				return "", false
 			}
 			path = filepath.Join(root, path[len(volume):])
