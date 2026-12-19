@@ -453,7 +453,9 @@ func defaultProfileTarget(home string) defaultProfile {
 	read := func(linkDir, rel, name string) (string, bool, error) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
 		switch {
-		case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
+		// A directory on the way that is a file, such as a regular file ~/.local, means the link
+		// does not exist, which is what the scripts' `[ -e ]` finds.
+		case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
 			return "", false, nil
 		case err != nil:
 			return "", false, err

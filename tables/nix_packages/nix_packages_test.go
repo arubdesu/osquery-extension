@@ -805,3 +805,20 @@ func TestGenerationThatIsAStoreFile(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 }
+
+// TestRegularFileOnTheXDGProfilePath: a regular file at ~/.local means ~/.local/state/nix/profile
+// does not exist, so ~/.nix-profile names the profile on PATH, as the profile scripts find.
+func TestRegularFileOnTheXDGProfilePath(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	perUser := filepath.Join(nixStateDir, perUserRel, "alice")
+	generationIn(t, perUser, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, filepath.Join(perUser, "profile"), filepath.Join(home, userProfileLink))
+	testutil.WriteFile(t, filepath.Join(home, ".local"), "not a directory")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["default_profile"] != "1" ||
+		generations[0]["scan_complete"] != "1" || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+}
