@@ -52,7 +52,8 @@ func briefs(result parseResult) []string {
 func clean(t *testing.T, result parseResult) {
 	t.Helper()
 	if result.Malformed || result.LayoutUnread || result.Unsupported || result.Truncated ||
-		result.Dropped > 0 || result.DroppedValues > 0 || result.Unchecked > 0 || result.UnreadLines > 0 {
+		result.Dropped > 0 || result.DroppedValues > 0 || result.Unchecked > 0 || result.UnreadLines > 0 ||
+		result.UndecidedRemotes > 0 {
 		t.Errorf("findings: %+v", result)
 	}
 }
