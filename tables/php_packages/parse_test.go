@@ -793,6 +793,30 @@ func TestJSONInfiniteBoundsStorage(t *testing.T) {
 	}
 }
 
+// TestAllowPluginsPastTheCapIsNotARefusal: an allow-plugins object of more than maxAllowRules
+// string patterns leaves plugin_allowed unknown, but Composer reads it without stopping, so the
+// composer.json is not refused and its lock is still used, while a key PHP stores as an integer
+// past the cap still refuses it.
+func TestAllowPluginsPastTheCapIsNotARefusal(t *testing.T) {
+	patterns := make([]string, 0, maxAllowRules+1)
+	for index := range maxAllowRules + 1 {
+		patterns = append(patterns, `"vendor`+strconv.Itoa(index)+`/*":true`)
+	}
+	document := func(extra string) []byte {
+		return []byte(`{"config":{"lock":false,"allow-plugins":{` + strings.Join(patterns, ",") +
+			extra + `}}}`)
+	}
+	got := readSettings(document(""), true)
+	want := settingsLayer{allow: allowLayer{state: layerUnknown},
+		lock: lockLayer{state: layerSet, value: false}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("string patterns past the cap = %+v, want %+v", got, want)
+	}
+	if got := readSettings(document(`,"0":true`), true); !got.refused {
+		t.Errorf("an integer key past the cap = %+v, want refused", got)
+	}
+}
+
 // TestPluginAllowedBoundsAllocations: deciding plugin_allowed for every plugin row of a file
 // against the most patterns two files can merge allocates in proportion to the patterns, not to
 // rows times patterns.

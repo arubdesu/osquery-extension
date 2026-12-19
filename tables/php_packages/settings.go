@@ -45,7 +45,8 @@ type allowLayer struct {
 	boolean   bool
 	rules     []allowRule
 	// integerKey is set for an unknown value that is or may be an array with a key json_decode
-	// stores as an integer: a list with elements, an object with such a key, or one past the caps.
+	// stores as an integer: a list with elements, an object with such a key, past the caps too, or
+	// one that is not parsed.
 	// PluginManager's constructor passes that key to BasePackage::packageNameToRegexp(string), a
 	// TypeError under strict_types (PluginManager.php:95,761-764 at 2.11.4), so a composer.json
 	// with one is taken as refused.
@@ -290,7 +291,8 @@ var phpDecimalKey = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
 // empty list decodes to the same empty PHP array. A non-boolean value, a list with elements, a
 // key json_decode stores as an integer, a pattern with a byte outside printable ASCII, whose
 // case-insensitive match depends on PCRE's tables, and a file past the caps are unknown, and
-// integerKey is set for a list, an integer key and a file past the caps.
+// integerKey is set for a list with elements, an object that is not parsed and an integer key,
+// past the caps too.
 func readAllowPlugins(raw []byte) allowLayer {
 	switch string(raw) {
 	case "true":
@@ -307,16 +309,24 @@ func readAllowPlugins(raw []byte) allowLayer {
 	if raw[0] != '{' {
 		return allowLayer{state: layerUnknown}
 	}
-	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
-	if !ok || exceeded {
+	// Every key is checked for one PHP stores as an integer, past the cap too, without keeping
+	// the patterns past it, so an object of more than maxAllowRules string patterns is unknown
+	// without being taken as one Composer stops on.
+	integerKey := false
+	if !jsonMembers(raw, func(key string, _ []byte) bool {
+		integerKey = integerKey || phpIntegerKey(key)
+		return true
+	}) {
 		return allowLayer{state: layerUnknown, integerKey: true}
 	}
-	layer := allowLayer{state: layerSet, rules: make([]allowRule, 0, len(members))}
-	for _, entry := range members {
-		if phpIntegerKey(entry.key) {
-			return allowLayer{state: layerUnknown, integerKey: true}
-		}
+	if integerKey {
+		return allowLayer{state: layerUnknown, integerKey: true}
 	}
+	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
+	if !ok || exceeded {
+		return allowLayer{state: layerUnknown}
+	}
+	layer := allowLayer{state: layerSet, rules: make([]allowRule, 0, len(members))}
 	for _, entry := range members {
 		value := string(entry.value)
 		if (value != "true" && value != "false") || !printableASCII(entry.key) ||
