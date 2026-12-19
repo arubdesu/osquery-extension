@@ -899,3 +899,20 @@ func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
 		}
 	}
 }
+
+// TestAConfigStringWithNULMayStopComposer: a config string with a NUL byte, which PHP's
+// filesystem functions refuse, makes a home config.json opaque and a composer.json refused.
+func TestAConfigStringWithNULMayStopComposer(t *testing.T) {
+	for _, document := range []string{`{"config":{"cache-dir":"\u0000"}}`,
+		`{"config":{"data-dir":"/srv/a\u0000b"}}`} {
+		if got := readSettings([]byte(document), false); !got.opaque {
+			t.Errorf("home %s: not opaque", document)
+		}
+		if got := readSettings([]byte(document), true); !got.refused {
+			t.Errorf("manifest %s: not refused", document)
+		}
+	}
+	if got := readSettings([]byte(`{"config":{"cache-dir":"/srv/cache"}}`), false); got.opaque {
+		t.Error("a plain cache-dir is opaque")
+	}
+}

@@ -233,7 +233,7 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //   - a scalar value of a type the schema allows that is not a string, an integral float for the
 //     members castIntegers names included, other than a negative `cache-files-maxsize`;
 //   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
-//     members, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
+//     members, and no NUL byte, which PHP's filesystem functions refuse, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
 //     `cache-files-maxsize` outside the size grammar Config::get parses; for `bin-compat` and
 //     `gitlab-protocol`, one
 //     of its enum strings;
@@ -340,9 +340,12 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 // which createHttpDownloader opens and refuses when it is not a readable CA bundle or directory
 // (StreamContextFactory.php:230-236 at 2.11.4), or a `cache-files-maxsize` outside the size
 // grammar Config::get parses it with and refuses outside of (Config.php:434-438) when
-// FileDownloader's constructor collects the cache.
+// FileDownloader's constructor collects the cache. A string with a NUL byte, which PHP's
+// filesystem functions refuse with a ValueError, such as the mkdir Factory::createConfig makes of
+// cache-dir (Factory.php:193-205), is one Composer may stop on for any key.
 func configStringMayStop(key, text string) bool {
-	return strings.Contains(text, "{$") || (key == "cafile" || key == "capath") && text != "" ||
+	return strings.Contains(text, "{$") || strings.ContainsRune(text, 0) ||
+		(key == "cafile" || key == "capath") && text != "" ||
 		key == "cache-files-maxsize" && !maxSizeGrammar.MatchString(text)
 }
 
