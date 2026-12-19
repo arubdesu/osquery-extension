@@ -3447,6 +3447,26 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 	}
 }
 
+// TestPipenvMarkerOnDroppedEntry: an entry dropped for another field is counted in
+// entries_dropped only, not also for its marker in values_unchecked, while an unversioned file
+// entry pipenv writes, which is not listed, still has its marker counted (Gemini).
+func TestPipenvMarkerOnDroppedEntry(t *testing.T) {
+	for fields, want := range map[string]struct{ dropped, unchecked int }{
+		`"file": null, "version": "==1.0", "markers": "not a marker"`:    {1, 0},
+		`"version": ">=1.0", "markers": "not a marker"`:                  {1, 0},
+		`"markers": "not a marker"`:                                      {1, 0},
+		`"version": "==1.0", "markers": "bad \ud800"`:                    {1, 0},
+		`"file": "https://example.com/x.whl", "markers": "not a marker"`: {0, 1},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {` + fields + `}}}`))
+		if result.Malformed || len(result.Entries) != 0 || result.Dropped != want.dropped ||
+			result.Unchecked != want.unchecked {
+			t.Errorf("%s: %+v, want %d dropped and %d unchecked", fields, result, want.dropped, want.unchecked)
+		}
+	}
+}
+
 // TestPipenvLineSplits: pipenv writes a category's requirement lines to one requirements file,
 // so a line that may add an option line, such as `-i`, withholds the index of every package of
 // the category, and a single source is no exception.

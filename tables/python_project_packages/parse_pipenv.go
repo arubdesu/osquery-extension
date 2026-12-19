@@ -1681,9 +1681,6 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		gathered.drop()
 		return
 	}
-	if markerUnchecked {
-		gathered.result.Unchecked++
-	}
 	// `requirement_from_lockfile` joins a selected `file` or `path` into the requirement line,
 	// which raises for null, and splits a selected repository URL in `_vcs_url_with_ref`, where
 	// `urlparse(None)` returns bytes that `rpartition("@")` refuses, so pipenv fails on the entry.
@@ -1713,11 +1710,15 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		gathered.drop()
 		return
 	}
+	// A marker is counted only for an entry that is not dropped, so one entry gives one warning.
 	if pin == "" {
 		// pipenv selects the source by which keys are present, whatever their values, so an
-		// entry is skipped only when the value it selects names a source.
+		// entry is skipped only when the value it selects names a source. One it writes is not
+		// listed, but pip still reads its marker.
 		if (vcs != "" && repository == "") || (vcs == "" && local == "") {
 			gathered.drop()
+		} else if markerUnchecked {
+			gathered.result.Unchecked++
 		}
 		return
 	}
@@ -1725,6 +1726,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	if !pinned {
 		gathered.drop()
 		return
+	}
+	if markerUnchecked {
+		gathered.result.Unchecked++
 	}
 	found := candidate{name: entry.name, version: version, hashes: entry.hashes.strict(),
 		groups: category.groups}
