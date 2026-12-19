@@ -231,3 +231,39 @@ func TestAProjectPathConstraintSkipsSharedRows(t *testing.T) {
 		}
 	}
 }
+
+// TestAStopSharedRowsReportsTellsItsAccount: a stop SharedRows reports under an account's name
+// alone takes the account's uid and user_id, and a cap the shared rows then meet is not reported
+// to that account a second time.
+func TestAStopSharedRowsReportsTellsItsAccount(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, fixtureFile), "a")
+	called := 0
+	scan := homeOnlyScanner(&called)
+	var account fsscan.UserHome
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		account = accounts[0]
+		listed := func(name string) Row[testEntry, struct{}] {
+			return Row[testEntry, struct{}]{User: account.Name, UID: account.UID,
+				UserID: account.ID, Entry: testEntry{Name: name}, ScanComplete: true}
+		}
+		return []Row[testEntry, struct{}]{
+			{User: account.Name, Warning: Warning{Code: WarnBudgetExhaustedInHome}},
+			listed("tool-1"), listed("tool-2"),
+		}
+	}
+	found := scan.DiscoverWithin(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil, Limits{Rows: 2, Bytes: 1 << 20})
+	var stops []Row[testEntry, struct{}]
+	for _, r := range found {
+		if !r.Warning.Empty() {
+			stops = append(stops, r)
+		}
+	}
+	if len(stops) != 1 || stops[0].Warning.Code != WarnBudgetExhaustedInHome ||
+		stops[0].UID != account.UID || stops[0].UserID != account.ID {
+		t.Errorf("stop rows = %+v, want SharedRows' one stop with the account's uid and user_id",
+			stops)
+	}
+}

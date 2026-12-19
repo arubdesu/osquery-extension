@@ -10,7 +10,8 @@ import (
 // sharedRows lists the rows Scanner.SharedRows returns, keeping the listed rows within remaining
 // one account at a time, as homeRows does for one home, and reporting a cap under each account
 // that met it. An account that earlier, the rows the homes gave, already says is incomplete, by
-// a cap, the time budget or cancellation, is not told again. When the query is cancelled, or the
+// a cap, the time budget or cancellation, or that a stop SharedRows reports tells, is not told
+// again. When the query is cancelled, or the
 // deadline or a cap is spent, before SharedRows is called, it is not called, since every row it
 // listed would be dropped, and each account not yet told gets the before-shared-directory
 // finding, since which accounts the shared directory has entries for is not known without
@@ -57,15 +58,33 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 		return out
 	}
 	rows := scan.SharedRows(ctx, accounts, deadline)
-	// Grouped by the account each row is labeled with, in the order each first appears.
+	// A row labeled with only an account's name gets the account's uid and user_id, as RowsForHome
+	// labels a home's rows, so it groups with the account's other rows and a uid constraint keeps
+	// it.
+	byName := make(map[string]fsscan.UserHome, len(accounts))
+	for _, account := range accounts {
+		if _, seen := byName[account.Name]; !seen {
+			byName[account.Name] = account
+		}
+	}
+	// Grouped by the account each row is labeled with, in the order each first appears. A stop
+	// SharedRows reports under an account tells it, so the scan does not tell it again.
 	var order []fsscan.UserHome
 	groups := map[fsscan.UserHome][]Row[E, P]{}
 	for _, r := range rows {
+		if roster, named := byName[r.User]; named && r.User != "" && r.UID == "" && r.UserID == "" {
+			r.UID, r.UserID = roster.UID, roster.ID
+		}
 		account := fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID}
 		if _, seen := groups[account]; !seen {
 			order = append(order, account)
 		}
 		groups[account] = append(groups[account], r)
+		switch r.Warning.Code {
+		case WarnBudgetExhaustedInHome, WarnCancelledInHome, WarnBudgetExhaustedPreShared,
+			WarnCancelledPreShared:
+			told[account] = true
+		}
 	}
 	var out []Row[E, P]
 	for _, account := range order {
