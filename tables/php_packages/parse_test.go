@@ -42,6 +42,24 @@ func TestOrderedMembersPastTheLimit(t *testing.T) {
 	}
 }
 
+// TestACutDevNameListWithholdsProd: past the limit of dev-package-names read, a package the names
+// read do not match is not reported as prod, and is counted. A matched one is still dev.
+func TestACutDevNameListWithholdsProd(t *testing.T) {
+	names := make([]string, 0, maxEntriesPerFile+2)
+	names = append(names, `"b/b"`)
+	for index := 0; index < maxEntriesPerFile; index++ {
+		names = append(names, strconv.Quote("p/"+strconv.Itoa(index)))
+	}
+	names = append(names, `"a/a"`)
+	data := `{"packages":[{"name":"a/a","version":"1.0.0"},{"name":"b/b","version":"1.0.0"}],` +
+		`"dev-package-names":[` + strings.Join(names, ",") + `]}`
+	result := parseInstalled([]byte(data), installedDefaultFile)
+	if len(result.Entries) != 2 || result.Entries[0].DependencyType != "" ||
+		result.Entries[1].DependencyType != dependencyDev || result.DroppedValues != 1 {
+		t.Errorf("result = %+v", result)
+	}
+}
+
 // TestGlobMatch: a pattern matches the whole name, ASCII case ignored, with `*` as any run.
 func TestGlobMatch(t *testing.T) {
 	for _, testCase := range []struct {
