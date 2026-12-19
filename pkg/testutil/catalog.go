@@ -16,8 +16,8 @@ const catalogHeader = "| Code | Sentence | Details |"
 // code's sentence, because the README tells operators to match the sentence with LIKE, and
 // every code in sentences must have a row, so a new code cannot go undocumented. unreachable
 // names the codes the table can never emit, which need no row. A catalog inside a fenced code
-// block, an indented code block or an HTML comment is literal text, not a table, and is not
-// checked.
+// block, an indented code block or an HTML block, such as a comment or a <pre> element, is
+// literal text, not a table, and is not checked.
 func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[K]string,
 	unreachable ...K) {
 	t.Helper()
@@ -48,9 +48,10 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		documented[code] = true
 	}
 	inTable, wantDelimiter := false, false
-	// fence is the opening run of an open fenced code block, and inComment is set inside an HTML
-	// comment. Both are literal text, so a header or row in them is not a table.
-	fence, inComment := "", false
+	// fence is the opening run of an open fenced code block, and htmlEnd is the end condition of
+	// an open HTML block, as htmlBlockEnd returns it. Both are literal text, so a header or row
+	// in them is not a table.
+	fence, htmlEnd := "", ""
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
 		if fence != "" {
@@ -59,8 +60,10 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			}
 			continue
 		}
-		if inComment {
-			inComment = !strings.Contains(line, "-->")
+		if htmlEnd != "" {
+			if htmlBlockEnds(line, htmlEnd) {
+				htmlEnd = ""
+			}
 			continue
 		}
 		// GitHub-flavored Markdown recognizes a table only when the header is followed at once by
@@ -93,8 +96,11 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 				fence = opening
 				continue
 			}
-			if strings.HasPrefix(trimmed, "<!--") {
-				inComment = !strings.Contains(trimmed, "-->")
+			if end := htmlBlockEnd(trimmed); end != "" {
+				// A comment or an element such as <pre> can end on the line it starts on.
+				if end == endAtBlankLine || !htmlBlockEnds(trimmed, end) {
+					htmlEnd = end
+				}
 				continue
 			}
 		}
@@ -238,3 +244,47 @@ var htmlBlock = regexp.MustCompile(`(?i)^(?:<(?:script|pre|style|textarea)(?:[\s
 	`header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|` +
 	`param|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s>]|/>|$)|` +
 	`</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>\s*$)`)
+
+// endAtBlankLine is the end condition of an HTML block that a blank line ends.
+const endAtBlankLine = "\n"
+
+// htmlBlockEnd returns the end condition of the HTML block a line without its indentation
+// starts, or "" when it starts none, as GitHub-flavored Markdown's seven HTML block kinds define
+// it: the closing tag for <script>, <pre>, <style> and <textarea>, --> for a comment, ?> for a
+// processing instruction, ]]> for CDATA, > for a declaration, and a blank line for a block-level
+// tag or a line holding one whole tag. A line holding one whole tag cannot interrupt a
+// paragraph, which this scanner does not track, so such a line after a paragraph line is still
+// read as starting a block: a catalog right after one fails the check rather than passing
+// unrendered.
+func htmlBlockEnd(trimmed string) string {
+	if !htmlBlock.MatchString(trimmed) {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	for _, tag := range []string{"script", "pre", "style", "textarea"} {
+		if rest, found := strings.CutPrefix(lower, "<"+tag); found &&
+			(rest == "" || rest[0] == '>' || rest[0] == ' ' || rest[0] == '\t') {
+			return "</" + tag + ">"
+		}
+	}
+	switch {
+	case strings.HasPrefix(lower, "<!--"):
+		return "-->"
+	case strings.HasPrefix(lower, "<?"):
+		return "?>"
+	case strings.HasPrefix(lower, "<![cdata["):
+		return "]]>"
+	case strings.HasPrefix(lower, "<!"):
+		return ">"
+	}
+	return endAtBlankLine
+}
+
+// htmlBlockEnds reports whether line meets end, an end condition htmlBlockEnd returned. Closing
+// tags match in any case, as HTML's do.
+func htmlBlockEnds(line, end string) bool {
+	if end == endAtBlankLine {
+		return strings.TrimSpace(line) == ""
+	}
+	return strings.Contains(strings.ToLower(line), end)
+}

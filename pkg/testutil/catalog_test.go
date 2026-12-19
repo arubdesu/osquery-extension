@@ -37,8 +37,8 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // still ends at a blank line or at another block, as cmark-gfm ends it: a line indented four
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
 // end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
-// a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block, an indented code block or an HTML comment is literal text, so a
-// catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row is not
+// a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block, an indented code block or an HTML block, such as a comment, a <pre>
+// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -75,6 +75,13 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"only a fenced copy", "```markdown\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```\n", true},
 		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + header + "| `one` | a wrong sentence | none |\n```\n", false},
 		{"tilde-fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n~~~~\n" + header + "~~~\n| `one` | a wrong sentence | none |\n~~~~\n", false},
+		{"only a pre copy", "<pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n</pre>\n", true},
+		{"pre example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<PRE class=\"x\">\n" + header + "| `one` | a wrong sentence | none |\n</Pre>\n", false},
+		{"catalog after a pre block", "<pre>\ncode\n</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"catalog after a one-line pre block", "<pre>code</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"only a copy in a div block", "<div>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"catalog after a div block and a blank line", "<div>\n" + header + "| `one` | a wrong sentence | none |\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"only a copy in a block after a table-ending tag", header + "| `one` | the first sentence | none |\n<details>\n" + header + "| `two` | the second sentence | none |\n", true},
 		{"commented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<!--\n" + header + "| `one` | a wrong sentence | none |\n-->\n", false},
 		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},
 		{"catalog after a closed fence", "```\ncode\n```\n\n" + header + "| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
