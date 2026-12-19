@@ -714,7 +714,8 @@ func TestBazeliskLegacyStoredElsewhere(t *testing.T) {
 }
 
 // TestBazeliskLegacyTruncated: a legacy origin directory with more entries than the cap is
-// reported as cut short beside the count it gives.
+// reported as cut short beside the count it gives, with its own descriptive code rather than
+// entries_truncated, which describes a folder whose rows are incomplete.
 func TestBazeliskLegacyTruncated(t *testing.T) {
 	downloads := filepath.ToSlash(filepath.Dir(bazeliskFolderFor(runtime.GOOS)))
 	home := filepath.Join(t.TempDir(), "alice")
@@ -725,7 +726,8 @@ func TestBazeliskLegacyTruncated(t *testing.T) {
 	homeLayout(t, home, layout)
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 0 || !strings.Contains(warned, "count=1000") ||
-		!strings.Contains(warned, warnSentences[warnEntriesTruncated]) {
+		!strings.Contains(warned, warnSentences[warnBazeliskLegacyTruncated]) ||
+		strings.Contains(warned, warnSentences[warnEntriesTruncated]) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }

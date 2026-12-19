@@ -289,7 +289,7 @@ func (scan *folderScan) countLegacy(downloads string) {
 	if truncated {
 		// The count is descriptive, so a listing cut short leaves the mapping file rows complete.
 		scan.descriptive = append(scan.descriptive,
-			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxBazeliskLegacy})
+			projectscan.Warning{Code: warnBazeliskLegacyTruncated, Limit: maxBazeliskLegacy})
 	}
 }
 

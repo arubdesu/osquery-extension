@@ -231,6 +231,7 @@ Every warning row contains one sentence from the fixed list in `warnings.go` and
 | `bazeliskrc_unread` | the nearest .bazeliskrc or ~/.bazeliskrc | a project's `.bazeliskrc` |
 | `bazel_wrapper_undecided` | which tools/bazel wrapper Bazelisk runs for this project is not decided | a project's `tools/bazel` |
 | `bazelisk_legacy_downloads` | recorded project directories for Bazel binaries that Bazelisk 1.17.0 and earlier downloaded, whether or not each still holds its binary | a Bazelisk metadata folder, `count=` |
+| `bazelisk_legacy_downloads_truncated` | recorded project directories for Bazel binaries that Bazelisk 1.17.0 and earlier downloaded beside this folder are more than this scan lists | a Bazelisk metadata folder, `limit=` |
 | `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a file, or a folder or directory in it |
 
 The scan's own codes, for the roster, the project lists, storage, the caps and the budget, are the ones [go_modules](../go_modules/README.md) documents, in this table's words.
@@ -244,7 +245,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | bytes per scan | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
 | Bazelisk origin directories, mapping files in one | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
-| legacy Bazelisk origin directories, binary directories in one | 1,000 each | `entries_truncated`, descriptive like the `bazelisk_legacy_downloads` count it cuts short, so the folder's rows stay complete |
+| legacy Bazelisk origin directories, binary directories in one | 1,000 each | `bazelisk_legacy_downloads_truncated`, descriptive like the `bazelisk_legacy_downloads` count it cuts short, so the folder's rows stay complete |
 | a Bazelisk mapping file | 4 KiB | `distribution_install_undecided` |
 | entries in one distribution directory | 1,000 | `distribution_install_undecided` when that decides `installed`, otherwise `entries_truncated`, as for a Maven directory only `only-mvnw.cmd` can run against, and that row is `0` |
 | entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |

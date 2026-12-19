@@ -26,6 +26,8 @@ const (
 	warnBazeliskrcUnread      warnCode = "bazeliskrc_unread"
 	warnBazelWrapperUndecided warnCode = "bazel_wrapper_undecided"
 	warnBazeliskLegacy        warnCode = "bazelisk_legacy_downloads"
+	// warnBazeliskLegacyTruncated is descriptive, as the count it cuts short is.
+	warnBazeliskLegacyTruncated warnCode = "bazelisk_legacy_downloads_truncated"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for wrappers, and
@@ -92,6 +94,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnBazeliskLegacy: "recorded project directories for Bazel binaries that Bazelisk 1.17.0 " +
 		"and earlier downloaded are beside this folder, in a layout later releases neither read " +
 		"nor run, so they are counted, whether or not each still holds its binary, and not listed",
+	warnBazeliskLegacyTruncated: "recorded project directories for Bazel binaries that Bazelisk " +
+		"1.17.0 and earlier downloaded beside this folder are more than this scan lists, so the " +
+		"bazelisk_legacy_downloads count stops at the limit, and the rows of this folder stay complete",
 	warnDistsElsewhere: "recorded project distributions in this folder are stored with a cloud " +
 		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
 		"were not read, so they are not listed",
