@@ -326,14 +326,16 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
-			rows = append(rows, globalRows(scope, dir, path)...)
+			rows = append(rows, globalRows(scope, dir, path, state.undecided)...)
 		}
 		return rows
 	}
 }
 
-// globalRows lists one Composer home's global install.
-func globalRows(scope projectscan.HomeScope, dir composerHome, path string) []row {
+// globalRows lists one Composer home's global install. When undecided is set, Composer may not
+// use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
+// counted, except that a home without a composer.json loads no plugin in either case.
+func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided bool) []row {
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	report := newReporter(path)
 	if dir.configFinding != nil {
@@ -346,6 +348,8 @@ func globalRows(scope projectscan.HomeScope, dir composerHome, path string) []ro
 	if !dir.manifestPresent {
 		allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
 		settings.allowFrom, settings.homeAllowUnknown = "", false
+	} else if undecided {
+		allow = allowLayer{state: layerUnknown}
 	}
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {

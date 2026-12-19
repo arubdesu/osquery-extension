@@ -462,6 +462,30 @@ func TestAnUndecidedComposerHomeIsReported(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeWithholdsGlobalPluginAllowed: Composer may not use a home that is undecided,
+// so its global plugin's plugin_allowed is withheld, and without a composer.json it is still 0.
+func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	claudeList(t, home)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile), allowInstallers)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if err := os.Remove(filepath.Join(home, xdgComposerDir, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/0 complete=1") {
+		t.Errorf("without composer.json: packages = %v", got)
+	}
+}
+
 // TestAnUndecidedHomeKeepsTheSettingsThatAgree: when the two Composer homes differ only in
 // allow-plugins, the vendor-dir both give is still followed, and a home setting the default
 // explicitly agrees with one that leaves it unset.
