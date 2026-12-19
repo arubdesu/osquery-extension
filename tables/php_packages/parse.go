@@ -129,7 +129,11 @@ var (
 	hostRe             = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh, with a path
 	// relative to the user's home or an absolute one starting with one `/`.
-	scpRe = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/?[^/]`)
+	// driveRe is a Windows drive-absolute path with forward slashes, as an artifact repository
+	// writes its archive's path (ArtifactRepository::getComposerInformation at 2.11.4), which
+	// Filesystem::isLocalPath takes as local.
+	driveRe = regexp.MustCompile(`^[A-Za-z]:/[^:]*$`)
+	scpRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/?[^/]`)
 )
 
 // credentialFree reports whether no value contains a known credential format.
@@ -336,14 +340,14 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // locate sets the entry's resolved_kind and resolved_host from where Composer fetches it: the
 // dist, which it prefers because preferred-install defaults to dist (Config::$defaultConfig at
 // 2.11.4), and otherwise the source. A dist of type path is local. A dist URL with an http or
-// https scheme is remote with its host, and one with no scheme or a file scheme, such as an
-// artifact repository's, is local. A git source is git, with the host of an http, https, ssh or
-// git URL or an scp-style address. A source of type hg, svn, fossil or perforce, and any other
-// form, is not modeled and reports false with no kind. Package::setDistType and setDistUrl store
-// an empty string as null, so a dist with an empty type is no dist and the source decides, and
-// one with an empty URL, like a source with one, is not modeled. A URL with a user name, password
-// or query is reported as its host, and reports false when that part contains a credential
-// format, as a local location does when any of it does.
+// https scheme is remote with its host, and one with no scheme, a file scheme or a Windows drive
+// letter with a forward slash, such as an artifact repository's, is local. A git source is git,
+// with the host of an http, https, ssh or git URL or an scp-style address. A source of type hg,
+// svn, fossil or perforce, and any other form, is not modeled and reports false with no kind.
+// Package::setDistType and setDistUrl store an empty string as null, so a dist with an empty type
+// is no dist and the source decides, and one with an empty URL, like a source with one, is not
+// modeled. A URL with a user name, password or query is reported as its host, and reports false
+// when that part contains a credential format, as a local location does when any of it does.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	if dist[0] != nil && (!typeOK || distType != "") {
@@ -366,7 +370,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			entry.Kind = kindLocal
 			return credentialFree(location)
 		}
-		if !hasScheme && !strings.Contains(location, ":") {
+		if !hasScheme && (!strings.Contains(location, ":") || driveRe.MatchString(location)) {
 			entry.Kind = kindLocal
 			return credentialFree(location)
 		}
