@@ -91,10 +91,6 @@ func parseState(data []byte) parseResult {
 	seen := make(map[string]struct{})
 	var failure error
 	isArray := elements(container["dependencies"], func(raw []byte) bool {
-		if len(result.Entries) >= maxEntriesPerFile {
-			result.Truncated = true
-			return false
-		}
 		var dependency entry
 		var identityKey string
 		values, unchecked := result.DroppedValues, result.UncheckedValues
@@ -113,6 +109,13 @@ func parseState(data []byte) parseResult {
 			result.Dropped++
 			return true
 		}
+		if len(result.Entries) >= maxEntriesPerFile {
+			// An entry past the cap is still checked, since SwiftPM refuses the whole file for
+			// one it cannot read, and is not listed, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
+			result.Truncated = true
+			return true
+		}
 		dependency.Source, dependency.FileVersion = sourceInstalled, result.FileVersion
 		result.Entries = append(result.Entries, dependency)
 		return true
@@ -125,10 +128,6 @@ func parseState(data []byte) parseResult {
 	}
 	pairs := make(map[pairKey]struct{})
 	isArray = elements(container["artifacts"], func(raw []byte) bool {
-		if len(result.Entries) >= maxEntriesPerFile {
-			result.Truncated = true
-			return false
-		}
 		var artifact entry
 		var artifactKey pairKey
 		values, unchecked := result.DroppedValues, result.UncheckedValues
@@ -145,6 +144,13 @@ func parseState(data []byte) parseResult {
 			// An artifact not listed has no values reported, so its values are not counted.
 			result.DroppedValues, result.UncheckedValues = values, unchecked
 			result.Dropped++
+			return true
+		}
+		if len(result.Entries) >= maxEntriesPerFile {
+			// An entry past the cap is still checked, since SwiftPM refuses the whole file for
+			// one it cannot read, and is not listed, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
+			result.Truncated = true
 			return true
 		}
 		artifact.Source, artifact.FileVersion = sourceArtifact, result.FileVersion

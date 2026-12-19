@@ -40,7 +40,24 @@ func TestParsersBoundTheirMemory(t *testing.T) {
 	resolved := filled(`{"version":2,"pins":[],"x":[`, ignored, `]}`, maxFileSize)
 	state := filled(`{"version":7,"object":{"artifacts":[],"dependencies":[],"prebuilts":[]},"x":[`,
 		ignored, `]}`, maxFileSize)
+	// Pins past the per-file cap, each still checked, to the size cap.
+	var pins strings.Builder
+	pins.WriteString(`{"version":2,"pins":[`)
+	for index := 0; pins.Len() < maxFileSize-200; index++ {
+		if index > 0 {
+			pins.WriteString(",")
+		}
+		pins.WriteString(pinV2(`"identity":"p-` + strconv.Itoa(index) +
+			`","kind":"registry","location":"","state":{"version":"1.0.0"}`))
+	}
+	pins.WriteString(`]}`)
+	manyPins := pins.String()
 	for name, parse := range map[string]func(){
+		"Package.resolved of pins past the cap": func() {
+			if result := parseResolved([]byte(manyPins)); !result.Truncated {
+				t.Errorf("Package.resolved of pins past the cap not truncated: %+v", result.Truncated)
+			}
+		},
 		"Package.resolved": func() {
 			if result := parseResolved([]byte(resolved)); result.Malformed || result.FormUnsupported {
 				t.Errorf("Package.resolved not read: %+v", result)
@@ -70,6 +87,35 @@ func TestEntriesTruncated(t *testing.T) {
 	if !result.Truncated || len(result.Entries) != maxEntriesPerFile || result.Malformed {
 		t.Errorf("parsed %d entries (truncated %v, malformed %v), want %d truncated",
 			len(result.Entries), result.Truncated, result.Malformed, maxEntriesPerFile)
+	}
+}
+
+// TestEntriesPastCapChecked: SwiftPM refuses a file with one entry it cannot read, past this
+// scan's cap included, so such a file lists nothing.
+func TestEntriesPastCapChecked(t *testing.T) {
+	pins := make([]string, 0, maxEntriesPerFile+2)
+	dependencies := make([]string, 0, maxEntriesPerFile+2)
+	for index := 0; index <= maxEntriesPerFile; index++ {
+		identity := "p-" + strconv.Itoa(index)
+		pins = append(pins, pinV2(`"identity":"`+identity+`","kind":"registry","location":"","state":{"version":"1.0.0"}`))
+		dependencies = append(dependencies, dependency(identity, "registry", "",
+			`{"name":"registryDownload","version":"1.0.0"}`))
+	}
+	resolvedRepeat := append(pins, pins[0])
+	resolvedRefused := append(pins[:len(pins):len(pins)],
+		pinV2(`"identity":"last","kind":"registry","location":"","state":{"version":"1.0"}`))
+	stateRefused := append(dependencies, dependencies[0])
+	for name, result := range map[string]parseResult{
+		"Package.resolved, an identity repeated past the cap": parseResolved([]byte(resolvedV2("2", resolvedRepeat...))),
+		"Package.resolved, a version refused past the cap":    parseResolved([]byte(resolvedV2("2", resolvedRefused...))),
+		"workspace state, an identity repeated past the cap":  parseState([]byte(stateV7(stateRefused, nil))),
+		"workspace state, an artifact refused past the cap": parseState([]byte(stateV7(dependencies,
+			[]string{artifact("a", "T", `{"type":"local"}`, "relative", `{"xcframework":{}}`)}))),
+	} {
+		if !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: parsed %d entries (malformed %v), want malformed and nothing listed", name,
+				len(result.Entries), result.Malformed)
+		}
 	}
 }
 

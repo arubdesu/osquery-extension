@@ -152,7 +152,7 @@ Every file is read from the account's home down, one component at a time with sy
 | `Package.resolved`, a workspace state | 4 MiB | the file is not read; a `source_too_large` row |
 | a DerivedData `info.plist` | 64 KiB | the file is not read; a `source_too_large` row |
 | JSON nesting | 16 | the file is not read; a `swift_json_form_unsupported` row |
-| entries from one file | 5,000 | the rest of the file is not listed; an `entries_truncated` row |
+| entries from one file | 5,000 | the rest of the file is checked but not listed, so a file SwiftPM refuses for an entry past the cap still lists nothing; an `entries_truncated` row |
 | entries listed in DerivedData | 5,000 | entries past it are not read; a `swift_derived_data_truncated` row |
 | project directories read in DerivedData | 200, the most recently modified | older ones are not read; a descriptive `swift_derived_data_older` row |
 | package rows in one query | 20,000 | as in `js_packages`: `row_limit_reached_during_home` and `row_limit_reached_before_home` rows |

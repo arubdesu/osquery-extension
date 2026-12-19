@@ -72,10 +72,6 @@ func parseResolved(data []byte) parseResult {
 	seen := make(map[string]struct{})
 	var failure error
 	isArray := elements(pins, func(raw []byte) bool {
-		if len(result.Entries) >= maxEntriesPerFile {
-			result.Truncated = true
-			return false
-		}
 		var pin entry
 		var identityKey string
 		values, unchecked := result.DroppedValues, result.UncheckedValues
@@ -101,6 +97,13 @@ func parseResolved(data []byte) parseResult {
 			// A pin not listed has no values reported, so its values are not counted.
 			result.DroppedValues, result.UncheckedValues = values, unchecked
 			result.Dropped++
+			return true
+		}
+		if len(result.Entries) >= maxEntriesPerFile {
+			// An entry past the cap is still checked, since SwiftPM refuses the whole file for
+			// one it cannot read, and is not listed, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
+			result.Truncated = true
 			return true
 		}
 		pin.Source = sourceResolved
