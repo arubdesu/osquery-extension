@@ -171,7 +171,7 @@ A TOML date-time is read as the tool that reads the file reads it, not as BurntS
 
 When the decoder also refuses the file, the earlier of the two lines is reported, and a refused offset makes the file malformed even when the decoder stops first at a number it cannot read, as the tool refuses the file either way. The line reported is then the refused value's when it comes before the number. When it comes on or after the number's line, no `line=` is given, as the decoder has not read the text after the number, where a syntax error the tool stops at first may be.
 
-So a project's inventory of the packages this table lists is complete when every one of its package rows reads `scan_complete = 1` and it has no warning row about one of its lock files. This query lists the projects with such a warning row:
+So a project's inventory of the packages this table lists is complete when every one of its package rows reads `scan_complete = 1`, it has no warning row about one of its lock files, and its user's inventory is complete as the next paragraph describes, as a project the scan does not reach, such as one past the query budget, has no rows and no warning row of its own. Those user warnings, such as `budget_exhausted_during_home`, have an empty `project_path`, so a query by project does not return them. This query lists the projects with a lock file warning row:
 
 ```sql
 SELECT DISTINCT user, project_path, warning FROM python_project_packages
