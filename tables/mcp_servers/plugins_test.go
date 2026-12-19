@@ -1466,10 +1466,9 @@ func assertPluginRowAlso(t *testing.T, home string, wantCode, wantAlso warnCode)
 	t.Fatal("no row for srv")
 }
 
-// A server declared after a manifest source that fails is not shadowed, so it keeps
-// scan_complete = 1. finalizeBySource read the earlier server's plugin_declaration_shadowed as
-// a failure of the whole manifest and marked the later server incomplete too, but only when the
-// earlier server had no other warning, because the code was then in Also.
+// A server declared after a manifest source that fails is not shadowed, whether or not the
+// earlier server has another warning, which puts the code in Also. It reads scan_complete = 0
+// because the failed source is one its plugin version's manifest declares.
 func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1499,8 +1498,10 @@ func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
 				t.Errorf("srv1 scan_complete=%v warning=%+v, want 0 and %s (fixture wrong)",
 					srv1.ScanComplete, srv1.Warning, warnPluginShadowedDecl)
 			}
-			if !srv2.ScanComplete || !srv2.Warning.empty() {
-				t.Errorf("srv2 scan_complete=%v warning=%+v, want 1 and no warning",
+			// broken.json is a source the version's manifest declares, so its finding leaves
+			// srv2 incomplete, and srv2 comes after it, so it is not shadowed.
+			if srv2.ScanComplete || !srv2.Warning.empty() {
+				t.Errorf("srv2 scan_complete=%v warning=%+v, want 0 and no warning",
 					srv2.ScanComplete, srv2.Warning)
 			}
 		})

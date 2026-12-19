@@ -833,7 +833,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		sources := append([]manifestSource{{Rel: ref.Rel}}, extra...)
 
 		var rows []Server
-		interrupted, exhausted := false, false
+		// declaredFinding records a source-scope finding without a server name about a source the
+		// manifest declares, such as a parse failure or skipped entries. Every source the manifest
+		// declares belongs to each server row of the version, so the finding marks them all.
+		interrupted, exhausted, declaredFinding := false, false, false
 		latest := map[string]int{}
 		// What each file read for this version returned, failures included, so a manifest that
 		// names the same file twice pays for it once and is charged against
@@ -1040,6 +1043,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			if hasScope(produced, scopeSource) {
 				shadowEarlier()
 			}
+			if source.Declared && slices.ContainsFunc(produced, func(row Server) bool {
+				return row.rawName == "" && !row.Warning.empty() && row.Warning.Code.scope() == scopeSource
+			}) {
+				declaredFinding = true
+			}
 			for _, row := range produced {
 				// The original name, which is the honest test for whether this row names a
 				// server at all: a name that redacted to the marker is still a named
@@ -1082,10 +1090,12 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			}
 		}
 		rows = finalizeBySource(home, rows)
-		// A plugin-scope finding, or a budget that ran out between this version's sources,
-		// means the version's servers may not all be listed, so each of its server rows is
-		// incomplete. Other plugin versions and other sources are unaffected.
-		if interrupted || hasScope(manifestRows, scopePlugin) || hasScope(rows, scopePlugin) {
+		// A plugin-scope finding, a source-scope finding about a declared source, or a budget that
+		// ran out between this version's sources, means the version's servers may not all be
+		// listed, so each of its server rows is incomplete. Other plugin versions and other
+		// sources are unaffected.
+		if interrupted || declaredFinding || hasScope(manifestRows, scopePlugin) ||
+			hasScope(rows, scopePlugin) {
 			for i := range rows {
 				if rows[i].rawName != "" {
 					rows[i].ScanComplete = false

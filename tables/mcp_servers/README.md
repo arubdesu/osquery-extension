@@ -385,7 +385,7 @@ A user whose scan fell short. Some of the user's configuration is not listed, an
 | `plugin_manifest_invalid_declaration` | a plugin manifest declares MCP servers with a value of a type the field does not accept, so that declaration was not read | `count=` |
 | `plugin_manifest_path_too_long` | a plugin manifest names an MCP configuration file whose path is longer than this table reads, so any servers it declares are not listed | `count=`, the declarations; `limit=1024` |
 
-**About one source file: that file's rows read `scan_complete = 0`.** Source scope. `source_path` names the file. `plugin_declaration_shadowed` sits on the server rows it qualifies; the others are diagnostic rows.
+**About one source file: that file's rows read `scan_complete = 0`.** Source scope. `source_path` names the file. `plugin_declaration_shadowed` sits on the server rows it qualifies; the others are diagnostic rows. A diagnostic row about a source a plugin manifest declares, a file or an inline map, also sets every server row of that plugin version to `0`, because a plugin server row's `scan_complete` covers every source its manifest declares. A server declared after that source does not name `plugin_declaration_shadowed`, since the failed source cannot redefine it.
 
 | Code | Sentence | Details |
 | --- | --- | --- |
