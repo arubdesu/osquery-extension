@@ -325,7 +325,7 @@ func versionSelection(home, owner, versionRel, marketplace, plugin string,
 	selected map[string]map[string]struct{}, selectionKnown bool) pluginSelection {
 	markerRel := filepath.Join(versionRel, pluginOrphanMarkerName)
 	markerOpts := probeReadOpts(maxOrphanMarker, owner)
-	if _, err := fsscan.ReadBoundedUnder(home, markerRel, markerOpts); err == nil {
+	if _, err := readOrphanMarker(home, markerRel, markerOpts); err == nil {
 		return versionSuperseded
 	} else if fsscan.ClassifyError(err) != fsscan.ClassAbsent {
 		// The marker exists and could not be read, or the read was refused. Its presence is
@@ -358,6 +358,9 @@ func versionSelection(home, owner, versionRel, marketplace, plugin string,
 	// since the cost is a qualified row and the alternative is a false `enabled`.
 	return versionSuperseded
 }
+
+// readOrphanMarker reads a version's orphan marker. Tests substitute it to count the reads.
+var readOrphanMarker = fsscan.ReadBoundedUnder
 
 // maxOrphanMarker bounds the marker read. Claude writes a timestamp; anything larger is not
 // the file this is looking for, and the read exists only to learn whether it is there.

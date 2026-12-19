@@ -2188,9 +2188,16 @@ func TestACancellationBeforeAKnownEmptyRootDeclarationDoesNotShadow(t *testing.T
 // TestEachPluginEvidenceReadChecksTheBudget: the enablement settings, the installation records
 // and the orphan marker are each a read, and a query cancelled after one of them starts none of
 // the others. With each budget check made the point of cancellation in turn, some point stops
-// after the settings and before the records, and some after the records and before the version
-// is listed.
+// after the settings and before the records, and some after the records and before the orphan
+// marker is read, which the uncancelled run reads.
 func TestEachPluginEvidenceReadChecksTheBudget(t *testing.T) {
+	markerReads := 0
+	saved := readOrphanMarker
+	t.Cleanup(func() { readOrphanMarker = saved })
+	readOrphanMarker = func(root, rel string, opts fsscan.ReadOpts) ([]byte, error) {
+		markerReads++
+		return saved(root, rel, opts)
+	}
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{`)
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{`)
@@ -2199,9 +2206,13 @@ func TestEachPluginEvidenceReadChecksTheBudget(t *testing.T) {
 	deadline := time.Now().Add(time.Hour)
 	counter := &errCounter{Context: context.Background()}
 	claudePluginRefs(counter, home, ownerID(), deadline)
+	if markerReads == 0 {
+		t.Fatal("the uncancelled run read no orphan marker (fixture wrong)")
+	}
 	beforeRecords, beforeVersion := false, false
 	for point := range counter.calls + 1 {
-		refs, warnings, stopped := claudePluginRefs(
+		markerReads = 0
+		_, warnings, stopped := claudePluginRefs(
 			&errAfter{Context: context.Background(), remaining: point}, home, ownerID(), deadline)
 		settings, records := false, false
 		for _, w := range warnings {
@@ -2212,7 +2223,7 @@ func TestEachPluginEvidenceReadChecksTheBudget(t *testing.T) {
 			continue
 		}
 		beforeRecords = beforeRecords || (settings && !records)
-		beforeVersion = beforeVersion || (records && len(refs) == 0)
+		beforeVersion = beforeVersion || (records && markerReads == 0)
 	}
 	if !beforeRecords || !beforeVersion {
 		t.Errorf("a stop between the settings and the records = %v, between the records and the version = %v; want both",
