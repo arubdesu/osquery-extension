@@ -175,7 +175,7 @@ One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WAL
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/service'` reads only the named directory, as in `js_packages`. Naming a home's `files-2.1` folder reads only that cache, and no project. Naming it with a `group_id` or `artifact_id` that the cache has no file of returns nothing, as naming a project whose lock files do not list the module does, and not the `project_path_without_rows` row, whose sentence is about lock files. A cache that was not read in full returns its own warning rows. When the home could not be read, or the query stopped before its cache was read, the `project_path_without_rows` row is returned with the named group and module, because the home's own warning row has an empty `project_path`, which the constraint drops.
+`WHERE project_path = '/Users/alice/code/service'` reads only the named directory, as in `js_packages`. Naming a home's `files-2.1` folder reads only that cache, and no project. Naming it with a `group_id` or `artifact_id` that the cache has no file of returns nothing, as naming a project whose lock files do not list the module does, and not the `project_path_without_rows` row, whose sentence is about lock files. A cache that was not read in full returns its own warning rows. When the home could not be read, or the query stopped before its cache was read, the `project_path_without_rows` row is returned with the named group and module, because the home's own warning row has an empty `project_path`, which the constraint drops. A warning about another named directory in the home, such as one that could not be opened, does not keep it, as the cache was still read in full.
 
 ## Narrowing by group and module
 

@@ -114,11 +114,13 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	scan := scanner
 	scan.HomeRows = func(scope projectscan.HomeScope) []row { return cacheRows(scope, groups, modules) }
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
-	// unread is the accounts with a finding about the whole home, such as one that could not be
-	// read or a stop before its cache was read.
+	// unread is the accounts whose cache may not have been read in full: a home that could not
+	// be read, or a stop for the time budget, a cancellation or an output cap. A finding about
+	// another project in the home, such as one that could not be opened, also has an empty
+	// project_path but leaves the cache read.
 	unread := map[string]struct{}{}
 	for _, r := range found {
-		if r.Warning.Code != "" && r.ProjectPath == "" {
+		if _, stop := homeUnreadCodes[r.Warning.Code]; stop && r.ProjectPath == "" {
 			unread[r.User] = struct{}{}
 		}
 	}
@@ -141,13 +143,27 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	return rows, nil
 }
 
+// homeUnreadCodes is the scan's warning codes after which a home's files-2.1 folder may not
+// have been read in full.
+var homeUnreadCodes = map[projectscan.Code]struct{}{
+	projectscan.WarnHomeUnreadable:         {},
+	projectscan.WarnBudgetExhaustedPreHome: {},
+	projectscan.WarnBudgetExhaustedInHome:  {},
+	projectscan.WarnCancelledPreHome:       {},
+	projectscan.WarnCancelledInHome:        {},
+	projectscan.WarnRowLimitPreHome:        {},
+	projectscan.WarnRowLimitInHome:         {},
+	projectscan.WarnOutputSizePreHome:      {},
+	projectscan.WarnOutputSizeInHome:       {},
+}
+
 // narrowedCacheWithoutRows reports whether r is the project_path_without_rows row for a home's
 // files-2.1 folder that a project_path constraint names, under a group_id or artifact_id
 // constraint. A cache that was read and has no file of the named groups and modules, or that is
 // absent, has no row to return, and a cache that was not read in full returns its own warning
 // rows, so the row would only say the folder has no lock files. generate keeps the row for an
-// account with a finding about the whole home, whose project_path is empty, as the row is then
-// the only one with the named path.
+// account whose home was not read or whose scan stopped, as that finding's project_path is
+// empty and the row is then the only one with the named path.
 func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 	return (groups != nil || modules != nil) && r.Warning.Code == projectscan.WarnNamedPathNoRows &&
 		r.Home != "" && r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))

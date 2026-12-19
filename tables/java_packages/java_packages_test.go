@@ -294,6 +294,40 @@ func TestNamedCacheInAnUnreadHomeKeepsItsRow(t *testing.T) {
 	}
 }
 
+// TestNamedCacheBesideAnUnreadableProjectIsEmpty: naming a home's files-2.1 folder with a group
+// it has no file of, beside a named project directory that could not be opened, returns only the
+// project's row. The project's row has an empty project_path but says nothing about the cache,
+// which was read in full.
+func TestNamedCacheBesideAnUnreadableProjectIsEmpty(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "com.foo", "bar", "1.0", jarSHA1Dir, "bar-1.0.jar")
+	other := filepath.Join(home, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	original := seams
+	t.Cleanup(func() { seams = original })
+	seams.ProbeProject = func(probed, rel string) error {
+		if rel == "other" {
+			return fs.ErrPermission
+		}
+		return original.ProbeProject(probed, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+		"project_path": {cachePath, other}, "group_id": {"org.apache"}}))
+	unreadable := false
+	for _, r := range rows {
+		if r["project_path"] == cachePath {
+			t.Errorf("row for the cache: %q", r["warning"])
+		}
+		unreadable = unreadable || strings.Contains(r["warning"], "could not be opened")
+	}
+	if !unreadable {
+		t.Errorf("rows = %v, want the project_directory_unreadable row", rows)
+	}
+}
+
 // TestCacheElsewhereIsOneRow: a cache whose folder is stored by a cloud provider is one warning
 // row and is not listed.
 func TestCacheElsewhereIsOneRow(t *testing.T) {
