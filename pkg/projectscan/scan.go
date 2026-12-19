@@ -154,8 +154,9 @@ type Scanner[E Entry, P, F any] struct {
 	// SharedRows, when set, lists a directory outside every home once per query, after the homes,
 	// such as a package manager's prefix whose entries belong to the accounts that own them. It
 	// gets the query's context, the requested accounts whose homes the roster listed, and the
-	// deadline, and labels each row with the account it attributes the row to, or none. It
-	// reports its own stops, under the accounts they leave rows unlisted for, as only it knows
+	// deadline, and labels each row with the account it attributes the row to, or none. A row
+	// labeled with a name alone gets that account's uid and user_id when exactly one requested
+	// account has the name, and keeps the name alone otherwise. It reports its own stops, under the accounts they leave rows unlisted for, as only it knows
 	// which those are: WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the
 	// directory, and WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. The
 	// scan applies the output caps to the listed rows one account at a time, in the order each

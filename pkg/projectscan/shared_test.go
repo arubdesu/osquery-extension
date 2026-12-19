@@ -298,3 +298,33 @@ func TestACapLeavesAWholeSharedDirectoryComplete(t *testing.T) {
 		t.Errorf("complete = %v, want %v", complete, want)
 	}
 }
+
+// TestASharedRowNamingADuplicatedUsernameKeepsTheNameAlone: a SharedRows row labeled with a name
+// two requested accounts share, with different uids, gets neither account's uid or user_id, and a
+// row naming a username only one account has gets that account's.
+func TestASharedRowNamingADuplicatedUsernameKeepsTheNameAlone(t *testing.T) {
+	scan := fixtureScanner()
+	scan.SharedRows = func(_ context.Context, _ []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{
+			{User: "build", Entry: testEntry{Name: "owned-by-999001"}, ScanComplete: true},
+			{User: "alice", Entry: testEntry{Name: "owned-by-alice"}, ScanComplete: true},
+		}
+	}
+	accounts := []fsscan.UserHome{
+		{Name: "alice", UID: "501", ID: "501", Path: "/home-alice"},
+		{Name: "build", UID: "1000", ID: "1000", Path: "/real"},
+		{Name: "build", UID: "999001", ID: "999001", Path: "/dyn"},
+	}
+	limits := Limits{Rows: 10, Bytes: 1 << 20}
+	found := scan.sharedRows(context.Background(), accounts, time.Now().Add(time.Hour), limits,
+		limits, nil)
+	labels := map[string]string{}
+	for _, r := range found {
+		labels[r.Entry.Name] = r.User + "/" + r.UID + "/" + r.UserID
+	}
+	want := map[string]string{"owned-by-999001": "build//", "owned-by-alice": "alice/501/501"}
+	if !reflect.DeepEqual(labels, want) {
+		t.Errorf("labels = %v, want %v", labels, want)
+	}
+}

@@ -60,11 +60,15 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 	rows := scan.SharedRows(ctx, accounts, deadline)
 	// A row labeled with only an account's name gets the account's uid and user_id, as RowsForHome
 	// labels a home's rows, so it groups with the account's other rows and a uid constraint keeps
-	// it.
+	// it. A name two requested accounts share, with different uids, says neither, so the row keeps
+	// the name alone rather than taking another account's uid.
 	byName := make(map[string]fsscan.UserHome, len(accounts))
+	shared := map[string]bool{}
 	for _, account := range accounts {
-		if _, seen := byName[account.Name]; !seen {
+		if first, seen := byName[account.Name]; !seen {
 			byName[account.Name] = account
+		} else if first.UID != account.UID || first.ID != account.ID {
+			shared[account.Name] = true
 		}
 	}
 	// Grouped by the account each row is labeled with, in the order each first appears. A stop
@@ -72,7 +76,8 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 	var order []fsscan.UserHome
 	groups := map[fsscan.UserHome][]Row[E, P]{}
 	for _, r := range rows {
-		if roster, named := byName[r.User]; named && r.User != "" && r.UID == "" && r.UserID == "" {
+		if roster, named := byName[r.User]; named && !shared[r.User] && r.User != "" && r.UID == "" &&
+			r.UserID == "" {
 			r.UID, r.UserID = roster.UID, roster.ID
 		}
 		account := fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID}
