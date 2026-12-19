@@ -68,7 +68,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnDirectoryTruncated: "this directory has more entries than this table reads, so " +
 		"binaries past the limit are not listed",
 	warnEntriesDropped: "entries in this directory have a name outside the grammar this table " +
-		"reports, or containing a known credential format, and are not listed",
+		"reports, or containing a known credential format or credential-named assignment, and are " +
+		"not listed",
 	warnVersionsNotListed: "Node.js versions nvm installed were not listed: more than this table " +
 		"reads, the least recently modified first, a version directory that is a symbolic link, " +
 		"or a name that is not a version",

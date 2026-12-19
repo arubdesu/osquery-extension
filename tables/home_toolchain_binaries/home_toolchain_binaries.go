@@ -215,9 +215,13 @@ var (
 // maxLinkTargetLength bounds a link's text: macOS's PATH_MAX.
 const maxLinkTargetLength = 1024
 
-// validName reports whether a listed file name can be reported.
+// validName reports whether a listed file name can be reported. A name with a credential-named
+// assignment, such as tool.--api-key=value, which the grammar admits and redact.Secret rewrites,
+// cannot. Comparing with redact.String checks only the assignment, not String's bare sk- and
+// gitlab-<word>- formats, which command names such as gitlab-ci-multi-runner-darwin-arm64 share.
 func validName(name string) bool {
-	return fileName.MatchString(name) && !redact.ContainsDistinctiveToken(name)
+	return fileName.MatchString(name) && !redact.ContainsDistinctiveToken(name) &&
+		redact.Secret(name) == redact.String(name)
 }
 
 // checkValues drops each value of entry that fails its grammar or the credential check, and

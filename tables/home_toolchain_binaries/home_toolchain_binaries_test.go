@@ -101,15 +101,15 @@ func TestPublishCoversEverySchemaColumn(t *testing.T) {
 }
 
 // TestListsTheFilesOfEachDirectory: a file in a toolchain directory is listed with its format,
-// size and SHA-256, and a file name outside the grammar is counted in a directory row.
+// size and SHA-256, and a file name outside the grammar or with a credential-named assignment is
+// counted in a directory row.
 func TestListsTheFilesOfEachDirectory(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	script := "#!/bin/sh\nexec true\n"
-	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "tool"), script)
-	testutil.WriteFile(t, filepath.Join(home, "go", "bin", "two words"), script)
-	testutil.WriteFile(t, filepath.Join(home, "go", "bin", ".hidden"), script)
-	makeExecutable(t, filepath.Join(home, "go", "bin", "tool"), filepath.Join(home, "go", "bin",
-		"two words"), filepath.Join(home, "go", "bin", ".hidden"))
+	for _, name := range []string{"tool", "two words", ".hidden", "tool.--api-key=example-value"} {
+		testutil.WriteFile(t, filepath.Join(home, "go", "bin", name), script)
+		makeExecutable(t, filepath.Join(home, "go", "bin", name))
+	}
 	rows := query(t, home, nil)
 	tool := byName(rows)["go/bin/tool"]
 	if tool == nil {
@@ -127,8 +127,15 @@ func TestListsTheFilesOfEachDirectory(t *testing.T) {
 		t.Errorf("rows = %v, want only tool listed", byName(rows))
 	}
 	if warning := warnings(rows)["go/bin"]; !strings.HasPrefix(warning,
-		warnSentences[warnEntriesDropped]) || !strings.Contains(warning, "count=1") {
-		t.Errorf("go/bin warning = %q, want %s with count=1", warning, warnEntriesDropped)
+		warnSentences[warnEntriesDropped]) || !strings.Contains(warning, "count=2") {
+		t.Errorf("go/bin warning = %q, want %s with count=2", warning, warnEntriesDropped)
+	}
+	// A command name that shares redact.String's gitlab-<word>- format has no assignment.
+	for name, want := range map[string]bool{"tool.--api-key=example-value": false,
+		"tool.--token=x": false, "gitlab-ci-multi-runner-darwin-arm64": true, "a=b": true} {
+		if validName(name) != want || (publish(row{Entry: binaryEntry{Name: name}})["name"] == name) != want {
+			t.Errorf("name %s reported = %v, want %v", name, !want, want)
+		}
 	}
 }
 

@@ -63,7 +63,7 @@ Those tables report no account (core osquery's `file` table has the `uid`). On o
 - A regular file with an execute bit on macOS and Linux, and every regular file on Windows, which has no execute bit. A regular file with no execute bit, such as the `env` script uv writes into `~/.local/bin`, is not a command and is not listed. The execute bits come from the directory listing's `lstat`, before the file is opened, so such a file gives no row even when another account owns it, is not counted in `entries_dropped` nor in a budget or cancellation row, and the open file's mode is checked again.
 - A symbolic link, whatever it names (see "Symbolic links").
 - A hidden file, such as `.DS_Store`, a directory, a FIFO, a socket, a device and on Windows a junction are not listed.
-- A name outside the grammar in "What reaches a column" is counted in an `entries_dropped` row for the directory and not listed.
+- A name outside the grammar in "What reaches a column", or with a known credential format or a credential-named assignment, is counted in an `entries_dropped` row for the directory and not listed.
 
 ### Symbolic links
 
@@ -155,7 +155,7 @@ The warning column contains a fixed sentence for each code, integers and values 
 | --- | --- | --- |
 | `directory_unreadable` | directory | the directory exists and could not be listed, including an entry whose type or owner could not be read for a reason other than its removal, or is a symbolic link, with `reason=` from the closed set of refusals, such as `refused_path` or `denied` |
 | `directory_truncated` | directory | the directory has more entries than the table reads, with `limit=` |
-| `entries_dropped` | directory | entries whose name is outside the grammar, with `count=` |
+| `entries_dropped` | directory | entries whose name is outside the grammar or has a known credential format or a credential-named assignment, with `count=` |
 | `node_versions_not_listed` | directory | nvm versions not listed: older than the 32 kept, a link, or not a version name, with `count=`, or more entries than are read, with `limit=` |
 | `link_unreadable` | binary | the link could not be read, with `reason=` |
 | `file_unreadable` | binary | the file could not be opened or read, with `reason=`, such as `owner_mismatch` or `cloud_placeholder` |
@@ -174,7 +174,7 @@ The codes for the account roster, the home, the time budget and the output caps 
 
 Every column has a value from a closed set, an integer, a hash in lowercase hex, the account's name and identifiers as osquery's `users` table reports them, or a value checked against a grammar and the credential check. A value that fails is dropped and counted, never rewritten.
 
-- **`name`** is an ASCII letter, digit or underscore first, then those, dots, dashes, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character or a known credential format is counted in `entries_dropped` and its file is not read.
+- **`name`** is an ASCII letter, digit or underscore first, then those, dots, dashes, plus signs, at signs, commas, equals signs and tildes, at most 128 bytes. A name with a space, a non-ASCII character, a known credential format or a credential-named assignment, such as `tool.--api-key=value`, is counted in `entries_dropped` and its file is not read. A name such as `gitlab-ci-multi-runner-darwin-arm64`, which shares the `gitlab-` and a word prefix of a credential format but is not one, is listed.
 - **`directory`** is one of the fixed paths above, an nvm version directory whose version matches `v` and three numbers, optionally followed by a hyphen, up to 40 letters, digits or hyphens, and up to four dot-separated numbers, or the absolute path of the Homebrew prefix's `bin` directory, such as `/opt/homebrew/bin`.
 - **`link_target`** is printable ASCII, a space included, at most 1,024 bytes, with no known credential format and no credential-named assignment. It is the one value written by hand with no narrower grammar, because a user names their directories, so a directory a user names after an opaque secret still reaches the column.
 - **`signing_id`** is an ASCII letter or digit first, then those, dots, dashes, underscores and plus signs, at most 255 bytes, and `team_id` is ten uppercase letters or digits.
