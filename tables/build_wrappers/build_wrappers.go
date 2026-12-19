@@ -187,6 +187,9 @@ func settleBazelRows(found []row, homes map[string]*bazelHome) []row {
 		if result.dropped > 0 {
 			note(bazelVersionFile, projectscan.Warning{Code: warnValuesDropped, Count: result.dropped})
 		}
+		if result.droppedSettings > 0 {
+			note(bazeliskrcFile, projectscan.Warning{Code: warnValuesDropped, Count: result.droppedSettings})
+		}
 		if result.notModeled > 0 {
 			note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcNotModeled, Count: result.notModeled})
 		}

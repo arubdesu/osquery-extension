@@ -289,11 +289,13 @@ func (config bazelConfig) get(key string) (rcValue, bool) {
 // bazelResolution is what settling a project row gave: the findings to report beside it and
 // whether the row is complete.
 type bazelResolution struct {
-	dropped, notModeled int
-	wrapperUndecided    bool
-	configUnread        bool
-	readersDiffer       bool
-	complete            bool
+	// dropped counts the values dropped from .bazelversion, and droppedSettings those from the
+	// .bazeliskrc files.
+	dropped, droppedSettings, notModeled int
+	wrapperUndecided                     bool
+	configUnread                         bool
+	readersDiffer                        bool
+	complete                             bool
 }
 
 // resolveBazel settles a Bazelisk project row's values from its project's files and the account's
@@ -338,8 +340,10 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		if !versionFailed {
 			version, defaultHost, versionFailed = readBazelVersionSpec(spec)
 		}
-		if versionFailed {
+		if versionFailed && versionFromFile(config, project.version) {
 			result.dropped++
+		} else if versionFailed {
+			result.droppedSettings++
 		} else if version != "" && !result.readersDiffer {
 			entry.Version = version
 		}
@@ -359,7 +363,7 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	case base.set() && format.set():
 		// Bazelisk refuses both at once when it downloads.
 		entry.URLCredential = rcCredential(base) || rcCredential(format)
-		result.dropped++
+		result.droppedSettings++
 	case format.set():
 		checksum, checksumKnown := config.get(keyVerifySHA256)
 		if strings.Contains(format.text, "%h") && !checksumKnown {
@@ -374,7 +378,7 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		if ok {
 			entry.Host = host
 		} else {
-			result.dropped++
+			result.droppedSettings++
 		}
 	case base.set():
 		entry.URLCredential = rcCredential(base)
@@ -382,7 +386,7 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		if ok {
 			entry.Host = host
 		} else {
-			result.dropped++
+			result.droppedSettings++
 		}
 	case specKnown && !versionFailed:
 		entry.Host = defaultHost
@@ -399,7 +403,7 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	if checksum, known := config.get(keyVerifySHA256); !known {
 		unknown()
 	} else {
-		result.dropped += readChecksum(checksum.text, checksum.set(),
+		result.droppedSettings += readChecksum(checksum.text, checksum.set(),
 			&entry.DistributionSHA256Recorded, &entry.DistributionSHA256)
 	}
 
@@ -423,10 +427,17 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	default:
 		entry.JarSHA256 = project.wrapperSHA256
 	}
-	if result.dropped > 0 {
+	if result.dropped > 0 || result.droppedSettings > 0 {
 		result.complete = false
 	}
 	return entry, result
+}
+
+// versionFromFile reports whether Bazelisk takes the version from .bazelversion, as
+// bazelVersionSpec does, when the configuration is known.
+func versionFromFile(config bazelConfig, line bazelVersionLine) bool {
+	value, _ := config.get(keyUseBazelVersion)
+	return !value.set() && (line.text != "" || line.oversized)
 }
 
 // bazelVersionSpec is the version text Bazelisk takes, whether it is known, and whether Bazelisk

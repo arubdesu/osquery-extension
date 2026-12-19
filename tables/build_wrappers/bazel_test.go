@@ -199,7 +199,7 @@ func TestBazelDownloadURLs(t *testing.T) {
 			bazeliskrcFile: rc})
 		rows, warned := bazelRows(t, home)
 		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["scan_complete"] != "0" ||
-			!strings.Contains(warned, ".bazelversion: values in this file") {
+			!strings.Contains(warned, ".bazeliskrc: values in this file") {
 			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
 		}
 	}
@@ -342,7 +342,7 @@ func TestBazelDownloadURLParsing(t *testing.T) {
 			bazeliskrcFile: rc})
 		rows, warned := bazelRows(t, home)
 		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["scan_complete"] != "0" ||
-			!strings.Contains(warned, ".bazelversion: values in this file") {
+			!strings.Contains(warned, ".bazeliskrc: values in this file") {
 			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
 		}
 	}
@@ -567,5 +567,18 @@ func TestBazelFormatURLEscapeVaries(t *testing.T) {
 			host != "mirror.example.com" {
 			t.Errorf("%q = %q %v", format, host, ok)
 		}
+	}
+}
+
+// TestBazelDroppedSettingSource: a value dropped from a .bazeliskrc is counted against
+// .bazeliskrc, and one from .bazelversion against .bazelversion.
+func TestBazelDroppedSettingSource(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazeliskrcFile: "BAZELISK_VERIFY_SHA256=not-a-checksum\n"})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "7.4.1" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, ".bazeliskrc: values in this file") ||
+		strings.Contains(warned, ".bazelversion: values in this file") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
