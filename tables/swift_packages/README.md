@@ -46,7 +46,7 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 
 | Column | Content |
 | --- | --- |
-| `package_identity` | SwiftPM's identity for the package, as the file records it, or for a version 1 pin as SwiftPM derives it from `repositoryURL`: the last path component with `.git` removed, lowercased |
+| `package_identity` | SwiftPM's identity for the package, as the file records it, or for a version 1 pin as SwiftPM derives it from `repositoryURL`: the last path component with `.git` removed, lowercased; on an artifact row, the package whose manifest declares the binary target, which is the project itself for a target in its own manifest |
 | `package_name` | the name a version 1 pin (`package`) or the workspace state (`name`) records; empty otherwise |
 | `version` | the version pinned, checked out or downloaded; empty when the record has none |
 | `branch` | the branch a pin or checkout follows; empty when it has none |
@@ -92,7 +92,7 @@ The workspace state is read as `WorkspaceStateStorage.load` in `Sources/Workspac
 | the file | what SwiftPM's decoder and the code after it accept: each member of the type SwiftPM decodes, present unless optional, not null unless optional, a known `kind` and state, a semantic version where SwiftPM parses one, an absolute local location and path, a relative subpath, and no two pins or dependencies with one identity compared without regard to case, or two artifacts with one identity and target | the file: `swift_resolved_malformed` or `swift_workspace_state_malformed`; nothing is listed from it |
 | the file's version | 1, 2 or 3 for `Package.resolved`, 5, 6 or 7 for a workspace state | the file: `swift_resolved_version_unsupported` or `swift_workspace_state_version_unsupported` |
 | the forms read | a `basedOn` that is null, or on an edited dependency a dependency whose own `basedOn` is null; a version 7 artifact `kind` with exactly one key; a subpath that is not empty and does not start with `~`; an ASCII identity, so lowercasing it is the same in Swift and here | the file: `swift_json_form_unsupported` |
-| `package_identity` | ASCII letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 128 bytes; not the root package itself | an entry: `entries_dropped` |
+| `package_identity` | ASCII letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 128 bytes; not the root package itself, except on an artifact row for a binary target the project's own manifest declares | an entry: `entries_dropped` |
 | `package_name`, `artifact_target` | ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes | a value: `values_dropped` |
 | `version` | a semantic version as SwiftPM writes it back: three decimal identifiers with no leading zero, then optional pre-release and build identifiers. A version SwiftPM reads that it writes differently, such as `01.2.3`, is dropped | a value; a version SwiftPM refuses, such as one with a second `+` or a core number past 9223372036854775807, makes the file malformed |
 | `branch` | ASCII letters, digits, `.`, `_`, `/`, `+` and `-`, at most 255 bytes | a value |

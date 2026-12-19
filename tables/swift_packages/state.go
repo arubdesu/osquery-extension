@@ -139,8 +139,9 @@ func parseState(data []byte) parseResult {
 // readPackageRef reads a dependency's or an artifact's packageRef into target: its identity, its
 // name and resolved_kind, and the host of a remote location. identityKey is the identity
 // lowercased, which SwiftPM compares by. A reference whose identity or kind this table does not
-// report leaves target's identity empty.
-func readPackageRef(members object, target *entry, result *parseResult) (identityKey string, err error) {
+// report leaves target's identity empty. forArtifact is true for an artifact's packageRef.
+func readPackageRef(members object, target *entry, forArtifact bool, result *parseResult) (
+	identityKey string, err error) {
 	ref, err := requiredObject(members, "packageRef")
 	if err != nil {
 		return "", err
@@ -172,8 +173,10 @@ func readPackageRef(members object, target *entry, result *parseResult) (identit
 			return "", errMalformed
 		}
 		target.Kind = kindLocal
-		// A root package is the project itself, not a dependency.
-		reported = kind != refRoot
+		// A root package is the project itself, not a dependency, and an artifact's package is
+		// the root package when the project's own manifest declares the binary target
+		// (parseArtifacts in Sources/Workspace/Workspace+BinaryArtifacts.swift).
+		reported = kind != refRoot || forArtifact
 	case refRemoteSourceControl:
 		target.Kind = kindRemote
 	case refRegistry:
@@ -206,7 +209,7 @@ func readDependency(raw []byte, version int, outer bool, result *parseResult) (d
 	if !ok {
 		return entry{}, "", errMalformed
 	}
-	identityKey, err = readPackageRef(members, &dependency, result)
+	identityKey, err = readPackageRef(members, &dependency, false, result)
 	if err != nil {
 		return entry{}, "", err
 	}
@@ -354,7 +357,7 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	if !ok {
 		return entry{}, "", errMalformed
 	}
-	identityKey, err := readPackageRef(members, &artifact, result)
+	identityKey, err := readPackageRef(members, &artifact, true, result)
 	if err != nil {
 		return entry{}, "", err
 	}

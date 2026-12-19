@@ -447,6 +447,22 @@ func TestScmURLVersions(t *testing.T) {
 	}
 }
 
+// TestRootArtifact: an artifact the project's own manifest declares, whose packageRef is the root
+// package, is listed.
+func TestRootArtifact(t *testing.T) {
+	root := strings.Replace(artifact("app", "Tool", `{"checksum":"`+checksumA+`","type":"remote",`+
+		`"url":"https://corp.example.com/Tool.artifactbundle.zip"}`, "/opt/a/Tool.artifactbundle",
+		`{"typedArtifactsArchive":{"_0":["executable"]}}`),
+		`"kind":"remoteSourceControl","location":"https://github.com/a/app"`,
+		`"kind":"root","location":"/Users/placeholder/App"`, 1)
+	result := parseState([]byte(stateV7(nil, []string{root})))
+	want := []string{"artifact app app     remote corp.example.com"}
+	if got := summary(result.Entries); !reflect.DeepEqual(got, want) || result.Dropped != 0 ||
+		result.Malformed {
+		t.Errorf("parsed %q (%+v), want %q", got, result, want)
+	}
+}
+
 // TestStateRefused: a workspace state SwiftPM discards is malformed, and one outside the forms
 // this table reads is formUnsupported.
 func TestStateRefused(t *testing.T) {
