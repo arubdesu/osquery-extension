@@ -198,3 +198,22 @@ func TestBazeliskrcFIFO(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazeliskrcFIFOBesideLinkedVersion: a .bazelversion that is a link the scan follows still
+// has the project's .bazeliskrc looked at, so a FIFO there leaves the row incomplete.
+func TestBazeliskrcFIFOBesideLinkedVersion(t *testing.T) {
+	home, project := projectWith(t, map[string]string{"MODULE.bazel": ""})
+	testutil.WriteFile(t, filepath.Join(home, "shared-bazelversion"), "7.4.1\n")
+	if err := os.Symlink(filepath.Join(home, "shared-bazelversion"), filepath.Join(project, bazelVersionFile)); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "USE_BAZEL_VERSION=8.0.0\n")
+	if err := syscall.Mkfifo(filepath.Join(project, bazeliskrcFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, bazeliskrcFile+": "+warnSentences[warnBazeliskrcUnread]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}

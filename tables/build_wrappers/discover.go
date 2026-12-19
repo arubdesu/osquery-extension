@@ -200,7 +200,9 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 			break
 		}
 	}
-	if there, _, _ := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there {
+	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
+	// can exist all the same.
+	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {
 		stats.rcNotFile = nearestRcNotFile(home, projectRel)
 	}
 	probe.rel, probe.stats = projectRel, stats
