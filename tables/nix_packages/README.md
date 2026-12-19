@@ -103,7 +103,7 @@ Every rule is taken from Nix 2.36.1.
 | `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
 | `nix_profile_dir_unreadable` | a profiles directory or link that could not be read, or one stored on a filesystem the home is not on |
 | `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |
-| `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, such as `default` naming `per-user/root/profile` |
+| `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, with `N` an integer of at most 18 digits and no leading zero, such as `default` naming `per-user/root/profile` |
 | `nix_store_dir_unmodeled` | a generation in a store other than `/nix/store` |
 | `nix_profiles_truncated` | more than 4,096 entries or 64 profiles in one directory |
 | `nix_profiles_unattributed` | per-user profiles whose directory is not a rostered account, or whose link another account owns |

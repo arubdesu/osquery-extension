@@ -62,8 +62,9 @@ const (
 
 var (
 	// generationLinkRe is a generation link's name: parseName in profiles.cc reads the number
-	// before `-link`.
-	generationLinkRe = regexp.MustCompile(`^(.+)-([0-9]{1,18})-link$`)
+	// before `-link` with string2Int. A profile link is modeled only when it names a number with
+	// no leading zero that fits integerRe, the form createGeneration writes.
+	generationLinkRe = regexp.MustCompile(`^(.+)-([0-9]+)-link$`)
 	// profileNameRe is the form of a profile name this table reports.
 	profileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 )
@@ -246,7 +247,7 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		return nil, false
 	}
 	match := generationLinkRe.FindStringSubmatch(target)
-	if match == nil || match[1] != name {
+	if match == nil || match[1] != name || !integerRe.MatchString(match[2]) {
 		tally.unmodeledLinks++
 		return nil, false
 	}

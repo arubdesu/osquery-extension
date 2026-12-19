@@ -450,3 +450,27 @@ func TestNixEnvManifestLink(t *testing.T) {
 		t.Errorf("warnings = %v", got)
 	}
 }
+
+// TestGenerationNumberForms: a profile link naming a generation number with a leading zero, or one
+// longer than integerRe, is counted as unmodeled rather than listed with an empty generation, and
+// a generation link with a long number is not read as a profile.
+func TestGenerationNumberForms(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	for profile, number := range map[string]string{"zero": "01", "long": "9999999999999999999"} {
+		storePath := filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-"+profile)
+		if err := os.MkdirAll(storePath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, storePath, filepath.Join(dir, profile+"-"+number+"-link"))
+		symlink(t, profile+"-"+number+"-link", filepath.Join(dir, profile))
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(bySource(rows, sourceGeneration)) != 0 || len(got) != 1 ||
+		!strings.HasSuffix(got[0], "so they are not listed [count=2]") ||
+		!strings.Contains(got[0], "does not name a generation link beside it") {
+		t.Errorf("generations %v, warnings %v", bySource(rows, sourceGeneration), got)
+	}
+}
