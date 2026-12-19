@@ -9,6 +9,13 @@ import (
 	"testing"
 )
 
+// TestMain reads paths by macOS and Linux rules in every test, since the fixtures record POSIX
+// paths. TestWindowsPaths and the tests beside it set windowsPaths themselves.
+func TestMain(tests *testing.M) {
+	windowsPaths = false
+	os.Exit(tests.Run())
+}
+
 // readFixture reads a file under testdata.
 func readFixture(t *testing.T, parts ...string) []byte {
 	t.Helper()
