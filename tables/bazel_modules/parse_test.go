@@ -264,7 +264,7 @@ func TestParseLockDuplicateKeys(t *testing.T) {
 			`"registryFileHashes": {"https://bcr.bazel.build/modules/b/1.0/MODULE.bazel": "` + sumA + `"}, ` +
 			`"selectedYankedVersions": {}, "moduleExtensions": {}}`,
 		"escaped": `{"lockFileVersion": 28, "registryFileHashes": {}, "selectedYankedVersions": {}, ` +
-			`"moduleExtensions": {"//:e.bzl%e": {"general": {"generatedRepoSpecs": {}, "generatedRepoSpecs": {}}}}}`,
+			`"moduleExtensions": {"//:e.bzl%e": {"general": {"generatedRepoSpecs": {}, "generatedRepo\u0053pecs": {}}}}}`,
 	} {
 		if result := parseLock([]byte(data)); !result.Malformed {
 			t.Errorf("%s: %+v", name, result)
