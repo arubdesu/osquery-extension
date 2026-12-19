@@ -79,6 +79,19 @@ func TestSystemOwnerIsTheLocationsOrLocalSystem(t *testing.T) {
 	}
 }
 
+// recordsRead returns the set of record file names closed after a read from here on in the test,
+// each once however often it is read.
+func recordsRead(t *testing.T) map[string]struct{} {
+	t.Helper()
+	read := make(map[string]struct{})
+	onReadClosed(t, func(name string) {
+		if strings.HasSuffix(name, ".json") {
+			read[name] = struct{}{}
+		}
+	})
+	return read
+}
+
 // probeWith substitutes the storage probe for one test.
 func probeWith(t *testing.T, probe func(root, rel string) error) {
 	t.Helper()
@@ -189,13 +202,15 @@ func TestRecordsStopAtTheOutputCap(t *testing.T) {
 	for index := range 5 {
 		writeRecord(t, env, "p"+strconv.Itoa(index), "1.0", "0")
 	}
+	read := recordsRead(t)
 	out := budget{rows: 1, bytes: maxOutputBytes}
 	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
 		environment{rel: filepath.Join(".conda", "envs", "many"), abs: env, source: sourceHomeLocation},
 		func() bool { return true }, &identities{}, &out)
-	if stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete || !out.full() {
-		t.Errorf("rows = %+v, stopped %v, budget %+v, want two incomplete rows and a full budget",
-			rows, stopped, out)
+	if stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete || !out.full() ||
+		len(read) != 2 {
+		t.Errorf("rows = %+v, stopped %v, budget %+v, records read %q, want two incomplete rows, a "+
+			"full budget and two records read", rows, stopped, out, read)
 	}
 }
 
@@ -371,11 +386,12 @@ func TestTheOutputCapChargesThePublishedRow(t *testing.T) {
 	published.Home = home
 	size := scanner.RowBytes(published, fsscan.UserHome{})
 	out := budget{rows: maxRows, bytes: size}
+	read := recordsRead(t)
 	rows, _ := environmentRows(home, "", fsscan.ClassNone, target, func() bool { return true },
 		&identities{}, &out)
-	if len(rows) != 2 || !out.full() {
-		t.Errorf("collected %d rows within a cap of one %d-byte row, want 2 (one past the cap)",
-			len(rows), size)
+	if len(rows) != 2 || !out.full() || len(read) != 2 {
+		t.Errorf("collected %d rows within a cap of one %d-byte row, records read %q, want 2 of each "+
+			"(one past the cap)", len(rows), size, read)
 	}
 }
 
