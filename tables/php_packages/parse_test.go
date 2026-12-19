@@ -352,8 +352,14 @@ func TestLocate(t *testing.T) {
 		"a short IP":        {`"dist":{"type":"zip","url":"http://10.1/x.zip"}`, "remote", "", false},
 		"a hex IP":          {`"dist":{"type":"zip","url":"http://0x7f000001/x.zip"}`, "remote", "", false},
 		"a hex label":       {`"dist":{"type":"zip","url":"http://127.0.0.0x1/x.zip"}`, "remote", "", false},
-		"a path named http": {`"dist":{"type":"zip","url":"http"}`, "local", "", true},
-		"a path named git":  {`"source":{"type":"git","url":"git","reference":"` + refA + `"}`, "git", "", true},
+		"a path named http": {`"dist":{"type":"zip","url":"http"}`, "", "", false},
+		"a path named git":  {`"source":{"type":"git","url":"git","reference":"` + refA + `"}`, "", "", false},
+		"a bare dist file":  {`"dist":{"type":"zip","url":"pkg.zip"}`, "", "", false},
+		"a bare git path":   {`"source":{"type":"git","url":"repo.git","reference":"` + refA + `"}`, "", "", false},
+		"a ./ dist":         {`"dist":{"type":"zip","url":"./pkg.zip"}`, "local", "", true},
+		"a root dist":       {`"dist":{"type":"zip","url":"/srv/pkg.zip"}`, "local", "", true},
+		"a UNC-like dist":   {`"dist":{"type":"zip","url":"//srv/pkg.zip"}`, "", "", false},
+		"a local git path":  {`"source":{"type":"git","url":"../repo.git","reference":"` + refA + `"}`, "git", "", true},
 		"a 0x name":         {`"dist":{"type":"zip","url":"http://0xcafe.example.com/x.zip"}`, "remote", "0xcafe.example.com", true},
 	} {
 		var result parseResult

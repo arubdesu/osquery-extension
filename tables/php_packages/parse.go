@@ -134,6 +134,10 @@ var (
 	// Filesystem::isLocalPath takes as local.
 	driveRe = regexp.MustCompile(`^[A-Za-z]:/[^:]*$`)
 	scpRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):/?[^/]`)
+	// localPathRe is Filesystem::isLocalPath's Windows pattern at 2.11.4, the stricter of its
+	// two, without the file:// form locate reads as a scheme: a location with no separator,
+	// such as `pkg.zip`, is one FileDownloader and GitDownloader do not take as local.
+	localPathRe = regexp.MustCompile(`(?i)^(?:/(?:[^/]|$)|/?[a-z]:[\\/]|\.\.[\\/]|[a-z0-9_.-]+[\\/])`)
 )
 
 // credentialFree reports whether no value contains a known credential format.
@@ -340,9 +344,12 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // locate sets the entry's resolved_kind and resolved_host from where Composer fetches it: the
 // dist, which it prefers because preferred-install defaults to dist (Config::$defaultConfig at
 // 2.11.4), and otherwise the source. A dist of type path is local. A dist URL with an http or
-// https scheme is remote with its host, and one with no scheme, a file scheme or a Windows drive
-// letter with a forward slash, such as an artifact repository's, is local. A git source is git,
-// with the host of an http, https, ssh or git URL or an scp-style address. A source of type hg,
+// https scheme is remote with its host, and one with a file scheme, or with no scheme and a path
+// Filesystem::isLocalPath takes as local, such as a Windows drive letter with a forward slash or
+// an artifact repository's relative path with a separator, is local. A git source is git, with
+// the host of an http, https, ssh or git URL or an scp-style address, and is git with no host for
+// a file URL or a local path. A path with no separator, such as `pkg.zip`, which isLocalPath does
+// not take as local, is not modeled. A source of type hg,
 // svn, fossil or perforce, and any other form, is not modeled and reports false with no kind.
 // Package::setDistType and setDistUrl store an empty string as null, so a dist with an empty type
 // is no dist and the source decides, and one with an empty URL, like a source with one, is not
@@ -370,7 +377,8 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			entry.Kind = kindLocal
 			return credentialFree(location)
 		}
-		if !hasScheme && (!strings.Contains(location, ":") || driveRe.MatchString(location)) {
+		if !hasScheme && (!strings.Contains(location, ":") || driveRe.MatchString(location)) &&
+			localPathRe.MatchString(location) {
 			entry.Kind = kindLocal
 			return credentialFree(location)
 		}
@@ -403,7 +411,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		entry.Host = match[1]
 		return credentialFree(location) && !strings.Contains(location, "?")
 	}
-	if !hasScheme && !strings.Contains(location, ":") {
+	if !hasScheme && !strings.Contains(location, ":") && localPathRe.MatchString(location) {
 		entry.Kind = kindGit
 		return credentialFree(location)
 	}
