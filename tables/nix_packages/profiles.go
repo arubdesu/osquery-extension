@@ -356,6 +356,12 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		tally.droppedValues++
 	case reader.defaultTarget.target == filepath.Join(reader.dir, name):
 		generation.Entry.DefaultProfile = "1"
+	case reader.defaultTarget.fallback == filepath.Join(reader.dir, name):
+		// ~/.nix-profile names this profile and ~/.local/state/nix/profile another, so this one
+		// is on PATH only when the other's store path is missing, which is not established here.
+		generation.Entry.DefaultProfile = ""
+		generation.ScanComplete = false
+		tally.droppedValues++
 	}
 	rows := []row{generation}
 	if !reader.readManifests {
@@ -448,11 +454,15 @@ type defaultProfile struct {
 	// target is the absolute path of the profile the links name, or "" for none.
 	target string
 	// undetermined is set when the links do not establish which profile is on PATH: one could not
-	// be read, or both are present and name different profiles.
+	// be read.
 	undetermined bool
-	// tested is set when target comes from ~/.local/state/nix/profile with no ~/.nix-profile, so
-	// the scripts put it on PATH only when `[ -e ]` finds the generation's store path.
+	// tested is set when target comes from ~/.local/state/nix/profile and ~/.nix-profile is absent
+	// or names another profile, so the scripts put target on PATH only when `[ -e ]` finds the
+	// generation's store path.
 	tested bool
+	// fallback is the absolute path of the other profile ~/.nix-profile names when both links are
+	// present, which the scripts put on PATH only when `[ -e ]` does not find target's store path.
+	fallback string
 }
 
 // storePathExists reports whether a generation's store path opens, as a directory or a file,
@@ -469,11 +479,12 @@ func storePathExists(storeBase string) bool {
 // defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which
 // scripts/nix-profile.sh.in and nix-profile-daemon.sh.in put on PATH when it exists, and
 // ~/.nix-profile, which they put there otherwise. The links are read, not followed. The scripts
-// test whether ~/.local/state/nix/profile's target exists, so when it is the only link, the
-// profile reader checks the generation's store path before marking it. Both present and naming
-// different profiles is undetermined. A relative target is resolved against the link's directory and the
-// path cleaned, as getDefaultProfile in profiles.cc does with absPath, which canonPath cleans
-// without reading links.
+// test whether ~/.local/state/nix/profile's target exists, so the profile reader checks the
+// generation's store path before marking it, unless ~/.nix-profile names the same profile. When
+// both are present and name different profiles, the one ~/.nix-profile names is on PATH only when
+// that test fails, which the reader does not establish. A relative target is resolved against the
+// link's directory and the path cleaned, as getDefaultProfile in profiles.cc does with absPath,
+// which canonPath cleans without reading links.
 func defaultProfileTarget(home string) defaultProfile {
 	read := func(linkDir, rel, name string) (string, bool, error) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
@@ -492,8 +503,10 @@ func defaultProfileTarget(home string) defaultProfile {
 	xdg, xdgPresent, xdgErr := read(filepath.Join(home, homeStateRel), homeStateRel, xdgProfileLink)
 	legacy, legacyPresent, legacyErr := read(home, ".", userProfileLink)
 	switch {
-	case xdgErr != nil || legacyErr != nil || (xdgPresent && legacyPresent && xdg != legacy):
+	case xdgErr != nil || legacyErr != nil:
 		return defaultProfile{undetermined: true}
+	case xdgPresent && legacyPresent && xdg != legacy:
+		return defaultProfile{target: xdg, tested: true, fallback: legacy}
 	case xdgPresent:
 		return defaultProfile{target: xdg, tested: !legacyPresent}
 	}

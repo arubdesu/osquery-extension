@@ -752,8 +752,9 @@ func TestRelativeUserProfileLink(t *testing.T) {
 }
 
 // TestBothUserProfileLinks: Nix's profile scripts put ~/.local/state/nix/profile on PATH when it
-// exists, and ~/.nix-profile otherwise. Both naming one profile marks it, and both naming
-// different profiles leaves default_profile out of every generation row and counts it.
+// exists, and ~/.nix-profile otherwise. Both naming one profile marks it. Both naming different
+// profiles marks the one ~/.local/state/nix/profile names while its store path opens, and leaves
+// default_profile out of the other's row and counts it.
 func TestBothUserProfileLinks(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -774,12 +775,24 @@ func TestBothUserProfileLinks(t *testing.T) {
 	symlink(t, filepath.Join(dir, "other"), filepath.Join(home, userProfileLink))
 	rows := run(t, clienter, table.QueryContext{})
 	for _, r := range bySource(rows, sourceGeneration) {
-		if r["default_profile"] != "" || r["scan_complete"] != "0" {
+		want := map[string][2]string{"profile": {"1", "1"}, "other": {"", "0"}}[r["name"]]
+		if r["default_profile"] != want[0] || r["scan_complete"] != want[1] {
 			t.Errorf("different profiles: %v", r)
 		}
 	}
-	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=2]") {
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
 		t.Errorf("warnings = %s", joined)
+	}
+	// With the store path of the profile ~/.local/state/nix/profile names missing, the scripts
+	// fall back to ~/.nix-profile, so neither row is marked.
+	if err := os.Remove(filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile")); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, clienter, table.QueryContext{})
+	for _, r := range bySource(rows, sourceGeneration) {
+		if r["default_profile"] == "1" || r["scan_complete"] != "0" {
+			t.Errorf("missing store path: %v", r)
+		}
 	}
 }
 
