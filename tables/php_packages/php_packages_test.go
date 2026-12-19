@@ -1036,6 +1036,39 @@ func TestAnUndecidedHomeAsAProjectReportsItsOwnConfigFinding(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeAsAProjectReportsItsOwnComposerJSONFinding: another undecided home's
+// composer.json finding, reported beside the lock file's rows, does not stop this home's own
+// composer.json finding beside its install record.
+func TestAnUndecidedHomeAsAProjectReportsItsOwnComposerJSONFinding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	withSystemXDG(t, false)
+	outside := filepath.Join(root, "outside.json")
+	testutil.WriteFile(t, outside, `{}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	if err := os.Symlink(outside, filepath.Join(home, dotComposerDir, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	xdg := filepath.Join(home, xdgComposerDir)
+	testutil.WriteFile(t, filepath.Join(xdg, manifestFile), `{"config":{"allow-plugins":{"vendor/café":true}}}`)
+	testutil.WriteFile(t, filepath.Join(xdg, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(xdg, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, xdg)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	unusable := manifestFile + ": " + warnSentences[warnSettingsUnusable]
+	found := false
+	for _, r := range rows {
+		found = found || r["project_path"] == xdg && strings.HasPrefix(r["warning"], unusable)
+	}
+	if !found {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAComposerHomeAsAProjectReadsOneComposerJSON: a Composer home that is also a project reads
 // its composer.json with one cap for its lock file and its install record, so a composer.json the
 // project's scan reads is not too large for the install record.
