@@ -165,7 +165,12 @@ func TestBazelWrapperUndecided(t *testing.T) {
 		"arch wrapper": {bazelVersionFile: "7.4.1", "MODULE.bazel": "", bazelWrapperFile: wrapperScript,
 			bazelWrapperCandidates(runtime.GOOS)[0]: wrapperScript},
 	} {
-		home, _ := projectWith(t, files)
+		home, project := projectWith(t, files)
+		// Bazelisk runs an earlier candidate on macOS and Linux only when it has an execute bit.
+		earlier := filepath.Join(project, filepath.FromSlash(bazelWrapperCandidates(runtime.GOOS)[0]))
+		if err := os.Chmod(earlier, 0o755); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 		rows, warned := bazelRows(t, home)
 		if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
 			!strings.Contains(warned, "tools/bazel: which tools/bazel wrapper") {

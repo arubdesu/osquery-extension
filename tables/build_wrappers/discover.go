@@ -177,19 +177,21 @@ type wrapperProbe struct {
 
 // observe looks at the names Bazelisk stats at the project root, opened as a source file is,
 // symbolic links refused at every component, and never read. A marker counts only once opened
-// and found not to be a directory, and an earlier wrapper counts unless it is absent or a
-// directory, so a link, a FIFO, a device, or a name that cannot be opened decides neither way
-// toward a hash.
+// and found not to be a directory, and an earlier wrapper counts unless it is absent, a
+// directory or, except on Windows, without an execute bit, so a link, an executable FIFO or
+// device, or a name that cannot be opened decides neither way toward a hash.
 func (probe *wrapperProbe) observe(home, projectRel string) {
 	stats := &wrapperStats{}
 	for _, name := range bazelWorkspaceFiles {
-		if there, known := statBeneath(home, filepath.Join(projectRel, name)); there && known {
+		if there, _, known := statBeneath(home, filepath.Join(projectRel, name)); there && known {
 			stats.root = true
 			break
 		}
 	}
 	for _, name := range bazelWrapperCandidates(bazelGOOS) {
-		if there, known := statBeneath(home, filepath.Join(projectRel, name)); there || !known {
+		// Except on Windows, Bazelisk skips a candidate without an execute bit.
+		there, executable, known := statBeneath(home, filepath.Join(projectRel, name))
+		if !known || (there && (bazelGOOS == "windows" || executable)) {
 			stats.earlier = true
 			break
 		}
@@ -209,20 +211,20 @@ func (probe *wrapperProbe) take(projectRel string) *wrapperStats {
 }
 
 // statBeneath reports whether rel, beneath home, is something other than an absent name or a
-// directory, and whether that is known: a symbolic link, which Bazelisk's os.Stat follows, and a
-// name that cannot be opened or inspected are not known.
-func statBeneath(home, rel string) (there, known bool) {
+// directory, whether it has an execute bit, and whether that is known: a symbolic link, which
+// Bazelisk's os.Stat follows, and a name that cannot be opened or inspected are not known.
+func statBeneath(home, rel string) (there, executable, known bool) {
 	file, err := fsscan.OpenBeneath(home, rel)
 	if err != nil {
 		if fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent {
-			return false, true
+			return false, false, true
 		}
-		return false, false
+		return false, false, false
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
-	return !info.IsDir(), true
+	return !info.IsDir(), info.Mode().Perm()&0o111 != 0, true
 }

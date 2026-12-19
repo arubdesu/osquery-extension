@@ -167,3 +167,18 @@ func TestBazelWrapperSpecialNames(t *testing.T) {
 		}
 	}
 }
+
+// TestBazelWrapperNotExecutable: Bazelisk skips a candidate without an execute bit on macOS and
+// Linux, so a mode 0644 wrapper it tries before tools/bazel leaves tools/bazel's hash reported.
+func TestBazelWrapperNotExecutable(t *testing.T) {
+	home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+		bazelWrapperFile: wrapperScript, bazelWrapperCandidates(runtime.GOOS)[0]: wrapperScript})
+	if err := os.Chmod(filepath.Join(project, filepath.FromSlash(bazelWrapperCandidates(runtime.GOOS)[0])), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != sha256Hex(wrapperScript) ||
+		rows[0]["scan_complete"] != "1" || warned != "" {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
