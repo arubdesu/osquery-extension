@@ -880,8 +880,8 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			}
 		}
 		// cannotOverride reports whether evidence this version already holds shows that source
-		// declares no server: a file it read and found absent, or read and found to hold no
-		// server and no finding. Nothing is read to decide it. An inline declaration, or an
+		// declares no server: a file it read and found absent or under a path component that is
+		// not a directory, or read and found to hold no server and no finding. Nothing is read to decide it. An inline declaration, or an
 		// unread one with no file, may declare anything. A declared ./.mcp.json also takes the
 		// root read's evidence when it has no read of its own or its read refused the path: the
 		// root read follows a link the declared read refuses, and the client loads the same file
@@ -894,8 +894,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			}
 			key := source.Rel
 			memo, cached := cache[readKey{key, source.Declared}]
+			if cached && establishesAbsence(memo.err) {
+				return true
+			}
 			if cached && (!source.Declared || fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath) {
-				return establishesAbsence(memo.err) || memo.empty
+				return memo.empty
 			}
 			if !source.Declared {
 				return false

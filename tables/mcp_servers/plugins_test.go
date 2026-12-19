@@ -1509,18 +1509,21 @@ func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
 
 // TestAnUnreadLaterSourceShadowsEarlierServers: a declared source that exists and was not read
 // may redefine an earlier server, so that server's row names plugin_declaration_shadowed, in its
-// warning or in also=. An absent source cannot, since the client cannot load it either.
+// warning or in also=. An absent source cannot, since the client cannot load it either, and
+// neither can one under a path component that is a regular file.
 func TestAnUnreadLaterSourceShadowsEarlierServers(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		srv1     string
 		write    bool
+		notDir   bool
 		shadowed bool
 	}{
-		{"over the read cap, clean earlier server", `{"command":"npx","args":["x"]}`, true, true},
+		{"over the read cap, clean earlier server", `{"command":"npx","args":["x"]}`, true, false, true},
 		{"over the read cap, earlier server with a dropped key",
-			`{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`, true, true},
-		{"absent", `{"command":"npx","args":["x"]}`, false, false},
+			`{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`, true, false, true},
+		{"absent", `{"command":"npx","args":["x"]}`, false, false, false},
+		{"under a regular file", `{"command":"npx","args":["x"]}`, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1532,8 +1535,13 @@ func TestAnUnreadLaterSourceShadowsEarlierServers(t *testing.T) {
 					`{"mcpServers":{"srv1":{"command":"npx","args":["z"]}}}`+
 						strings.Repeat(" ", MaxFileSize))
 			}
+			declared := "./big.json"
+			if tc.notDir {
+				testutil.WriteFile(t, filepath.Join(version, "config"), "not a directory")
+				declared = "./config/servers.json"
+			}
 			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
-				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"./big.json"]}`)
+				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"`+declared+`"]}`)
 			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
 			var srv1 *Server
 			missing := false
