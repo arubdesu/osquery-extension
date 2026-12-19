@@ -400,3 +400,16 @@ func TestPoetryMarkerMembershipListWork(t *testing.T) {
 		}
 	}
 }
+
+// TestPoetryIntersectionOneWideTerm: `dnf` over a conjunction of one term still runs
+// `MultiMarker.of` over its comparisons, so a term of 256 comparisons beside one more is past the
+// cube bound, while 256 alone is not (CodeRabbit).
+func TestPoetryIntersectionOneWideTerm(t *testing.T) {
+	wide := poetryForms{clauses: 256, terms: 1, width: 1, cnfThenDNF: 1, termWidth: 256, size: 256}
+	if poetryIntersectionExpands(wide) {
+		t.Errorf("one term of 256 comparisons expands, want within the bound")
+	}
+	if !poetryIntersectionExpands(wide, poetryLeaf) {
+		t.Errorf("one term of 257 comparisons is within the bound, want it to expand")
+	}
+}

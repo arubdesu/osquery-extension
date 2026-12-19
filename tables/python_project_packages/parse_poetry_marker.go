@@ -328,8 +328,9 @@ func poetryIntersectionExpands(markers ...poetryForms) bool {
 		size = min(size+forms.size, poetryExpansionCap+1)
 	}
 	if terms < 2 {
-		// `dnf` returns one conjunction, which `intersection` returns without `cnf`.
-		return false
+		// `dnf` returns one conjunction, which `intersection` returns without `cnf`, after
+		// `MultiMarker.of` compares its comparisons in pairs.
+		return poetryWorkExpands(width, 1, 1)
 	}
 	base := min(terms, 3)
 	return poetryPower(width, terms) > poetryExpansionCap ||
