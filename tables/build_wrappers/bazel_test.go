@@ -359,3 +359,18 @@ func TestBazelDownloadURLParsing(t *testing.T) {
 		t.Errorf("checksum through %%h: rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelHostWithFailedVersion: a URL setting gives no host when Bazelisk refuses the version or
+// links a local binary, as it downloads nothing.
+func TestBazelHostWithFailedVersion(t *testing.T) {
+	for name, version := range map[string]string{"local binary": testutil.AbsPath("usr", "local", "bin", "bazel"),
+		"unparsed": "7.4"} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: version, "MODULE.bazel": "",
+			bazeliskrcFile: "BAZELISK_BASE_URL=https://mirror.example.com"})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_host"] != "" || rows[0]["version"] != "" ||
+			rows[0]["scan_complete"] != "0" || !strings.Contains(warned, ".bazelversion: values in this file") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+}

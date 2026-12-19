@@ -380,6 +380,11 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	case !specKnown:
 		unknown()
 	}
+	if !specKnown || versionFailed {
+		// Bazelisk downloads nothing for a version it refuses or a local binary, and a version
+		// that is not known can be either.
+		entry.Host = ""
+	}
 
 	// The pinned SHA-256 of the binary.
 	if checksum, known := config.get(keyVerifySHA256); !known {
