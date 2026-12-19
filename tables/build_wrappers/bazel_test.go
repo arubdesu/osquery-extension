@@ -491,3 +491,32 @@ func TestBazeliskLegacyOnly(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelURLCredentialWithoutHost: a URL whose host is not reported, or whose other setting
+// was not read, is still checked for a credential, a secret %h puts in it included.
+func TestBazelURLCredentialWithoutHost(t *testing.T) {
+	for name, rc := range map[string]string{
+		"%h in the host":     "BAZELISK_FORMAT_URL=https://%h.mirror.example.com/bazel-%v\nBAZELISK_VERIFY_SHA256=alice:secret@evil.example.com",
+		"IPv6 host":          "BAZELISK_FORMAT_URL=https://[::1]/bazel-%v?%h\nBAZELISK_VERIFY_SHA256=ghp_" + strings.Repeat("a", 36),
+		"oversized checksum": "BAZELISK_FORMAT_URL=https://mirror.example.com/%h\nBAZELISK_VERIFY_SHA256=" + strings.Repeat("a", maxSettingLen+1),
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			bazeliskrcFile: rc})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_url_credential"] != "1" || rows[0]["distribution_host"] != "" ||
+			rows[0]["scan_complete"] != "0" {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+	for name, nearest := range map[string]bazeliskrc{
+		"base URL":           {keyBaseURL: {text: "https://user:pw@mirror.example.com"}},
+		"format URL":         {keyFormatURL: {text: "https://user:pw@mirror.example.com/%v"}},
+		"format URL with %h": {keyFormatURL: {text: "https://user:pw@mirror.example.com/%h"}},
+	} {
+		project := &bazelProject{version: bazelVersionLine{text: "7.4.1"}, nearest: nearest}
+		entry, _ := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project}, nil)
+		if published := publish(row{Entry: entry}); published["distribution_url_credential"] != "1" {
+			t.Errorf("%s with ~/.bazeliskrc unread: %v", name, published)
+		}
+	}
+}

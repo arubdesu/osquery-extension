@@ -352,6 +352,8 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	format, formatKnown := config.get(keyFormatURL)
 	switch {
 	case !baseKnown || !formatKnown:
+		// A setting that was read and looks like a credential is reported as one.
+		entry.URLCredential = (baseKnown && rcCredential(base)) || (formatKnown && rcCredential(format))
 		entry.URLCredentialUnknown = true
 		unknown()
 	case base.set() && format.set():
@@ -362,12 +364,13 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		checksum, checksumKnown := config.get(keyVerifySHA256)
 		if strings.Contains(format.text, "%h") && !checksumKnown {
 			// %h is BAZELISK_VERIFY_SHA256, from a layer that was not read.
+			entry.URLCredential = rcCredential(format)
 			entry.URLCredentialUnknown = true
 			unknown()
 			break
 		}
-		host, expanded, ok := formatURLHost(format, checksum)
-		entry.URLCredential = rcCredential(format) || (ok && urlCredential(expanded))
+		host, credential, ok := formatURLHost(format, checksum)
+		entry.URLCredential = credential
 		if ok {
 			entry.Host = host
 		} else {
@@ -543,16 +546,33 @@ func baseURLHost(value rcValue) (string, bool) {
 	return host, true
 }
 
-// formatURLHost is the host of BAZELISK_FORMAT_URL, read as baseURLHost reads a base URL, and the
-// URL BuildURLFromFormat makes of it with checksum for %h and fixed text for the other
-// placeholders. It is read when every % placeholder is one BuildURLFromFormat accepts, none is in
-// the authority, user information included, so the host is the same whatever they expand to, and
-// net/url parses the expanded URL.
-func formatURLHost(value, checksum rcValue) (host, expanded string, ok bool) {
-	if value.oversized || checksum.oversized {
-		return "", "", false
+// formatURLHost is the host of BAZELISK_FORMAT_URL, read as baseURLHost reads a base URL, and
+// whether the URL looks like a credential, as written or as BuildURLFromFormat makes it with
+// checksum for %h and fixed text for the other placeholders, an oversized checksum that %h puts in
+// it included. The host is read when every % placeholder is one BuildURLFromFormat accepts, none
+// is in the authority, user information included, so the host is the same whatever they expand
+// to, and net/url parses the expanded URL. The credential check does not depend on the host.
+func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
+	if value.oversized {
+		return "", true, false
 	}
 	text := value.text
+	expanded, usesChecksum, expandedOK := expandFormatURL(text, checksum.text)
+	credential = urlCredential(text) || (usesChecksum && checksum.oversized) ||
+		(expandedOK && urlCredential(expanded))
+	if !expandedOK || checksum.oversized || strings.Contains(urlAuthority(text), "%") {
+		return "", credential, false
+	}
+	host, ok = urlAuthorityHost(text)
+	if !ok || !parsesWithHost(expanded, host) {
+		return "", credential, false
+	}
+	return host, credential, true
+}
+
+// expandFormatURL is BuildURLFromFormat with checksum for %h and fixed text for the other
+// placeholders, whether %h is in it, and whether every placeholder is one it accepts.
+func expandFormatURL(text, checksum string) (expanded string, usesChecksum, ok bool) {
 	var builder strings.Builder
 	for index := 0; index < len(text); index++ {
 		if text[index] != '%' {
@@ -561,12 +581,13 @@ func formatURLHost(value, checksum rcValue) (host, expanded string, ok bool) {
 		}
 		index++
 		if index == len(text) {
-			return "", "", false
+			return "", usesChecksum, false
 		}
 		switch text[index] {
 		case 'e':
 		case 'h':
-			builder.WriteString(checksum.text)
+			usesChecksum = true
+			builder.WriteString(checksum)
 		case 'm':
 			builder.WriteString("x86_64")
 		case 'o':
@@ -576,18 +597,10 @@ func formatURLHost(value, checksum rcValue) (host, expanded string, ok bool) {
 		case '%':
 			builder.WriteByte('%')
 		default:
-			return "", "", false
+			return "", usesChecksum, false
 		}
 	}
-	if strings.Contains(urlAuthority(text), "%") {
-		return "", "", false
-	}
-	expanded = builder.String()
-	host, ok = urlAuthorityHost(text)
-	if !ok || !parsesWithHost(expanded, host) {
-		return "", "", false
-	}
-	return host, expanded, true
+	return builder.String(), usesChecksum, true
 }
 
 // parsesWithHost reports whether net/url parses text, as DownloadBinary does before it requests
