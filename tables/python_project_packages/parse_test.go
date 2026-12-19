@@ -2736,8 +2736,9 @@ func TestPoetryFieldsPoetryKeeps(t *testing.T) {
 }
 
 // TestTOMLBareCarriageReturn: the scans end a comment only at a line feed, so a lock file with a
-// carriage return that is not part of CRLF, which uv and Poetry refuse, is malformed with the line
-// of the carriage return before the scans and the decoder run, while CRLF is read. BurntSushi/toml
+// carriage return that is not part of CRLF, which uv and Poetry refuse, is malformed before the
+// scans and the decoder run, while CRLF is read. The line is given only for a carriage return on
+// the first line, as the tools report an earlier syntax error first (CodeRabbit). BurntSushi/toml
 // v1.6.0 refuses such a carriage return too, so this also holds if a later decoder does not. A
 // Pipfile, which pipenv reads in Python's text mode, has such a carriage return read as a line
 // feed, so the scans see what tomlkit parses, and a Pipfile with one is no longer unusable.
@@ -2748,7 +2749,8 @@ func TestTOMLBareCarriageReturn(t *testing.T) {
 		malformed bool
 		line      int
 	}{
-		"comment ended by CR":  {"version = 1\n# c\r" + deep, true, 2},
+		"comment ended by CR":  {"version = 1\n# c\r" + deep, true, 0},
+		"CR after an error":    {"a = ]\nb = 1\r\n# c\r", true, 0},
 		"CR at end of file":    {"version = 1\r", true, 1},
 		"CRLF":                 {"version = 1\r\n# c\r\nname = \"a\"\r\n", false, 0},
 		"CR in a basic string": {"a = \"x\ry\"\n", true, 1},

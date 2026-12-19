@@ -1343,9 +1343,14 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 	// TOML ends a line with LF or CRLF only, and uv's toml crate and Poetry's tomllib refuse a
 	// carriage return that is not part of CRLF anywhere in a file, while the decoder ends a
 	// comment at one and the scans below do not, so such a file is refused before either runs.
+	// A syntax error on an earlier line comes first in the tools' report and is not looked for,
+	// so the line is given only when the carriage return is on the first line.
 	if at := bareCR(data); at >= 0 {
-		return nil, toml.MetaData{}, parseResult{Malformed: true,
-			ErrorLine: 1 + bytes.Count(data[:at], []byte("\n"))}, false
+		refused := parseResult{Malformed: true}
+		if bytes.IndexByte(data[:at], '\n') < 0 {
+			refused.ErrorLine = 1
+		}
+		return nil, toml.MetaData{}, refused, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
 	// A file past a limit may still be one the tool reads, so it is never called malformed.
