@@ -12,6 +12,7 @@ go_library(
         "row.go",
         "scan.go",
         "seams.go",
+        "shared.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/pkg/projectscan",
@@ -32,6 +33,7 @@ go_test(
         "homeonly_test.go",
         "projectrows_test.go",
         "projectscan_test.go",
+        "shared_test.go",
     ],
     embed = [":projectscan"],
     deps = [

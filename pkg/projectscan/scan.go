@@ -14,7 +14,8 @@
 // project's parsed files into rows. Optional hooks read more with the same owner, storage and
 // budget checks: Expand reads the files a project's parsed files name before Build, ProjectRows
 // lists rows read below a project root at paths that depend on what is there after Build, and
-// HomeRows reads fixed paths in each home after the projects. A Scanner whose rows are all
+// HomeRows reads fixed paths in each home after the projects. SharedRows lists a directory outside
+// every home once per query, after the homes. A Scanner whose rows are all
 // HomeRows', such as one for runtimes or binaries at fixed paths in each home, reads no project
 // list.
 //
@@ -149,6 +150,21 @@ type Scanner[E Entry, P, F any] struct {
 	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
 	// the project incomplete and ends the account's scan, as a stop between Files does.
 	ProjectRows func(scope ProjectScope, values []F) []Row[E, P]
+	// SharedRows, when set, lists a directory outside every home once per query, after the homes,
+	// such as a package manager's prefix whose entries belong to the accounts that own them. It
+	// gets the query's context, the requested accounts whose homes the roster listed, and the
+	// deadline, and labels each row with the account it attributes the row to, or none. It
+	// reports its own stops, under the accounts they leave rows unlisted for, as only it knows
+	// which those are: WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the
+	// directory, and WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. The
+	// scan applies the output caps to the listed rows one account at a time, in the order each
+	// account first appears, with what the homes left of them, and reports a cap under each
+	// account it cut that the homes had not already told of a stop. It is not called when there
+	// are no accounts or the query is cancelled. Once the deadline or a cap is spent it is not
+	// called either, and each account the homes had not already told of a stop gets
+	// WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or WarnOutputSizePreShared, since which
+	// accounts the directory has entries for is not known without listing it.
+	SharedRows func(ctx context.Context, accounts []fsscan.UserHome, deadline time.Time) []Row[E, P]
 }
 
 // ProjectScope is what Expand and ProjectRows read in one recorded project with.
@@ -280,10 +296,12 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	// devclients.ScanKey.
 	scanned := make(map[string][]Row[E, P], len(enumerated.Homes))
 	remaining := limits
+	var accounts []fsscan.UserHome
 	for _, home := range enumerated.Homes {
 		if !requested(userFilter, home.Name) {
 			continue
 		}
+		accounts = append(accounts, home)
 		answered[home.Name] = struct{}{}
 		rows := scan.RowsForHome(ctx, home, deadline, remaining, limits, scanFilter, scanned)
 		remaining.Rows -= scan.listedRows(rows)
@@ -299,6 +317,9 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 			remaining.Bytes = 0
 		}
 		out = append(out, rows...)
+	}
+	if scan.SharedRows != nil {
+		out = append(out, scan.sharedRows(ctx, accounts, deadline, remaining, limits, out)...)
 	}
 
 	// A requested name the roster never mentioned. An empty result would read as "this user

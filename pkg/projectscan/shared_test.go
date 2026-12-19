@@ -1,0 +1,157 @@
+package projectscan
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// TestSharedRowsAreCappedPerAccount: SharedRows is called once, after the homes, with the
+// requested accounts, and its rows keep their own labels. The caps apply with what the homes
+// left, one account at a time, and a cap is reported under each account that met it. A Scanner
+// that reads projects calls it too.
+func TestSharedRowsAreCappedPerAccount(t *testing.T) {
+	aliceHome := filepath.Join(t.TempDir(), "alice")
+	bobHome := filepath.Join(t.TempDir(), "bob")
+	testutil.WriteFile(t, filepath.Join(aliceHome, fixtureFile), "one")
+	testutil.WriteFile(t, filepath.Join(bobHome, fixtureFile), "two")
+	called, sharedCalls := 0, 0
+	var seen []string
+	scan := homeOnlyScanner(&called)
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		sharedCalls++
+		seen = nil
+		for _, account := range accounts {
+			seen = append(seen, account.Name)
+		}
+		label := func(name, entry string) Row[testEntry, struct{}] {
+			return Row[testEntry, struct{}]{User: name, Entry: testEntry{Name: entry},
+				ScanComplete: true}
+		}
+		return []Row[testEntry, struct{}]{label("bob", "shared-b1"), label("alice", "shared-a1"),
+			label("bob", "shared-b2"), {Warning: Warning{Code: WarnSourceUnreadable}}}
+	}
+	roster := fixtureRoster(map[string]string{"alice": aliceHome, "bob": bobHome})
+	found := scan.DiscoverAll(context.Background(), roster, map[string]struct{}{"bob": {}}, nil)
+	if sharedCalls != 1 || len(seen) != 1 || seen[0] != "bob" {
+		t.Errorf("SharedRows called %d times with %v, want once with bob", sharedCalls, seen)
+	}
+	if len(found) != 5 || found[1].Entry.Name != "shared-b1" || found[1].User != "bob" ||
+		found[3].Entry.Name != "shared-a1" || found[3].User != "alice" {
+		t.Errorf("rows = %+v, want bob's home row, then the shared rows grouped by account", found)
+	}
+
+	// Two rows fit: bob's home row and one shared row of bob's. bob's second shared row meets the
+	// cap, and so does alice's row.
+	found = scan.DiscoverWithin(context.Background(), roster, map[string]struct{}{"bob": {}},
+		nil, Limits{Rows: 2, Bytes: 1 << 20})
+	var listed []string
+	capped := map[string]bool{}
+	for _, r := range found {
+		if r.Entry.Listed() {
+			listed = append(listed, r.Entry.Name)
+		}
+		if r.Warning.Code == WarnRowLimitInHome {
+			capped[r.User] = true
+		}
+	}
+	if strings.Join(listed, ",") != "two,shared-b1" || !capped["bob"] || !capped["alice"] {
+		t.Errorf("listed %v, capped %v, want two,shared-b1 and a cap for bob and alice", listed,
+			capped)
+	}
+
+	sharedCalls = 0
+	projects := fixtureScanner()
+	projects.SharedRows = scan.SharedRows
+	projects.DiscoverAll(context.Background(), roster, nil, nil)
+	if sharedCalls != 1 || len(seen) != 2 {
+		t.Errorf("a project Scanner called SharedRows %d times with %v, want once with both",
+			sharedCalls, seen)
+	}
+}
+
+// TestSharedRowsAreNotListedWhenNothingCanBeKept: once a cap or the deadline is spent, SharedRows
+// is not called, an account the homes already told is not told again, and an account they did
+// not tell gets the before-home finding. A cancelled query, or one with no accounts, gets nothing.
+func TestSharedRowsAreNotListedWhenNothingCanBeKept(t *testing.T) {
+	aliceHome := filepath.Join(t.TempDir(), "alice")
+	bobHome := filepath.Join(t.TempDir(), "bob")
+	testutil.WriteFile(t, filepath.Join(aliceHome, fixtureFile), "a b")
+	testutil.WriteFile(t, filepath.Join(bobHome, fixtureFile), "c")
+	called, sharedCalls := 0, 0
+	scan := homeOnlyScanner(&called)
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		sharedCalls++
+		var rows []Row[testEntry, struct{}]
+		for _, account := range accounts {
+			rows = append(rows, Row[testEntry, struct{}]{User: account.Name, UID: account.UID,
+				UserID: account.ID, Entry: testEntry{Name: "shared"}, ScanComplete: true})
+		}
+		return rows
+	}
+	codes := func(found []Row[testEntry, struct{}], user string) []string {
+		var out []string
+		for _, r := range found {
+			if r.User == user && r.Warning.Code != "" {
+				out = append(out, string(r.Warning.Code))
+			}
+		}
+		return out
+	}
+	// alice's two rows meet a cap of one, which she is told once, and the shared directory is
+	// not listed.
+	roster := fixtureRoster(map[string]string{"alice": aliceHome, "bob": bobHome})
+	found := scan.DiscoverWithin(context.Background(), roster, map[string]struct{}{"alice": {}},
+		nil, Limits{Rows: 1, Bytes: 1 << 20})
+	if got := codes(found, "alice"); sharedCalls != 0 || len(got) != 1 ||
+		got[0] != string(WarnRowLimitInHome) {
+		t.Errorf("SharedRows called %d times, alice told %v, want none and one cap", sharedCalls,
+			got)
+	}
+	// bob's one row fits a cap of one exactly, so no home told him, and the shared directory's
+	// rows for him would not fit. He is told that only the shared directory was not listed.
+	found = scan.DiscoverWithin(context.Background(), roster, map[string]struct{}{"bob": {}},
+		nil, Limits{Rows: 1, Bytes: 1 << 20})
+	if got := codes(found, "bob"); sharedCalls != 0 || len(got) != 1 ||
+		got[0] != string(WarnRowLimitPreShared) {
+		t.Errorf("SharedRows called %d times, bob told %v, want none and the before-shared cap",
+			sharedCalls, got)
+	}
+	// alias shares alice's identity and home and is scanned first, so the homes tell alice of the
+	// cap before her cached rows and leave one row of room. alias's shared row takes it, and
+	// alice, already told, is not told again when her shared row does not fit.
+	found = scan.DiscoverWithin(context.Background(),
+		fixtureRoster(map[string]string{"alias": aliceHome, "alice": aliceHome}), nil, nil,
+		Limits{Rows: 3, Bytes: 1 << 20})
+	if got := codes(found, "alice"); sharedCalls != 1 || len(got) != 1 ||
+		got[0] != string(WarnRowLimitPreHome) {
+		t.Errorf("SharedRows called %d times, alice told %v, want once and the before-home cap",
+			sharedCalls, got)
+	}
+	sharedCalls = 0
+	accounts := []fsscan.UserHome{{Name: "bob", UID: "1", ID: "1", Path: bobHome}}
+	room := Limits{Rows: 10, Bytes: 1 << 20}
+	found = scan.sharedRows(context.Background(), accounts, time.Now().Add(-time.Second), room,
+		room, nil)
+	if got := codes(found, "bob"); sharedCalls != 0 || len(got) != 1 ||
+		got[0] != string(WarnBudgetExhaustedPreShared) {
+		t.Errorf("past the deadline: SharedRows called %d times, bob told %v", sharedCalls, got)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if found = scan.sharedRows(cancelled, accounts, time.Now().Add(time.Minute), room, room,
+		nil); sharedCalls != 0 || len(found) != 0 {
+		t.Errorf("cancelled: SharedRows called %d times, rows %+v", sharedCalls, found)
+	}
+	if found = scan.sharedRows(context.Background(), nil, time.Now().Add(time.Minute), room, room,
+		nil); sharedCalls != 0 || len(found) != 0 {
+		t.Errorf("no accounts: SharedRows called %d times, rows %+v", sharedCalls, found)
+	}
+}

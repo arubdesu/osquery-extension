@@ -1,0 +1,90 @@
+package projectscan
+
+import (
+	"context"
+	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+)
+
+// sharedRows lists the rows Scanner.SharedRows returns, keeping the listed rows within remaining
+// one account at a time, as homeRows does for one home, and reporting a cap under each account
+// that met it. An account that earlier, the rows the homes gave, already says is incomplete, by
+// a cap, the time budget or cancellation, is not told again. When the deadline or a cap is spent
+// before SharedRows is called, it is not called, since every row it listed would be dropped,
+// and each account not yet told gets the before-shared-directory finding, since which accounts
+// the shared directory has entries for is not known without listing it. A cancelled query, or
+// one with no accounts, gets nothing.
+func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.UserHome,
+	deadline time.Time, remaining, limits Limits, earlier []Row[E, P]) []Row[E, P] {
+	if len(accounts) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	told := map[fsscan.UserHome]bool{}
+	for _, r := range earlier {
+		switch r.Warning.Code {
+		case WarnRowLimitInHome, WarnRowLimitPreHome, WarnOutputSizeInHome, WarnOutputSizePreHome,
+			WarnBudgetExhaustedInHome, WarnBudgetExhaustedPreHome, WarnCancelledInHome,
+			WarnCancelledPreHome:
+			told[fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID}] = true
+		}
+	}
+	var stopped []Warning
+	if remaining.Rows <= 0 {
+		stopped = append(stopped, Warning{Code: WarnRowLimitPreShared, Limit: int64(limits.Rows)})
+	}
+	if remaining.Bytes <= 0 {
+		stopped = append(stopped, Warning{Code: WarnOutputSizePreShared, Limit: int64(limits.Bytes)})
+	}
+	if len(stopped) == 0 && !time.Now().Before(deadline) {
+		stopped = append(stopped, Warning{Code: WarnBudgetExhaustedPreShared})
+	}
+	if len(stopped) > 0 {
+		var out []Row[E, P]
+		for _, account := range accounts {
+			if !told[fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}] {
+				for _, w := range stopped {
+					out = append(out, scan.diagnostic(account.Name, account.UID, account.ID, w))
+				}
+			}
+		}
+		return out
+	}
+	rows := scan.SharedRows(ctx, accounts, deadline)
+	// Grouped by the account each row is labeled with, in the order each first appears.
+	var order []fsscan.UserHome
+	groups := map[fsscan.UserHome][]Row[E, P]{}
+	for _, r := range rows {
+		account := fsscan.UserHome{Name: r.User, UID: r.UID, ID: r.UserID}
+		if _, seen := groups[account]; !seen {
+			order = append(order, account)
+		}
+		groups[account] = append(groups[account], r)
+	}
+	var out []Row[E, P]
+	for _, account := range order {
+		group := groups[account]
+		kept, byRows, byBytes := group, false, false
+		if scan.listedRows(group) > remaining.Rows || scan.outputBytes(group, account) > remaining.Bytes {
+			kept, byRows, byBytes = scan.keepListedRows(group, remaining, account)
+		}
+		remaining.Rows -= scan.listedRows(kept)
+		remaining.Bytes -= scan.outputBytes(kept, account)
+		if byRows {
+			remaining.Rows = 0
+		}
+		if byBytes {
+			remaining.Bytes = 0
+		}
+		if byRows && !told[account] {
+			kept = append(kept, scan.diagnostic(account.Name, account.UID, account.ID,
+				Warning{Code: WarnRowLimitInHome, Limit: int64(limits.Rows)}))
+		}
+		if byBytes && !told[account] {
+			kept = append(kept, scan.diagnostic(account.Name, account.UID, account.ID,
+				Warning{Code: WarnOutputSizeInHome, Limit: int64(limits.Bytes)}))
+		}
+		out = append(out, kept...)
+	}
+	return out
+}

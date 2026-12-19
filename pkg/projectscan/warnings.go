@@ -40,6 +40,13 @@ const (
 	WarnCancelledPreHome       Code = "cancelled_before_home"
 	WarnBudgetExhaustedInHome  Code = "budget_exhausted_during_home"
 	WarnCancelledInHome        Code = "cancelled_during_home"
+
+	// The same stops reached after the homes and before Scanner.SharedRows's directory was
+	// listed, which say only that the account's rows from that directory are missing.
+	WarnBudgetExhaustedPreShared Code = "budget_exhausted_before_shared_directory"
+	WarnCancelledPreShared       Code = "cancelled_before_shared_directory"
+	WarnRowLimitPreShared        Code = "row_limit_reached_before_shared_directory"
+	WarnOutputSizePreShared      Code = "output_size_reached_before_shared_directory"
 )
 
 // The findings about where projects come from and where they are stored.
@@ -135,6 +142,16 @@ var sentenceTemplates = map[Code]string{
 		"account, so some of its projects may not be listed",
 	WarnCancelledInHome: "the query was cancelled part way through this account, so some " +
 		"of its projects may not be listed",
+	WarnBudgetExhaustedPreShared: "the query budget was exhausted before the directory " +
+		"outside every home was listed, so this account's {items} there are not listed",
+	WarnCancelledPreShared: "the query was cancelled before the directory outside every " +
+		"home was listed, so this account's {items} there are not listed",
+	WarnRowLimitPreShared: "the query reached the number of {rows} this table returns " +
+		"before the directory outside every home was listed, so this account's {items} there " +
+		"are not listed",
+	WarnOutputSizePreShared: "the query reached the number of bytes this table returns " +
+		"before the directory outside every home was listed, so this account's {items} there " +
+		"are not listed",
 
 	WarnAppDataUndetermined: "the roaming application data location could not be " +
 		"determined for this account, so projects its editors record may not be listed; " +
