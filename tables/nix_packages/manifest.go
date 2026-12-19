@@ -128,20 +128,21 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 
 // manifestElements reads `elements` as the ProfileManifest constructor iterates it, with items():
 // an object's members sorted by key, each keyed by its name, an array's members, and any other
-// value as one element, which is not an object, so Nix refuses it.
+// value as one element, which is not an object, so Nix refuses it. It keeps one element past
+// maxEntriesPerFile, which marks the manifest short, and stops, as no element past the cap is read.
 func manifestElements(raw json.RawMessage) ([]manifestElement, form) {
-	items, decoded := jsonItems(raw)
-	if !decoded {
-		return nil, formMalformed
-	}
 	keyed := len(raw) > 0 && raw[0] == '{'
-	elements := make([]manifestElement, 0, len(items))
-	for _, item := range items {
-		element := manifestElement{raw: item.value, keyed: keyed}
+	var elements []manifestElement
+	decoded := eachJSONItem(raw, func(_ int, key string, value json.RawMessage) bool {
+		element := manifestElement{raw: value, keyed: keyed}
 		if keyed {
-			element.name = item.key
+			element.name = key
 		}
 		elements = append(elements, element)
+		return len(elements) <= maxEntriesPerFile
+	})
+	if !decoded {
+		return nil, formMalformed
 	}
 	return elements, formModeled
 }
@@ -263,7 +264,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 }
 
 // elementStorePaths reads `storePaths` and returns each path's base name. The constructor
-// iterates it with a range-for loop, which jsonItems follows: a list's members, an object's values
+// iterates it with a range-for loop, which eachJSONItem follows: a list's members, an object's values
 // sorted by key, nothing for null or absent, and any other value as one member. Each member is a
 // string in the form storeDir/<base>. parseStorePath in src/libstore/store-dir-config.cc refuses a
 // member that is not a string, which get<std::string> refuses, is empty or relative, which
@@ -274,38 +275,40 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 // path.Clean does. A member whose canonical form is a store path name in another directory is in
 // another store, and unmodeled.
 func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
-	items, decoded := jsonItems(raw)
-	if !decoded {
-		return nil, formMalformed
-	}
-	list := make([]json.RawMessage, 0, len(items))
-	for _, item := range items {
-		list = append(list, item.value)
-	}
 	// ProfileElement::storePaths is a StorePathSet, so a path listed twice is one path.
-	bases := make([]string, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for _, member := range list {
+	var bases []string
+	seen := map[string]bool{}
+	pathsForm := formModeled
+	decoded := eachJSONItem(raw, func(_ int, _ string, member json.RawMessage) bool {
 		storePath, isString := jsonString(member)
 		if !isString || !strings.HasPrefix(storePath, "/") {
-			return nil, formMalformed
+			pathsForm = formMalformed
+			return false
 		}
 		canonical := path.Clean(storePath)
 		base := path.Base(canonical)
 		switch {
 		case !validStoreBase(base):
-			return nil, formMalformed
+			pathsForm = formMalformed
+			return false
 		case path.Dir(canonical) != storeDir:
-			return nil, formUnmodeled
+			pathsForm = formUnmodeled
+			return false
 		case storePath != storeDir+"/"+base:
 			bases = append(bases, "")
-			continue
+			return true
 		}
-		if seen[base] {
-			continue
+		if !seen[base] {
+			seen[base] = true
+			bases = append(bases, base)
 		}
-		seen[base] = true
-		bases = append(bases, base)
+		return true
+	})
+	if !decoded {
+		return nil, formMalformed
+	}
+	if pathsForm != formModeled {
+		return nil, pathsForm
 	}
 	return bases, formModeled
 }

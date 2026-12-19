@@ -425,8 +425,8 @@ func allocatedBy[R any](parse func([]byte) R, data []byte) (R, uint64) {
 	return result, after.TotalAlloc - before.TotalAlloc
 }
 
-// TestParseLockAllocationAtTheCap: a lock file at the size cap made of the smallest nodes, and one
-// made of one long string, are parsed within maxParseAllocation.
+// TestParseLockAllocationAtTheCap: a lock file at the size cap made of the smallest nodes, one made
+// of one long string, and wide graphs of nodes that exist, are parsed within maxParseAllocation.
 func TestParseLockAllocationAtTheCap(t *testing.T) {
 	var built strings.Builder
 	built.WriteString(`{"version":7,"root":"root","nodes":{"root":{"inputs":{`)
@@ -447,6 +447,48 @@ func TestParseLockAllocationAtTheCap(t *testing.T) {
 	long := `{"version":7,"root":"` + strings.Repeat("a", maxLockFileSize-40) + `","nodes":{}}`
 	if _, allocated := allocatedBy(parseLock, []byte(long)); !raceEnabled && allocated > maxParseAllocation {
 		t.Errorf("long string: allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+	wide := func(open, member, close string) []byte {
+		var built strings.Builder
+		built.WriteString(open)
+		for index := 0; built.Len() < maxLockFileSize-64; index++ {
+			if index > 0 {
+				built.WriteString(",")
+			}
+			built.WriteString(strings.ReplaceAll(member, "N", itoa(index)))
+		}
+		built.WriteString(close)
+		return []byte(built.String())
+	}
+	node := githubNode("o", "r", "", "")
+	for name, data := range map[string][]byte{
+		"edges in an array":  wide(`{"version":7,"root":"root","nodes":{"a":`+node+`,"root":{"inputs":[`, `"a"`, `]}}}`),
+		"edges in an object": wide(`{"version":7,"root":"root","nodes":{"a":`+node+`,"root":{"inputs":{`, `"N":"a"`, `}}}}`),
+	} {
+		result, allocated := allocatedBy(parseLock, data)
+		if result.Malformed || !result.Truncated {
+			t.Errorf("%s: %+v", name, result)
+		}
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxParseAllocation)
+		}
+	}
+	var inputs, nodes strings.Builder
+	for index := 0; inputs.Len()+nodes.Len() < maxLockFileSize-64; index++ {
+		if index > 0 {
+			inputs.WriteString(",")
+		}
+		name := "a" + itoa(index)
+		inputs.WriteString(`"` + name + `":"` + name + `"`)
+		nodes.WriteString(`,"` + name + `":{"locked":{"type":"x"},"original":{"type":"x"}}`)
+	}
+	distinct := `{"version":7,"root":"root","nodes":{"root":{"inputs":{` + inputs.String() + `}}` + nodes.String() + `}}`
+	result, allocated = allocatedBy(parseLock, []byte(distinct))
+	if result.Malformed || !result.Truncated || result.Unchecked != maxEntriesPerFile {
+		t.Errorf("distinct nodes: %+v", result)
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("distinct nodes: allocated %d bytes, want at most %d", allocated, maxParseAllocation)
 	}
 }
 

@@ -58,11 +58,11 @@ type lockResult struct {
 	Truncated bool
 }
 
-// lockNodeRef is one input of a node: the node it names, or a follows path.
+// lockNodeRef is one input of a node that names a node. A follows input is checked and not kept,
+// since the walk does not follow it.
 type lockNodeRef struct {
-	name    string
-	node    string
-	follows bool
+	name string
+	node string
 }
 
 // parseLock reads one flake.lock.
@@ -74,8 +74,8 @@ func parseLock(data []byte) lockResult {
 	case jsonMalformed:
 		return lockResult{Malformed: true, ErrorLine: syntaxErrorLine(data)}
 	}
-	var top map[string]json.RawMessage
-	if json.Unmarshal(data, &top) != nil || top == nil {
+	top, isObject := jsonObject(data)
+	if !isObject {
 		return lockResult{Malformed: true}
 	}
 	switch versionForm(top["version"], 7) {
@@ -96,7 +96,8 @@ func parseLock(data []byte) lockResult {
 	}
 	var nodes map[string]json.RawMessage
 	if raw := top["nodes"]; len(raw) > 0 && !isNull(raw) {
-		if raw[0] != '{' || json.Unmarshal(raw, &nodes) != nil {
+		var isObject bool
+		if nodes, isObject = jsonObject(raw); !isObject {
 			return lockResult{Malformed: true}
 		}
 	}
@@ -131,8 +132,11 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		form          form
 		droppedValues int
 	}
-	var queue []pending
+	// The queue has at most one item for each edge up to the cap and one for each node past it.
+	queue := make([]pending, 0, maxEntriesPerFile+len(nodes))
 	queued := map[string]bool{}
+	// read has the first read of each node an edge up to the cap reached, and a node first read
+	// past the cap, whose read no row reuses, keeps only its key in queued.
 	read := map[string]readNode{}
 	enqueue := func(refs []lockNodeRef, parent int, direct bool) bool {
 		parentLen := -1
@@ -140,9 +144,6 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			parentLen = queue[parent].pathLen
 		}
 		for _, ref := range refs {
-			if ref.follows {
-				continue
-			}
 			if ref.node == rootKey {
 				return false
 			}
@@ -151,6 +152,12 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			}
 			revisit := queued[ref.node]
 			queued[ref.node] = true
+			// An edge past the cap to a node already queued gives no row and no read, so it is
+			// checked and not queued, and the queue past the cap has one item for each node.
+			if revisit && len(queue) >= maxEntriesPerFile {
+				result.Truncated = true
+				continue
+			}
 			pathLen := min(parentLen+1+len(ref.name), maxAttrPathLen+1)
 			queue = append(queue, pending{key: ref.node, name: ref.name, parent: parent,
 				pathLen: pathLen, direct: direct, revisit: revisit})
@@ -170,7 +177,8 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	}
 	// Past maxEntriesPerFile no row is built, but every node the root reaches is still read, as
 	// LockFile's constructor reads them, so a node Nix refuses refuses the file. Each node is read
-	// once and the queue has one item for each input, so the walk stays linear in the file.
+	// once and the queue has one item for each input up to the cap and one for each node past it,
+	// so the walk stays linear in the file.
 	for index := 0; index < len(queue); index++ {
 		pastCap := index >= maxEntriesPerFile
 		if pastCap {
@@ -185,6 +193,9 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			}
 			if !enqueue(node.inputs, index, false) {
 				return lockResult{Malformed: true}
+			}
+			if pastCap {
+				continue
 			}
 			known = readNode{entry: node.entry, form: form, droppedValues: node.droppedValues}
 			read[item.key] = known
@@ -256,8 +267,8 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, formModeled
 	}
-	var node map[string]json.RawMessage
-	if json.Unmarshal(raw, &node) != nil {
+	node, isObject := jsonObject(raw)
+	if !isObject {
 		return nil, formMalformed
 	}
 	return parseInputs(node["inputs"])
@@ -267,29 +278,35 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 // object's members by name, an array's members named by index, nothing for null, and any other
 // value as one input with an empty name, which Nix reads when it is a string. The inputs are
 // sorted by name, as Node::inputs, a std::map, orders them. Each value must be a string naming a
-// node or an array of strings, a follows path, and Nix refuses any other.
+// node or an array of strings, a follows path, and Nix refuses any other. Only the inputs that
+// name a node are returned.
 func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
-	items, decoded := jsonItems(raw)
-	if !decoded {
+	refs := make([]lockNodeRef, 0, jsonItemCount(raw))
+	array := len(bytes.TrimSpace(raw)) > 0 && bytes.TrimSpace(raw)[0] == '['
+	refused := false
+	decoded := eachJSONItem(raw, func(index int, key string, value json.RawMessage) bool {
+		if array {
+			key = strconv.Itoa(index)
+		}
+		if node, isString := jsonString(value); isString {
+			refs = append(refs, lockNodeRef{name: key, node: node})
+			return true
+		}
+		if value[0] != '[' || !eachJSONItem(value, func(_ int, _ string, element json.RawMessage) bool {
+			_, isString := jsonString(element)
+			refused = refused || !isString
+			return isString
+		}) || refused {
+			refused = true
+			return false
+		}
+		return true
+	})
+	if !decoded || refused {
 		return nil, formMalformed
 	}
-	sort.Slice(items, func(left, right int) bool { return items[left].key < items[right].key })
-	refs := make([]lockNodeRef, 0, len(items))
-	for _, item := range items {
-		if key, isString := jsonString(item.value); isString {
-			refs = append(refs, lockNodeRef{name: item.key, node: key})
-			continue
-		}
-		var path []json.RawMessage
-		if item.value[0] != '[' || json.Unmarshal(item.value, &path) != nil {
-			return nil, formMalformed
-		}
-		for _, element := range path {
-			if _, isString := jsonString(element); !isString {
-				return nil, formMalformed
-			}
-		}
-		refs = append(refs, lockNodeRef{name: item.key, follows: true})
+	if array {
+		sort.Slice(refs, func(left, right int) bool { return refs[left].name < refs[right].name })
 	}
 	return refs, formModeled
 }
@@ -303,8 +320,8 @@ type lockNode struct {
 
 // readLockNode reads one node a string reference reached: LockedNode::LockedNode, then its inputs.
 func readLockNode(raw json.RawMessage) (lockNode, form) {
-	var fields map[string]json.RawMessage
-	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
+	fields, isObject := jsonObject(raw)
+	if !isObject {
 		return lockNode{}, formMalformed
 	}
 	node := lockNode{}
@@ -444,8 +461,8 @@ func lockedUnderInfo(raw, info json.RawMessage) form {
 // missing or not an object is refused too, by getFlakeRef or by Input::fromAttrs finding no
 // `type`, as is one commonAttrsMistyped reports.
 func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
-	var attrs map[string]json.RawMessage
-	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &attrs) != nil {
+	attrs, isObject := jsonObject(raw)
+	if !isObject {
 		return nil, formMalformed
 	}
 	for _, value := range attrs {
@@ -847,6 +864,10 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 || raw[0] != '"' {
 		return "", false
 	}
+	if inner := raw[1:]; len(inner) > 0 && inner[len(inner)-1] == '"' &&
+		bytes.IndexByte(inner, '\\') < 0 && bytes.IndexByte(inner[:len(inner)-1], '"') < 0 {
+		return string(inner[:len(inner)-1]), true
+	}
 	var value string
 	if json.Unmarshal(raw, &value) != nil {
 		return "", false
@@ -859,48 +880,167 @@ func isNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-// jsonItem is one member nlohmann::json iterates: its key and its value.
-type jsonItem struct {
-	key   string
-	value json.RawMessage
-}
-
-// jsonItems returns the members nlohmann::json 3.12.0 iterates in raw with items() or a range-for
-// loop: an array's members in order, keyed by index, an object's members sorted by key, as its
-// std::map orders them, nothing for null or an absent value, and any other value once, as itself,
-// under an empty key (iter_impl::set_begin in detail/iterators/iter_impl.hpp and
-// iteration_proxy_value::key in detail/iterators/iteration_proxy.hpp). It reports false for a
-// value that does not decode.
-func jsonItems(raw json.RawMessage) ([]jsonItem, bool) {
+// eachJSONItem calls visit with each member nlohmann::json 3.12.0 iterates in raw with items() or
+// a range-for loop: an array's members in order, with their index, an object's members sorted by
+// key, as its std::map orders them, with the last value of a repeated key, nothing for null or an
+// absent value, and any other value once, as itself, under an empty key (iter_impl::set_begin in
+// detail/iterators/iter_impl.hpp and iteration_proxy_value::key in
+// detail/iterators/iteration_proxy.hpp). Each value is a slice of raw, so no member is copied, and
+// an object keeps only a key and a slice for each member. It stops when visit returns false, and
+// reports false for a value that does not decode.
+func eachJSONItem(raw json.RawMessage, visit func(index int, key string, value json.RawMessage) bool) bool {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || isNull(raw) {
-		return nil, true
+		return true
+	}
+	if !json.Valid(raw) {
+		return false
 	}
 	switch raw[0] {
 	case '[':
-		var members []json.RawMessage
-		if json.Unmarshal(raw, &members) != nil {
-			return nil, false
+		index := 0
+		for position := jsonSpaceEnd(raw, 1); raw[position] != ']'; index++ {
+			end := jsonValueEnd(raw, position)
+			if !visit(index, "", raw[position:end]) {
+				return true
+			}
+			position = jsonSpaceEnd(raw, end)
+			if raw[position] == ',' {
+				position = jsonSpaceEnd(raw, position+1)
+			}
 		}
-		items := make([]jsonItem, 0, len(members))
-		for index, member := range members {
-			items = append(items, jsonItem{key: strconv.Itoa(index), value: member})
-		}
-		return items, true
+		return true
 	case '{':
-		var members map[string]json.RawMessage
-		if json.Unmarshal(raw, &members) != nil {
-			return nil, false
+		type member struct {
+			key   string
+			value json.RawMessage
 		}
-		items := make([]jsonItem, 0, len(members))
-		for key, value := range members {
-			items = append(items, jsonItem{key: key, value: value})
+		members := make([]member, 0, jsonItemCount(raw))
+		decoded := true
+		eachObjectMember(raw, func(key, value json.RawMessage) {
+			name, isString := jsonString(key)
+			decoded = decoded && isString
+			members = append(members, member{key: name, value: value})
+		})
+		if !decoded {
+			return false
 		}
-		sort.Slice(items, func(left, right int) bool { return items[left].key < items[right].key })
-		return items, true
+		sort.SliceStable(members, func(left, right int) bool { return members[left].key < members[right].key })
+		for index, item := range members {
+			if index+1 < len(members) && members[index+1].key == item.key {
+				continue
+			}
+			if !visit(index, item.key, item.value) {
+				return true
+			}
+		}
+		return true
 	default:
-		return []jsonItem{{value: raw}}, true
+		visit(0, "", raw)
+		return true
 	}
+}
+
+// jsonObject returns the members of raw, a JSON object, each value a slice of raw and a repeated
+// key's last value, as nlohmann::json 3.12.0 assigns a repeated key into its existing slot. It
+// builds no value, so a node costs a map of slices rather than a decoded copy. It reports false
+// for anything other than an object.
+func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return nil, false
+	}
+	members := make(map[string]json.RawMessage, jsonItemCount(raw))
+	decoded := true
+	eachObjectMember(raw, func(key, value json.RawMessage) {
+		name, isString := jsonString(key)
+		decoded = decoded && isString
+		members[name] = value
+	})
+	return members, decoded
+}
+
+// jsonItemCount returns the number of members written in raw, valid JSON, without decoding them:
+// an upper bound on what eachJSONItem visits.
+func jsonItemCount(raw json.RawMessage) int {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || (raw[0] != '[' && raw[0] != '{') {
+		return 1
+	}
+	count := 0
+	for position := jsonSpaceEnd(raw, 1); position < len(raw) && raw[position] != ']' && raw[position] != '}'; count++ {
+		position = jsonValueEnd(raw, position)
+		if position < len(raw) && raw[position] == ':' {
+			position = jsonValueEnd(raw, jsonSpaceEnd(raw, position+1))
+		}
+		position = jsonSpaceEnd(raw, position)
+		if position < len(raw) && raw[position] == ',' {
+			position = jsonSpaceEnd(raw, position+1)
+		}
+	}
+	return count
+}
+
+// eachObjectMember calls visit with the key and value of each member of raw, a valid JSON object,
+// in the order written.
+func eachObjectMember(raw json.RawMessage, visit func(key, value json.RawMessage)) {
+	for position := jsonSpaceEnd(raw, 1); raw[position] != '}'; {
+		keyEnd := jsonValueEnd(raw, position)
+		valueStart := jsonSpaceEnd(raw, jsonSpaceEnd(raw, keyEnd)+1)
+		valueEnd := jsonValueEnd(raw, valueStart)
+		visit(raw[position:keyEnd], raw[valueStart:valueEnd])
+		position = jsonSpaceEnd(raw, valueEnd)
+		if raw[position] == ',' {
+			position = jsonSpaceEnd(raw, position+1)
+		}
+	}
+}
+
+// jsonSpaceEnd returns the first position at or after start in raw that is not JSON whitespace.
+func jsonSpaceEnd(raw json.RawMessage, start int) int {
+	for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\n' || raw[start] == '\r') {
+		start++
+	}
+	return start
+}
+
+// jsonValueEnd returns the position just past the value that starts at start in raw, valid JSON.
+func jsonValueEnd(raw json.RawMessage, start int) int {
+	depth, inString := 0, false
+	for position := start; position < len(raw); position++ {
+		char := raw[position]
+		if inString {
+			switch char {
+			case '\\':
+				position++
+			case '"':
+				inString = false
+				if depth == 0 {
+					return position + 1
+				}
+			}
+			continue
+		}
+		switch char {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				return position
+			}
+			depth--
+			if depth == 0 {
+				return position + 1
+			}
+		case ',', ':', ' ', '\t', '\n', '\r':
+			if depth == 0 {
+				return position
+			}
+		}
+	}
+	return len(raw)
 }
 
 // syntaxErrorLine is the line of the first JSON syntax error in data, or 0. Unmarshal checks the

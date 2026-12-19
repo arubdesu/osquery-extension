@@ -283,7 +283,8 @@ func TestValidStoreBase(t *testing.T) {
 }
 
 // TestParseManifestAllocationAtTheCap: a manifest at the size cap of the smallest elements is
-// parsed within maxParseAllocation.
+// parsed within maxParseAllocation, as are ones of empty elements and of one element whose
+// storePaths are numbers, which Nix refuses.
 func TestParseManifestAllocationAtTheCap(t *testing.T) {
 	var built strings.Builder
 	built.WriteString(`{"version":2,"elements":[`)
@@ -301,6 +302,30 @@ func TestParseManifestAllocationAtTheCap(t *testing.T) {
 	}
 	if !raceEnabled && allocated > maxParseAllocation {
 		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+	refused := func(open, member, close string) []byte {
+		var built strings.Builder
+		built.WriteString(open)
+		for index := 0; built.Len() < maxManifestSize-64; index++ {
+			if index > 0 {
+				built.WriteString(",")
+			}
+			built.WriteString(member)
+		}
+		built.WriteString(close)
+		return []byte(built.String())
+	}
+	for name, data := range map[string][]byte{
+		"empty elements":     refused(`{"version":2,"elements":[`, `{}`, `]}`),
+		"numeric storePaths": refused(`{"version":2,"elements":[{"storePaths":[`, `1`, `]}]}`),
+	} {
+		result, allocated := allocatedBy(parse, data)
+		if !result.Malformed {
+			t.Errorf("%s: %+v", name, result)
+		}
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxParseAllocation)
+		}
 	}
 }
 
