@@ -402,14 +402,21 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 }
 
 // defaultProfileTarget is the absolute path an account's user profile link names: ~/.nix-profile,
-// or ~/.local/state/nix/profile when that is absent. The link is read, not followed.
+// or ~/.local/state/nix/profile when that is absent. The link is read, not followed. A relative
+// target is resolved against the link's directory and the path cleaned, as getDefaultProfile in
+// profiles.cc does with absPath, which canonPath cleans without reading links.
 func defaultProfileTarget(home string) string {
+	linkDir := home
 	target, err := fsscan.ReadLinkBeneath(home, ".", userProfileLink)
 	if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		linkDir = filepath.Join(home, homeStateRel)
 		target, err = fsscan.ReadLinkBeneath(home, homeStateRel, xdgProfileLink)
 	}
-	if err != nil || !filepath.IsAbs(target) || filepath.Clean(target) != target {
+	if err != nil || target == "" {
 		return ""
 	}
-	return target
+	if !filepath.IsAbs(target) {
+		return filepath.Join(linkDir, target)
+	}
+	return filepath.Clean(target)
 }

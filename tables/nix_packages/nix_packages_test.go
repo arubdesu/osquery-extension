@@ -711,3 +711,16 @@ func TestProfileNamedLikeAGenerationLink(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 }
+
+// TestRelativeUserProfileLink: a ~/.nix-profile written as a relative link, as Nix's installer
+// test and Docker image write it, marks the profile it names once resolved against the home.
+func TestRelativeUserProfileLink(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, homeProfilesRel+"/./profile", filepath.Join(home, userProfileLink))
+	generations := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceGeneration)
+	if len(generations) != 1 || generations[0]["default_profile"] != "1" {
+		t.Errorf("generations = %v", generations)
+	}
+}
