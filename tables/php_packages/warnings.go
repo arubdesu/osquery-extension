@@ -79,8 +79,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"global packages are not listed and the Composer home's settings are not known",
 	warnHomeAuthUnread: "this Composer home has an auth.json, which Composer merges into its " +
 		"settings and which can set vendor-dir, allow-plugins, lock and preferred-install or stop " +
-		"Composer, and this table never reads it because it contains credentials, so a value " +
-		"that depends on the home's settings is not reported",
+		"Composer, or a composer.json that is a symbolic link, beside whose target Composer reads " +
+		"an auth.json that can stop it, and this table never reads an auth.json because it " +
+		"contains credentials, so a value that depends on the home's settings is not reported",
 	warnProjectAuthUnread: "this project has an auth.json beside its composer.json, or may have " +
 		"one, which Composer reads before composer.lock and any plugin and stops on when it " +
 		"cannot read or decode it, and this table never reads it because it contains " +

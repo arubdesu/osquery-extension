@@ -75,8 +75,9 @@ type composerHome struct {
 	manifest        settingsLayer
 	manifestPresent bool
 	manifestFinding *projectscan.Warning
-	// auth is set when auth.json is present, or its presence could not be ruled out, and config
-	// is then opaque.
+	// auth is set when auth.json is present, or its presence could not be ruled out, beside the
+	// home's composer.json or beside the target of a composer.json that is a symbolic link, and
+	// config is then opaque.
 	auth bool
 	// manifestChanged is set when a project's scan read a different composer.json from the one
 	// the home's read gave, so the global install's plugin_allowed, which the project's snapshot
@@ -462,10 +463,21 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 	if !continueReads() {
 		return dir, true
 	}
-	if dir.auth = authPresent(home, rel); dir.auth {
+	ownAuth := authPresent(home, rel)
+	// Factory::createComposer reads the auth.json beside the realpath of the global install's
+	// composer.json (Factory.php:341-346 at 2.11.4), so a composer.json read through a symbolic
+	// link, or one whose kind could not be looked at, may have one beside its target. One it
+	// cannot read or decode stops the global install, and a non-array credential key raises a
+	// TypeError createGlobalComposer does not catch, which stops Composer in every project
+	// (Factory.php:505-510). The target's directory is not looked at, and the home's settings
+	// are opaque, as for the home's own auth.json. That auth.json's non-credential keys are
+	// filtered out, so it cannot move the vendor-dir.
+	dir.auth = ownAuth || dir.manifestPresent && dir.manifestFinding == nil && manifestLinked(home, rel)
+	if dir.auth {
 		// The vendor-dir config.json gives, or the default, is still followed, so the install
-		// record there is listed, and its rows are incomplete, as auth.json may move it.
-		dir.config.vendorUnsure = true
+		// record there is listed, and its rows are incomplete when the home's own auth.json may
+		// move it.
+		dir.config.vendorUnsure = ownAuth
 		dir.config.allow = allowLayer{state: layerUnknown}
 		dir.config.lock = lockLayer{state: layerUnknown}
 		dir.config.prefer = preferLayer{state: layerUnknown}
@@ -480,6 +492,13 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 func authPresent(home, rel string) bool {
 	_, err := lstatBelow(home, filepath.Join(rel, authFile))
 	return err == nil || fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
+}
+
+// manifestLinked reports whether the Composer home rel's composer.json is a symbolic link, or its
+// kind could not be looked at, with lstatBelow.
+func manifestLinked(home, rel string) bool {
+	info, err := lstatBelow(home, filepath.Join(rel, manifestFile))
+	return err != nil || info.Mode()&os.ModeSymlink != 0
 }
 
 // projectAuthPresent reports whether a project whose composer.json is there has an auth.json, or

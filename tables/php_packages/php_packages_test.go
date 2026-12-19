@@ -767,6 +767,37 @@ func TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported(t *testing.T) {
 	}
 }
 
+// TestALinkedHomeComposerJSONMakesTheHomeOpaque: Composer reads the auth.json beside the target
+// of a Composer home's composer.json that is a symbolic link, and the table never looks there, so
+// the global plugin and the project's plugin read plugin_allowed NULL, the lock file's rows are
+// incomplete, and php_composer_auth_unread is reported, while the vendor-dir is still followed.
+func TestALinkedHomeComposerJSONMakesTheHomeOpaque(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+		lockFile: lockWith(installersEntry, monologEntry)})
+	composerHome := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	target := filepath.Join(home, "dotfiles", manifestFile)
+	testutil.WriteFile(t, target, `{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(home, "dotfiles", authFile), `{`)
+	if err := os.Symlink(target, filepath.Join(composerHome, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
