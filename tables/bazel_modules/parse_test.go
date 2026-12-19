@@ -134,7 +134,7 @@ func TestParseLockAllocations(t *testing.T) {
 		t.Skip("allocation bound does not apply under -race or -short")
 	}
 	var builder strings.Builder
-	builder.WriteString(`{"lockFileVersion": 28, "registryFileHashes": {`)
+	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {}, "registryFileHashes": {`)
 	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
 		if index > 0 {
 			builder.WriteString(",")
@@ -281,5 +281,81 @@ func TestParseLockKeyCheckAllocations(t *testing.T) {
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
 			t.Errorf("%s: allocated %d bytes for %d", name, allocated, len(data))
 		}
+	}
+}
+
+// TestParseLockExtensions: moduleExtensions outside the modeled form, or missing, lists nothing,
+// and the repo specs are checked only in lock file version 28.
+func TestParseLockExtensions(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`
+	lock := func(version, extensions string) []byte {
+		text := `{"lockFileVersion": ` + version + `, "registryFileHashes": {` + hashes + `}`
+		if extensions != "" {
+			text += `, "moduleExtensions": ` + extensions
+		}
+		return []byte(text + "}")
+	}
+	spec := `{"repoRuleId": "@@rules_go+//go/private:sdk.bzl%go_download_sdk_rule", "attributes": {"x": [1, {"y": null}]}}`
+	modeled := `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {"bzlTransitiveDigest": "x", ` +
+		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {"generatedRepoSpecs": {}}}, ` +
+		`"//:ext.bzl%root_ext": {"os:linux": {"generatedRepoSpecs": {}}}}`
+	for name, data := range map[string][]byte{
+		"missing":              lock("28", ""),
+		"null":                 lock("28", "null"),
+		"array":                lock("28", "[]"),
+		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": null}}}`),
+		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {}}}`),
+		"null extension":       lock("28", `{"//:e.bzl%e": {"general": null}}`),
+		"no rule id":           lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
+		"null rule id":         lock("28", `{"//:e.bzl%e": {"general": {"generatedRepoSpecs": {"r": {"repoRuleId": null}}}}}`),
+		"not a label":          lock("28", `{"e.bzl%e": {}}`),
+		"isolation key":        lock("28", `{"//:e.bzl%e%k": {}}`),
+		"no name":              lock("28", `{"//:e.bzl": {}}`),
+		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {"generatedRepoSpecs": {}}}}`),
+		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {"generatedRepoSpecs": {}}}}`),
+		"version 11 label":     lock("11", `{"not a label": {}}`),
+	} {
+		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	for name, data := range map[string][]byte{
+		"version 28": lock("28", modeled),
+		"version 11": lock("11", `{"@@apple_support~//crosstool:setup.bzl%apple_cc_configure_extension": `+
+			`{"general": {"generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
+		"empty": lock("28", "{}"),
+	} {
+		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockExtensionAllocations: a lock file at the size cap made of module extension records
+// allocates a bounded multiple of its size.
+func TestParseLockExtensionAllocations(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("allocation bound does not apply under -race or -short")
+	}
+	var builder strings.Builder
+	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {"//:e.bzl%e": {"general": {"generatedRepoSpecs": {`)
+	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
+		if index > 0 {
+			builder.WriteString(",")
+		}
+		fmt.Fprintf(&builder, `"r%d": {"repoRuleId": "//:r.bzl%%r", "attributes": {"a": [1, "b"]}}`, index)
+	}
+	builder.WriteString("}}}}}")
+	data := []byte(builder.String())
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := parseLock(data)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
+		t.Errorf("allocated %d bytes for %d", allocated, len(data))
+	}
+	if result.NotModeled || result.Malformed {
+		t.Errorf("result %+v", result)
 	}
 }

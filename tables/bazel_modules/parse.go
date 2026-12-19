@@ -95,6 +95,7 @@ type lockResult struct {
 	Entries     []moduleEntry
 	Malformed   bool
 	Unsupported bool
+	NotModeled  bool
 	Version     int
 	Dropped     int
 	Truncated   bool
@@ -124,6 +125,9 @@ func parseLock(data []byte) lockResult {
 	modules, ok := readRegistryHashes(top["registryFileHashes"], &result)
 	if !ok {
 		return lockResult{Malformed: true}
+	}
+	if !modeledExtensions(top["moduleExtensions"], version) {
+		return lockResult{NotModeled: true, Version: version}
 	}
 	keys := make([]moduleKey, 0, len(modules))
 	for key := range modules {

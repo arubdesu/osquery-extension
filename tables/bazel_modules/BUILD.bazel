@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bazel_modules.go",
         "discover.go",
+        "extensions.go",
         "parse.go",
         "warnings.go",
     ],

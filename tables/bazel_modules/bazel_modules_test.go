@@ -92,12 +92,14 @@ func TestRealLockfile11(t *testing.T) {
 	t.Logf("first row: %v", rows[0])
 }
 
-// TestFileFindingsReachTheTable: a malformed or unsupported lock file is a warning row that names
-// the file and lists nothing, and dropped values are counted beside the rows.
+// TestFileFindingsReachTheTable: a malformed, unsupported or unmodeled lock file is a warning row
+// that names the file and lists nothing, and dropped values are counted beside the rows.
 func TestFileFindingsReachTheTable(t *testing.T) {
 	for text, want := range map[string]string{
 		`{"lockFileVersion": 11,`: "MODULE.bazel.lock: this MODULE.bazel.lock is not a JSON object",
 		lockWith("6", "", ""):     "MODULE.bazel.lock: this MODULE.bazel.lock has a lockFileVersion other than 11",
+		`{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` +
+			sumA + `"}}`: "MODULE.bazel.lock: this MODULE.bazel.lock has no moduleExtensions",
 	} {
 		home, _ := projectWith(t, text)
 		rows := run(t, home)

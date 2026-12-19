@@ -12,6 +12,7 @@ type warnCode = projectscan.Code
 const (
 	warnLockMalformed          warnCode = "bazel_lockfile_malformed"
 	warnLockVersionUnsupported warnCode = "bazel_lockfile_version_unsupported"
+	warnLockNotModeled         warnCode = "bazel_lockfile_not_modeled"
 	warnValuesDropped          warnCode = "values_dropped"
 	warnEntriesTruncated       warnCode = "entries_truncated"
 )
@@ -32,6 +33,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"none of its modules are listed",
 	warnLockVersionUnsupported: "this MODULE.bazel.lock has a lockFileVersion other than 11 " +
 		"to 28, the versions Bazel 7.2.0 to 10 write, so none of its modules are listed",
+	warnLockNotModeled: "this MODULE.bazel.lock has no moduleExtensions, or has them in a form " +
+		"this table does not check against Bazel's reader, which can ignore or refuse the file, " +
+		"so none of its modules are listed",
 	warnValuesDropped: "registry file hashes or yanked versions in this lock file have a URL, " +
 		"module name, version or hash outside the form this table reads, so those entries or " +
 		"values are not reported",

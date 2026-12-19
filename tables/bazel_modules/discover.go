@@ -55,6 +55,9 @@ func parseFile(_ string, data []byte) projectscan.Parsed[lockResult] {
 	case result.Unsupported:
 		return projectscan.Parsed[lockResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockVersionUnsupported}}}
+	case result.NotModeled:
+		return projectscan.Parsed[lockResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockNotModeled}}}
 	}
 	var findings []projectscan.Warning
 	if result.Truncated {
