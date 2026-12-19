@@ -312,24 +312,34 @@ func TestBazeliskSharedHome(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "BAZELISK_BASE_URL=https://mirror.example.com\n")
 	uid, uuid := testutil.Account()
 	var accounts []map[string]string
-	for _, account := range [][2]string{{"alice", uid}, {"bob", "4242424"}} {
-		accounts = append(accounts, map[string]string{"uid": account[1], "uuid": uuid, "username": account[0],
+	// Bob's uid and uuid both differ from Alice's, as the uuid is the owner on Windows.
+	for _, account := range [][3]string{{"alice", uid, uuid}, {"bob", "4242424", "S-1-5-21-1-2-3-4242424"}} {
+		accounts = append(accounts, map[string]string{"uid": account[1], "uuid": account[2], "username": account[0],
 			"directory": home, "shell": "/bin/zsh"})
 	}
 	rows := run(t, &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: accounts}},
 		table.QueryContext{})
-	found := false
+	aliceFound, bobRefused := false, false
 	for _, r := range rows {
-		if r["tool"] != toolBazel || r["source"] != sourceProject || r["user"] != "alice" {
-			continue
-		}
-		found = true
-		if r["distribution_host"] != "mirror.example.com" || r["scan_complete"] != "1" {
-			t.Errorf("alice's row = %v", r)
+		switch {
+		case r["user"] == "bob":
+			// Bob cannot read Alice's files, so none of his rows has her settings, and his read of
+			// ~/.bazeliskrc is reported as refused.
+			if r["distribution_host"] == "mirror.example.com" {
+				t.Errorf("bob's row has alice's settings: %v", r)
+			}
+			if strings.HasPrefix(r["warning"], bazeliskrcFile+": ") && strings.Contains(r["warning"], "owner_mismatch") {
+				bobRefused = true
+			}
+		case r["tool"] == toolBazel && r["source"] == sourceProject && r["user"] == "alice":
+			aliceFound = true
+			if r["distribution_host"] != "mirror.example.com" || r["scan_complete"] != "1" {
+				t.Errorf("alice's row = %v", r)
+			}
 		}
 	}
-	if !found {
-		t.Fatalf("no row for alice: %v", rows)
+	if !aliceFound || !bobRefused {
+		t.Fatalf("alice's row %v, bob's refusal %v: %v", aliceFound, bobRefused, rows)
 	}
 }
 
