@@ -14,7 +14,9 @@
 // project's parsed files into rows. Optional hooks read more with the same owner, storage and
 // budget checks: Expand reads the files a project's parsed files name before Build, ProjectRows
 // lists rows read below a project root at paths that depend on what is there after Build, and
-// HomeRows reads fixed paths in each home after the projects.
+// HomeRows reads fixed paths in each home after the projects. A Scanner whose rows are all
+// HomeRows', such as one for runtimes or binaries at fixed paths in each home, reads no project
+// list.
 //
 // Every diagnostic is a Warning whose code is a closed set. The scan's codes and sentences live
 // here; a table adds its own for what its parser finds and renders both from one catalogue.
@@ -112,7 +114,10 @@ type Scanner[E Entry, P, F any] struct {
 	// no recorded project, such as a package manager's cache, after the project rows. Each row
 	// sets its ProjectPath to the directory it was read in, inside the home, and its own
 	// ScanComplete. The rows count against the output caps as project rows do, per ProjectPath,
-	// and are not listed once a cap, the time budget or a cancellation stopped the projects.
+	// and are not listed once a cap, the time budget or a cancellation stopped the projects. A
+	// Scanner that reads nothing in a project, with no Files, Nearest, Stat, Observe, Expand or
+	// ProjectRows, reads no project list, and HomeRows is its whole listing, called once per home
+	// after the home probe. A project_path constraint still applies to its rows' ProjectPath.
 	HomeRows func(scope HomeScope) []Row[E, P]
 	// Nearest, when set, is a file looked for in the nearest directory at or above each project
 	// root, up to and including the home. Build's values then go on, after one for each of Files,

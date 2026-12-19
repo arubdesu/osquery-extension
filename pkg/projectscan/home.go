@@ -54,6 +54,16 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		return out
 	}
 
+	// A Scanner that reads nothing in a project reads no project list either: what HomeRows reads
+	// at fixed paths in the home is its whole listing.
+	if !scan.readsProjects() {
+		if scan.HomeRows == nil {
+			return out
+		}
+		return append(out, scan.homeRows(ctx, account, homeStorage, deadline, remaining, Limits{},
+			limits, pathFilter)...)
+	}
+
 	collector := devclients.NewCollector(home, devclients.MaxProjects)
 	// Projects, and .code-workspace files, stored somewhere other than this machine's disk,
 	// counted by the class that said so: a cloud provider's folder or content, a network
@@ -326,6 +336,15 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		note(Warning{Code: WarnProjectDirUnreadable, Count: dirUnreadable[class], Class: class})
 	}
 	return out
+}
+
+// readsProjects reports whether the Scanner reads or checks anything in a recorded project: a
+// file at its root, a nearest file, a name it stats, an Observe check, or an Expand or ProjectRows
+// hook. A Scanner with none of them, such as one whose rows are all HomeRows', reads no project
+// list.
+func (scan Scanner[E, P, F]) readsProjects() bool {
+	return len(scan.Files) > 0 || scan.Nearest != nil || len(scan.Stat) > 0 || scan.Observe != nil ||
+		scan.Expand != nil || scan.ProjectRows != nil
 }
 
 // homeRows lists the rows HomeRows reads in one home, labeled with it, keeping those a
