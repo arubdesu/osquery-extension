@@ -309,6 +309,13 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		RecordFile: fileName, LinkScripts: scripts},
 		undecided: verdict == fieldUndecided || channelUndecided, linkScriptsUndecided: scriptsUndecided}
 	drop := func() { result.droppedValues++ }
+	// subdir is decoded once, for the channel and its own column, and only when its JSON text can
+	// decode to a value validSubdir accepts, see jsonFits.
+	subdirRaw := wanted["subdir"]
+	subdir, subdirString := "", false
+	if jsonFits(subdirRaw, maxSubdirLen) {
+		subdir, subdirString = jsonStringField(subdirRaw)
+	}
 	// An int is its digits, with `-0` as `0`. A negative one, one longer than the column holds, and
 	// a bool, which conda reads as an int, are not reported.
 	switch {
@@ -347,7 +354,7 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		// not the base_url conda joins, which join_url strips of slashes, and is withheld. Any
 		// other subdir segment is withheld by validChannel.
 		reported := channel
-		if subdir, isString := jsonStringField(wanted["subdir"]); isString && knownSubdirs[subdir] {
+		if subdirString && knownSubdirs[subdir] {
 			if base, cut := strings.CutSuffix(channel, "/"+subdir); cut {
 				reported = base
 				if strings.HasSuffix(base, "/") {
@@ -378,9 +385,9 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// reported, and the record is counted, so its environment is not complete. A number is read as
 	// str() of it (StringField.box), which for an integer is its decimal digits, and any other
 	// number or a boolean is not reported.
-	if raw := wanted["subdir"]; jsonNull(raw) {
+	if jsonNull(subdirRaw) {
 		result.subdirMissing = true
-	} else if subdir, isString := jsonStringField(raw); isString && validSubdir(subdir) {
+	} else if subdirString && validSubdir(subdir) {
 		result.entry.Subdir = subdir
 	} else {
 		drop()
@@ -417,7 +424,10 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		if jsonNull(raw) {
 			continue
 		}
-		value, isString := jsonString(raw)
+		value, isString := "", false
+		if jsonFits(raw, digest.length) {
+			value, isString = jsonString(raw)
+		}
 		if isString && len(value) == digest.length && hexRe.MatchString(value) {
 			*digest.field = value
 		} else {
@@ -1820,6 +1830,15 @@ func jsonString(raw []byte) (string, bool) {
 	var value string
 	err := json.Unmarshal(raw, &value)
 	return value, err == nil
+}
+
+// jsonFits reports whether raw, a JSON value, is short enough to decode to a value of at most
+// limit bytes. JSON writes each byte of a string in at most 6 bytes, as a `\u` escape, so a string
+// longer than its quotes and 6 bytes for each byte of the limit decodes to a longer value, and is
+// not decoded, which keeps a record at the read cap from costing a copy of its size for a field
+// that holds a few bytes.
+func jsonFits(raw []byte, limit int) bool {
+	return len(raw) <= 2+6*limit
 }
 
 // jsonNull reports whether a raw JSON value is absent or null.

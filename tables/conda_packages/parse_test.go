@@ -738,6 +738,40 @@ func TestParseRecordAllocationIsBounded(t *testing.T) {
 	}
 }
 
+// TestALongSubdirOrDigestIsNotDecoded: a subdir, md5 or sha256 whose JSON text cannot decode to a
+// value short enough to report is dropped and counted without being decoded, so a record at the
+// size cap allocates a small fraction of its size.
+func TestALongSubdirOrDigestIsNotDecoded(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	long := `"` + strings.Repeat("a", maxRecordSize-4096) + `"`
+	for _, key := range []string{"subdir", "md5", "sha256"} {
+		data := []byte(record(map[string]string{key: long}))
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		result := parseRecord(opensslFile, data)
+		runtime.ReadMemStats(&after)
+		if result.outcome != recordListed || result.droppedValues != 1 {
+			t.Fatalf("%s: outcome %d, dropped %d, want listed with one value dropped", key, result.outcome,
+				result.droppedValues)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+			t.Errorf("%s: allocated %d bytes for a %d-byte record, want at most 1 MiB", key, allocated, len(data))
+		}
+	}
+	for _, value := range []string{`"osx-arm64"`, `"osx-arm64"`} {
+		data := []byte(record(map[string]string{"subdir": value,
+			"channel": `"https://conda.anaconda.org/conda-forge/osx-arm64"`}))
+		if result := parseRecord(opensslFile, data); result.entry.Subdir != "osx-arm64" ||
+			result.entry.Channel != "https://conda.anaconda.org/conda-forge" {
+			t.Errorf("subdir %s: subdir %q, channel %q, want osx-arm64 and the channel without it", value,
+				result.entry.Subdir, result.entry.Channel)
+		}
+	}
+}
+
 // TestPixiMarkerValid: the markers pixi v0.87.0 writes are accepted, and a marker its derived
 // deserializer refuses, or one this table cannot establish it reads, is not.
 func TestPixiMarkerValid(t *testing.T) {
