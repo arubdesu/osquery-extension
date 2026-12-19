@@ -25,6 +25,16 @@ import (
 // wantUID is the uid column the test account reports.
 var wantUID, _ = testutil.Account()
 
+// ownerID is the owner the test account's files have, in the form the scan's reads take: the
+// whole SID on Windows and the uid on POSIX.
+func ownerID() string {
+	uid, sid := testutil.Account()
+	if sid != "" {
+		return sid
+	}
+	return uid
+}
+
 // roster answers the users query with one login account per home, each the account running the
 // test, which owns the files.
 func roster(homes map[string]string) utils.OsqueryClienter {
@@ -829,9 +839,9 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	scanned := parseResult{Present: true,
 		Settings: readSettings([]byte(`{"config":{"allow-plugins":{"composer/installers":false}}}`), true)}
 	projectRows(states, func(string) bool { return true })(projectscan.ProjectScope{Home: home,
-		Owner: wantUID, Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome},
+		Owner: ownerID(), Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome},
 		Continue: always}, []parseResult{scanned, {}, {}})
-	rows := homeRows(states)(projectscan.HomeScope{Home: home, Owner: wantUID,
+	rows := homeRows(states)(projectscan.HomeScope{Home: home, Owner: ownerID(),
 		Wanted: func(string) bool { return true }, Continue: always})
 	got := make([]map[string]string, 0, len(rows))
 	for _, r := range rows {
@@ -1194,7 +1204,7 @@ func TestAStopWhileReadingAComposerHomeListsNoHome(t *testing.T) {
 	withSystemXDG(t, false)
 	for allowed := 0; allowed < 6; allowed++ {
 		calls := 0
-		scope := projectscan.HomeScope{Home: home, Owner: wantUID,
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(),
 			Wanted: func(string) bool { return true },
 			Continue: func() bool {
 				calls++
@@ -1222,7 +1232,7 @@ func TestADecidedComposerHomeIgnoresALeftoverDotComposer(t *testing.T) {
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, true)
 	scan := func(allowed int) (rows []row, calls int) {
-		scope := projectscan.HomeScope{Home: home, Owner: wantUID,
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(),
 			Wanted: func(string) bool { return true },
 			Continue: func() bool {
 				calls++
