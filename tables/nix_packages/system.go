@@ -116,6 +116,9 @@ func systemRows(scope systemScope) []row {
 	return fitter.finish(rows)
 }
 
+// listUserHomes reads the roster. A test replaces it to see which accounts are asked for.
+var listUserHomes = fsscan.ListUserHomes
+
 // perUserRows lists the profiles in each per-user directory attributed to a rostered account. The
 // directories not attributed, and the profiles whose link another account owns, are counted.
 // inBudget is checked before each entry the query reads is opened, and stops the pass when the
@@ -142,7 +145,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 	if clientErr != nil {
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterUnreachable}}}
 	}
-	homes, rosterErr := fsscan.ListUserHomes(scope.ctx, client, scope.userFilter)
+	homes, rosterErr := listUserHomes(scope.ctx, client, rosterFilter(scope.userFilter, scope.wanted, perUserDir))
 	client.Close()
 	if rosterErr != nil {
 		if !inBudget() {
@@ -327,6 +330,31 @@ func pathsInside(paths []string, dir string) []string {
 		}
 	}
 	return inside
+}
+
+// rosterFilter limits the roster to the accounts whose per-user directories a project_path
+// constraint names, within the user constraint, so the roster does not stat the home of an
+// account whose directory the pass does not open. No constraint, or one naming the per-user
+// directory itself, keeps the user constraint.
+func rosterFilter(userFilter, wanted map[string]struct{}, perUserDir string) map[string]struct{} {
+	if wanted == nil {
+		return userFilter
+	}
+	if _, named := wanted[perUserDir]; named {
+		return userFilter
+	}
+	names := map[string]struct{}{}
+	for path := range wanted {
+		if filepath.Dir(path) != perUserDir {
+			continue
+		}
+		name := filepath.Base(path)
+		if _, asked := userFilter[name]; userFilter != nil && !asked {
+			continue
+		}
+		names[name] = struct{}{}
+	}
+	return names
 }
 
 // systemFitter applies what the account scan left of the output caps to the system rows, in

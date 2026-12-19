@@ -5,6 +5,7 @@ package nix_packages
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1376,6 +1377,47 @@ func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
 		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"alice": t.TempDir()})
 	if len(rows) != 0 {
 		t.Errorf("rows = %+v, want none", rows)
+	}
+}
+
+// TestPerUserRosterAsksForNamedAccounts: a query naming one per-user directory asks the roster
+// for that account alone, so the roster does not stat the homes of the others.
+func TestPerUserRosterAsksForNamedAccounts(t *testing.T) {
+	nixRoot(t)
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	for _, name := range []string{"alice", "bob"} {
+		if err := os.MkdirAll(filepath.Join(perUserDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asked []map[string]struct{}
+	original := listUserHomes
+	t.Cleanup(func() { listUserHomes = original })
+	listUserHomes = func(ctx context.Context, client utils.OsqueryClient,
+		filter map[string]struct{}) (fsscan.UserHomes, error) {
+		asked = append(asked, filter)
+		return original(ctx, client, filter)
+	}
+	homes := map[string]string{"alice": t.TempDir(), "bob": t.TempDir()}
+	for _, test := range []struct {
+		wanted map[string]struct{}
+		want   []string
+	}{
+		{map[string]struct{}{filepath.Join(perUserDir, "alice"): {}}, []string{"alice"}},
+		{map[string]struct{}{perUserDir: {}}, nil},
+		{nil, nil},
+	} {
+		asked = nil
+		systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+			clienter: roster(homes), wanted: test.wanted,
+			room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+		if len(asked) != 1 {
+			t.Fatalf("wanted %v: roster read %d times", test.wanted, len(asked))
+		}
+		got := slices.Sorted(maps.Keys(asked[0]))
+		if (asked[0] == nil) != (test.want == nil) || !slices.Equal(got, test.want) {
+			t.Errorf("wanted %v: roster filter %v, want %v", test.wanted, asked[0], test.want)
+		}
 	}
 }
 
