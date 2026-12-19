@@ -211,11 +211,9 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		entry.PluginAllowed = value
 		if unknown {
 			dropped++
-			blamed := settings.allowFrom
-			if blamed == "" {
-				blamed = homeConfigFile
-			}
-			report.blame(blamed)
+			// An empty allowFrom is an undecided Composer home's global install, which
+			// php_composer_home_undecided reports.
+			report.blame(settings.allowFrom)
 		}
 	}
 	var findings []projectscan.Warning

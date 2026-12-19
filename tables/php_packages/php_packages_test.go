@@ -486,6 +486,29 @@ func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeBlamesOnlyTheFileThatLeftAValueUnknown: a config.json finding whose values
+// the home's composer.json replaces is not reported beside an undecided home's global plugin.
+func TestAnUndecidedHomeBlamesOnlyTheFileThatLeftAValueUnknown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	claudeList(t, home)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+		`{"config":{"vendor-dir":123,"allow-plugins":["bad"]}}`)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile),
+		`{"config":{"vendor-dir":"vendor","allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, "", warnHomeUndecided) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAnUndecidedHomeKeepsTheSettingsThatAgree: when the two Composer homes differ only in
 // allow-plugins, the vendor-dir both give is still followed, and a home setting the default
 // explicitly agrees with one that leaves it unset.
