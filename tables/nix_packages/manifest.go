@@ -382,19 +382,21 @@ const (
 // `elements` array. Nix names such an element with a locked reference by parsing
 // `<original>#<attrPath>^<outputs>`, with no `^<outputs>` when `outputs` is null, with parseURL in
 // src/libutil/url.cc in its lenient mode, which throws out of the ProfileManifest constructor when
-// the parse fails. The lenient parsing looks for `?` before `#`, percent-encodes a space and `"`
-// in the query it finds, and a space, `"` and `^` in the fragment, and boost::urls then parses the
-// result, whose fragment rule allows the characters RFC 3986 allows plus `#`.
+// the parse fails. The lenient parsing looks for the first `?`, percent-encodes a space and `"`
+// in the query from there to the next `#`, and a space, `"` and `^` in the fragment after that
+// `#`, and boost::urls then parses the result, whose fragment rule allows the characters RFC 3986
+// allows in a fragment plus `#`.
 //
-// With no `?` in the attrPath or outputs, all of them is fragment text, whether or not the
-// original has a query. Text made only of characters RFC 3986 allows in a fragment, valid percent
-// escapes, a space, `"`, `^` and `#` is accepted. Text with `<`, `>`, `[`, `\`, `]`, a backquote,
-// `{`, `|`, `}` or a `%` not followed by two hexadecimal digits is refused, as boost::urls refuses
-// them. An attrPath with a `?`, null or absent outputs, no space, `"`, `^` or `#` before its first
-// `?`, and only fragment characters and no `^` or `#` after it, is accepted whether or not the
-// original has a query. Any other name, such as one with another `?`, a character outside ASCII or
-// a control character, is not established either way. An element with no locked reference is
-// named without parseURL.
+// Text with a character outside those, a space, `"`, `^` and `#`, such as `<`, `>`, `[`, `\`,
+// `]`, a backquote, `{`, `|`, `}`, a control character or a byte outside ASCII, or with a `%` not
+// followed by two hexadecimal digits, is refused wherever the first `?` is, since the lenient
+// parsing encodes none of them. With no `?` in the attrPath or outputs, all of them is fragment
+// text, whether or not the original has a query, so any other text is accepted. An attrPath with a
+// `?`, null or absent outputs, no space, `"`, `^` or `#` before its first `?`, and no `^` or `#`
+// after it, is accepted whether or not the original has a query. Any other name with a `?` is not
+// established either way, since whether a `^` after the `?` is encoded depends on whether the
+// original as Nix writes it again has a query. An element with no locked reference is named
+// without parseURL.
 func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm {
 	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
 		return nameAccepted
@@ -408,11 +410,10 @@ func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm
 	// Each piece of `<attrPath>^<outputs>` is checked on its own, which gives the result checking
 	// the joined text would, since a `^` is allowed and is not a hexadecimal digit, so the name
 	// is never built and an element with many outputs costs time linear in its size.
-	question, fragment, refused := false, true, false
+	question, refused := false, false
 	check := func(piece string) {
 		question = question || strings.Contains(piece, "?")
-		fragment = fragment && urlCharsWith(piece, " \"^#")
-		refused = refused || fragmentRefused(piece)
+		refused = refused || !urlCharsWith(piece, " \"^#")
 	}
 	check(attrPath)
 	for _, member := range outputs {
@@ -421,30 +422,15 @@ func nameFragmentForm(fields map[string]json.RawMessage, urlKey string) nameForm
 	}
 	beforeQuery, afterQuery, hasQuery := strings.Cut(attrPath, "?")
 	switch {
-	case !question && fragment:
-		return nameAccepted
-	case !question && refused:
+	case refused:
 		return nameRefused
-	case hasQuery && (len(raw) == 0 || isNull(raw)) && urlChars(beforeQuery) && fragmentChars(afterQuery) &&
+	case !question:
+		return nameAccepted
+	case hasQuery && (len(raw) == 0 || isNull(raw)) && !strings.ContainsAny(beforeQuery, " \"^#") &&
 		!strings.ContainsAny(afterQuery, "^#"):
 		return nameAccepted
 	}
 	return nameUnsure
-}
-
-// fragmentRefused reports whether text has a character boost::urls refuses in a URL fragment and
-// the lenient parseURL leaves unencoded: `<`, `>`, `[`, `\`, `]`, a backquote, `{`, `|`, `}`, or a
-// `%` not followed by two hexadecimal digits.
-func fragmentRefused(text string) bool {
-	for index := 0; index < len(text); index++ {
-		switch char := text[index]; {
-		case strings.IndexByte("<>[\\]`{|}", char) >= 0:
-			return true
-		case char == '%' && (index+2 >= len(text) || !isHex(text[index+1]) || !isHex(text[index+2])):
-			return true
-		}
-	}
-	return false
 }
 
 // outputsForm classifies `outputs` as ExtendedOutputsSpec's from_json in
@@ -636,13 +622,6 @@ func urlCharsWith(text, extra string) bool {
 		}
 	}
 	return true
-}
-
-// fragmentChars reports whether text is made of characters a lenient parseURL accepts in a URL
-// fragment: those urlChars allows, plus a space, `"` and `^`, which extraAllowedCharsInFragment in
-// src/libutil/url.cc lets through.
-func fragmentChars(text string) bool {
-	return urlCharsWith(text, " \"^")
 }
 
 // isHex reports whether char is a hexadecimal digit.

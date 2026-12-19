@@ -104,7 +104,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"outputs in a form this table does not model, so whether Nix reads this manifest is not " +
 		"established, and their packages are listed without a source",
 	warnManifestNameUnchecked: "elements of this manifest.json have an attrPath or outputs with " +
-		"characters this table has not established that Nix accepts in the name it derives, so " +
+		"a ? where this table has not established that Nix accepts it in the name it derives, so " +
 		"whether Nix reads this manifest is not established, and their packages are listed",
 	warnManifestNixUnmodeled: "this profile's generation has a manifest.nix, the Nix expression " +
 		"nix-env evaluates, which this table does not read, so its packages are not listed",

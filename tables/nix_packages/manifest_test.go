@@ -392,7 +392,8 @@ func TestParseFlakeURLPlus(t *testing.T) {
 
 // TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
 // `<original>#<attrPath>^<outputs>` as a URL. A name with a character boost::urls refuses in a
-// fragment makes the manifest unmodeled. A name with a character the table has not established
+// fragment and the lenient parse does not encode, such as a control character or a byte outside
+// ASCII, makes the manifest unmodeled wherever a `?` is. A name with a character the table has not established
 // either way, such as a `?` in an output, lists the element and counts it in NameUnchecked. A
 // keyed element is not named that way.
 func TestParseManifestArrayElementName(t *testing.T) {
@@ -401,10 +402,15 @@ func TestParseManifestArrayElementName(t *testing.T) {
 			`","outputs":` + outputs
 	}
 	for name, extra := range map[string]string{
-		"output brackets": withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out[0]"]`),
-		"output escape":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["%zz"]`),
-		"attrPath brace":  withOutputs("legacyPackages.{x}", `null`),
-		"attrPath pipe":   withOutputs("legacyPackages.a|b", `["out"]`),
+		"output brackets":               withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out[0]"]`),
+		"output escape":                 withOutputs("legacyPackages.x86_64-linux.ripgrep", `["%zz"]`),
+		"attrPath brace":                withOutputs("legacyPackages.{x}", `null`),
+		"attrPath pipe":                 withOutputs("legacyPackages.a|b", `["out"]`),
+		"non-ASCII":                     withOutputs("legacyPackages.caf\u00e9", `null`),
+		"control character":             withOutputs(`legacyPackages.a\u0001b`, `["out"]`),
+		"output tab":                    withOutputs("legacyPackages.x86_64-linux.ripgrep", `["o\tut"]`),
+		"non-ASCII after question mark": withOutputs("legacyPackages.rip?caf\u00e9", `null`),
+		"brace after question mark":     withOutputs("legacyPackages.rip?{x}", `["out"]`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {
@@ -424,8 +430,6 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		"space before question mark": withOutputs(`legacyPackages.my tool?x`, `null`),
 		"caret after question mark":  withOutputs(`legacyPackages.rip?grep^x`, `null`),
 		"hash after question mark":   withOutputs(`legacyPackages.rip?grep#x`, `null`),
-		"non-ASCII":                  withOutputs("legacyPackages.caf\u00e9", `null`),
-		"control character":          withOutputs(`legacyPackages.a\u0001b`, `["out"]`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
 		if result := parseManifest([]byte(data), testStore); result.Unmodeled || result.Malformed ||
