@@ -101,7 +101,7 @@ func publish(r row) map[string]string {
 	if !entry.Listed() {
 		return columns
 	}
-	if moduleNameRe.MatchString(entry.Name) && validVersion(entry.Version) {
+	if validModuleName(entry.Name) && validVersion(entry.Version) {
 		columns["module_name"], columns["version"] = entry.Name, entry.Version
 	}
 	columns["selected"] = utils.BoolToIntString(entry.Selected)

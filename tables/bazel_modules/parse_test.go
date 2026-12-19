@@ -168,3 +168,14 @@ func TestParseLockModulesComponent(t *testing.T) {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}
 }
+
+// TestParseLockCredentialModuleName: a module name in VALID_MODULE_NAME with a known credential
+// format is counted, not listed.
+func TestParseLockCredentialModuleName(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build/modules/github_pat_aaaaaaaaaaaaaaaaaaaaaaaaa/1.0/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build/modules/ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0/MODULE.bazel": "`+sumA+`"`, "")))
+	if len(result.Entries) != 0 || result.Dropped != 2 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(summary(result), "\n"))
+	}
+}

@@ -237,7 +237,7 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	// IndexRegistry.constructUrl puts a / between the registry and modules, so a registry that
 	// ends in modules, such as a host named so, is not cut short.
 	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "/modules/")
-	if !isModules || registry == "" || !moduleNameRe.MatchString(name) || !validVersion(version) {
+	if !isModules || registry == "" || !validModuleName(name) || !validVersion(version) {
 		result.Dropped++
 		return
 	}
@@ -266,6 +266,11 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	} else {
 		entry.ModuleFileSHA256 = sum
 	}
+}
+
+// validModuleName reports whether name is in VALID_MODULE_NAME with no known credential format.
+func validModuleName(name string) bool {
+	return moduleNameRe.MatchString(name) && !redact.ContainsDistinctiveToken(name)
 }
 
 // validVersion reports whether version is a normalized Version, as a registry file URL has it,
