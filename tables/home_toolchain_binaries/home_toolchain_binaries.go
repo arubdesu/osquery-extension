@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/osquery/osquery-go/plugin/table"
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -279,9 +280,12 @@ func validVersion(value string) bool {
 
 // validModulePath leaves out redact.Secret. A module path has no assignment for it to find, and
 // the formats it adds to ContainsDistinctiveToken, a bare sk- and gitlab-<word>-, are ones
-// repository names such as sk-payments-service-client share.
+// repository names such as sk-payments-service-client share. A path must also pass
+// module.CheckImportPath, the check the go command makes on a main module's path, so a path
+// with an empty element, such as example.com//tool, or an element ending in a dot, is dropped.
 func validModulePath(value string) bool {
-	return modulePath.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+	return modulePath.MatchString(value) && !redact.ContainsDistinctiveToken(value) &&
+		module.CheckImportPath(value) == nil
 }
 
 // validGoVersion checks the experiment list too, which a crafted binary can fill with anything

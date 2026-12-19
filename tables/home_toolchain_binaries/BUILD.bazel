@@ -25,6 +25,7 @@ go_library(
         "//pkg/redact",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
+        "@org_golang_x_mod//module",
         "@org_golang_x_mod//semver",
     ] + select({
         "@io_bazel_rules_go//go/platform:darwin": [

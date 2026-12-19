@@ -239,6 +239,16 @@ func TestGoValuesOutsideTheirGrammarAreDropped(t *testing.T) {
 	if dropped := checkValues(&entry); dropped != 0 {
 		t.Errorf("dropped %d of %+v, want none", dropped, entry)
 	}
+	// Paths inside the grammar that the go command refuses for a main module are dropped, and
+	// a local module name without a domain, and the path of a build from files, are kept.
+	for path, want := range map[string]bool{"example.com//tool": false, "example.com/tool.": false,
+		"example.com/tool/": false, "tool": true, "command-line-arguments": true} {
+		entry = binaryEntry{ModulePath: path}
+		kept := checkValues(&entry) == 0 && entry.ModulePath == path
+		if kept != want || (publish(row{Entry: binaryEntry{Name: "tool", ModulePath: path}})["module_path"] == path) != want {
+			t.Errorf("module path %s kept = %v, want %v", path, kept, want)
+		}
+	}
 	// Repository names that share a prefix with a credential format redact.String knows but
 	// that ordinary identifiers also have.
 	for _, path := range []string{"github.com/example/sk-payments-service-client",
