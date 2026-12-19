@@ -46,6 +46,7 @@ go_test(
         "python_project_packages_test.go",
         "race_test.go",
         "real_fixtures_test.go",
+        "redefinition_test.go",
         "refusal_unix_test.go",
         "refusal_windows_test.go",
         "tomlbounds_test.go",

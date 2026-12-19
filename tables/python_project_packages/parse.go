@@ -996,11 +996,15 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 // a leap second and a year of 0000, while Poetry 2.5.3's tomllib or tomli and pipenv's vendored
 // tomlkit 0.15.0 and its tomllib fallback build a Python `datetime`, which refuses both. pipenv
 // opens the Pipfile in Python's text mode (`Pipfile.read`), which reads a carriage return that is
-// not part of CRLF as a line feed before tomlkit parses the text.
+// not part of CRLF as a line feed before tomlkit parses the text. uv's toml crate 1.1.8, tomllib,
+// tomli 2.5.0 and tomlkit 0.15.0 each refuse a key or table defined twice that the decoder
+// accepts, such as `a.b = 1` and then `a = 2` (RefuseRedefinitions), and pipenv falls back to
+// tomllib only when tomlkit refuses the Pipfile (`_parse` in pipenv/utils/pipfile.py).
 var (
-	pythonTOML  = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true}
-	uvTOML      = tomlscan.Options{StrictOffsets: true, LeapSeconds: true}
-	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, UniversalNewlines: true}
+	pythonTOML  = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true}
+	uvTOML      = tomlscan.Options{StrictOffsets: true, LeapSeconds: true, RefuseRedefinitions: true}
+	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
+		UniversalNewlines: true}
 )
 
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
