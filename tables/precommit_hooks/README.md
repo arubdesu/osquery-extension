@@ -129,6 +129,8 @@ WHERE hooks.source = 'cache';
 
 The match on `ledger.path` keeps each cache row to its own account's `db.db`, as an account can write a `repos.path` that names another account's clone. Add the `file` filter above where a linked `db.db` matters, with the same race.
 
+On Windows, ATC reports `path` with backslashes, as osquery's `platformGlob` returns each match with `make_preferred` ([`osquery/filesystem/windows/fileops.cpp`](https://github.com/osquery/osquery/blob/5.24.1/osquery/filesystem/windows/fileops.cpp)), so the join matches `ledger.path = users.directory || '\.cache\pre-commit\db.db'` there.
+
 The two paths match when the home is reached by the path the user roster records. A home reached through a symbolic link gives a `clone_path` under the link's target, because pre-commit stores the real path.
 
 ### What is not covered
