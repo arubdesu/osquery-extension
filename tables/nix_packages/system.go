@@ -118,8 +118,8 @@ func systemRows(scope systemScope) []row {
 
 // perUserRows lists the profiles in each per-user directory attributed to a rostered account. The
 // directories not attributed, and the profiles whose link another account owns, are counted.
-// inBudget is checked before each entry is opened, and stops the pass when the budget is spent or
-// the query is cancelled, which systemRows reports. An output cap the system profiles reach does
+// inBudget is checked before each entry the query reads is opened, and stops the pass when the
+// budget is spent or the query is cancelled, which systemRows reports. An output cap the system profiles reach does
 // not stop it, so the directories not attributed are still counted. A cap the account scan
 // already reached reads nothing.
 func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget func() bool,
@@ -160,6 +160,11 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		dir := filepath.Join(perUserDir, name)
 		account, rostered := accounts[name]
 		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
+			continue
+		}
+		// An entry the query reads neither for the count nor for its profiles is not opened, so it
+		// spends none of the budget.
+		if !want(perUserDir) && !want(dir) {
 			continue
 		}
 		if !inBudget() {

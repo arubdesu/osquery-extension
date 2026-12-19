@@ -1301,3 +1301,22 @@ func TestSystemCapNotReportedWhenNothingIsRead(t *testing.T) {
 		t.Errorf("rows = %+v, want none", rows)
 	}
 }
+
+// TestPerUserSkipsUnrequestedEntries: a query naming one per-user directory does not open the
+// other entries, so a budget spent while the roster is read is not reported as a stop when no
+// entry the query reads remains.
+func TestPerUserSkipsUnrequestedEntries(t *testing.T) {
+	nixRoot(t)
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	if err := os.MkdirAll(filepath.Join(perUserDir, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(50 * time.Millisecond)
+	clienter := slowClienter{OsqueryClienter: roster(map[string]string{"alice": t.TempDir()}), until: deadline.Add(50 * time.Millisecond)}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
+		wanted: map[string]struct{}{filepath.Join(perUserDir, "alice"): {}},
+		room:   projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	if len(rows) != 0 {
+		t.Errorf("rows = %+v, want none", rows)
+	}
+}
