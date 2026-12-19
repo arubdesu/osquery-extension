@@ -813,6 +813,29 @@ func TestUserProfileLinkDotDot(t *testing.T) {
 	}
 }
 
+// TestUserProfileLinkClimbsAboveHome: a relative ~/.nix-profile target whose leading `..` climbs
+// above the home resolves through the home's real parents, which cleaning the path skips, so with
+// a parent that is a symbolic link the kernel reaches another path and default_profile is left out
+// and counted. A leading `..` that stays inside ~/.local/state/nix is resolved.
+func TestUserProfileLinkClimbsAboveHome(t *testing.T) {
+	root := nixRoot(t)
+	realHomes := filepath.Join(root, "real", "deeper", "homes")
+	if err := os.MkdirAll(filepath.Join(realHomes, "alice"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, realHomes, filepath.Join(root, "homes"))
+	home := filepath.Join(root, "homes", "alice")
+	generationIn(t, filepath.Join(nixStateDir, perUserRel, "alice"), "profile", 1,
+		"7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, "../../nix/var/nix/profiles/per-user/alice/profile", filepath.Join(home, userProfileLink))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["default_profile"] != "" || generations[0]["scan_complete"] != "0" ||
+		!strings.Contains(strings.Join(warnings(rows), "\n"), "[count=1]") {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
 // TestPerUserProfileOfAccountWithoutHome: a per-user directory of a rostered account whose home is
 // missing, which the roster query skips, is counted as not attributed, and the warning names an
 // account whose home the scan reads.

@@ -481,13 +481,20 @@ func storePathExists(storeBase string) bool {
 	return true
 }
 
-// errLinkUnresolved marks a user profile link whose target the table does not resolve.
-var errLinkUnresolved = errors.New("profile link target has `..` after a named component")
+// errLinkUnresolved marks a user profile link whose target the table does not resolve as the
+// kernel does.
+var errLinkUnresolved = errors.New("profile link target is resolved through a component the table does not open")
 
-// dotDotAfterName reports whether a link target has a `..` component after a component that names
-// an entry, such as `missing/../profiles/work`. A leading `..` and `.` components are kept.
-func dotDotAfterName(target string) bool {
+// linkTargetUnresolved reports whether the kernel resolves a link target through a component the
+// table has not opened with symbolic links refused, so cleaning the path may name another entry
+// than the one the kernel reaches. That is a `..` after a component that names an entry, such as
+// `missing/../profiles/work`, or, for a relative target, more leading `..` components than the
+// depth components of the link's directory the table opened, which climbs into directories the
+// table has not checked, such as a parent of the home that is a symbolic link. `.` components and
+// the leading `..` of an absolute target, which stays at `/`, resolve the same either way.
+func linkTargetUnresolved(target string, depth int) bool {
 	named := false
+	climbed := 0
 	for _, component := range strings.Split(target, "/") {
 		switch component {
 		case "", ".":
@@ -495,11 +502,22 @@ func dotDotAfterName(target string) bool {
 			if named {
 				return true
 			}
+			climbed++
 		default:
 			named = true
 		}
 	}
-	return false
+	return !filepath.IsAbs(target) && climbed > depth
+}
+
+// componentDepth is the number of components in rel, a path relative to a directory, with "." for
+// none.
+func componentDepth(rel string) int {
+	rel = filepath.Clean(rel)
+	if rel == "." {
+		return 0
+	}
+	return len(strings.Split(rel, "/"))
 }
 
 // storePathAbsent reports whether target is written as storeDir/<base>, with a base that is a
@@ -525,9 +543,9 @@ func storePathAbsent(target string) bool {
 // both are present and name different profiles, the one ~/.nix-profile names is on PATH only when
 // that test fails, which the reader does not establish. A relative target is resolved against the
 // link's directory and the path cleaned, as getDefaultProfile in profiles.cc does with absPath,
-// which canonPath cleans without reading links. A target with `..` after a named component, which
-// the scripts' `[ -e ]` and PATH lookups resolve through the component cleaning drops, leaves the
-// profile undetermined.
+// which canonPath cleans without reading links. A target the scripts' `[ -e ]` and PATH lookups
+// resolve through a component the reader has not opened, a `..` after a named component or a
+// leading `..` that climbs above the home, leaves the profile undetermined.
 func defaultProfileTarget(home string) defaultProfile {
 	read := func(linkDir, rel, name string) (string, bool, error) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
@@ -538,10 +556,11 @@ func defaultProfileTarget(home string) defaultProfile {
 			return "", false, nil
 		case err != nil:
 			return "", false, err
-		case dotDotAfterName(target):
+		case linkTargetUnresolved(target, componentDepth(rel)):
 			// The kernel resolves `..` against the component before it, which may be missing or
-			// a link, while cleaning drops both, so the profile the cleaned path names is not
-			// established as the one the link reaches.
+			// a link, and climbs above the home through its real parents, while cleaning drops
+			// both, so the profile the cleaned path names is not established as the one the link
+			// reaches.
 			return "", false, errLinkUnresolved
 		case !filepath.IsAbs(target):
 			return filepath.Join(linkDir, target), true, nil
