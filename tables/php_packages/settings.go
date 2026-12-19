@@ -56,6 +56,10 @@ type allowLayer struct {
 	// parseAllowedPlugins' foreach, which warns, and Composer's ErrorHandler throws the warning
 	// (Config.php:208-212, PluginManager.php:761-762 at 2.11.4).
 	scalar bool
+	// undecided is set on an unknown value two undecided Composer homes give that differs, so
+	// scalar says only that one of them may be a scalar, which a later array replaces for that home
+	// and not for the other.
+	undecided bool
 }
 
 // mayStop reports whether Composer stops on this merged allow-plugins in PluginManager's
@@ -380,8 +384,8 @@ type merged struct {
 // give in modeled forms, which a later string or `*` object replaces. allow-plugins: when both are arrays, the result is
 // array_merge(project, home, project), the project's patterns in its order with its values and
 // then the home's the project does not name, in the home's order, and a home value with
-// integerKey stays unknown whatever patterns the project sets. When either is a boolean, the
-// later value replaces the earlier. homeName and projectName are the source files of each layer,
+// integerKey stays unknown whatever patterns the project sets. When either is a boolean, or the
+// home value is a scalar such as null, the later value replaces the earlier. homeName and projectName are the source files of each layer,
 // for the warning that names the file that made a value unknown. An opaque home layer is one
 // Composer may stop at before it merges the project's file (Factory::createConfig reads config.json
 // with JsonFile::read, which throws), so allow-plugins and lock stay unknown whatever the project
@@ -441,13 +445,19 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 		result.allow = home.allow
 	case layerUnknown:
 		result.allow, result.allowFrom = allowLayer{state: layerUnknown,
-			integerKey: home.allow.integerKey, scalar: home.allow.scalar}, homeName
+			integerKey: home.allow.integerKey, scalar: home.allow.scalar,
+			undecided: home.allow.undecided}, homeName
 		result.homeAllowUnknown = true
 	}
 	switch project.allow.state {
 	case layerSet:
 		switch {
 		case project.allow.isBoolean || result.allow.isBoolean:
+			result.allow, result.allowFrom = project.allow, ""
+			result.homeAllowUnknown = false
+		case result.allow.scalar && !result.allow.undecided && !result.allow.integerKey:
+			// Config::merge merges two values as arrays only when both are, so the project's
+			// patterns replace a home scalar (Config.php:208-212 at 2.11.4).
 			result.allow, result.allowFrom = project.allow, ""
 			result.homeAllowUnknown = false
 		case result.allow.integerKey:

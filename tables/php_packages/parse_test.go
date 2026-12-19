@@ -372,6 +372,28 @@ func TestMergeSettings(t *testing.T) {
 	}
 }
 
+// TestAProjectArrayReplacesAHomeScalar: Config::merge replaces a home allow-plugins of null or a
+// string with the project's patterns, so they alone decide, unless the scalar is one of two
+// undecided homes' differing values, where the other home's patterns may follow.
+func TestAProjectArrayReplacesAHomeScalar(t *testing.T) {
+	patterns := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":true}}}`), true)
+	scalar := readSettings([]byte(`{"config":{"allow-plugins":null}}`), false)
+	got := mergeSettings(scalar, homeConfigFile, patterns, manifestFile)
+	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("b/b"); value != "0" || unknown ||
+		got.allow.mayStop() {
+		t.Errorf("over a home null: %q, unknown %v, %+v", value, unknown, got.allow)
+	}
+	other := readSettings([]byte(`{"config":{"allow-plugins":{"b/*":true}}}`), false)
+	undecided, _ := agreeingLayer(scalar, other)
+	got = mergeSettings(undecided, homeConfigFile, patterns, manifestFile)
+	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("b/b"); value != "" || !unknown {
+		t.Errorf("over an undecided home null: %q, unknown %v", value, unknown)
+	}
+	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "1" || unknown {
+		t.Errorf("a project pattern over an undecided home null: %q, unknown %v", value, unknown)
+	}
+}
+
 // TestVendorDirRel: only a relative path of plain components is followed.
 func TestVendorDirRel(t *testing.T) {
 	for value, want := range map[string]string{
