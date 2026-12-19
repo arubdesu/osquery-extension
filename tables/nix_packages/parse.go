@@ -275,18 +275,25 @@ const (
 	// unpaired surrogate escape, or a number that overflows a double.
 	jsonMalformed
 	// jsonUnmodeled is a document whose reading by nlohmann::json this table does not model: one
-	// that starts with a byte order mark, or one nested deeper than maxJSONDepth. A paired
+	// nested deeper than maxJSONDepth. A paired
 	// surrogate escape is modeled, since encoding/json and nlohmann::json both decode it to the
 	// code point it encodes.
 	jsonUnmodeled
 )
 
-// classifyJSON reports how a document stands against nlohmann::json. Each check is a linear pass
-// that keeps nothing.
+// utf8BOM is the UTF-8 byte order mark.
+var utf8BOM = []byte("\xef\xbb\xbf")
+
+// skipBOM returns a document without the one byte order mark it may start with, as nlohmann::json's
+// lexer skips it before the first token (skip_bom in detail/input/lexer.hpp, v3.12.0). A second
+// mark, or one after whitespace, stays and is invalid JSON to both readers.
+func skipBOM(data []byte) []byte {
+	return bytes.TrimPrefix(data, utf8BOM)
+}
+
+// classifyJSON reports how a document stands against nlohmann::json, once skipBOM has removed a
+// leading byte order mark. Each check is a linear pass that keeps nothing.
 func classifyJSON(data []byte) jsonForm {
-	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
-		return jsonUnmodeled
-	}
 	if loneSurrogate(data) {
 		return jsonMalformed
 	}

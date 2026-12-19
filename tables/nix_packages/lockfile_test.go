@@ -3,6 +3,7 @@ package nix_packages
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -168,11 +169,10 @@ func TestParseLockEmptyForms(t *testing.T) {
 	}
 }
 
-// TestParseLockUnmodeledFiles: a byte order mark, deep nesting and inputs that are neither an
-// object nor an array leave the whole file unread.
+// TestParseLockUnmodeledFiles: deep nesting and inputs that are neither an object nor an array
+// leave the whole file unread.
 func TestParseLockUnmodeledFiles(t *testing.T) {
 	for name, document := range map[string]string{
-		"byte order mark": "\xef\xbb\xbf" + lockWith(""),
 		"deep":            `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`,
 		"inputs a string": `{"version":7,"root":"root","nodes":{"root":{"inputs":"a"}}}`,
 	} {
@@ -674,5 +674,26 @@ func TestParseLockCredentialRef(t *testing.T) {
 			result.Entries[0].Ref != testCase.wantRef || result.DroppedValues != testCase.wantDropped {
 			t.Errorf("%s: %+v", name, result)
 		}
+	}
+}
+
+// TestParseByteOrderMark: nlohmann::json skips one leading UTF-8 byte order mark, so a flake.lock
+// or manifest.json that starts with one lists what the file without it lists, and a second mark is
+// malformed.
+func TestParseByteOrderMark(t *testing.T) {
+	const mark = "\xef\xbb\xbf"
+	lock := lockWith(`"nixpkgs":"nixpkgs"`, `"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", ""))
+	plain, marked := parseLock([]byte(lock)), parseLock([]byte(mark+lock))
+	if marked.Unmodeled || marked.Malformed || len(marked.Entries) != 1 ||
+		!reflect.DeepEqual(plain.Entries, marked.Entries) {
+		t.Errorf("flake.lock with a mark: %+v, want %+v", marked, plain)
+	}
+	if result := parseLock([]byte(mark + mark + lock)); !result.Malformed {
+		t.Errorf("flake.lock with two marks: %+v, want malformed", result)
+	}
+	manifest := `{"version":3,"elements":{"ripgrep":` + element([]string{ripgrepPath}, "") + `}}`
+	if result := parseManifest([]byte(mark+manifest), testStore); result.Unmodeled || result.Malformed ||
+		len(result.Entries) != 1 || result.Entries[0].Name != "ripgrep" {
+		t.Errorf("manifest.json with a mark: %+v, want one ripgrep row", result)
 	}
 }

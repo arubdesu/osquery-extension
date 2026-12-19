@@ -59,6 +59,7 @@ type manifestElement struct {
 
 // parseManifest reads one manifest.json. storeDir is the store its store paths must be in.
 func parseManifest(data []byte, storeDir string) manifestResult {
+	data = skipBOM(data)
 	switch classifyJSON(data) {
 	case jsonUnmodeled:
 		return manifestResult{Unmodeled: true}

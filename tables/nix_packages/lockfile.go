@@ -65,6 +65,7 @@ type lockNodeRef struct {
 
 // parseLock reads one flake.lock.
 func parseLock(data []byte) lockResult {
+	data = skipBOM(data)
 	switch classifyJSON(data) {
 	case jsonUnmodeled:
 		return lockResult{Unmodeled: true}
