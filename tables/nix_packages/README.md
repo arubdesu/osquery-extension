@@ -136,7 +136,7 @@ One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` 
 
 ## Example queries
 
-Which computers have a package of a given name installed in a profile, leaving out inactive elements, which Nix does not link into the profile, and from which nixpkgs revision:
+Which computers have a package of a given name installed in a profile, leaving out inactive elements, which Nix does not link into the profile, and the repository and revision of the flake each came from, which is nixpkgs only for a package installed from nixpkgs:
 
 ```sql
 SELECT user, name, version, store_path, repo, rev, scan_complete
