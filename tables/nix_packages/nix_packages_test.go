@@ -724,3 +724,35 @@ func TestRelativeUserProfileLink(t *testing.T) {
 		t.Errorf("generations = %v", generations)
 	}
 }
+
+// TestBothUserProfileLinks: Nix's profile scripts put ~/.local/state/nix/profile on PATH when it
+// exists, and ~/.nix-profile otherwise. Both naming one profile marks it, and both naming
+// different profiles leaves default_profile out of every generation row and counts it.
+func TestBothUserProfileLinks(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, dir, "other", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, filepath.Join(dir, "profile"), filepath.Join(home, homeStateRel, xdgProfileLink))
+	symlink(t, homeProfilesRel+"/profile", filepath.Join(home, userProfileLink))
+	clienter := roster(map[string]string{"alice": home})
+	for _, r := range bySource(run(t, clienter, table.QueryContext{}), sourceGeneration) {
+		if want := map[string]string{"profile": "1", "other": "0"}[r["name"]]; r["default_profile"] != want {
+			t.Errorf("same profile: %s default_profile = %q, want %q", r["name"], r["default_profile"], want)
+		}
+	}
+	if err := os.Remove(filepath.Join(home, userProfileLink)); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, filepath.Join(dir, "other"), filepath.Join(home, userProfileLink))
+	rows := run(t, clienter, table.QueryContext{})
+	for _, r := range bySource(rows, sourceGeneration) {
+		if r["default_profile"] != "" || r["scan_complete"] != "0" {
+			t.Errorf("different profiles: %v", r)
+		}
+	}
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=2]") {
+		t.Errorf("warnings = %s", joined)
+	}
+}

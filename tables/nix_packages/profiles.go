@@ -138,9 +138,9 @@ type profileReader struct {
 	// link another account owns is counted and not read. An account with no uid gives
 	// fsscan.UserHome.OwnerID's value, which no link's owner matches, so its links are refused.
 	linkOwner string
-	// defaultTarget is what the account's user profile link names, so the profile it names is
-	// marked.
-	defaultTarget string
+	// defaultTarget is what the account's user profile links establish, so the profile on its
+	// PATH is marked.
+	defaultTarget defaultProfile
 	proceed       func() bool
 	// admit, when set, takes each profile's rows as they are read and returns those that fit the
 	// output caps. account, when set, is the account every row belongs to.
@@ -150,7 +150,7 @@ type profileReader struct {
 
 // profileTally counts what read leaves out of a directory.
 type profileTally struct {
-	dropped, unmodeledLinks, malformedLinks, storeElsewhere, unattributed int
+	dropped, unmodeledLinks, malformedLinks, storeElsewhere, unattributed, droppedValues int
 	// entriesTruncated is set when the directory has more than maxProfileEntries entries, and
 	// profilesTruncated when it has more than maxProfiles profiles.
 	entriesTruncated, profilesTruncated bool
@@ -229,6 +229,7 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		{warnProfileLinkUnmodeled, tally.unmodeledLinks},
 		{warnProfileLinkMalformed, tally.malformedLinks},
 		{warnStoreDirUnmodeled, tally.storeElsewhere},
+		{warnValuesDropped, tally.droppedValues},
 	} {
 		if finding.count > 0 {
 			note(projectscan.Warning{Code: finding.code, Count: finding.count}, "")
@@ -319,7 +320,14 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	// name is empty, as DrvName splits `-1.0` into an empty name and version 1.0. storeBase passed
 	// the credential check above.
 	_, generation.Entry.Version = drvName(storeBase[storeHashLen+1:])
-	if reader.defaultTarget == filepath.Join(reader.dir, name) {
+	switch {
+	case reader.defaultTarget.undetermined:
+		// Left out and counted, and the row is incomplete, since which profile is on PATH is
+		// not established.
+		generation.Entry.DefaultProfile = ""
+		generation.ScanComplete = false
+		tally.droppedValues++
+	case reader.defaultTarget.target == filepath.Join(reader.dir, name):
 		generation.Entry.DefaultProfile = "1"
 	}
 	rows := []row{generation}
@@ -401,22 +409,42 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 	return rows
 }
 
-// defaultProfileTarget is the absolute path an account's user profile link names: ~/.nix-profile,
-// or ~/.local/state/nix/profile when that is absent. The link is read, not followed. A relative
-// target is resolved against the link's directory and the path cleaned, as getDefaultProfile in
-// profiles.cc does with absPath, which canonPath cleans without reading links.
-func defaultProfileTarget(home string) string {
-	linkDir := home
-	target, err := fsscan.ReadLinkBeneath(home, ".", userProfileLink)
-	if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
-		linkDir = filepath.Join(home, homeStateRel)
-		target, err = fsscan.ReadLinkBeneath(home, homeStateRel, xdgProfileLink)
+// defaultProfile is what an account's user profile links establish about the profile on its PATH.
+type defaultProfile struct {
+	// target is the absolute path of the profile the links name, or "" for none.
+	target string
+	// undetermined is set when the links do not establish which profile is on PATH: one could not
+	// be read, or both are present and name different profiles.
+	undetermined bool
+}
+
+// defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which
+// scripts/nix-profile.sh.in and nix-profile-daemon.sh.in put on PATH when it exists, and
+// ~/.nix-profile, which they put there otherwise. The links are read, not followed, so whether a
+// link's target exists, which the scripts test, is not checked. Both present and naming different
+// profiles is undetermined. A relative target is resolved against the link's directory and the
+// path cleaned, as getDefaultProfile in profiles.cc does with absPath, which canonPath cleans
+// without reading links.
+func defaultProfileTarget(home string) defaultProfile {
+	read := func(linkDir, rel, name string) (string, bool, error) {
+		target, err := fsscan.ReadLinkBeneath(home, rel, name)
+		switch {
+		case fsscan.ClassifyError(err) == fsscan.ClassAbsent:
+			return "", false, nil
+		case err != nil:
+			return "", false, err
+		case !filepath.IsAbs(target):
+			return filepath.Join(linkDir, target), true, nil
+		}
+		return filepath.Clean(target), true, nil
 	}
-	if err != nil || target == "" {
-		return ""
+	xdg, xdgPresent, xdgErr := read(filepath.Join(home, homeStateRel), homeStateRel, xdgProfileLink)
+	legacy, legacyPresent, legacyErr := read(home, ".", userProfileLink)
+	switch {
+	case xdgErr != nil || legacyErr != nil || (xdgPresent && legacyPresent && xdg != legacy):
+		return defaultProfile{undetermined: true}
+	case xdgPresent:
+		return defaultProfile{target: xdg}
 	}
-	if !filepath.IsAbs(target) {
-		return filepath.Join(linkDir, target)
-	}
-	return filepath.Clean(target)
+	return defaultProfile{target: legacy}
 }
