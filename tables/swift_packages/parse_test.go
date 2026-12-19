@@ -591,6 +591,35 @@ func TestDroppedEntryValuesNotCounted(t *testing.T) {
 	}
 }
 
+// TestSlashThenCombiningMark: Swift reads `/` followed by a combining mark as one Character that is
+// not `/`, so SwiftPM refuses it as an absolute path and reads it as a relative one. Such a path is
+// not read either way.
+func TestSlashThenCombiningMark(t *testing.T) {
+	defer func(saved bool) { windowsPaths = saved }(windowsPaths)
+	windowsPaths = false
+	for _, path := range []string{"/\u0301", "/\u0301opt/lib", "/\u00e9"} {
+		if got := checkAbsolutePath(path); !errors.Is(got, errUnsupported) {
+			t.Errorf("checkAbsolutePath(%q) = %v, want %v", path, got, errUnsupported)
+		}
+		if got := checkRelativePath(path); !errors.Is(got, errUnsupported) {
+			t.Errorf("checkRelativePath(%q) = %v, want %v", path, got, errUnsupported)
+		}
+	}
+	pin := `{"version":2,"pins":[{"identity":"lib","kind":"localSourceControl","location":"/\u0301",` +
+		`"state":{"revision":"` + revisionA + `"}}]}`
+	good := dependency("b", "remoteSourceControl", "https://h/b",
+		`{"checkoutState":{"revision":"`+revisionA+`"},"name":"checkout"}`)
+	subpath := strings.Replace(good, `"subpath":"b"`, `"subpath":"/\u0301"`, 1)
+	for name, got := range map[string]parseResult{
+		"a local pin":            parseResolved([]byte(pin)),
+		"a dependency's subpath": parseState([]byte(stateV7([]string{subpath}, nil))),
+	} {
+		if !got.FormUnsupported || len(got.Entries) != 0 {
+			t.Errorf("%s: parsed %+v, want formUnsupported and nothing listed", name, got)
+		}
+	}
+}
+
 // TestWindowsPaths: on Windows a drive path is an absolute local path, a `\` in a version 1
 // location or a relative path, and an absolute path in another form, are not read, and a path
 // starting with `/` is not taken as absolute.

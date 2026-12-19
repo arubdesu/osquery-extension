@@ -194,14 +194,19 @@ var windowsPaths = runtime.GOOS == "windows"
 
 // checkAbsolutePath checks a path Basics.AbsolutePath(validating:) reads, which SwiftPM refuses a
 // local package, a local path or an artifact path not being. On macOS and Linux it is a path
-// starting with `/`, and anything else is errMalformed. On Windows, WindowsPath in
+// whose first Character is `/` (UNIXPath in Sources/TSCBasic/Path.swift switches on path.first),
+// and anything else is errMalformed. A `/` followed by a non-ASCII byte is errUnsupported, since a
+// combining mark there joins the `/` into a Character that is not `/`. On Windows, WindowsPath in
 // Sources/TSCBasic/Path.swift (swift-tools-support-core at swift-6.4.4-RELEASE) converts the path
 // with fileSystemRepresentation and asks PathIsRelativeW, which this table models only for a
 // drive letter, a colon and a backslash. A path there starting with `\` or `/`, or with a colon
 // second, is errUnsupported, and any other is errMalformed.
 func checkAbsolutePath(path string) error {
 	if !windowsPaths {
-		if strings.HasPrefix(path, "/") {
+		switch {
+		case slashThenNonASCII(path):
+			return errUnsupported
+		case strings.HasPrefix(path, "/"):
 			return nil
 		}
 		return errMalformed
@@ -214,4 +219,11 @@ func checkAbsolutePath(path string) error {
 		return errUnsupported
 	}
 	return errMalformed
+}
+
+// slashThenNonASCII reports whether a path starts with `/` and a non-ASCII byte. Swift reads the
+// first Character of such a path as `/` only when the code point after it does not extend the
+// grapheme cluster, which this table does not model.
+func slashThenNonASCII(path string) bool {
+	return len(path) >= 2 && path[0] == '/' && path[1] >= 0x80
 }

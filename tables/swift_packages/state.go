@@ -226,7 +226,8 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 }
 
 // checkRelativePath checks a path SwiftPM decodes as a RelativePath. RelativePath(validating:)
-// refuses an absolute path, and how it reads an empty one or one starting with ~ is not modeled.
+// refuses a path whose first Character is `/`, and how it reads an empty one, one starting with ~,
+// or one starting with `/` and a non-ASCII byte, which may be one Character, is not modeled.
 // On Windows it reads the path with PathIsRelativeW and refuses one starting with `\`
 // (WindowsPath in Sources/TSCBasic/Path.swift in swift-tools-support-core at
 // swift-6.4.4-RELEASE), which is not modeled, so a path there with `\`, `:` or a leading `/` is
@@ -234,6 +235,8 @@ func readPackageRef(members object, target *entry, forArtifact bool, result *par
 func checkRelativePath(path string) error {
 	switch {
 	case windowsPaths && (strings.ContainsAny(path, `\:`) || strings.HasPrefix(path, "/")):
+		return errUnsupported
+	case slashThenNonASCII(path):
 		return errUnsupported
 	case strings.HasPrefix(path, "/"):
 		return errMalformed
