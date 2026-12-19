@@ -41,7 +41,16 @@ func extractClineSettings(data []byte) ([]Server, error) {
 		return nil, errNoDecodableEntries
 	}
 	servers := make(map[string]rawServerEntry, len(entries))
-	skipped := decodeInto(servers, entries)
+	skipped := 0
+	for name, entryValue := range entries {
+		entry, ok := clineServerEntry(entryValue)
+		// An empty name is counted, not listed, for the reason decodeInto gives.
+		if !ok || name == "" {
+			skipped++
+			continue
+		}
+		servers[name] = entry
+	}
 	if len(servers) == 0 && skipped > 0 {
 		return nil, errNoDecodableEntries
 	}
@@ -50,4 +59,66 @@ func extractClineSettings(data []byte) ([]Server, error) {
 		return nil, err
 	}
 	return append(rows, skippedEntryWarning(skipped)...), nil
+}
+
+// clineEntry is one flat server entry in Cline 4's settings, with the field types both readers'
+// schemas require, so a value of another type fails the decode and the entry is counted rather
+// than listed.
+type clineEntry struct {
+	Type     string            `json:"type"`
+	Command  string            `json:"command"`
+	Args     []string          `json:"args"`
+	Cwd      string            `json:"cwd"`
+	Env      map[string]string `json:"env"`
+	URL      string            `json:"url"`
+	Headers  map[string]string `json:"headers"`
+	Disabled *bool             `json:"disabled"`
+}
+
+// clineServerEntry reads one entry under mcpServers in the two flat forms that the extension's
+// ServerConfigSchema and the CLI's legacy registration schemas both accept, at cline/cline
+// v4.1.26, and reports false for every other entry, which the caller counts:
+//   - a command, with no url and a type that is absent or "stdio": transport stdio
+//   - a url, with no command and a type that is absent, "sse" or "streamableHttp": transport sse
+//     when the type is absent, because both readers try the sse form first, and otherwise the
+//     declared one
+//
+// An entry with a transport key (the nested form) or a transportType key (the legacy field) is
+// not read. Nor is an entry naming both a command and a url, a type either reader rejects such as
+// "http", or neither a command nor a url, which the CLI rejects. Both readers ignore serverUrl and
+// httpUrl, so clineEntry does not decode them.
+func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(value, &keys); err != nil || keys == nil {
+		return rawServerEntry{}, false
+	}
+	for _, key := range []string{"transport", "transportType"} {
+		if _, present := keys[key]; present {
+			return rawServerEntry{}, false
+		}
+	}
+	var entry clineEntry
+	if err := json.Unmarshal(value, &entry); err != nil {
+		return rawServerEntry{}, false
+	}
+	var transport string
+	switch {
+	case entry.Command != "" && entry.URL == "" && (entry.Type == "" || entry.Type == "stdio"):
+		transport = "stdio"
+	case entry.URL != "" && entry.Command == "" && (entry.Type == "" || entry.Type == "sse"):
+		transport = "sse"
+	case entry.URL != "" && entry.Command == "" && entry.Type == "streamableHttp":
+		transport = "streamableHttp"
+	default:
+		return rawServerEntry{}, false
+	}
+	out := rawServerEntry{Command: entry.Command, Args: entry.Args, URL: entry.URL,
+		Type: transport, Disabled: entry.Disabled}
+	if len(entry.Env) > 0 {
+		out.Env = make(map[string]any, len(entry.Env))
+		for envKey, envValue := range entry.Env {
+			out.Env[envKey] = envValue
+		}
+	}
+	return out, true
 }

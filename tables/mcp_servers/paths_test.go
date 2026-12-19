@@ -193,3 +193,60 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 		})
 	}
 }
+
+// TestClineSharedSettingsTransports: a Cline 4 server is listed with the transport both of
+// Cline 4's readers give it, and an entry outside the forms they both accept is counted rather
+// than listed. A url with no type is sse, because both readers try the sse form first, whatever
+// the url's path.
+func TestClineSharedSettingsTransports(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, entry, transport string
+	}{
+		{"url without a type", `{"url":"https://example.test/mcp"}`, "sse"},
+		{"url with type sse", `{"type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"url with type streamableHttp", `{"type":"streamableHttp","url":"https://example.test/sse"}`, "http"},
+		{"command without a type", `{"command":"npx","args":["y"]}`, "stdio"},
+		{"type http", `{"type":"http","url":"https://example.test/mcp"}`, ""},
+		{"command and url", `{"command":"npx","url":"https://example.test/mcp"}`, ""},
+		{"legacy transportType", `{"transportType":"http","url":"https://example.test/mcp"}`, ""},
+		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, ""},
+		{"env value not a string", `{"command":"npx","env":{"A":1}}`, ""},
+		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{"flat":{"command":"npx"},` +
+				`"s":` + tc.entry + `}}`})
+			var server, flat *Server
+			skipped := 0
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case rows[i].rawName == "s":
+					server = &rows[i]
+				case rows[i].rawName == "flat":
+					flat = &rows[i]
+				case rows[i].Warning.Code == warnEntriesSkipped:
+					skipped += rows[i].Warning.Count
+				}
+			}
+			if flat == nil {
+				t.Fatalf("flat not listed (fixture wrong)")
+			}
+			if tc.transport == "" {
+				if server != nil || skipped != 1 || flat.ScanComplete {
+					t.Errorf("listed = %v, skipped = %d, flat scan_complete = %v; want not listed, 1 and 0",
+						server != nil, skipped, flat.ScanComplete)
+				}
+				return
+			}
+			if server == nil || server.Transport != tc.transport || !server.ScanComplete || skipped != 0 {
+				t.Fatalf("server = %+v, skipped = %d; want transport %s, scan_complete = 1, none skipped",
+					server, skipped, tc.transport)
+			}
+		})
+	}
+}
