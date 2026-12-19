@@ -1462,8 +1462,9 @@ func TestRealProjectsThroughTheTable(t *testing.T) {
 
 // TestAFileOwnedByAnotherAccountIsRefused: an install record read under an account whose roster
 // identity does not own it is refused with project_read_refused, as a project's source file is.
+// The project has no composer.json, so vendor-dir is the default and the scan reaches the record.
 func TestAFileOwnedByAnotherAccountIsRefused(t *testing.T) {
-	home, project := projectWith(t, map[string]string{manifestFile: `{}`,
+	home, project := projectWith(t, map[string]string{
 		installedDefaultFile: installedWith(nil, monologEntry)})
 	if testutil.PrivilegedOwner(filepath.Join(project, filepath.FromSlash(installedDefaultFile))) {
 		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
@@ -1483,7 +1484,7 @@ func TestAFileOwnedByAnotherAccountIsRefused(t *testing.T) {
 	if got := packages(rows); len(got) != 0 {
 		t.Errorf("packages were listed from another account's files: %v", got)
 	}
-	if !hasWarning(rows, manifestFile, projectscan.WarnProjectRefused) {
+	if !hasWarning(rows, installedDefaultFile, projectscan.WarnProjectRefused) {
 		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
