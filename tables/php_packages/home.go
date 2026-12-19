@@ -379,12 +379,12 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 
 // globalSettings is the merged settings of one Composer home's global install, and the
 // allow-plugins its plugin rows are decided by, as globalRows describes. The findings about the
-// home's settings files are noted on report, except a composer.json finding manifestReported says
-// a project's scan reported under the same project_path.
-func globalSettings(report *reporter, dir composerHome, undecided,
-	manifestReported bool) (merged, allowLayer) {
+// home's settings files are noted on report, except a composer.json or config.json finding
+// manifestReported or configReported says a project's rows reported under the same project_path.
+func globalSettings(report *reporter, dir composerHome, undecided, manifestReported,
+	configReported bool) (merged, allowLayer) {
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
-	if dir.configFinding != nil {
+	if dir.configFinding != nil && !configReported {
 		report.note(homeConfigFile, *dir.configFinding)
 	}
 	if dir.manifestFinding != nil && !manifestReported {
@@ -406,7 +406,7 @@ func globalSettings(report *reporter, dir composerHome, undecided,
 func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided,
 	manifestReported bool) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, undecided, manifestReported)
+	settings, allow := globalSettings(report, dir, undecided, manifestReported, false)
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {
 			return nil, nil, false, true

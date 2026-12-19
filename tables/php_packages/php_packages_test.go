@@ -583,6 +583,44 @@ func TestAComposerHomeNamedInAnotherCaseIsTheSameDirectory(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeNamedInAnotherCaseReportsItsOwnFindings: a project_path naming an undecided
+// Composer home in another letter case lists its install record with php_composer_home_undecided,
+// and blames only that home's own config.json, not the other home's findings.
+func TestAnUndecidedHomeNamedInAnotherCaseReportsItsOwnFindings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home, and creating a symbolic link needs a privilege")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, xdgComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), `{}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{"config":{"allow-plugins":["bad"]}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	outside := filepath.Join(t.TempDir(), homeConfigFile)
+	testutil.WriteFile(t, outside, `{}`)
+	if err := os.MkdirAll(filepath.Join(home, dotComposerDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, dotComposerDir, homeConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+	claudeList(t, home)
+	named := filepath.Join(home, ".CONFIG", "composer")
+	if _, err := os.Stat(named); err != nil {
+		t.Skip("this filesystem tells letter case apart")
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), onPath(named))
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, "", warnHomeUndecided) || !hasWarning(rows, homeConfigFile, warnSettingsUnusable) ||
+		hasWarning(rows, homeConfigFile, warnHomeUndecided) ||
+		hasWarning(rows, homeConfigFile, projectscan.WarnSourceLinkRefused) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAnUndecidedComposerHomeIsReported: with .config/composer and no /etc/xdg, which home
 // Composer uses depends on its environment: both are listed with php_composer_home_undecided, and
 // a setting that differs between them is not reported for the projects.

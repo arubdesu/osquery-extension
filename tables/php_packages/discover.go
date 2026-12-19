@@ -178,8 +178,18 @@ func projectRows(states homeStates,
 		case dir.unread:
 			report.rows = append(report.rows, row{Warning: dir.finding})
 		default:
-			global, allow := globalSettings(report, dir, state.undecided, manifest.Noted)
-			report.installed(global, allow, read)
+			// The install record has the global install's settings, so its findings are this
+			// home's own, not the other undecided home's that the project's config.json findings
+			// include, and one the project's rows already reported is not reported again.
+			if state.undecided {
+				report.rows = append(report.rows, row{Warning: projectscan.Warning{
+					Code: warnHomeUndecided}})
+			}
+			globalReport := newReporter("")
+			global, allow := globalSettings(globalReport, dir, state.undecided,
+				manifest.Noted || report.reported[manifestFile], report.reported[homeConfigFile])
+			globalReport.installed(global, allow, read)
+			report.rows = append(report.rows, globalReport.rows...)
 		}
 		if phar.Present {
 			for _, entry := range phar.Entries {
