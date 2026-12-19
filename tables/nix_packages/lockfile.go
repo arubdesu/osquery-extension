@@ -621,7 +621,9 @@ func (model inputModel) entry(isFlake, originalRef string) (nixEntry, int) {
 		}
 	}
 	entry.InputType, entry.SourceHost = resolved.Kind, resolved.Host
-	if model.owner != "" || model.repo != "" {
+	// Every forge input has an owner and a repository, which Nix accepts empty, so an empty pair
+	// is counted as a repository that fails its check.
+	if defaultForgeHosts[model.kind] != "" {
 		if validOwnerRepo(model.owner, model.repo) {
 			entry.Repo = model.owner + "/" + model.repo
 		} else {

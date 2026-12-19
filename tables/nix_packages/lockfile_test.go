@@ -492,3 +492,13 @@ func TestParseLocationLeadingZeroPort(t *testing.T) {
 		t.Errorf("port 8080: %+v %v", location, ok)
 	}
 }
+
+// TestParseLockEmptyForgeOwnerRepo: a forge input with an empty owner and repository, which Nix
+// accepts, is listed without a repository and the value is counted.
+func TestParseLockEmptyForgeOwnerRepo(t *testing.T) {
+	result := parseLock([]byte(lockWith(`"a":"a"`, `"a":`+githubNode("", "", "", ""))))
+	if len(result.Entries) != 1 || result.DroppedValues != 1 || result.Entries[0].Repo != "" ||
+		result.Entries[0].SourceHost != "github.com" {
+		t.Errorf("%+v", result)
+	}
+}

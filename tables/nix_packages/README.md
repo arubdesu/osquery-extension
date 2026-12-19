@@ -68,7 +68,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `default_profile` | INTEGER | generation | `1` for the profile the user profile link names |
 | `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |
 | `source_host` | TEXT | profile, lockfile | the host the input is fetched from, never the URL, and the default host Nix uses for a `github`, `gitlab` or `sourcehut` input that names none |
-| `repo` | TEXT | profile, lockfile | `owner/repo` on a forge |
+| `repo` | TEXT | profile, lockfile | `owner/repo` on a forge, left out and counted in `values_dropped` when either is empty |
 | `rev`, `ref`, `nar_hash`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records; `ref` is the original's when the locked input has none |
 | `relationship` | TEXT | lockfile | `direct` for an input the root node names, `indirect` otherwise |
 | `is_flake` | INTEGER | lockfile | `0` for an input with `flake = false` |
