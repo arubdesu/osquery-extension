@@ -61,6 +61,9 @@ func validVersion(value string) bool {
 		!redact.ContainsDistinctiveToken(value)
 }
 
+// checkLockID is validLockID, which tests replace to count the checks a parse makes.
+var checkLockID = validLockID
+
 func validLockID(value string) bool {
 	return len(value) <= maxLockIDLen && lockIDRe.MatchString(value) &&
 		!redact.ContainsDistinctiveToken(value)
@@ -119,6 +122,9 @@ func parseLockfile(data []byte) lockResult {
 		return result
 	}
 	index := map[string]int{}
+	// lineIDs and entryIDs are sets reused for each line, so a lock ID is looked up once rather
+	// than compared with every ID kept before it.
+	lineIDs, entryIDs := map[string]struct{}{}, map[string]struct{}{}
 	var lockIDs [][]string
 	var unclean []bool
 	line := 0
@@ -143,7 +149,7 @@ func parseLockfile(data []byte) lockResult {
 		if !ok {
 			return lockResult{Malformed: true, ErrorLine: line}
 		}
-		kept, valid, nonEmpty := readLockIDs(ids)
+		kept, valid, nonEmpty := readLockIDs(ids, lineIDs)
 		if !nonEmpty {
 			continue
 		}
@@ -170,8 +176,13 @@ func parseLockfile(data []byte) lockResult {
 		}
 		unclean[position] = unclean[position] || !valid
 		if !unclean[position] {
+			clear(entryIDs)
+			for _, id := range lockIDs[position] {
+				entryIDs[id] = struct{}{}
+			}
 			for _, id := range kept {
-				if !slices.Contains(lockIDs[position], id) {
+				if _, present := entryIDs[id]; !present {
+					entryIDs[id] = struct{}{}
 					lockIDs[position] = append(lockIDs[position], id)
 				}
 			}
@@ -244,25 +255,28 @@ func splitThree(text []byte, sep byte) (first, second, third []byte, ok bool) {
 // readLockIDs splits a line's lock IDs on , as String.split does, without building a list of
 // every part: a line can have millions. It returns the distinct IDs that pass the grammar, up to
 // the cap, whether every ID does, with no distinct ID past the cap, and whether any is not empty.
-// A repeat of a kept ID is not a new one, so it does not count against the cap. An empty ID maps
-// the notation to a lock ID no configuration has, so it is skipped.
-func readLockIDs(ids []byte) (kept []string, valid, nonEmpty bool) {
-	valid = true
+// A repeat of a kept ID is not a new one, so it does not count against the cap and is not checked
+// again. An empty ID maps the notation to a lock ID no configuration has, so it is skipped. seen
+// is a set the caller reuses, emptied here. The first ID that fails ends the reading, as the
+// caller then uses none of the line's IDs.
+func readLockIDs(ids []byte, seen map[string]struct{}) (kept []string, valid, nonEmpty bool) {
+	clear(seen)
 	rest := bytes.TrimRight(ids, ",")
 	for {
 		part, after, found := bytes.Cut(rest, []byte{','})
 		if len(part) > 0 {
 			nonEmpty = true
-			switch {
-			case slices.Contains(kept, string(part)):
-			case len(kept) >= maxLockIDs || !validLockID(string(part)):
-				valid = false
-			default:
-				kept = append(kept, string(part))
+			if _, repeat := seen[string(part)]; !repeat {
+				if len(kept) >= maxLockIDs || !checkLockID(string(part)) {
+					return nil, false, true
+				}
+				id := string(part)
+				seen[id] = struct{}{}
+				kept = append(kept, id)
 			}
 		}
 		if !found {
-			return kept, valid, nonEmpty
+			return kept, true, nonEmpty
 		}
 		rest = after
 	}

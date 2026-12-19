@@ -129,6 +129,29 @@ func TestParseLockfileCapCountsDistinctLockIDs(t *testing.T) {
 	}
 }
 
+// TestParseLockfileChecksEachLockIDOnce: a lock ID repeated on a line, or on many lines of one
+// entry, is checked against the grammar once, so the parse is linear in the file's size.
+func TestParseLockfileChecksEachLockIDOnce(t *testing.T) {
+	checks := 0
+	original := checkLockID
+	checkLockID = func(value string) bool { checks++; return original(value) }
+	t.Cleanup(func() { checkLockID = original })
+	ids := make([]string, maxLockIDs-1)
+	for index := range ids {
+		ids[index] = "c" + strconv.Itoa(index)
+	}
+	line := strings.Join(ids, ",")
+	content := "g:m:1=" + strings.Repeat(line+",", 100) + "\n" + strings.Repeat("g:m:1="+line+"\n", 100)
+	result := parseLockfile([]byte(content))
+	if len(result.Entries) != 1 || len(result.Entries[0].Configurations) != len(ids) {
+		t.Fatalf("entries = %.80q", summary(result))
+	}
+	// One check for each distinct ID on each of the 101 lines.
+	if want := 101 * len(ids); checks > want {
+		t.Errorf("checked %d lock IDs, want at most %d", checks, want)
+	}
+}
+
 // TestParseLockfileTruncatesPastTheEntryCap: entries past the cap are not listed, and a malformed
 // line after them still refuses the file.
 func TestParseLockfileTruncatesPastTheEntryCap(t *testing.T) {
