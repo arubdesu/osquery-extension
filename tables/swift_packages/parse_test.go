@@ -395,6 +395,44 @@ func TestStateVersions(t *testing.T) {
 	}
 }
 
+// TestKindForPath: a version 5 artifact's kind comes from its last component's extension, as
+// AbsolutePath's extension reads it, and a path AbsolutePath normalizes reports no kind.
+func TestKindForPath(t *testing.T) {
+	type verdict struct {
+		kind string
+		read bool
+	}
+	for path, want := range map[string]verdict{
+		"/x/A.xcframework":      {artifactXCFramework, true},
+		"/x/A.artifactbundle":   {artifactArchive, true},
+		"/x/A.unknown":          {artifactUnknown, true},
+		"/x/A.XCFramework":      {artifactUnknown, true},
+		"/x/.xcframework":       {artifactUnknown, true},
+		"/x/A.zip.xcframework":  {artifactXCFramework, true},
+		"/x/A.":                 {artifactUnknown, true},
+		"/x/A":                  {artifactUnknown, true},
+		"/x.xcframework/A":      {artifactUnknown, true},
+		"/x/A.artifactbundle/":  {"", false},
+		"/x/A.xcframework/.":    {"", false},
+		"/x//A.xcframework":     {"", false},
+		"/x/./A.xcframework":    {"", false},
+		"/x/A/../B.xcframework": {"", false},
+	} {
+		kind, read := kindForPath(path)
+		if (verdict{kind, read}) != want {
+			t.Errorf("kindForPath(%q) = %q, %v, want %+v", path, kind, read, want)
+		}
+	}
+	// A version 5 file whose artifact path ends in `/` lists the artifact with no kind.
+	file := `{"object":{"artifacts":[{"packageRef":{"identity":"a","kind":"remoteSourceControl",` +
+		`"location":"https://h/a","name":"a"},"path":"/x/A.artifactbundle/","source":{"type":"local"},` +
+		`"targetName":"A"}],"dependencies":[]},"version":5}`
+	result := parseState([]byte(file))
+	if len(result.Entries) != 1 || result.Entries[0].ArtifactKind != "" || result.DroppedValues != 1 {
+		t.Errorf("parsed %+v, want one artifact with its kind dropped", result)
+	}
+}
+
 // TestStateRefused: a workspace state SwiftPM discards is malformed, and one outside the forms
 // this table reads is formUnsupported.
 func TestStateRefused(t *testing.T) {

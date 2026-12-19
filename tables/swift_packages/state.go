@@ -1,6 +1,7 @@
 package swift_packages
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -402,14 +403,11 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	}
 	switch version {
 	case 5:
-		// Version 5 records no kind, and SwiftPM takes it from the path's extension
-		// (BinaryModule.Kind.forPath).
-		artifact.ArtifactKind = artifactUnknown
-		switch {
-		case strings.HasSuffix(path, ".xcframework"):
-			artifact.ArtifactKind = artifactXCFramework
-		case strings.HasSuffix(path, ".artifactbundle"):
-			artifact.ArtifactKind = artifactArchive
+		kind, read := kindForPath(path)
+		if read {
+			artifact.ArtifactKind = kind
+		} else {
+			result.DroppedValues++
 		}
 	case 6:
 		kind, err := requiredString(members, "kind")
@@ -448,6 +446,34 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 		}
 	}
 	return artifact, artifactKey, nil
+}
+
+// kindForPath is a version 5 artifact's kind, which the file does not record and SwiftPM takes
+// from its path's extension (BinaryModule.Kind.forPath in Workspace+State.swift): xcframework,
+// artifactbundle or unknown, compared exactly, each naming its case, and any other is unknown.
+// The extension is the text after the last `.` in the last component, when that `.` is neither
+// the component's first character nor its last (suffix in Sources/TSCBasic/Path.swift in
+// swift-tools-support-core at swift-6.4.4-RELEASE). It reports false for a path AbsolutePath
+// normalizes first, one with an empty, `.` or `..` component or a trailing `/`, and for any path
+// on Windows, where the path rules differ, so the kind is not reported.
+func kindForPath(path string) (string, bool) {
+	if runtime.GOOS == "windows" || strings.Contains(path, "//") || strings.Contains(path, "/./") ||
+		strings.Contains(path, "/../") || strings.HasSuffix(path, "/") ||
+		strings.HasSuffix(path, "/.") || strings.HasSuffix(path, "/..") {
+		return "", false
+	}
+	component := path[strings.LastIndexByte(path, '/')+1:]
+	dot := strings.LastIndexByte(component, '.')
+	if dot <= 0 || dot == len(component)-1 {
+		return artifactUnknown, true
+	}
+	switch component[dot+1:] {
+	case "xcframework":
+		return artifactXCFramework, true
+	case "artifactbundle":
+		return artifactArchive, true
+	}
+	return artifactUnknown, true
 }
 
 // readKindV7 reads a version 7 artifact's kind, which Swift's synthesized enum coding writes as an
