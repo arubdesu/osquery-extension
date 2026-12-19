@@ -485,6 +485,38 @@ func TestAComposerHomeAsAProjectReportsItsComposerJSONOnce(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeAsAProjectReportsEachSettingsFindingOnce: a Composer home that is also a
+// project, whose lock file and install record both depend on an unusable settings file, has that
+// file reported once under its project_path.
+func TestAComposerHomeAsAProjectReportsEachSettingsFindingOnce(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		manifest, config, file string
+	}{
+		"composer.json": {`{"config":{"allow-plugins":["bad"]}}`, `{}`, manifestFile},
+		"config.json":   {`{}`, `{"config":{"allow-plugins":["bad"]}}`, homeConfigFile},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		composerHome := filepath.Join(home, composerHomeRel())
+		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), testCase.manifest)
+		testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), testCase.config)
+		testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(installersEntry))
+		testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+			installedWith(nil, installersEntry))
+		claudeList(t, home, composerHome)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		unusable := testCase.file + ": " + warnSentences[warnSettingsUnusable]
+		count := 0
+		for _, warning := range warnings(rows) {
+			if strings.HasPrefix(warning, unusable) {
+				count++
+			}
+		}
+		if len(packages(rows)) != 2 || count != 1 {
+			t.Errorf("%s: packages = %v, warnings %v", name, packages(rows), warnings(rows))
+		}
+	}
+}
+
 // TestAComposerHomeAsAProjectReadsOneComposerJSON: a Composer home that is also a project reads
 // its composer.json with one cap for its lock file and its install record, so a composer.json the
 // project's scan reads is not too large for the install record.

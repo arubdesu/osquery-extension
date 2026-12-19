@@ -161,19 +161,22 @@ func projectRows(states homeStates,
 				scope.Project.Rel, rel, maxLockfileSize)
 			return data, finding, present, false
 		}
-		// A composer.json the scan reported as not read is the home's own when the project is a
-		// Composer home, so that finding is not reported again beside the home's install record.
+		// A composer.json the scan reported as not read, and a settings file finding the lock
+		// file's rows reported, is the home's own when the project is a Composer home, so that
+		// finding is not reported again beside the home's install record.
 		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
 		path := filepath.Join(scope.Home, dir.rel)
 		switch {
 		case !isHome:
 			report.installed(settings, settings.allow, read)
 		case homeListed(path):
-			if manifest.Noted && filepath.Clean(scope.Project.Abs) == path {
-				if state.manifestReported == nil {
-					state.manifestReported = map[string]bool{}
+			if filepath.Clean(scope.Project.Abs) == path {
+				if manifest.Noted || report.reported[manifestFile] {
+					state.markReported(&state.manifestReported, dir.rel)
 				}
-				state.manifestReported[dir.rel] = true
+				if report.reported[homeConfigFile] {
+					state.markReported(&state.configReported, dir.rel)
+				}
 			}
 		case dir.unread:
 			report.rows = append(report.rows, row{Warning: dir.finding})

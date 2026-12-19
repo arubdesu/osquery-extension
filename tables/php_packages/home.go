@@ -78,8 +78,19 @@ type homeState struct {
 	layer    settingsLayer
 	findings []projectscan.Warning
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
-	// homeRows uses, reported its composer.json was not read, so the finding is not reported twice.
-	manifestReported map[string]bool
+	// homeRows uses, reported its composer.json was not read or unusable, and configReported each
+	// one whose config.json findings a project's rows reported there, so a finding is not reported
+	// twice.
+	manifestReported, configReported map[string]bool
+}
+
+// markReported records in reported, made on first use, that the Composer home rel had a finding
+// reported by a project's rows.
+func (state *homeState) markReported(reported *map[string]bool, rel string) {
+	if *reported == nil {
+		*reported = map[string]bool{}
+	}
+	(*reported)[rel] = true
 }
 
 // samePathKey is the key two relative paths that name the same directory share, letter case
@@ -371,7 +382,7 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
 			rows = append(rows, globalRows(scope, dir, path, state.undecided,
-				state.manifestReported[dir.rel])...)
+				state.manifestReported[dir.rel], state.configReported[dir.rel])...)
 		}
 		return rows
 	}
@@ -404,9 +415,9 @@ func globalSettings(report *reporter, dir composerHome, undecided, manifestRepor
 // use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
 // counted, except that a home without a composer.json loads no plugin in either case.
 func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided,
-	manifestReported bool) []row {
+	manifestReported, configReported bool) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, undecided, manifestReported, false)
+	settings, allow := globalSettings(report, dir, undecided, manifestReported, configReported)
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {
 			return nil, nil, false, true
