@@ -205,6 +205,12 @@ func TestResolvedRefused(t *testing.T) {
 			`{"repositoryURL":"https://a/b","state":{"revision":"` + revisionA + `"}},` +
 			`{"repositoryURL":"https://c/B.git","state":{"revision":"` + revisionA + `"}}]},"version":1}`,
 			parseResult{Malformed: true}},
+		"an unpaired high surrogate": {`{"originHash":"\uD800","pins":[` + good + `],"version":3}`,
+			parseResult{FormUnsupported: true}},
+		"a high surrogate before a character": {`{"originHash":"\uD800x","pins":[],"version":3}`,
+			parseResult{FormUnsupported: true}},
+		"a lone low surrogate": {`{"originHash":"a\\\uDC00","pins":[],"version":3}`,
+			parseResult{FormUnsupported: true}},
 		"deep nesting": {`{"pins":[],"version":2,"x":` + strings.Repeat("[", 20) +
 			strings.Repeat("]", 20) + `}`, parseResult{FormUnsupported: true}},
 	} {
@@ -212,6 +218,17 @@ func TestResolvedRefused(t *testing.T) {
 		got.FileVersion = ""
 		if !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
+		}
+	}
+}
+
+// TestSurrogatePairsRead: an escaped surrogate pair, and an escaped backslash before the letter u,
+// leave the file read.
+func TestSurrogatePairsRead(t *testing.T) {
+	for _, hash := range []string{`\uD83D\uDE00`, `\\uD800`, `\u00e9`} {
+		result := parseResolved([]byte(`{"originHash":"` + hash + `","pins":[],"version":3}`))
+		if result.Malformed || result.FormUnsupported {
+			t.Errorf("%s: parsed %+v, want read", hash, result)
 		}
 	}
 }

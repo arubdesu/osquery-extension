@@ -37,8 +37,8 @@ var integerRe = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,8})$`)
 
 // checkDocument checks that data is a JSON document in the narrow form, in one pass that keeps
 // only the keys of the objects it is inside: errMalformed for one that is not JSON, and
-// errUnsupported for a byte order mark, invalid UTF-8, nesting past maxJSONDepth or a key
-// repeated in an object.
+// errUnsupported for a byte order mark, invalid UTF-8, nesting past maxJSONDepth, an unpaired
+// surrogate escape or a key repeated in an object.
 func checkDocument(data []byte) error {
 	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || !utf8.Valid(data) {
 		return errUnsupported
@@ -48,6 +48,9 @@ func checkDocument(data []byte) error {
 	}
 	if !json.Valid(data) {
 		return errMalformed
+	}
+	if unpairedSurrogate(data) {
+		return errUnsupported
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -121,6 +124,67 @@ func tooDeep(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// unpairedSurrogate reports whether a valid JSON document has a \u escape of a UTF-16 surrogate
+// that is not a high surrogate followed by an escaped low surrogate. Go reads one as U+FFFD, and
+// Foundation's JSONScanner (parseUnicodeSequence in
+// Sources/FoundationEssentials/JSON/JSONScanner.swift in swift-foundation at swift-6.4.4-RELEASE)
+// refuses one in a string it decodes.
+func unpairedSurrogate(data []byte) bool {
+	inString := false
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		if !inString {
+			inString = char == '"'
+			continue
+		}
+		switch char {
+		case '"':
+			inString = false
+		case '\\':
+			unit, isUnicode := escapedUnit(data, index)
+			switch {
+			case !isUnicode:
+				index++
+			case unit >= 0xd800 && unit <= 0xdbff:
+				low, isLow := escapedUnit(data, index+6)
+				if !isLow || low < 0xdc00 || low > 0xdfff {
+					return true
+				}
+				index += 11
+			case unit >= 0xdc00 && unit <= 0xdfff:
+				return true
+			default:
+				index += 5
+			}
+		}
+	}
+	return false
+}
+
+// escapedUnit reads the UTF-16 code unit of a \uXXXX escape starting at index, and reports false
+// when there is none there.
+func escapedUnit(data []byte, index int) (uint16, bool) {
+	if index+6 > len(data) || data[index] != '\\' || data[index+1] != 'u' {
+		return 0, false
+	}
+	var unit uint16
+	for _, char := range data[index+2 : index+6] {
+		var digit byte
+		switch {
+		case char >= '0' && char <= '9':
+			digit = char - '0'
+		case char >= 'a' && char <= 'f':
+			digit = char - 'a' + 10
+		case char >= 'A' && char <= 'F':
+			digit = char - 'A' + 10
+		default:
+			return 0, false
+		}
+		unit = unit<<4 | uint16(digit)
+	}
+	return unit, true
 }
 
 // object is the members of one JSON object, each a slice of the document rather than a copy.
