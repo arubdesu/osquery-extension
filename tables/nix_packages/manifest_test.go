@@ -297,8 +297,9 @@ func TestParseManifestAllocationAtTheCap(t *testing.T) {
 	built.WriteString(`]}`)
 	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
 	result, allocated := allocatedBy(parse, []byte(built.String()))
-	if result.Malformed || len(result.Entries) != 0 {
-		t.Errorf("%+v", result.Malformed)
+	if result.Malformed || result.Unmodeled || result.Unsupported || result.VersionUnmodeled ||
+		len(result.Entries) != 0 {
+		t.Errorf("%+v", result)
 	}
 	if !raceEnabled && allocated > maxParseAllocation {
 		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
