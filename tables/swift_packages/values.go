@@ -178,11 +178,12 @@ func locationHost(location string) (string, hostVerdict) {
 		return "", hostUnchecked
 	}
 	authority, path, _ := strings.Cut(rest, "/")
-	if userinfo, host, hasUser := strings.Cut(authority, "@"); hasUser {
-		if scheme != "ssh" || userinfo != "git" {
+	// The user information runs to the last `@` in the authority, as URL parsers read it.
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		if scheme != "ssh" || authority[:at] != "git" {
 			return "", hostDropped
 		}
-		authority = host
+		authority = authority[at+1:]
 	}
 	if !validHost(authority) || !pathRe.MatchString(path) {
 		return "", hostUnchecked

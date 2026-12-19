@@ -855,6 +855,8 @@ func TestLocationHost(t *testing.T) {
 		"ssh://deploy@corp.example.com/a/b":               {"", hostDropped},
 		"deploy@github.com:a/b.git":                       {"", hostDropped},
 		"https://u:p@github.com/a/b":                      {"", hostDropped},
+		"ssh://git@user:pass@github.com/org/demo.git":     {"", hostDropped},
+		"ssh://git@git@github.com/a/b":                    {"", hostDropped},
 		"https://github.com/a/b#frag":                     {"", hostDropped},
 		"github.com:a/b":                                  {"", hostUnchecked},
 		"ftp://github.com/a/b":                            {"", hostUnchecked},
