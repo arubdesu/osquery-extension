@@ -241,17 +241,25 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 			`"composer/installers":false}}}`, "0"},
 		"an unknown home decided by the project": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, "1"},
 		"an unknown home undecided":              {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
+		"package-versions-deprecated unset":      {"", `{}`, "0"},
+		"package-versions-deprecated allowed":    {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
+		"package-versions-deprecated unknown":    {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			entry, plugin := installersEntry, "composer/installers"
+			if strings.HasPrefix(name, "package-versions-deprecated") {
+				plugin = "composer/package-versions-deprecated"
+				entry = strings.Replace(entry, "composer/installers", plugin, 1)
+			}
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
-				lockFile: lockWith(installersEntry)})
+				lockFile: lockWith(entry)})
 			if testCase.home != "" {
 				testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.home)
 			}
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 			var got []string
 			for _, r := range rows {
-				if r["package_name"] == "composer/installers" {
+				if r["package_name"] == plugin {
 					got = append(got, r["plugin_allowed"])
 				}
 			}

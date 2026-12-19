@@ -298,6 +298,10 @@ func newAllowMatcher(allow allowLayer) allowMatcher {
 	return matcher
 }
 
+// packageVersionsDeprecated is the one plugin isPluginAllowed refuses without asking when no
+// allow-plugins pattern matches it (PluginManager.php:820-822 at 2.11.4).
+const packageVersionsDeprecated = "composer/package-versions-deprecated"
+
 // pluginAllowed is the plugin_allowed column for a plugin package, as PluginManager's
 // isPluginAllowed decides at 2.11.4 on the merged allow-plugins, reported as "1", "0" or "" for
 // NULL. A boolean decides for every plugin. Otherwise the first pattern that matches the name
@@ -305,7 +309,8 @@ func newAllowMatcher(allow allowLayer) allowMatcher {
 // neither file sets allow-plugins, is NULL: Composer then asks an interactive user, or stops,
 // depending on the run and on the lock file's plugin-api-version (parseAllowedPlugins). With
 // patterns and no match, Composer skips the plugin or asks, so the plugin does not run until a
-// file allows it, which is "0". unknown is set when the value depends on a file that could not be
+// file allows it, which is "0". composer/package-versions-deprecated, which no pattern matches,
+// is "0" even with an empty array, as isPluginAllowed refuses it before asking. unknown is set when the value depends on a file that could not be
 // read or modeled, and the column is then NULL.
 func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bool) {
 	allow := matcher.allow
@@ -326,6 +331,9 @@ func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bo
 	}
 	if allow.state == layerUnknown {
 		return "", true
+	}
+	if name == packageVersionsDeprecated {
+		return "0", false
 	}
 	if len(allow.rules) == 0 {
 		return "", false
