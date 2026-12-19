@@ -260,7 +260,7 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 		"a home list Composer stops on":          {`{"config":{"allow-plugins":["other/pkg"]}}`, allowInstallers, ""},
 		"a home integer key Composer stops on":   {`{"config":{"allow-plugins":{"0":true}}}`, allowInstallers, ""},
 		"a home list is no settings":             {`[{"config":{"allow-plugins":false}}]`, allowInstallers, "1"},
-		"package-versions-deprecated unset":      {"", `{}`, "0"},
+		"package-versions-deprecated unset":      {"", `{}`, ""},
 		"package-versions-deprecated allowed":    {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
 		"package-versions-deprecated unknown":    {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
 	} {
@@ -280,6 +280,11 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 			for _, r := range rows {
 				if r["package_name"] == plugin {
 					got = append(got, r["plugin_allowed"])
+					// A NULL plugin_allowed is counted, and its file is never complete.
+					if r["plugin_allowed"] == "" && (r["scan_complete"] != "0" ||
+						!hasWarning(rows, lockFile, warnValuesDropped)) {
+						t.Errorf("a NULL plugin_allowed listed complete or not counted: %v", rows)
+					}
 				}
 			}
 			if len(got) != 1 || got[0] != testCase.want {
