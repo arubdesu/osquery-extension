@@ -207,6 +207,8 @@ func TestReadSettings(t *testing.T) {
 		`{"config":{"cafile":"/etc/ssl/missing.pem","allow-plugins":true}}`:             refused,
 		`{"config":{"cache-files-maxsize":"x","allow-plugins":true}}`:                   refused,
 		`{"config":{"cafile":"/etc/ssl/missing.pem","cafile":"","allow-plugins":true}}`: {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"config":{"home":null,"allow-plugins":true}}`:                                 refused,
+		`{"config":{"home":null,"home":1,"allow-plugins":true}}`:                        {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"home":"/srv/composer","cafile":"","allow-plugins":true}}`:          {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":{}}}`:                                               {allow: allowLayer{state: layerSet}},
 		`{"config":{"allow-plugins":true}}`:                                             {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},

@@ -340,7 +340,8 @@ func configStringMayStop(key, text string) bool {
 // schema check does not cover: a member whose key the schema does not list, such as an integer
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
-// removes before the merge (Factory.php:330-334), or a string configStringMayStop finds. The last
+// removes before the merge unless it is null (Factory.php:330-334), a `home` of null, or a string
+// configStringMayStop finds. The last
 // of a repeated key is checked, as json_decode keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
@@ -361,6 +362,13 @@ func manifestConfigMayStop(config []byte) bool {
 	}
 	for key, value := range last {
 		if key == "home" {
+			// isset() is false for null, so Factory::createComposer does not remove it, and
+			// Config::get('home') passes null to Platform::expandPath(string), a TypeError
+			// createGlobalComposer does not catch (Factory.php:330-335,447,507 and
+			// Config.php:468 at 2.11.4).
+			if jsonNull(value) {
+				return true
+			}
 			continue
 		}
 		if text, isString := jsonString(value); isString && configStringMayStop(key, text) {
