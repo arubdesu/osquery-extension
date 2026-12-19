@@ -758,6 +758,8 @@ func TestSystemPassStopsAtTheCaps(t *testing.T) {
 		"6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
 	counting := &countingClienter{inner: roster(map[string]string{"alice": home})}
 	rows := run(t, counting, table.QueryContext{})
+	// The account scan reaches the cap, so the per-user pass reads nothing, and its roster is
+	// not queried.
 	if counting.opens != 1 {
 		t.Errorf("%d osquery clients opened, want only the account scan's", counting.opens)
 	}
@@ -1179,6 +1181,34 @@ func TestPerUserOutputCapKeepsCounting(t *testing.T) {
 	generationIn(t, filepath.Join(perUserDir, "alice"), "a", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
 	generationIn(t, filepath.Join(perUserDir, "alice"), "b", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
 	generationIn(t, filepath.Join(perUserDir, "alice"), "c", 1, "8c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	if err := os.MkdirAll(filepath.Join(perUserDir, "zed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(map[string]string{"alice": home}), room: projectscan.Limits{Rows: 1, Bytes: maxOutputBytes}})
+	codes := make([]warnCode, 0, len(rows))
+	counted := false
+	for _, found := range rows {
+		codes = append(codes, found.Warning.Code)
+		counted = counted || (found.Warning.Code == warnProfilesUnattributed && found.ProjectPath == perUserDir &&
+			found.Warning.Count == 1)
+	}
+	if !counted || !slices.Contains(codes, warnSystemRowLimit) {
+		t.Errorf("codes = %v, want %s for %s and %s", codes, warnProfilesUnattributed, perUserDir, warnSystemRowLimit)
+	}
+}
+
+// TestSystemCapKeepsPerUserCount: an output cap the system profiles reach does not skip the
+// per-user pass, so a directory that is not a rostered account is still counted.
+func TestSystemCapKeepsPerUserCount(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	generationIn(t, systemProfilesDir(), "a", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, systemProfilesDir(), "b", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	if err := os.MkdirAll(filepath.Join(perUserDir, "zed"), 0o755); err != nil {
 		t.Fatal(err)
 	}

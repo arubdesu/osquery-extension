@@ -115,11 +115,12 @@ func systemRows(scope systemScope) []row {
 // perUserRows lists the profiles in each per-user directory attributed to a rostered account. The
 // directories not attributed, and the profiles whose link another account owns, are counted.
 // inBudget is checked before each entry is opened, and stops the pass when the budget is spent or
-// the query is cancelled, which systemRows reports. A full output cap does not stop it, so the
-// directories not attributed are still counted.
+// the query is cancelled, which systemRows reports. An output cap the system profiles reach does
+// not stop it, so the directories not attributed are still counted. A cap the account scan
+// already reached reads nothing.
 func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget func() bool,
 	admit func([]row) []row) []row {
-	if !proceed() {
+	if scope.room.Rows <= 0 || scope.room.Bytes <= 0 || !inBudget() {
 		return nil
 	}
 	names, truncated, err := fsscan.ListDirNamesCapped(nixParent, underNixParent(nixStateDir, perUserRel), maxProfileEntries)
@@ -140,7 +141,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 	homes, rosterErr := fsscan.ListUserHomes(scope.ctx, client, scope.userFilter)
 	client.Close()
 	if rosterErr != nil {
-		if !proceed() {
+		if !inBudget() {
 			return nil
 		}
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterQueryFailed}}}
