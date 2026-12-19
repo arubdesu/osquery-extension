@@ -514,7 +514,8 @@ func globalSettings(report *reporter, dir composerHome, undecided, manifestRepor
 
 // globalRows lists one Composer home's global install. When undecided is set, Composer may not
 // use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
-// counted, except that a home without a composer.json loads no plugin in either case.
+// counted, except that a home without a composer.json loads no plugin in either case, and a plugin
+// the home's allow-plugins refuses does not run in either case.
 func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided,
 	manifestReported, configReported bool) []row {
 	report := newReporter(path)

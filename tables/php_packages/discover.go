@@ -329,8 +329,9 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		case unknown:
 			dropped++
 			report.blame(settings.allowFrom, settingAllow)
-		case settings.withheld:
-			// php_composer_home_undecided reports why.
+		case settings.withheld && value != "0":
+			// php_composer_home_undecided reports why. A plugin this home's settings refuse
+			// does not run whichever home Composer uses, so its 0 is kept.
 			entry.PluginAllowed = ""
 			dropped++
 		}

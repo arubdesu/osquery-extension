@@ -1181,7 +1181,8 @@ func TestTheHomeChoiceLooksAtSystemXDGOnce(t *testing.T) {
 }
 
 // TestAnUndecidedHomeWithholdsGlobalPluginAllowed: Composer may not use a home that is undecided,
-// so its global plugin's plugin_allowed is withheld, and without a composer.json it is still 0.
+// so its global plugin's plugin_allowed is withheld, and one the home's allow-plugins refuses, or
+// one without a composer.json, is still 0.
 func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -1194,6 +1195,12 @@ func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile),
+		`{"config":{"allow-plugins":false}}`)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/0 complete=1") {
+		t.Errorf("refused by allow-plugins: packages = %v, warnings %v", got, warnings(rows))
 	}
 	if err := os.Remove(filepath.Join(home, xdgComposerDir, manifestFile)); err != nil {
 		t.Fatal(err)
