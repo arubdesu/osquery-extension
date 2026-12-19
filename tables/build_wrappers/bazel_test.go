@@ -431,6 +431,28 @@ func TestBazeliskCacheRowDropped(t *testing.T) {
 	}
 }
 
+// TestBazeliskCacheForeignMapping: a mapping file another OS's Bazelisk wrote names a binary
+// with that OS's name, bazel.exe on Windows and bazel elsewhere, so installed is NULL and counted.
+func TestBazeliskCacheForeignMapping(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.ToSlash(filepath.Dir(folder))
+	foreign, binary := "windows", "bazel.exe"
+	if runtime.GOOS == "windows" {
+		foreign, binary = "linux", "bazel"
+	}
+	present := strings.Repeat("1", 64)
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		folder + "/bazelbuild/bazel-7.4.1-" + foreign + "-x86_64": present,
+		downloads + "/sha256/" + present + "/bin/" + binary:       "binary",
+	})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "7.4.1" || rows[0]["installed"] != "" ||
+		rows[0]["scan_complete"] != "0" || !strings.Contains(warned, "count=1") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
 // TestBazelWrapperWindows: on Windows Bazelisk refuses to run tools/bazel without an extension,
 // so its hash is not reported.
 func TestBazelWrapperWindows(t *testing.T) {

@@ -3,7 +3,6 @@ package build_wrappers
 import (
 	"path/filepath"
 	"regexp"
-	"runtime"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -151,7 +150,8 @@ func (scan *folderScan) readBazelisk(rel string) {
 // mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
 // file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
 // the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
-// file, or the content is in another form.
+// file, or the content is in another form, and for a Windows mapping outside Windows or the
+// other way, whose binary has another name.
 func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	match := bazeliskMappingRe.FindStringSubmatch(name)
 	if match == nil {
@@ -193,10 +193,16 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	case err != nil || !lowerSHA256Re.Match(data):
 		scan.unsure++
 		partial = true
+	case (match[3] == "windows") != (bazelGOOS == "windows"):
+		// Bazelisk names the binary bazel.exe on Windows and bazel elsewhere, for the OS it runs
+		// on, which wrote this mapping, so the binary this OS would look for is not the one named.
+		entry.Hash = string(data)
+		scan.unsure++
+		partial = true
 	default:
 		entry.Hash = string(data)
 		binary := "bazel"
-		if runtime.GOOS == "windows" {
+		if bazelGOOS == "windows" {
 			binary += ".exe"
 		}
 		mode, found, undecided := scan.probeEntry(
