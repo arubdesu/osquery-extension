@@ -300,7 +300,8 @@ func stopsPerUser(r row) bool {
 // drop the row that explains an empty result: one copy for each requested user, and, when the
 // row's directory is not one a project_path constraint names, or is a per-user failure stopsPerUser
 // reports, one copy for each named directory inside it, such as a per-user directory under an unreadable per-user parent, or for each named
-// directory when the row has none, such as a budget stop. A row whose directory holds no named
+// directory when the row has none, such as a budget stop, except, with a user constraint, an
+// accountless directory the pass does not read. A row whose directory holds no named
 // directory keeps its own, so it does not describe a directory it is not about. A copy of a row
 // with a directory, for a per-user directory, goes to the user of that name alone when a user
 // constraint names it, and is not made when the constraint does not, so it is never reported
@@ -315,6 +316,7 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 		return names
 	}
 	users, paths := sorted(userFilter), sorted(wanted)
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	out := make([]row, 0, len(rows))
 	for _, r := range rows {
 		if r.Entry.Listed() || r.User != "" {
@@ -332,6 +334,12 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 			}
 		}
 		for _, path := range rowPaths {
+			// With a user constraint the pass reads no accountless directory, so a row with no
+			// directory, such as a budget stop, is not copied to one.
+			if r.ProjectPath == "" && userFilter != nil && path != "" && path != perUserDir &&
+				perUserChild(path) == "" {
+				continue
+			}
 			pathUsers := rowUsers
 			if name := perUserChild(path); name != "" && r.ProjectPath != "" && userFilter != nil {
 				if _, asked := userFilter[name]; !asked {

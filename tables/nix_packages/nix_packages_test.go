@@ -1451,6 +1451,31 @@ func TestScopeDiagnosticsPerUserChild(t *testing.T) {
 	}
 }
 
+// TestScopeDiagnosticsSkipsAccountlessWithUser: with a user constraint the system pass reads no
+// accountless directory, so a row with no directory, such as a budget stop, is copied to the
+// requested per-user directory and not to a named accountless one.
+func TestScopeDiagnosticsSkipsAccountlessWithUser(t *testing.T) {
+	alice := filepath.Join(nixStateDir, perUserRel, "alice")
+	users := map[string]struct{}{"alice": {}}
+	wanted := map[string]struct{}{alice: {}, systemProfilesDir(): {}, filepath.Join(nixStateDir, systemExtraRel): {}}
+	var got []string
+	for _, scoped := range scopeDiagnostics([]row{{Warning: projectscan.Warning{Code: warnSystemBudget}}}, users, wanted) {
+		got = append(got, scoped.User+"|"+scoped.ProjectPath)
+	}
+	if want := []string{"alice|" + alice}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	var unconstrained int
+	for _, scoped := range scopeDiagnostics([]row{{Warning: projectscan.Warning{Code: warnSystemBudget}}}, nil, wanted) {
+		if scoped.ProjectPath != "" {
+			unconstrained++
+		}
+	}
+	if unconstrained != 3 {
+		t.Errorf("without a user constraint: %d copies, want 3", unconstrained)
+	}
+}
+
 // TestSystemCapNotReportedWhenNothingIsRead: a query that names a user and only an accountless
 // system directory reads no system directory, so a cap the account scan reached gives no system
 // cap warning.
