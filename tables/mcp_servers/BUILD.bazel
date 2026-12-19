@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "allowlist.go",
         "approval.go",
+        "cline.go",
         "codexpaths.go",
         "command.go",
         "discover.go",

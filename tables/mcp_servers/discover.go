@@ -344,10 +344,11 @@ var handWrittenHomeProbes = []probe{
 	// sdk/packages/shared/src/storage/paths.ts, which the extension's McpHub reads through
 	// SdkController, at cline/cline v4.1.26. CLINE_MCP_SETTINGS_PATH, CLINE_DATA_DIR and
 	// CLINE_DIR move it, and this table does not read another account's environment, so a moved
-	// file is not read. Strict JSON, because McpHub parses it with JSON.parse. Cline 3 kept the
-	// file in each editor's extension storage, which vscodeFamilySources probes.
+	// file is not read. Strict JSON, because McpHub parses it with JSON.parse, and only the
+	// mcpServers envelope, which extractClineSettings explains. Cline 3 kept the file in each
+	// editor's extension storage, which vscodeFamilySources probes.
 	{relPath: filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json"), client: "cline",
-		jsonc: false, extract: extractEnvelopeSimple},
+		jsonc: false, extract: extractClineSettings},
 	// Codex's actual configuration. TOML, not JSON, so jsonc is false and the extractor is a
 	// TOML one: the probe abstraction only ever promised bytes in and Servers out, so a
 	// second format needed no change to it.

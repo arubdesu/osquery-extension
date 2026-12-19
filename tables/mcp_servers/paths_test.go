@@ -144,7 +144,8 @@ func TestGeneratedProfileConfigsAreFound(t *testing.T) {
 // ~/.cline/data/settings/cline_mcp_settings.json on every platform, with JSON.parse. A server in
 // the flat form is listed as client cline. A server in the nested transport form Cline 4 also
 // accepts is not read, and is counted as a skipped entry, so its siblings read scan_complete = 0.
-// A comment makes the file one Cline cannot parse, so it lists nothing.
+// A comment makes the file one Cline cannot parse, so it lists nothing. Cline 4 requires the
+// mcpServers envelope, so a servers envelope or a flat document is parse_failed and lists nothing.
 func TestClineSharedSettingsAreRead(t *testing.T) {
 	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
 	for _, tc := range []struct {
@@ -157,6 +158,8 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 		{"nested beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
 			`"nested":{"transport":{"type":"stdio","command":"npx"}}}}`, false, 1, true},
 		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"servers envelope", `{"servers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"flat document", `{"flat":{"command":"npx","args":["x"]}}`, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := buildFakeHome(t, map[string]string{rel: tc.body})
