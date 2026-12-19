@@ -340,7 +340,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // an empty string as null, so a dist with an empty type is no dist and the source decides, and
 // one with an empty URL, like a source with one, is not modeled. A URL with a user name, password
 // or query is reported as its host, and reports false when that part contains a credential
-// format.
+// format, as a local location does when any of it does.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	if dist[0] != nil && (!typeOK || distType != "") {
@@ -350,7 +350,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		}
 		if distType == "path" {
 			entry.Kind = kindLocal
-			return true
+			return credentialFree(location)
 		}
 		scheme, _, hasScheme := strings.Cut(location, "://")
 		if !hasScheme {

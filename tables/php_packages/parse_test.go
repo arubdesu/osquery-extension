@@ -321,6 +321,7 @@ func TestLocate(t *testing.T) {
 	}{
 		"a dist url":        {`"dist":{"type":"zip","url":"https://api.github.com/x.zip"}`, "remote", "api.github.com", true},
 		"a path dist":       {`"dist":{"type":"path","url":"../pkg"}`, "local", "", true},
+		"a path credential": {`"dist":{"type":"path","url":"../ghp_` + strings.Repeat("a", 36) + `"}`, "local", "", false},
 		"an artifact":       {`"dist":{"type":"zip","url":"artifacts/x.zip"}`, "local", "", true},
 		"a git source":      {`"source":{"type":"git","url":"git@github.com:a/b.git","reference":"` + refA + `"}`, "git", "github.com", true},
 		"an ssh source":     {`"source":{"type":"git","url":"ssh://git@git.corp.example.com:2222/a.git","reference":"` + refA + `"}`, "git", "git.corp.example.com:2222", true},
