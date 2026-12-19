@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 )
@@ -78,7 +81,8 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // nothing from. listed is true for the two flat forms the table reads:
 //   - a non-empty command, with a type that is absent or "stdio": transport stdio. A url beside
 //     it must be a string and is ignored, as both readers ignore it on a stdio entry.
-//   - a non-empty url, with no command and a type that is absent, "sse" or "streamableHttp":
+//   - a url clineURLAccepted passes, with no command and a type that is absent, "sse" or
+//     "streamableHttp":
 //     transport sse when the type is absent, because both readers try the sse form first, and
 //     otherwise the declared one
 //
@@ -124,9 +128,9 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 			return rawServerEntry{}, false, false
 		}
 		out.Command, out.Type = command, "stdio"
-	case hasURL && !hasCommand && url != "" && (!hasType || typ == "sse"):
+	case hasURL && !hasCommand && clineURLAccepted(url) && (!hasType || typ == "sse"):
 		out.URL, out.Type = url, "sse"
-	case hasURL && !hasCommand && url != "" && typ == "streamableHttp":
+	case hasURL && !hasCommand && clineURLAccepted(url) && typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
 	default:
 		return rawServerEntry{}, false, false
@@ -163,7 +167,7 @@ func clineCommonFieldsAccepted(keys map[string]json.RawMessage) bool {
 // both readers apply to it (nestedTransportConfigSchema in the extension,
 // nestedRegistrationBodySchema in the CLI): type stdio with a non-empty command, optional args,
 // a cwd that is absent or non-empty (the CLI requires one character) and string env values, or
-// type sse or streamableHttp with a non-empty url and string header values. Other keys are dropped
+// type sse or streamableHttp with a url clineURLAccepted passes and string header values. Other keys are dropped
 // by both.
 func clineNestedTransportAccepted(raw json.RawMessage) bool {
 	keys, ok := clineObject(raw)
@@ -184,7 +188,7 @@ func clineNestedTransportAccepted(raw json.RawMessage) bool {
 	case "sse", "streamableHttp":
 		url, _, urlOK := clineString(keys, "url")
 		_, headersOK := clineStringMap(keys, "headers")
-		return urlOK && url != "" && headersOK
+		return urlOK && clineURLAccepted(url) && headersOK
 	default:
 		return false
 	}
@@ -273,4 +277,63 @@ func clineStringMap(keys map[string]json.RawMessage, key string) (map[string]str
 		out[name] = value
 	}
 	return out, true
+}
+
+// clineURLAccepted reports whether a url is in a small form that both readers' z.string().url()
+// accepts. In zod 4.3.6, which both pin, that check trims the value and passes it to the WHATWG
+// URL constructor, whose parser differs from net/url's. So only this form is accepted: ASCII
+// with no whitespace, control character or backslash; scheme http or https followed by ://; no
+// user info; a host with no percent escape, of dot-separated labels of ASCII letters, digits and
+// hyphens, none empty and none starting with xn-- (which the WHATWG parser decodes as punycode);
+// a host whose last label starts with a digit only as a dotted quad both read as IPv4; and a
+// port, if any, of at most 65535. Every other url makes the entry one the table does not confirm.
+func clineURLAccepted(raw string) bool {
+	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool {
+		return r <= ' ' || r >= 0x7f || r == '\\'
+	}) {
+		return false
+	}
+	// A percent escape in the host is decoded by both parsers before the host is checked; it is
+	// not accepted, so the host checked below is the host as written.
+	if _, rest, found := strings.Cut(raw, "://"); !found ||
+		strings.Contains(rest[:strings.IndexAny(rest+"/", "/?#")], "%") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Opaque != "" ||
+		parsed.User != nil || parsed.Host == "" {
+		return false
+	}
+	if port := parsed.Port(); port != "" {
+		if number, err := strconv.Atoi(port); err != nil || number > 65535 {
+			return false
+		}
+	} else if strings.HasSuffix(parsed.Host, ":") {
+		return false
+	}
+	labels := strings.Split(parsed.Hostname(), ".")
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(strings.ToLower(label), "xn--") ||
+			strings.ContainsFunc(label, func(r rune) bool {
+				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+			}) {
+			return false
+		}
+	}
+	last := labels[len(labels)-1]
+	if last[0] >= '0' && last[0] <= '9' {
+		// WHATWG reads a host ending in a number as IPv4, octal and hex parts included, and fails
+		// the URL when that read fails; accept only four decimal parts of 0 to 255 with no
+		// leading zero, which both read the same way.
+		if len(labels) != 4 {
+			return false
+		}
+		for _, label := range labels {
+			number, err := strconv.Atoi(label)
+			if err != nil || number > 255 || (len(label) > 1 && label[0] == '0') {
+				return false
+			}
+		}
+	}
+	return true
 }
