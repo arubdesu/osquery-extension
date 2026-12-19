@@ -2,6 +2,7 @@ package php_packages
 
 import (
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -232,7 +233,8 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //     members castIntegers names included, other than a negative `cache-files-maxsize`;
 //   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
 //     members, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
-//     `cache-files-maxsize`, which Config::get parses; for `bin-compat` and `gitlab-protocol`, one
+//     `cache-files-maxsize` outside the size grammar Config::get parses; for `bin-compat` and
+//     `gitlab-protocol`, one
 //     of its enum strings;
 //   - for a member homeConfigStringLists names, a PHP array of strings, and for any other member
 //     the schema types as an object or a list, an empty array;
@@ -330,13 +332,19 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 // `config` member key, in a config.json or a composer.json: one with `{$`, which Config::get
 // expands from other members and which can refer back to itself, a non-empty `cafile` or `capath`,
 // which createHttpDownloader opens and refuses when it is not a readable CA bundle or directory
-// (StreamContextFactory.php:230-236 at 2.11.4), or a `cache-files-maxsize`, which Config::get
-// parses and refuses outside its size grammar (Config.php:434-438) when FileDownloader's
-// constructor collects the cache.
+// (StreamContextFactory.php:230-236 at 2.11.4), or a `cache-files-maxsize` outside the size
+// grammar Config::get parses it with and refuses outside of (Config.php:434-438) when
+// FileDownloader's constructor collects the cache.
 func configStringMayStop(key, text string) bool {
 	return strings.Contains(text, "{$") || (key == "cafile" || key == "capath") && text != "" ||
-		key == "cache-files-maxsize"
+		key == "cache-files-maxsize" && !maxSizeGrammar.MatchString(text)
 }
+
+// maxSizeGrammar is Config::get's `/^\s*([0-9.]+)\s*(?:([kmg])(?:i?b)?)?\s*$/i` for
+// cache-files-maxsize, matched as PCRE does without the `u` flag: `\s` as the six ASCII spaces
+// and the case folded as ASCII. A trailing newline `$` also allows is one of those spaces.
+var maxSizeGrammar = regexp.MustCompile(
+	`^[\t\n\v\f\r ]*[0-9.]+[\t\n\v\f\r ]*(?:[kKmMgG](?:[iI]?[bB])?)?[\t\n\v\f\r ]*$`)
 
 // negativeMaxSize reports whether value, the raw value of the `config` member key, is a negative
 // number for `cache-files-maxsize`, which the schema allows and Config::get refuses, as its size
