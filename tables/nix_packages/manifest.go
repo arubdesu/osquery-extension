@@ -100,29 +100,23 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 			result.Truncated = true
 			break
 		}
-		rows, elementForm, unchecked, droppedValues := readElement(element, urlKey, originalKey, storeDir)
+		read, elementForm := readElement(element, urlKey, originalKey, storeDir, maxEntriesPerFile-listed)
 		switch elementForm {
 		case formMalformed:
 			return manifestResult{Malformed: true}
 		case formUnmodeled:
 			return manifestResult{Unmodeled: true}
 		}
-		if unchecked {
+		if read.unchecked {
 			result.Unchecked++
 		}
-		for _, row := range rows {
-			if row.Name == "" {
-				result.Dropped++
-				continue
-			}
-			if listed >= maxEntriesPerFile {
-				result.Truncated = true
-				continue
-			}
+		result.Dropped += read.dropped
+		result.Truncated = result.Truncated || read.truncated
+		for _, row := range read.rows {
 			listed++
 			row.FormatVersion = strconv.FormatInt(version, 10)
 			result.Entries = append(result.Entries, row)
-			result.DroppedValues += droppedValues
+			result.DroppedValues += read.droppedValues
 		}
 	}
 	return result
@@ -165,19 +159,34 @@ func manifestElements(raw json.RawMessage) ([]manifestElement, form) {
 	}
 }
 
-// readElement reads one element, and returns one row for each store path, with an empty Name for
-// a store path whose name cannot be reported. unchecked reports that its source is not modeled,
-// and droppedValues counts the values left out of each row.
-func readElement(element manifestElement, urlKey, originalKey, storeDir string) (
-	rows []nixEntry, elementForm form, unchecked bool, droppedValues int) {
+// elementRead is what readElement found in one element.
+type elementRead struct {
+	// rows has one row for each store path listed, at most the room readElement was given.
+	rows []nixEntry
+	// dropped counts the store paths whose name cannot be reported, and truncated reports a store
+	// path with a name past the room.
+	dropped   int
+	truncated bool
+	// unchecked reports that the element's source is not modeled, and droppedValues counts the
+	// values left out of each row.
+	unchecked     bool
+	droppedValues int
+}
+
+// readElement reads one element, and returns a row for each store path whose name can be
+// reported, up to room rows, so an element with many store paths allocates no more rows than the
+// manifest lists.
+func readElement(element manifestElement, urlKey, originalKey, storeDir string, room int) (
+	read elementRead, elementForm form) {
 	var fields map[string]json.RawMessage
 	if len(element.raw) == 0 || element.raw[0] != '{' || json.Unmarshal(element.raw, &fields) != nil {
-		return nil, formMalformed, false, 0
+		return elementRead{}, formMalformed
 	}
 	paths, pathsForm := elementStorePaths(fields["storePaths"], storeDir)
 	if pathsForm != formModeled {
-		return nil, pathsForm, false, 0
+		return elementRead{}, pathsForm
 	}
+	droppedValues, unchecked := 0, false
 	base := nixEntry{Source: sourceProfile}
 	switch string(fields["active"]) {
 	case "true":
@@ -185,7 +194,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 	case "false":
 		base.Active = "0"
 	default:
-		return nil, formMalformed, false, 0
+		return elementRead{}, formMalformed
 	}
 	// ProfileElement::priority is an int, which nlohmann::json converts any number or boolean to
 	// with a static_cast, so Nix reads the element whatever the number. A priority written other
@@ -200,7 +209,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 		case text == "true" || text == "false" || text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
 			droppedValues++
 		default:
-			return nil, formMalformed, false, 0
+			return elementRead{}, formMalformed
 		}
 	}
 	// A version 3 element's key is its name, including an empty key, which is counted rather than
@@ -215,12 +224,12 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 	source, originalRef, sourceForm, attrPath := elementSource(fields, urlKey, originalKey)
 	switch sourceForm {
 	case formMalformed:
-		return nil, formMalformed, false, 0
+		return elementRead{}, formMalformed
 	case formUnmodeled:
 		unchecked = true
 	}
 	if !element.keyed && !nameFragmentModeled(fields, urlKey) {
-		return nil, formUnmodeled, false, 0
+		return elementRead{}, formUnmodeled
 	}
 	if attrPath != "" {
 		if validAttrPath(attrPath) {
@@ -237,19 +246,25 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 		base.Rev, base.Ref, base.NarHash = sourceEntry.Rev, sourceEntry.Ref, sourceEntry.NarHash
 		base.LastModified = sourceEntry.LastModified
 	}
+	read = elementRead{unchecked: unchecked, droppedValues: droppedValues}
 	for _, storeBase := range paths {
-		row := base
-		if storeBase == "" {
-			rows = append(rows, row)
-			continue
+		name, version, named := "", "", false
+		if storeBase != "" {
+			name, version, named = packageName(storeBase)
 		}
-		if name, version, ok := packageName(storeBase); ok {
+		switch {
+		case !named:
+			read.dropped++
+		case len(read.rows) >= room:
+			read.truncated = true
+		default:
+			row := base
 			row.Name, row.Version = name, version
 			row.StorePath = storeDir + "/" + storeBase
+			read.rows = append(read.rows, row)
 		}
-		rows = append(rows, row)
 	}
-	return rows, formModeled, unchecked, droppedValues
+	return read, formModeled
 }
 
 // elementStorePaths reads `storePaths` and returns each path's base name. Absent or null it is

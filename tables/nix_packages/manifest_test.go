@@ -277,6 +277,35 @@ func TestParseManifestAllocationAtTheCap(t *testing.T) {
 	}
 }
 
+// TestParseManifestOneElementAllocation: a manifest at the size cap made of one element with as
+// many distinct store paths as fit is parsed within maxParseAllocation, since rows past the cap
+// are not built.
+func TestParseManifestOneElementAllocation(t *testing.T) {
+	const alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
+	var built strings.Builder
+	built.WriteString(`{"version":2,"elements":[{"active":true,"storePaths":[`)
+	for index := 0; built.Len() < maxManifestSize-128; index++ {
+		if index > 0 {
+			built.WriteString(",")
+		}
+		hash := []byte(strings.Repeat("0", storeHashLen))
+		for position, value := storeHashLen-1, index; value > 0; position, value = position-1, value/32 {
+			hash[position] = alphabet[value%32]
+		}
+		built.WriteString(`"` + testStore + `/` + string(hash) + `-a"`)
+	}
+	built.WriteString(`]}]}`)
+	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
+	result, allocated := allocatedBy(parse, []byte(built.String()))
+	if result.Malformed || result.Unmodeled || len(result.Entries) != maxEntriesPerFile || !result.Truncated {
+		t.Errorf("entries %d truncated %v, want %d and truncated", len(result.Entries), result.Truncated,
+			maxEntriesPerFile)
+	}
+	if !raceEnabled && allocated > maxParseAllocation {
+		t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+	}
+}
+
 // TestParseManifestRefAndLastModified: a profile row reports the locked reference's lastModified,
 // and the original's ref when the locked reference has none, as the README says.
 func TestParseManifestRefAndLastModified(t *testing.T) {
