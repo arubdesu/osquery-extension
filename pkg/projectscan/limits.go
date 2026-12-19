@@ -118,3 +118,34 @@ func (scan Scanner[E, P, F]) keepListedRows(rows []Row[E, P], room Limits,
 	}
 	return kept, byRows, byBytes
 }
+
+// restoreWholeDirectories gives each listed row in kept, which keepListedRows kept of rows and
+// marked incomplete, its completeness in rows back when every listed row of its ProjectPath was
+// kept, so a cap that cuts one directory leaves a directory before it that fit whole as it was.
+// The i-th listed row of kept is the i-th listed row of rows, as keepListedRows keeps the first.
+func restoreWholeDirectories[E Entry, P any](rows, kept []Row[E, P]) {
+	var listed []Row[E, P]
+	total := make(map[string]int)
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed = append(listed, r)
+			total[r.ProjectPath]++
+		}
+	}
+	keptPerPath := make(map[string]int)
+	for _, r := range kept {
+		if r.Entry.Listed() {
+			keptPerPath[r.ProjectPath]++
+		}
+	}
+	index := 0
+	for position := range kept {
+		if !kept[position].Entry.Listed() {
+			continue
+		}
+		if path := kept[position].ProjectPath; keptPerPath[path] == total[path] {
+			kept[position].ScanComplete = listed[index].ScanComplete
+		}
+		index++
+	}
+}

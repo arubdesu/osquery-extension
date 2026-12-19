@@ -384,33 +384,7 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 	}
 	room := Limits{Rows: remaining.Rows - used.Rows, Bytes: remaining.Bytes - used.Bytes}
 	kept, byRows, byBytes := scan.keepListedRows(rows, room, account)
-	// keepListedRows marks every row it keeps incomplete. A directory whose listed rows all fit
-	// keeps its own completeness: listed[i] is the i-th listed row, and the kept listed rows are
-	// the first of them.
-	var listed []Row[E, P]
-	total := make(map[string]int)
-	for _, r := range rows {
-		if r.Entry.Listed() {
-			listed = append(listed, r)
-			total[r.ProjectPath]++
-		}
-	}
-	keptPerPath := make(map[string]int)
-	for _, r := range kept {
-		if r.Entry.Listed() {
-			keptPerPath[r.ProjectPath]++
-		}
-	}
-	index := 0
-	for position := range kept {
-		if !kept[position].Entry.Listed() {
-			continue
-		}
-		if path := kept[position].ProjectPath; keptPerPath[path] == total[path] {
-			kept[position].ScanComplete = listed[index].ScanComplete
-		}
-		index++
-	}
+	restoreWholeDirectories(rows, kept)
 	if byRows {
 		kept = append(kept, Row[E, P]{Home: home,
 			Warning: Warning{Code: WarnRowLimitInHome, Limit: int64(limits.Rows)}})

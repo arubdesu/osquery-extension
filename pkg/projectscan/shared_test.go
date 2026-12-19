@@ -267,3 +267,34 @@ func TestAStopSharedRowsReportsTellsItsAccount(t *testing.T) {
 			stops)
 	}
 }
+
+// TestACapLeavesAWholeSharedDirectoryComplete: a cap that cuts one shared directory's rows of an
+// account leaves the rows of another directory of the account's that fit whole complete, and the
+// kept rows of the cut directory incomplete.
+func TestACapLeavesAWholeSharedDirectoryComplete(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, fixtureFile), "")
+	called := 0
+	scan := homeOnlyScanner(&called)
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		listed := func(dir, name string) Row[testEntry, struct{}] {
+			return Row[testEntry, struct{}]{User: accounts[0].Name, UID: accounts[0].UID,
+				UserID: accounts[0].ID, ProjectPath: dir, Entry: testEntry{Name: name},
+				ScanComplete: true}
+		}
+		return []Row[testEntry, struct{}]{listed("/shared/a", "a1"), listed("/shared/b", "b1"),
+			listed("/shared/b", "b2")}
+	}
+	found := scan.DiscoverWithin(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil, Limits{Rows: 2, Bytes: 1 << 20})
+	complete := map[string]bool{}
+	for _, r := range found {
+		if r.Entry.Listed() {
+			complete[r.Entry.Name] = r.ScanComplete
+		}
+	}
+	if want := map[string]bool{"a1": true, "b1": false}; !reflect.DeepEqual(complete, want) {
+		t.Errorf("complete = %v, want %v", complete, want)
+	}
+}

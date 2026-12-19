@@ -9,7 +9,7 @@ import (
 
 // sharedRows lists the rows Scanner.SharedRows returns, keeping the listed rows within remaining
 // one account at a time, as homeRows does for one home, and reporting a cap under each account
-// that met it. An account that earlier, the rows the homes gave, already says is incomplete, by
+// that met it. A directory whose listed rows of the account all fit keeps their completeness. An account that earlier, the rows the homes gave, already says is incomplete, by
 // a cap, the time budget or cancellation, or that a stop SharedRows reports tells, is not told
 // again. When the query is cancelled, or the
 // deadline or a cap is spent, before SharedRows is called, it is not called, since every row it
@@ -92,6 +92,7 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 		kept, byRows, byBytes := group, false, false
 		if scan.listedRows(group) > remaining.Rows || scan.outputBytes(group, account) > remaining.Bytes {
 			kept, byRows, byBytes = scan.keepListedRows(group, remaining, account)
+			restoreWholeDirectories(group, kept)
 		}
 		remaining.Rows -= scan.listedRows(kept)
 		remaining.Bytes -= scan.outputBytes(kept, account)
