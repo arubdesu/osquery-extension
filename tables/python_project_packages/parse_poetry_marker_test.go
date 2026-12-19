@@ -387,16 +387,26 @@ func TestPoetryMarkerMembershipListWork(t *testing.T) {
 			t.Errorf("%.60s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked, want)
 		}
 	}
-	// A dependency's platform is one simple comparison, which compares nothing across lists with
-	// one `in` list of its class (Grok), while a `not in` list still counts alone (Gemini).
-	for marker, want := range map[string]bool{
-		`sys_platform in "` + list(0, 300) + `"`:     false,
-		`sys_platform not in "` + list(0, 300) + `"`: true,
+	// A dependency's `==` platform leaves at most one item of one `in` list of its class, which
+	// costs nothing more (Grok), while a `!=` platform keeps every other item, each looked up in
+	// the list of those before it, so the list counts as two would, and a `not in` list still
+	// counts alone (Gemini).
+	for _, testCase := range []struct {
+		marker, platform string
+		want             bool
+	}{
+		{`sys_platform in "` + list(0, 300) + `"`, "linux", false},
+		{`sys_platform in "` + list(0, 300) + `"`, "==linux", false},
+		{`sys_platform in "` + list(0, 300) + `"`, "!=linux", true},
+		{`sys_platform in "` + list(0, 200) + `"`, "!=linux", false},
+		{`sys_platform not in "` + list(0, 300) + `"`, "linux", true},
 	} {
-		_, ok, unchecked, _ := poetryMarkerRead(marker, map[string]uint8{}, true, "sys_platform")
-		if !ok || unchecked != want {
-			t.Errorf("%.60s beside a platform: ok %v unchecked %v, want unchecked %v", marker, ok,
-				unchecked, want)
+		var budget int64
+		ok, unchecked := poetryDependencyTable(map[string]any{"version": "1.0",
+			"markers": testCase.marker, "platform": testCase.platform}, map[string]uint8{}, &budget)
+		if !ok || unchecked != testCase.want {
+			t.Errorf("%.60s beside platform %s: ok %v unchecked %v, want unchecked %v",
+				testCase.marker, testCase.platform, ok, unchecked, testCase.want)
 		}
 	}
 }

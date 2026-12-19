@@ -42,7 +42,8 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 // that, one with the string on the left, another operator than `<`, `<=`, `>`, `>=`, `==` and
 // `!=`, or a value that is not a release of numbers (with `.*` after `==` and `!=`), is unchecked.
 // nested are the classes of simple comparisons `create_dependency` intersects the marker with,
-// which merge with the marker's comparisons of the class as two of its own do. estimate is the
+// which merge with the marker's comparisons of the class as two of its own do, each followed by
+// the class and poetryNestedNotEqual when its comparison is a `!=`. estimate is the
 // marker's poetryForms, zero for a marker `parse_marker` takes without parsing.
 func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 	nested ...string) (syntax, ok, unchecked bool, estimate poetryForms) {
@@ -82,12 +83,20 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 		}
 		// `UnionConstraint.intersect` and `union` compare every item of one comparison with every
 		// item of another and look each result up in a list, so two lists of many items take
-		// time up to the cube of their total, bounded as an `of` call is. One `in` list alone,
-		// or beside a dependency's simple comparison, compares nothing across lists and costs
-		// nothing more. `_parse_constraint` intersects the `!=` items of a `not in` one at a
+		// time up to the cube of their total, bounded as an `of` call is. One `in` list alone
+		// compares nothing across lists. Beside a dependency's `==` platform, each item's
+		// intersection is empty but the one of that value (`Constraint.intersect`), so
+		// `add_unseen_constraint` looks at most one result up and the list costs nothing more.
+		// Beside a `!=` platform every other item is kept, and each is looked up in the list of
+		// the ones kept before it, which is quadratic, so the list counts its items as two
+		// lists would. `_parse_constraint` intersects the `!=` items of a `not in` one at a
 		// time, each copying the items before it, so a `not in` list counts its items as two
 		// lists would, alone too.
-		if len(items) > 1 || folded {
+		keeping := slices.Contains(nested, class+poetryNestedNotEqual)
+		if keeping {
+			total = min(total+1, poetryExpansionCap+1)
+		}
+		if len(items) > 1 || folded || keeping {
 			parser.unchecked = parser.unchecked || poetryWorkExpands(total, 1, 1)
 		}
 		if len(items) < 2 && !slices.Contains(nested, class) {
@@ -104,6 +113,10 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 	}
 	return syntax, ok, parser.unchecked, parser.staged, parser.estimate
 }
+
+// poetryNestedNotEqual follows a nested class, as an entry of its own, when that class's
+// comparison is a `!=`, which keeps every other item of an `in` list it is intersected with.
+const poetryNestedNotEqual = "\x00!="
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
 // `_compact_markers` and the simplification after it, may fail the read.
