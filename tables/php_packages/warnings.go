@@ -57,8 +57,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileRecordUnchecked: "an install record Composer loads before this composer.lock, " +
 		"the project's or the Composer home's global one, was not fully read, or lists a plugin, or " +
 		"a package whose type is not reported, that no allow-plugins value or rule allows or " +
-		"denies, where Composer may ask an interactive user or stop before it reads this " +
-		"composer.lock; its packages are listed as incomplete",
+		"denies, a plugin without the extra.class or, for a composer-plugin, the " +
+		"composer-plugin-api requirement Composer needs to load it, or a package with a " +
+		"dependency constraint in a form this table does not check, where Composer may ask an " +
+		"interactive user or stop before it reads this composer.lock; its packages are listed as " +
+		"incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
 		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +
 		"vendor-dir, allow-plugins or lock in a form this table does not read, or is a " +

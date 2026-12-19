@@ -2012,6 +2012,17 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	}
 }
 
+// TestTheRecordUncheckedSentenceNamesEachCause: php_lockfile_install_record_unchecked also names a
+// plugin without the members registerPackage needs and a constraint the table does not check, so
+// an operator does not look only at allow-plugins.
+func TestTheRecordUncheckedSentenceNamesEachCause(t *testing.T) {
+	for _, cause := range []string{"extra.class", "composer-plugin-api", "dependency constraint"} {
+		if !strings.Contains(warnSentences[warnLockfileRecordUnchecked], cause) {
+			t.Errorf("the sentence does not name %s", cause)
+		}
+	}
+}
+
 // TestExampleOutput shows a plugin row as the table reports it, with placeholder paths, for the
 // README and the issue.
 func TestExampleOutput(t *testing.T) {
