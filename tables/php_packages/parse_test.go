@@ -361,6 +361,10 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 		"a bin past the tracked keys":       {`{"packages":[` + entry + `,{"name":"c/d","version":"1","bin":` + replaced.String() + `}]}`, false, false, 1},
 		"a suggest past the tracked keys":   {`{"packages":[` + entry + `,{"name":"c/d","version":"1","suggest":` + replaced.String() + `}]}`, false, false, 1},
 		"past the tracked keys and refused": {`{"packages":[{"name":"c/d","version":"1","bin":` + replaced.String() + `,"target-dir":5}]}`, true, false, 0},
+		"a keyword that is a list":          {`{"packages":[` + entry + `,{"name":"c/d","version":"1","keywords":[["bad"]]}]}`, true, false, 0},
+		"a keyword that is an object":       {`{"packages":[{"name":"c/d","version":"1","keywords":{"a":{}}}]}`, true, false, 0},
+		"scalar keywords":                   {`{"packages":[{"name":"c/d","version":"1","keywords":["a",1,null,true],"license":5}]}`, false, false, 1},
+		"a keyword replaced":                {`{"packages":[{"name":"c/d","version":"1","keywords":{"a":[],"a":"x"}}]}`, false, false, 1},
 		"string source mirrors":             {`{"packages":[{"name":"a/b","version":"1","source":{"type":"git","url":"u","reference":"r","mirrors":"x"}}]}`, true, false, 0},
 	} {
 		got := parseLock([]byte(testCase.document))

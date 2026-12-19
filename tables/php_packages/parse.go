@@ -227,7 +227,7 @@ type packageMembers struct {
 	// The members configureObject passes to a typed setter or a string function, checked only
 	// for their type.
 	targetDir, bin, autoload, autoloadDev, includePath, phpExt, notificationURL, archive,
-	suggest []byte
+	suggest, keywords []byte
 }
 
 // readMembers returns an entry's members, and reports false when it is not an object.
@@ -265,6 +265,8 @@ func readMembers(raw []byte) (packageMembers, bool) {
 			members.archive = value
 		case "suggest":
 			members.suggest = value
+		case "keywords":
+			members.keywords = value
 		}
 		return true
 	})
@@ -388,9 +390,12 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // are a source's and a dist's `mirrors` (setSourceMirrors, setDistMirrors). `notification-url`,
 // when not empty, is a string (setNotificationUrl). An object `archive`'s `name`, when not empty,
 // is a string, and its `exclude`, when not empty, an array (setArchiveName,
-// setArchiveExcludes). An array `suggest` has string values (trim). An array is a JSON object or
-// list, which json_decode makes a PHP array. A `bin` or `suggest` object with more keys of a value
-// that is not a string than phpValuesAll tracks is undecided.
+// setArchiveExcludes). An array `suggest` has string values (trim). An array `keywords` has no
+// value that is an array, which array_map('strval') turns into an "Array to string conversion"
+// warning Composer's ErrorHandler throws as an ErrorException. An array is a JSON object or list,
+// which json_decode makes a PHP array. A `bin` or `suggest` object with more keys of a value
+// that is not a string, or a `keywords` object with more keys whose value is an array, than
+// phpValuesAll tracks is undecided.
 func checkTypedMembers(members packageMembers) schemaResult {
 	// undecided is kept until every member is checked, so a member Composer refuses still refuses
 	// the file.
@@ -430,6 +435,15 @@ func checkTypedMembers(members packageMembers) schemaResult {
 			return schemaRefused
 		case schemaUndecided:
 			undecided = true
+		}
+	}
+	if phpArray(members.keywords) {
+		all, decided := phpValuesAll(members.keywords, func(value []byte) bool { return !phpArray(value) })
+		switch {
+		case !decided:
+			undecided = true
+		case !all:
+			return schemaRefused
 		}
 	}
 	for _, location := range [][]byte{members.source, members.dist} {
