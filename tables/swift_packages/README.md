@@ -197,11 +197,13 @@ WHERE resolved_kind = 'remote' AND resolved_host NOT IN ('', 'github.com')
   AND resolved_host NOT LIKE 'github.com:%';
 ```
 
-Packages a project's workspace state records at a different version from its `Package.resolved`:
+Packages a project's workspace state records at a different version from its `Package.resolved`, for one account:
 
 ```sql
-SELECT r.project_path, r.package_identity, r.version AS resolved, i.version AS installed
+SELECT r.user, r.project_path, r.package_identity, r.version AS resolved, i.version AS installed
 FROM swift_packages r JOIN swift_packages i
-  ON i.project_path = r.project_path AND i.package_identity = r.package_identity
+  ON i.uid = r.uid AND i.project_path = r.project_path AND i.package_identity = r.package_identity
 WHERE r.source = 'resolved' AND i.source = 'installed' AND r.version != i.version;
 ```
+
+Two Xcode projects in one directory share a `project_path`, and the table reports nothing that tells which DerivedData workspace state belongs to which, so for them this query also pairs one project's pin with the other's installed record.
