@@ -57,8 +57,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockUnsupported: "this flake.lock declares a version outside 5 to 7, which Nix refuses, so " +
 		"none of its inputs are listed",
 	warnLockVersionUnmodeled: "this flake.lock declares version 5 or 6, or writes its version as a " +
-		"number with a fraction or as a boolean, which Nix reads and this table does not, so none " +
-		"of its inputs are listed",
+		"number with a fraction or an exponent, a boolean or an integer outside 32 bits, which " +
+		"Nix converts and this table does not, so none of its inputs are listed",
 	warnLockUnmodeled: "this flake.lock starts with a byte order mark, escapes a UTF-16 " +
 		"surrogate, nests deeper than this table reads, or writes its nodes' inputs in a form " +
 		"this table does not read, so whether Nix reads it the same way is not established and " +
@@ -93,8 +93,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnManifestUnsupported: "this manifest.json declares a version outside 1 to 3, which Nix " +
 		"refuses, so none of this profile's packages are listed",
 	warnManifestVersionUnmodeled: "this manifest.json writes its version as a number with a " +
-		"fraction or as a boolean, which Nix reads and this table does not, so none of this " +
-		"profile's packages are listed",
+		"fraction or an exponent, a boolean or an integer outside 32 bits, which Nix converts and " +
+		"this table does not, so none of this profile's packages are listed",
 	warnManifestUnmodeled: "this manifest.json is in a form this table does not read as Nix reads " +
 		"it, such as a byte order mark, a store path written in another form, or elements that " +
 		"are neither a list nor an object, so none of this profile's packages are listed",

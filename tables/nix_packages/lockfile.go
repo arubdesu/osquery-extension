@@ -17,7 +17,8 @@ import (
 //     so a file that is not an object, or whose version is a string, null, an array or an object,
 //     is refused, a missing version is 0, and only 5 to 7 are read. Version 7 is the only one
 //     LockFile::toJSON writes and the only one this table lists. 5 and 6, and a version written as
-//     a non-integer number or a boolean, which nlohmann converts, are counted and list nothing.
+//     a non-integer number, a boolean or an integer outside 32 bits, which nlohmann converts to an
+//     int, are counted and list nothing.
 //   - `root` names the root node and must be a string. The root node's `inputs` are followed, and
 //     each input's node is read, and its own inputs followed, the first time a string reference
 //     reaches it. A node only `follows` arrays name, or that no input reaches, is never read.
@@ -628,19 +629,20 @@ const (
 )
 
 // versionForm classifies a `version` member as json.value("version", 0) reads it: absent is 0, a
-// number or boolean is converted, and anything else throws. A version written as an integer is
-// compared with want. A boolean, a number written with a fraction or an exponent, and an integer
-// too long to compare are unmodeled.
+// number or boolean is converted to an int, and anything else throws. A version written as an
+// integer that fits in 32 bits is compared with want. A boolean, a number written with a fraction
+// or an exponent, and an integer outside 32 bits, which the conversion wraps, are unmodeled.
 func versionForm(raw json.RawMessage, want int64) versionKind {
 	text := string(bytes.TrimSpace(raw))
+	_, fits := int32Value(text)
 	switch {
 	case text == "":
 		return versionOther
 	case text == "true" || text == "false":
 		return versionUnmodeled
-	case strings.HasPrefix(text, "-") && integerRe.MatchString(text[1:]):
+	case fits && strings.HasPrefix(text, "-"):
 		return versionOther
-	case integerRe.MatchString(text):
+	case fits:
 		if versionNumber(raw) == want {
 			return versionWanted
 		}
@@ -650,6 +652,17 @@ func versionForm(raw json.RawMessage, want int64) versionKind {
 	default:
 		return versionMalformed
 	}
+}
+
+// int32Value is the value of a JSON number written as an integer, and reports whether it is one
+// whose conversion to a 32-bit int, as nlohmann::json's get<int> makes, keeps its value.
+func int32Value(text string) (int64, bool) {
+	digits := strings.TrimPrefix(text, "-")
+	if !integerRe.MatchString(digits) {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(text, 10, 32)
+	return value, err == nil
 }
 
 // versionNumber is the value of a version versionForm reports as versionWanted or versionOther,

@@ -96,6 +96,9 @@ func TestParseLockVersions(t *testing.T) {
 		`7`: "ok", `5`: "unmodeled", `6`: "unmodeled", `7.0`: "unmodeled", `true`: "unmodeled",
 		`1e1`: "unmodeled", `8`: "unsupported", `4`: "unsupported", `-7`: "unsupported", ``: "unsupported",
 		`"7"`: "malformed", `null`: "malformed", `[7]`: "malformed", `{}`: "malformed",
+		// get<int> wraps an integer outside 32 bits, so 2^32+7 and -(2^32)+7 read as 7.
+		`4294967303`: "unmodeled", `-4294967289`: "unmodeled", `2147483647`: "unsupported",
+		`-2147483648`: "unsupported",
 	} {
 		document := `{` + body + `}`
 		if version != "" {

@@ -18,7 +18,7 @@ import (
 //     name, which version 3 writes, and an array, which 1 and 2 write, does not. Absent or null, it
 //     has no elements.
 //   - Each element's `storePaths` is a list of strings, each one parseStorePath must accept, and
-//     `active` must be a boolean. `priority`, when present, is an integer. When the locked
+//     `active` must be a boolean. `priority`, when present, is an integer, read as an int. When the locked
 //     reference is a non-empty string, the original reference and `attrPath` must be strings,
 //     `outputs` null or a list of output names, and both references flake references
 //     parseFlakeRef accepts.
@@ -182,10 +182,13 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 	default:
 		return nil, formMalformed, false, 0
 	}
+	// ProfileElement::priority is an int, so a priority outside 32 bits, which the conversion
+	// wraps, and `-0`, which it reads as 0, are unmodeled.
 	if raw, present := fields["priority"]; present {
 		text := string(raw)
+		_, fits := int32Value(text)
 		switch {
-		case integerRe.MatchString(text), strings.HasPrefix(text, "-") && integerRe.MatchString(text[1:]):
+		case fits && text != "-0":
 			base.Priority = text
 		case text == "true" || text == "false" || text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
 			return nil, formUnmodeled, false, 0

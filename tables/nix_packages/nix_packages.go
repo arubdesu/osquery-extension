@@ -145,7 +145,7 @@ var (
 		typeGit: {}, typeHg: {}, typeTarball: {}, typeFile: {}, typePath: {}}
 	allowedRelationships = map[string]struct{}{relationshipDirect: {}, relationshipIndirect: {}}
 	allowedFlags         = map[string]struct{}{"0": {}, "1": {}}
-	priorityRe           = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
+	priorityRe           = regexp.MustCompile(`^(0|-?[1-9][0-9]{0,9})$`)
 	versionNameRe        = regexp.MustCompile(`^[A-Za-z0-9+._?=-]{1,211}$`)
 )
 
