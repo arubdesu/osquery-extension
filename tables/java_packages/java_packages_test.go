@@ -232,6 +232,25 @@ func TestCoordinateConstraintDoesNotMultiplyWarnings(t *testing.T) {
 	}
 }
 
+// TestNamedCacheWithoutTheNamedGroupIsEmpty: naming a home's files-2.1 folder with a group that
+// is not in it returns nothing, as naming a project whose lock files do not list it does, rather
+// than a row saying the folder has no lock files.
+func TestNamedCacheWithoutTheNamedGroupIsEmpty(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "com.foo", "bar", "1.0", jarSHA1Dir, "bar-1.0.jar")
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+		"project_path": {cachePath}, "group_id": {"org.apache"}}))
+	if len(rows) != 0 {
+		t.Errorf("rows = %v, want none", rows)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+		"project_path": {cachePath}, "group_id": {"com.foo"}}))
+	if got := packages(rows); len(got) != 1 || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %q, warnings %q", got, warnings(rows))
+	}
+}
+
 // TestCacheElsewhereIsOneRow: a cache whose folder is stored by a cloud provider is one warning
 // row and is not listed.
 func TestCacheElsewhereIsOneRow(t *testing.T) {

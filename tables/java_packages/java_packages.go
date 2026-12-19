@@ -27,6 +27,7 @@ package java_packages
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -115,6 +116,9 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
+		if narrowedCacheWithoutRows(r, groups, modules) {
+			continue
+		}
 		published := publish(r)
 		if published["warning"] == "" || (groups == nil && modules == nil) {
 			rows = append(rows, published)
@@ -127,6 +131,16 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		rows = append(rows, published)
 	}
 	return rows, nil
+}
+
+// narrowedCacheWithoutRows reports whether r is the project_path_without_rows row for a home's
+// files-2.1 folder that a project_path constraint names, under a group_id or artifact_id
+// constraint. A cache that was read and has no file of the named groups and modules, or that is
+// absent, has no row to return, and a cache that was not read in full returns its own warning
+// rows, so the row would only say the folder has no lock files.
+func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
+	return (groups != nil || modules != nil) && r.Warning.Code == projectscan.WarnNamedPathNoRows &&
+		r.Home != "" && r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))
 }
 
 // namedCoordinates returns the values an equality constraint on column names that a row can
