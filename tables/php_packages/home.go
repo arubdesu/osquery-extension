@@ -372,7 +372,7 @@ func globalSettings(report *reporter, dir composerHome, undecided bool) (merged,
 		allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
 		settings.allowFrom, settings.homeAllowUnknown = "", false
 	} else if undecided {
-		allow = allowLayer{state: layerUnknown}
+		settings.withheld = true
 	}
 	return settings, allow
 }

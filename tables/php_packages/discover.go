@@ -213,8 +213,9 @@ func (report *reporter) blame(file string) {
 }
 
 // entries lists a lock file's or install record's packages, with plugin_allowed decided on each
-// plugin row, and the findings about the file. A plugin_allowed a settings file left unknown is
-// counted in the file's values_dropped. Its rows are complete when nothing was left out and
+// plugin row, and the findings about the file. A plugin_allowed a settings file left unknown, or
+// that settings.withheld withholds, is counted in the file's values_dropped, and only the settings
+// file that left it unknown is blamed. Its rows are complete when nothing was left out and
 // incomplete is false.
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
 	incomplete bool) {
@@ -227,11 +228,14 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		}
 		value, unknown := matcher.pluginAllowed(entry.Name)
 		entry.PluginAllowed = value
-		if unknown {
+		switch {
+		case unknown:
 			dropped++
-			// An empty allowFrom is an undecided Composer home's global install, which
-			// php_composer_home_undecided reports.
 			report.blame(settings.allowFrom)
+		case settings.withheld:
+			// php_composer_home_undecided reports why.
+			entry.PluginAllowed = ""
+			dropped++
 		}
 	}
 	var findings []projectscan.Warning

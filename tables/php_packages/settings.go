@@ -169,6 +169,9 @@ type merged struct {
 	// homeAllowUnknown is set when the home layer's allow-plugins is unknown and still matters
 	// for a plugin the project's patterns, if any, do not match.
 	homeAllowUnknown bool
+	// withheld is set when plugin_allowed is withheld whatever allow decides, as for an undecided
+	// Composer home's global install, which Composer may not use.
+	withheld bool
 }
 
 // mergeSettings merges a home layer and then a project layer as Config::merge does, starting from
