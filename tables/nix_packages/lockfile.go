@@ -346,13 +346,15 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	original, originalForm := inputAttrs(fields["original"])
 	var locked map[string]json.RawMessage
 	lockedForm, infoForm := formModeled, formModeled
+	effective := map[string]json.RawMessage(nil)
 	if raw, present := fields["info"]; present {
 		lockedForm, infoForm = lockedUnderInfo(fields["locked"], raw), lockInfo(raw)
+		effective = infoOverLocked(fields["locked"], raw)
 	} else {
 		locked, lockedForm = inputAttrs(fields["locked"])
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
-		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) {
+		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) || forgeLacksOwnerOrRepo(effective) {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
@@ -491,17 +493,34 @@ func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
 	return attrs, formModeled
 }
 
-// forgeLacksOwnerOrRepo reports whether attrs name a github, gitlab or sourcehut input with no
-// `owner` or `repo`, which GitArchiveInputScheme::inputFromAttrs in src/libfetchers/github.cc
-// refuses with getStrAttr, so Nix refuses the file.
+// forgeLacksOwnerOrRepo reports whether attrs name a github, gitlab or sourcehut input with an
+// `owner` or `repo` that is absent or not a string, which GitArchiveInputScheme::inputFromAttrs in
+// src/libfetchers/github.cc refuses with getStrAttr, so Nix refuses the file.
 func forgeLacksOwnerOrRepo(attrs map[string]json.RawMessage) bool {
 	kind, _ := jsonString(attrs["type"])
 	if kind != typeGitHub && kind != typeGitLab && kind != typeSourcehut {
 		return false
 	}
-	_, hasOwner := attrs["owner"]
-	_, hasRepo := attrs["repo"]
-	return !hasOwner || !hasRepo
+	_, ownerIsString := jsonString(attrs["owner"])
+	_, repoIsString := jsonString(attrs["repo"])
+	return !ownerIsString || !repoIsString
+}
+
+// infoOverLocked returns the attributes getFlakeRef in src/libflake/lockfile.cc reads as the
+// locked reference of a node with `info`: the members of `locked`, with those of `info` laid over
+// them. Only object members can name `owner`, `repo` or `type`, since jsonToAttrs keys an array's
+// members by index.
+func infoOverLocked(locked, info json.RawMessage) map[string]json.RawMessage {
+	effective := map[string]json.RawMessage{}
+	for _, raw := range []json.RawMessage{locked, info} {
+		var attrs map[string]json.RawMessage
+		if len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &attrs) == nil {
+			for name, value := range attrs {
+				effective[name] = value
+			}
+		}
+	}
+	return effective
 }
 
 // inputModel is what this table keeps of an input it models.

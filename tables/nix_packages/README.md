@@ -94,7 +94,7 @@ Every rule is taken from Nix 2.36.1.
 
 | Code | Meaning |
 | --- | --- |
-| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, an unpaired UTF-16 surrogate escape, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a `github`, `gitlab` or `sourcehut` `locked` or `original` with no `owner` or `repo`, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
+| `nix_lockfile_malformed` | Nix refuses the `flake.lock`: not JSON, an unpaired UTF-16 surrogate escape, a number anywhere in it that overflows a double, which nlohmann::json refuses, no root, no `locked` or `original`, a `github`, `gitlab` or `sourcehut` `locked` or `original`, with `info` laid over `locked`, whose `owner` or `repo` is absent or not a string, a reference to a missing node, a cycle to the root, or a value of a type Nix does not read there |
 | `nix_lockfile_version_unsupported` | a version outside 5 to 7 |
 | `nix_lockfile_version_unmodeled` | version 5 or 6, or a version that is not written as an integer that fits in 32 bits |
 | `nix_lockfile_unmodeled` | nesting deeper than 16, or `inputs` that is neither null, an object nor an array |

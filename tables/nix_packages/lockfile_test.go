@@ -580,8 +580,10 @@ func TestParseLockInfoSuppliesType(t *testing.T) {
 			`,"original":{"owner":"NixOS","repo":"nixpkgs","type":"github"}}`, `"b":`+other))
 	}
 	typed := `{"type":"github","rev":"` + revA + `","narHash":"` + narHashA + `"}`
-	for _, locked := range []string{`{"owner":"NixOS","repo":"nixpkgs"}`, `null`, `[]`} {
-		result := parseLock(withNode(locked, typed))
+	typedNamed := `{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"` + revA + `","narHash":"` + narHashA + `"}`
+	for locked, info := range map[string]string{`{"owner":"NixOS","repo":"nixpkgs"}`: typed,
+		`null`: typedNamed, `[]`: typedNamed} {
+		result := parseLock(withNode(locked, info))
 		if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 1 || result.Entries[0].Name != "b" {
 			t.Errorf("locked %s: %+v", locked, result)
 		}
@@ -590,10 +592,26 @@ func TestParseLockInfoSuppliesType(t *testing.T) {
 		{`{"owner":"NixOS","repo":"nixpkgs"}`, `{"rev":"` + revA + `"}`},
 		{`{"owner":"NixOS","repo":[]}`, typed},
 		{`[{}]`, typed},
+		// GitArchiveInputScheme::inputFromAttrs reads owner and repo from the attributes with
+		// `info` laid over `locked`, as strings.
+		{`null`, typed},
+		{`[]`, typed},
+		{`{"owner":"NixOS","repo":1}`, typed},
 	} {
 		if result := parseLock(withNode(node[0], node[1])); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("locked %s, info %s: %+v", node[0], node[1], result)
 		}
+	}
+}
+
+// TestParseLockForgeOwnerNotString: getStrAttr refuses an owner or repo that is not a string, so
+// Nix refuses the file and none of its inputs are listed.
+func TestParseLockForgeOwnerNotString(t *testing.T) {
+	node := `{"locked":{"type":"github","owner":1,"repo":"r","rev":"` + revA + `","narHash":"` + narHashA +
+		`"},"original":{"type":"github","owner":"o","repo":"r"}}`
+	result := parseLock([]byte(lockWith(`"a":"a","b":"b"`, `"a":`+node, `"b":`+githubNode("o", "r", "", ""))))
+	if !result.Malformed || len(result.Entries) != 0 {
+		t.Errorf("%+v", result)
 	}
 }
 
