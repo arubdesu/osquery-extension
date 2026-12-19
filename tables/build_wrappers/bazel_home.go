@@ -67,6 +67,11 @@ var bazeliskMappingRe = regexp.MustCompile(`^(bazel|bazel_nojdk)-(.+)-(darwin|li
 // platforms.DetermineBazelInstallerFilename), which names no Bazel binary and is skipped.
 var bazeliskInstallerRe = regexp.MustCompile(`^bazel-.+-installer-(darwin|linux|windows)-(x86_64|arm64)\.sh$`)
 
+// bazeliskTempRe is the name of the file atomicWriteFile creates beside a mapping file with
+// os.CreateTemp(parent, <name>.tmp) and renames to it, the name and a random number, which is
+// skipped when the name is a mapping or installer file's.
+var bazeliskTempRe = regexp.MustCompile(`^(.+)\.tmp[0-9]+$`)
+
 // bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary.
 var bazeliskLegacyRe = regexp.MustCompile(`^bazel(?:_nojdk)?-`)
 
@@ -144,7 +149,15 @@ func (scan *folderScan) readBazelisk(rel string) {
 	scan.countLegacy(downloads)
 }
 
-// inspectMapping reads one entry of an origin directory. An installer's mapping file is skipped,
+// bazeliskTempFile reports whether name is the temporary file Bazelisk writes a mapping or
+// installer file to before it renames it.
+func bazeliskTempFile(name string) bool {
+	match := bazeliskTempRe.FindStringSubmatch(name)
+	return match != nil && (bazeliskMappingRe.MatchString(match[1]) || bazeliskInstallerRe.MatchString(match[1]))
+}
+
+// inspectMapping reads one entry of an origin directory. An installer's mapping file and the
+// temporary file of a mapping or installer file are skipped,
 // and another name outside the mapping grammar is a file Bazelisk never writes, and is counted in
 // values_dropped. The row's installed is 1 when the
 // mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
@@ -155,7 +168,7 @@ func (scan *folderScan) readBazelisk(rel string) {
 func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	match := bazeliskMappingRe.FindStringSubmatch(name)
 	if match == nil {
-		if !bazeliskInstallerRe.MatchString(name) {
+		if !bazeliskInstallerRe.MatchString(name) && !bazeliskTempFile(name) {
 			scan.dropped++
 		}
 		return

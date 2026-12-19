@@ -513,14 +513,17 @@ func TestBazelVersionReadersDifferRc(t *testing.T) {
 	}
 }
 
-// TestBazeliskInstallerMapping: the mapping file of a completion installer is skipped, with no
-// row and no values_dropped.
+// TestBazeliskInstallerMapping: the mapping file of a completion installer, and the temporary file
+// Bazelisk writes a mapping or installer file to before renaming it, are skipped, with no row and
+// no values_dropped.
 func TestBazeliskInstallerMapping(t *testing.T) {
 	folder := bazeliskFolderFor(runtime.GOOS)
 	home := filepath.Join(t.TempDir(), "alice")
 	homeLayout(t, home, map[string]string{
-		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":              strings.Repeat("2", 64),
-		folder + "/bazelbuild/bazel-7.4.1-installer-" + runtime.GOOS + "-arm64.sh": strings.Repeat("3", 64),
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                    strings.Repeat("2", 64),
+		folder + "/bazelbuild/bazel-7.4.1-installer-" + runtime.GOOS + "-arm64.sh":       strings.Repeat("3", 64),
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64.tmp1234567890":      "",
+		folder + "/bazelbuild/bazel-7.4.1-installer-" + runtime.GOOS + "-arm64.sh.tmp42": "",
 	})
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 1 || rows[0]["installed"] != "0" || rows[0]["scan_complete"] != "1" || warned != "" {
