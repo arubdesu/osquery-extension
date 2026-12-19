@@ -569,7 +569,9 @@ var locationSchemes = map[string]map[string][2]bool{
 // the characters urlChars allows, at most one `@` in the authority, since RFC 3986, which
 // boost::urls follows in parseURL in src/libutil/url.cc, allows `@` in neither the user
 // information nor the host, and a port, when there is one, from 1 to 65535, since
-// ParsedURL::Authority::parse refuses port 0 and one too large.
+// ParsedURL::Authority::parse refuses port 0 and one too large. A port written with a leading
+// zero is outside the form too, since Nix reads it as a number and writes it without the zero, so
+// the host as written is not the one Nix uses.
 func parseLocation(raw, kind string) (location, bool) {
 	scheme, rest, found := strings.Cut(raw, "://")
 	kinds, known := locationSchemes[kind][scheme]
@@ -588,7 +590,7 @@ func parseLocation(raw, kind string) (location, bool) {
 		return location{}, false
 	}
 	if port := parsed.Port(); port != "" {
-		if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+		if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 || port[0] == '0' {
 			return location{}, false
 		}
 	}

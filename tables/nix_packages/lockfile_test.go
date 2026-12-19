@@ -476,3 +476,19 @@ func TestParseLocationTwoAts(t *testing.T) {
 		t.Errorf("one @ in the authority: %+v %v", location, ok)
 	}
 }
+
+// TestParseLocationLeadingZeroPort: a port written with a leading zero, which Nix reads as a
+// number and writes without the zero, is outside the modeled forms.
+func TestParseLocationLeadingZeroPort(t *testing.T) {
+	for _, raw := range []string{"https://corp.example.com:080/r", "file://:00/r", "ssh://corp.example.com:022/r"} {
+		if location, ok := parseLocation(raw, typeGit); ok {
+			t.Errorf("%s: modeled as %+v", raw, location)
+		}
+	}
+	if _, ok := parseFlakeURL("git+https://corp.example.com:080/r?rev="+revA, true); ok {
+		t.Error("manifest git reference with port 080 is modeled")
+	}
+	if location, ok := parseLocation("https://corp.example.com:8080/r", typeTarball); !ok || location.host != "corp.example.com:8080" {
+		t.Errorf("port 8080: %+v %v", location, ok)
+	}
+}
