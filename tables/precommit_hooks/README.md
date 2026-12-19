@@ -425,12 +425,20 @@ FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
 
 ## Example queries
 
-Every project that pins a hook repository host at a revision an advisory names, and every cached clone of it:
+Every project that pins a hook repository host at a revision an advisory names, and every cached clone of it whose revision and host are reported:
 
 ```sql
 SELECT user, source, project_path, cache_path, hook_id, rev, commit_id, scan_complete
 FROM precommit_hooks
 WHERE repo_host = 'github.com' AND rev IN ('v0.4.9', 'v0.4.10') AND source != '';
+```
+
+A cache row has an empty `rev` or `repo_host` whenever the clone's files do not show pre-commit's shallow clone, for example after its fallback fetch of every branch and tag, so the query above misses those clones. List them to check by hand, by `commit_id` or in `db.db` through ATC:
+
+```sql
+SELECT user, project_path, cache_path, repo_kind, repo_host, rev, commit_id, scan_complete
+FROM precommit_hooks
+WHERE source = 'cache' AND (rev = '' OR repo_host = '');
 ```
 
 The revisions of one hook in use, by number of projects:
