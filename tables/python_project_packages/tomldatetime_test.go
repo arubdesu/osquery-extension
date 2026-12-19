@@ -50,13 +50,17 @@ func TestTOMLDatetimeOffsetsRefused(t *testing.T) {
 			t.Errorf("Pipfile with %q: %v, want on", value, got)
 		}
 	}
-	// A refused offset before a syntax error, or before or after an unreadable number the tool
-	// reads, is the line given, and a syntax error before the offset keeps its own line.
+	// A refused offset before a syntax error or an unreadable number the tool reads is the line
+	// given, and a syntax error before the offset keeps its own line. After an unreadable number,
+	// whose following text the decoder has not read, the file is malformed with no line, as a
+	// syntax error between them may be where the tool stops (Gemini).
 	for data, line := range map[string]int{
 		"a = 1979-05-27T07:32:00+24:00\nb = \n":                     1,
 		"a = 1979-05-27T07:32:00+24:00\nb = 99999999999999999999\n": 1,
-		"b = 99999999999999999999\na = 1979-05-27T07:32:00+24:00\n": 2,
-		"b = 1e999\na = 1979-05-27T07:32:00+24:00\n":                2,
+		"b = 99999999999999999999\na = 1979-05-27T07:32:00+24:00\n": 0,
+		"b = 1e999\na = 1979-05-27T07:32:00+24:00\n":                0,
+		"b = 1e999\nc = \"x\nd = 1979-05-27T07:32:00+24:00\n":       0,
+		"b = [1e999, 1979-05-27T07:32:00+24:00]\n":                  0,
 		"b = \na = 1979-05-27T07:32:00+24:00\n":                     1,
 		"a = 1\nb = \"x:60\"\nc = 1979-05-27T07:32:00+23:60\n":      3,
 	} {

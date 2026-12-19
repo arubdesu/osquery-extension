@@ -1397,10 +1397,15 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 				result.Malformed, result.NumberUnreadable = false, true
 			}
 		}
-		// A refused offset before the error, or anywhere beside a number the decoder cannot read,
-		// is the one the tool refuses the file at, as the tool reads that number.
-		if refusedLine > 0 && (result.ErrorLine == 0 || refusedLine < result.ErrorLine || result.NumberUnreadable) {
+		// A refused offset before the error is the one the tool refuses the file at. Beside a
+		// number the decoder cannot read, which the tool reads, the file is refused, but the
+		// decoder has not read the text after the number, which may have a syntax error the tool
+		// stops at first, so a refused offset on or after the number's line gives no line.
+		switch {
+		case refusedLine > 0 && (result.ErrorLine == 0 || refusedLine < result.ErrorLine):
 			result = parseResult{Malformed: true, ErrorLine: refusedLine}
+		case refusedLine > 0 && result.NumberUnreadable:
+			result = parseResult{Malformed: true}
 		}
 		return nil, meta, result, false
 	}
