@@ -432,6 +432,10 @@ func TestParseLockExtensions(t *testing.T) {
 			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "attributes": {}}}}}}`),
 		"version 11 no attributes": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
 			`, "generatedRepoSpecs": {"r": {"ruleClassName": "z"}}}}}`),
+		"version 28 array attributes": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": []}}}}}`),
+		"version 11 text attributes": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": {"r": {"ruleClassName": "z", "attributes": "a"}}}}}`),
 		"version 28 null attributes": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": null}}}}}`),
 		"version 11 no recorded inputs": lock("11", `{"//:e.bzl%e": {"general": {`+digests+

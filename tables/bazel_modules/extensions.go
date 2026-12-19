@@ -306,8 +306,8 @@ func modeledExtension(decoder *json.Decoder, version int) bool {
 	return ok && digests == 2 && found && fields == len(required)
 }
 
-// modeledRepoSpec reads one repo spec and reports whether it is an object with attributes that is
-// not null and, from firstRepoRuleIDVersion, a repoRuleId in repoRuleIDRe, and before it a
+// modeledRepoSpec reads one repo spec and reports whether it is an object with an attributes
+// object and, from firstRepoRuleIDVersion, a repoRuleId in repoRuleIDRe, and before it a
 // ruleClassName string and a bzlFile that is a string or null when there is one. The attributes'
 // contents are not checked.
 func modeledRepoSpec(decoder *json.Decoder, version int) bool {
@@ -315,8 +315,10 @@ func modeledRepoSpec(decoder *json.Decoder, version int) bool {
 	ok := eachMember(decoder, func(key string) bool {
 		switch {
 		case key == "attributes":
+			// AttributeValuesAdapter reads the value with getAsJsonObject, which throws on
+			// anything but an object.
 			attributes = true
-			return nonNullValue(decoder)
+			return containerValue(decoder, '{')
 		case key == "repoRuleId" && version >= firstRepoRuleIDVersion:
 			// REPO_RULE_ID_TYPE_ADAPTER reads the text before the first % with
 			// Label.parseCanonicalUnchecked, which throws on a label it refuses.
@@ -346,18 +348,6 @@ func modeledRepoSpec(decoder *json.Decoder, version int) bool {
 func containerValue(decoder *json.Decoder, delim json.Delim) bool {
 	token, err := decoder.Token()
 	return err == nil && token == delim && skipNested(decoder, 1)
-}
-
-// nonNullValue reads one value from decoder and reports whether it is not null.
-func nonNullValue(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	switch {
-	case err != nil || token == nil:
-		return false
-	case token == json.Delim('{') || token == json.Delim('['):
-		return skipNested(decoder, 1)
-	}
-	return true
 }
 
 // eachMember reads an object from decoder, calling visit with each key while the decoder is at
