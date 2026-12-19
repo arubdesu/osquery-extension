@@ -2,6 +2,7 @@ package build_wrappers
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -607,5 +608,22 @@ func TestBazeliskLegacyStoredElsewhere(t *testing.T) {
 			!strings.Contains(warned, warnSentences[warnDistsElsewhere]) {
 			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
 		}
+	}
+}
+
+// TestBazeliskLegacyTruncated: a legacy origin directory with more entries than the cap is
+// reported as cut short beside the count it gives.
+func TestBazeliskLegacyTruncated(t *testing.T) {
+	downloads := filepath.ToSlash(filepath.Dir(bazeliskFolderFor(runtime.GOOS)))
+	home := filepath.Join(t.TempDir(), "alice")
+	layout := map[string]string{}
+	for index := 0; index <= maxBazeliskLegacy; index++ {
+		layout[fmt.Sprintf("%s/bazelbuild/bazel-6.0.%d-%s-arm64/bin/bazel", downloads, index, runtime.GOOS)] = "old"
+	}
+	homeLayout(t, home, layout)
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 0 || !strings.Contains(warned, "count=1000") ||
+		!strings.Contains(warned, warnSentences[warnEntriesTruncated]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }

@@ -244,6 +244,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | bytes per scan | 64 MiB | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
 | Bazelisk origin directories, mapping files in one | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
+| legacy Bazelisk origin directories, binary directories in one | 1,000 each | `entries_truncated`, descriptive like the `bazelisk_legacy_downloads` count it cuts short, so the folder's rows stay complete |
 | a Bazelisk mapping file | 4 KiB | `distribution_install_undecided` |
 | entries in one distribution directory | 1,000 | `distribution_install_undecided` when that decides `installed`, otherwise `entries_truncated`, as for a Maven directory only `only-mvnw.cmd` can run against, and that row is `0` |
 | entries in a distribution's `lib` | 4,000 | `distribution_install_undecided` |

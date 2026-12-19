@@ -231,7 +231,7 @@ func (scan *folderScan) countLegacy(downloads string) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return
 	}
-	origins, _, _, err := listSubdirNames(scan.scope.Home, downloads, maxBazeliskLegacy)
+	origins, _, truncated, err := listSubdirNames(scan.scope.Home, downloads, maxBazeliskLegacy)
 	if err != nil {
 		return
 	}
@@ -250,10 +250,11 @@ func (scan *folderScan) countLegacy(downloads string) {
 		if scan.stopped = !scan.scope.Continue(); scan.stopped {
 			return
 		}
-		names, _, _, err := listSubdirNames(scan.scope.Home, originRel, maxBazeliskLegacy)
+		names, _, cut, err := listSubdirNames(scan.scope.Home, originRel, maxBazeliskLegacy)
 		if err != nil {
 			continue
 		}
+		truncated = truncated || cut
 		for _, name := range names {
 			if bazeliskLegacyRe.MatchString(name) {
 				legacy++
@@ -263,5 +264,10 @@ func (scan *folderScan) countLegacy(downloads string) {
 	if legacy > 0 {
 		scan.descriptive = append(scan.descriptive,
 			projectscan.Warning{Code: warnBazeliskLegacy, Count: legacy})
+	}
+	if truncated {
+		// The count is descriptive, so a listing cut short leaves the mapping file rows complete.
+		scan.descriptive = append(scan.descriptive,
+			projectscan.Warning{Code: warnEntriesTruncated, Limit: maxBazeliskLegacy})
 	}
 }
