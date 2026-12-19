@@ -100,7 +100,7 @@ The project discovery, account, read failure and output cap warnings are the one
 
 ## Containment and reads
 
-Every file is read through `pkg/fsscan` as a project's source file is: each component opened with symbolic links refused, a link in the last component followed one hop when its target stays in the home, hard links refused, and a file owned by another account refused. A Composer home is probed as a project directory is, so one stored with a cloud storage provider or on a network or userspace filesystem unlike the home is not read.
+Every file is read through `pkg/fsscan` as a project's source file is: each component opened with symbolic links refused, hard links refused, and a file owned by another account refused. On macOS and Linux, a link in the last component is followed one hop when its target stays in the home. On Windows no link is followed, and a file that is a symbolic link or reparse point is refused. A Composer home is probed as a project directory is, so one stored with a cloud storage provider or on a network or userspace filesystem unlike the home is not read.
 
 ## Size caps
 
