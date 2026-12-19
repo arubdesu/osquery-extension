@@ -363,6 +363,17 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"oauth redirectUrl with a trailing space", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"http://127.0.0.1:1456/callback "}}`, "sse"},
 		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, "counted"},
 		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
+		// Both readers' transports pass the url to the WHATWG URL constructor, which drops a
+		// default port, reads a leading-zero port as decimal and lowercases the host, so an
+		// endpoint it writes differently is counted rather than listed as written.
+		{"url with the http default port", `{"url":"http://example.test:80/mcp"}`, "counted"},
+		{"url with the https default port", `{"type":"streamableHttp","url":"https://example.test:443/mcp"}`, "counted"},
+		{"url with a leading-zero port", `{"url":"http://example.test:080/mcp"}`, "counted"},
+		{"url with a leading-zero non-default port", `{"url":"https://example.test:08080/mcp"}`, "counted"},
+		{"url with an uppercase host", `{"type":"sse","url":"https://Example.test/mcp"}`, "counted"},
+		{"url with the other scheme's default port", `{"url":"https://example.test:80/mcp"}`, "sse"},
+		{"url with port zero", `{"url":"http://example.test:0/mcp"}`, "sse"},
+		{"url with an uppercase scheme", `{"url":"HTTPS://example.test/mcp"}`, "sse"},
 		{"url with a single-label host", `{"type":"streamableHttp","url":"http://localhost/mcp"}`, "http"},
 		{"url on a command entry is not checked", `{"command":"npx","url":"not a url"}`, "stdio"},
 		// The CLI loads npx mcp-remote <url> as a streamableHttp server and the extension spawns

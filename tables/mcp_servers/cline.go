@@ -82,8 +82,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 //     "stdio", and a cwd that is absent or a non-empty string: transport stdio. A url beside it
 //     must be a string and is ignored, as both readers ignore it on a stdio entry. An entry
 //     clineRemoteProxy matches is not listed, because the CLI loads it as a url server.
-//   - a url clineURLAccepted passes with nothing for JS trim to remove, with a type of "sse" or
-//     "streamableHttp", or with no type and no command: transport sse when the type is absent,
+//   - a url clineURLAccepted passes with nothing for JS trim to remove and a host and port
+//     clineURLRespelled does not report, with a type of "sse" or "streamableHttp", or with no
+//     type and no command: transport sse when the type is absent,
 //     because both readers try the sse form first, and otherwise the declared one. Where the type
 //     is absent, transportType must be absent or "sse". A command string beside a typed url, empty
 //     or not, is ignored: the stdio form of both readers refuses the type, the extension's url
@@ -143,13 +144,14 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 				out.Env[envKey] = envValue
 			}
 		}
-	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) &&
+	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) && !clineURLRespelled(url) &&
 		(typ == "sse" || (!hasType && !hasCommand)):
 		if legacyDecides && legacy != "sse" {
 			return rawServerEntry{}, false
 		}
 		out.URL, out.Type = url, "sse"
-	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) && typ == "streamableHttp":
+	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) && !clineURLRespelled(url) &&
+		typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
 	default:
 		return rawServerEntry{}, false
@@ -423,6 +425,22 @@ const clineURLSpace = "\t\v\f\ufeff \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u
 // clineURLTrimmed reports whether a url starts or ends with a character in clineURLSpace.
 func clineURLTrimmed(raw string) bool {
 	return raw != strings.Trim(raw, clineURLSpace)
+}
+
+// clineURLRespelled reports whether the WHATWG URL constructor, which both readers' transports
+// pass a url clineURLAccepted passes to, writes its host or port differently from the url as
+// written: it lowercases the host, reads a port with a leading zero as a decimal number, and
+// drops a port equal to the scheme's default, 80 for http and 443 for https. url_endpoint and
+// requested_spec report the host and port as written, so such an entry is counted rather than
+// listed with an endpoint spelled differently from the one both readers connect to.
+func clineURLRespelled(raw string) bool {
+	parsed, err := url.Parse(strings.Trim(raw, clineURLSpace))
+	if err != nil {
+		return true
+	}
+	host, port := parsed.Hostname(), parsed.Port()
+	return host != strings.ToLower(host) || (len(port) > 1 && port[0] == '0') ||
+		(parsed.Scheme == "http" && port == "80") || (parsed.Scheme == "https" && port == "443")
 }
 
 // clineURLAccepted reports whether a url is in a small form that both readers' z.string().url()
