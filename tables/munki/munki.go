@@ -263,7 +263,8 @@ func reportInProgress(report *munkiReport) bool {
 
 // newestArchivedReport returns the path of the most recently modified archived report in dir,
 // or "" when there is none or the newest is older than maxAge. A maxAge of 0 or less removes
-// the bound. A dir that does not exist has no archived reports. Any other error reading dir,
+// the bound. When two or more reports share the newest modification time, none is returned,
+// because the modification time does not say which run finished last. A dir that does not exist has no archived reports. Any other error reading dir,
 // or checking an entry that has not been removed since dir was read, is returned, because the
 // newest report could be the one that was not read.
 //
@@ -282,6 +283,7 @@ func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) (stri
 
 	var newestPath string
 	var newestModified time.Time
+	tied := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, archivedReportPrefix) || !strings.HasSuffix(name, archivedReportSuffix) {
@@ -298,12 +300,16 @@ func newestArchivedReport(dir string, maxAge time.Duration, now time.Time) (stri
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		if info.ModTime().After(newestModified) {
+		switch {
+		case info.ModTime().After(newestModified):
 			newestModified = info.ModTime()
 			newestPath = filepath.Join(dir, name)
+			tied = false
+		case newestPath != "" && info.ModTime().Equal(newestModified):
+			tied = true
 		}
 	}
-	if newestPath == "" {
+	if newestPath == "" || tied {
 		return "", nil
 	}
 	if maxAge > 0 && now.Sub(newestModified) > maxAge {

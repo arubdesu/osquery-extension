@@ -556,3 +556,25 @@ func TestLoadMunkiReportArchiveDirUnreadableIsError(t *testing.T) {
 	assert.Equal(t, archiveDir, gotPath)
 	assert.ErrorContains(t, err, "read ManagedInstallReport archive directory")
 }
+
+// Two archives with the same modification time do not say which run finished last, so neither
+// is chosen, whichever order their names sort in.
+func TestNewestArchivedReportTiedModificationTimes(t *testing.T) {
+	withReportPath(t)
+	older := writeArchivedReport(t, "ManagedInstallReport-2026-12-19-100000.plist", testManagedInstallReport, time.Hour)
+	newer := writeArchivedReport(t, "ManagedInstallReport-2026-12-19-100001.plist", testManagedInstallReportMunki7, time.Hour)
+	info, err := os.Stat(older)
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(newer, info.ModTime(), info.ModTime()))
+
+	rows, err := MunkiInfoGenerate(context.Background(), table.QueryContext{})
+	require.NoError(t, err)
+	assert.Nil(t, rows)
+
+	// A third archive modified later than both is chosen as usual.
+	newest := writeArchivedReport(t, "ManagedInstallReport-2026-12-19-090000.plist", testManagedInstallReportMunki7, time.Minute)
+	report, gotPath, err := loadMunkiReport(utils.OSFileSystem{})
+	require.NoError(t, err)
+	require.NotNil(t, report)
+	assert.Equal(t, newest, gotPath)
+}
