@@ -12,8 +12,9 @@
 // row and byte caps, and the diagnostic rows that report each place the scan was short. A table
 // supplies a Scanner: the files to read at a project root, how to parse one, and how to turn one
 // project's parsed files into rows. Optional hooks read more with the same owner, storage and
-// budget checks: Expand reads the files a project's parsed files name before Build, and HomeRows
-// reads fixed paths in each home after the projects.
+// budget checks: Expand reads the files a project's parsed files name before Build, ProjectRows
+// lists rows read below a project root at paths that depend on what is there after Build, and
+// HomeRows reads fixed paths in each home after the projects.
 //
 // Every diagnostic is a Warning whose code is a closed set. The scan's codes and sentences live
 // here; a table adds its own for what its parser finds and renders both from one catalogue.
@@ -132,9 +133,20 @@ type Scanner[E Entry, P, F any] struct {
 	// stop before it, which leaves it unread, such as one before Observe, marks the project's rows
 	// incomplete too.
 	Expand func(scope ProjectScope, values []F) []F
+	// ProjectRows, when set, lists rows read below each recorded project's root at paths that
+	// depend on what is there, such as the version directories of an install tree or the
+	// environments a tool keeps in the project, after Build's. It gets the values Build got, after
+	// Expand. The scan checks the budget before calling it, and it calls scope.Continue before
+	// each listing and read. Each row sets its SourceFile and its own ScanComplete, and the scan
+	// sets Home and ProjectPath to the project's. A diagnostic row it returns with Incomplete set
+	// and a SourceFile marks the rows Build listed with that SourceFile incomplete too, for a
+	// finding about one file that only a read below the root establishes. A stop for the time
+	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
+	// the project incomplete and ends the account's scan, as a stop between Files does.
+	ProjectRows func(scope ProjectScope, values []F) []Row[E, P]
 }
 
-// ProjectScope is what a hook reads in one recorded project with.
+// ProjectScope is what Expand and ProjectRows read in one recorded project with.
 type ProjectScope struct {
 	// Home is the account's home and Owner the account the reads must find as each file's owner,
 	// as for a project's files. A file at a path a tool fixes in the home, such as a package cache

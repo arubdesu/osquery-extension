@@ -1,0 +1,222 @@
+package projectscan
+
+import (
+	"context"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// TestProjectRowsFollowBuild: ProjectRows' rows come after Build's for each project, labeled with
+// the project's root and the account, keep their own completeness, and a stop while they are read
+// marks the project's rows incomplete, is reported, and leaves the next project unread.
+func TestProjectRowsFollowBuild(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	second := filepath.Join(home, "zzz")
+	testutil.WriteFile(t, filepath.Join(second, fixtureFile), "two")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+strconv.Quote(project)+`:{},`+strconv.Quote(second)+`:{}}}`)
+	scan := fixtureScanner()
+	var seen []string
+	var interrupt func()
+	scan.ProjectRows = func(scope ProjectScope, values [][]string) []Row[testEntry, struct{}] {
+		seen = append(seen, scope.Project.Rel)
+		if scope.Home != home || len(values) != 1 || len(values[0]) != 1 {
+			t.Errorf("scope = %+v, values %q, want the home and Build's values", scope, values)
+		}
+		if interrupt != nil {
+			interrupt()
+		}
+		if !scope.Continue() {
+			return nil
+		}
+		return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "env-" + scope.Project.Rel},
+			ScanComplete: true}}
+	}
+	roster := fixtureRoster(map[string]string{"alice": home})
+	found := scan.DiscoverAll(context.Background(), roster, nil, nil)
+	if len(found) != 4 || found[1].Entry.Name != "env-svc" || found[1].ProjectPath != project ||
+		found[1].User != "alice" || found[1].Home != home || !found[1].ScanComplete ||
+		found[3].Entry.Name != "env-zzz" {
+		t.Errorf("rows = %+v, want each project's Build row, then its ProjectRows row", found)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen, interrupt = nil, cancel
+	unwrapped := scan.Parse
+	var parsed []string
+	scan.Parse = func(name string, data []byte) Parsed[[]string] {
+		parsed = append(parsed, string(data))
+		return unwrapped(name, data)
+	}
+	found = scan.DiscoverAll(ctx, roster, nil, nil)
+	scan.Parse = unwrapped
+	// The cancellation is noted before the project's rows, so the Build row is found by name.
+	cancelledBuild := false
+	for _, r := range found {
+		cancelledBuild = cancelledBuild || (r.Entry.Name == "one" && !r.ScanComplete)
+	}
+	if codes := rowWarnings(found); len(found) != 2 || !cancelledBuild ||
+		!reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) || len(seen) != 1 ||
+		!reflect.DeepEqual(parsed, []string{"one"}) {
+		t.Errorf("cancelled in ProjectRows: rows = %+v, projects %q, files parsed %q, want the "+
+			"first project's row incomplete, %s, and the second unread", found, seen, parsed,
+			WarnCancelledInHome)
+	}
+}
+
+// TestProjectRowsGetsExpandedValues: with Expand set, ProjectRows gets the values Expand returned,
+// which Build got.
+func TestProjectRowsGetsExpandedValues(t *testing.T) {
+	home, _ := fixtureHome(t, "one")
+	scan := fixtureScanner()
+	scan.Expand = func(_ ProjectScope, values [][]string) [][]string {
+		return [][]string{append(append([]string(nil), values[0]...), "expanded")}
+	}
+	var got [][]string
+	scan.ProjectRows = func(_ ProjectScope, values [][]string) []Row[testEntry, struct{}] {
+		got = values
+		return nil
+	}
+	found := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil)
+	if want := [][]string{{"one", "expanded"}}; !reflect.DeepEqual(got, want) || len(found) != 2 {
+		t.Errorf("ProjectRows got %q, rows %+v, want %q and Build's two rows", got, found, want)
+	}
+}
+
+// TestAnIncompleteProjectRowsDiagnosticMarksItsFile: a diagnostic row ProjectRows returns with
+// Incomplete and a SourceFile marks Build's rows of that file incomplete, and leaves its other
+// rows and its own listed rows as they were.
+func TestAnIncompleteProjectRowsDiagnosticMarksItsFile(t *testing.T) {
+	home, project := fixtureHome(t, "a b")
+	scan := fixtureScanner()
+	scan.Build = func(_ devclients.Project, values [][]string) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{
+			{Entry: testEntry{Name: values[0][0]}, SourceFile: fixtureFile},
+			{Entry: testEntry{Name: values[0][1]}},
+		}
+	}
+	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{
+			{SourceFile: fixtureFile, Incomplete: true, Warning: Warning{Code: "fixture_bad_line"}},
+			{Entry: testEntry{Name: "below"}, ScanComplete: true},
+			{Entry: testEntry{Name: "partial"}, ScanComplete: true, Incomplete: true},
+		}
+	}
+	rows := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil)
+	complete := map[string]bool{}
+	for _, r := range rows {
+		if r.ProjectPath == project && r.Entry.Listed() {
+			complete[r.Entry.Name] = r.ScanComplete
+		}
+	}
+	want := map[string]bool{"a": false, "b": true, "below": true, "partial": false}
+	if !reflect.DeepEqual(complete, want) {
+		t.Errorf("complete = %v, want %v", complete, want)
+	}
+}
+
+// TestAStopThatSkipsProjectRowsMarksTheProjectIncomplete: a stop for the time budget or a
+// cancellation before ProjectRows runs, here at the check before Observe, marks the project's
+// rows incomplete, as ProjectRows' reads were not made.
+func TestAStopThatSkipsProjectRowsMarksTheProjectIncomplete(t *testing.T) {
+	home, project := fixtureHome(t, "a")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scan := fixtureScanner()
+	parse := scan.Parse
+	scan.Parse = func(file string, data []byte) Parsed[[]string] {
+		cancel()
+		return parse(file, data)
+	}
+	scan.Observe = func(string, fsscan.ErrClass, string) bool { return false }
+	scan.ObserveCode = "fixture_observed"
+	ran := false
+	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+		ran = true
+		return nil
+	}
+	rows := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	listed := 0
+	for _, r := range rows {
+		if r.ProjectPath == project && r.Entry.Listed() {
+			listed++
+			if r.ScanComplete {
+				t.Errorf("row %+v is complete after a stop skipped ProjectRows", r)
+			}
+		}
+	}
+	if codes := rowWarnings(rows); ran || listed == 0 ||
+		!reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
+		t.Errorf("ProjectRows ran %v, rows %+v, want Build's rows, %s and no ProjectRows", ran,
+			rows, WarnCancelledInHome)
+	}
+}
+
+// TestAStopDuringTheLastParseSkipsProjectRows: a cancellation during the last file's Parse, with
+// no Nearest, Stat or Observe check after it, is found before ProjectRows runs, so a ProjectRows
+// that would read nothing is not run, the cancellation is reported once, and Build's rows are
+// incomplete.
+func TestAStopDuringTheLastParseSkipsProjectRows(t *testing.T) {
+	home, project := fixtureHome(t, "a")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scan := fixtureScanner()
+	parse := scan.Parse
+	scan.Parse = func(file string, data []byte) Parsed[[]string] {
+		cancel()
+		return parse(file, data)
+	}
+	ran := false
+	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+		ran = true
+		return nil
+	}
+	rows := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	listed := 0
+	for _, r := range rows {
+		if r.ProjectPath == project && r.Entry.Listed() {
+			listed++
+			if r.ScanComplete {
+				t.Errorf("row %+v is complete after a stop before ProjectRows", r)
+			}
+		}
+	}
+	if codes := rowWarnings(rows); ran || listed == 0 ||
+		!reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
+		t.Errorf("ProjectRows ran %v, rows %+v, want Build's rows, one %s and no ProjectRows", ran,
+			rows, WarnCancelledInHome)
+	}
+}
+
+// TestProjectRowsCountAgainstTheCaps: ProjectRows' rows count against the output caps with
+// Build's, so a cap they reach keeps what fits, marks the kept rows incomplete and is reported.
+func TestProjectRowsCountAgainstTheCaps(t *testing.T) {
+	home, _ := fixtureHome(t, "one")
+	scan := fixtureScanner()
+	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "below"}, ScanComplete: true}}
+	}
+	found := scan.DiscoverWithin(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, nil, Limits{Rows: 1, Bytes: 1 << 20})
+	var names []string
+	for _, r := range found {
+		if r.Entry.Listed() {
+			names = append(names, r.Entry.Name)
+			if r.ScanComplete {
+				t.Errorf("row %+v is complete in a project the cap cut", r)
+			}
+		}
+	}
+	if codes := rowWarnings(found); !reflect.DeepEqual(names, []string{"one"}) ||
+		!reflect.DeepEqual(codes, []Code{WarnRowLimitInHome}) {
+		t.Errorf("rows = %+v, want Build's row and %s", found, WarnRowLimitInHome)
+	}
+}

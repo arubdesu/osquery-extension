@@ -225,7 +225,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		// One budget check for every hook that reads in the project: once it returns false, the
 		// project's reading has stopped.
 		var scope ProjectScope
-		if scan.Expand != nil {
+		if scan.Expand != nil || scan.ProjectRows != nil {
 			scope = ProjectScope{Home: home, Owner: owner, Storage: homeStorage, Project: project,
 				Continue: func() bool {
 					stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
@@ -243,10 +243,29 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			expand = func(values []F) []F { return scan.Expand(scope, values) }
 		}
 		wasStopped := stopped
-		rows := scan.projectRows(home, project, files, read, nearest, stats, expand)
+		rows, values := scan.projectRows(home, project, files, read, nearest, stats, expand)
 		if stopped && !wasStopped {
 			note(Warning{Code: budgetCode(ctx)})
 			partial = true
+		}
+		// Rows read below the root at paths that depend on what is there. A stop during the last
+		// Parse, with no check after it, is found before ProjectRows runs, so a ProjectRows that
+		// reads nothing is not run with a stopped budget.
+		if !stopped && scan.ProjectRows != nil && !fsscan.BudgetRemains(ctx, deadline) {
+			note(Warning{Code: budgetCode(ctx)})
+			stopped = true
+		}
+		switch {
+		case scan.ProjectRows != nil && stopped:
+			// A stop that skipped ProjectRows, such as the one before Observe, left its reads
+			// undone, so the project's rows are incomplete.
+			partial = true
+		case scan.ProjectRows != nil:
+			rows = scan.belowRootRows(home, project, rows, scan.ProjectRows(scope, values))
+			if stopped {
+				note(Warning{Code: budgetCode(ctx)})
+				partial = true
+			}
 		}
 		if partial {
 			for index := range rows {
@@ -391,7 +410,7 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 // file, and a listed row with no SourceFile Files names takes the project's completeness. A file
 // that is absent is not a finding: a project with no go.sum has rows with empty go.sum columns,
 // and they are complete. A row Build marks Incomplete, and a diagnostic row Build returns, is
-// incomplete whatever the findings.
+// incomplete whatever the findings. It returns the values Build got too, for ProjectRows.
 //
 // With Nearest, Build's values go on with File and then each of With from the nearest directory.
 // One that has a finding, was not followed or not read, or that a stop left unread, is noted.
@@ -401,7 +420,7 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 // expand, Build gets the values it returns in their place.
 func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project,
 	files []sourceFile[F], read int, nearest []sourceFile[F], stats []bool,
-	expand func(values []F) []F) []Row[E, P] {
+	expand func(values []F) []F) ([]Row[E, P], []F) {
 	values := make([]F, len(files), len(files)+len(nearest))
 	complete, findings := true, 0
 	// sourceComplete maps each file Files names to whether it had no finding.
@@ -458,5 +477,32 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 				SourceFile: scan.Files[index], Warning: w})
 		}
 	}
-	return rows
+	return rows, values
+}
+
+// belowRootRows appends the rows ProjectRows returned to the rows Build gave the project, built.
+// Each is labeled with the project, and is complete only when it says so and is a listed row. A
+// diagnostic row with Incomplete and a SourceFile marks the rows in built with that SourceFile
+// incomplete.
+func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Project,
+	built, below []Row[E, P]) []Row[E, P] {
+	count := len(built)
+	var marked map[string]bool
+	for _, r := range below {
+		r.Home, r.ProjectPath = home, project.Abs
+		r.ScanComplete = r.ScanComplete && !r.Incomplete && r.Entry.Listed()
+		if r.Incomplete && !r.Entry.Listed() && r.SourceFile != "" {
+			if marked == nil {
+				marked = make(map[string]bool)
+			}
+			marked[r.SourceFile] = true
+		}
+		built = append(built, r)
+	}
+	for index := range built[:count] {
+		if marked[built[index].SourceFile] {
+			built[index].ScanComplete = false
+		}
+	}
+	return built
 }
