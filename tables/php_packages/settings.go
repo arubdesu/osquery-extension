@@ -396,6 +396,9 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 				result.prefer, result.preferFrom = preferLayer{state: layerUnknown}, layer.name
 			}
 		case layer.prefer.state == layerSet:
+			// A string over an earlier all-`dist` object becomes its `*` pattern, so the earlier
+			// patterns still give `dist` for the packages they name. The string is read for
+			// every package, which withholds those packages' dist when it is not `dist`.
 			result.prefer, result.preferFrom = layer.prefer, ""
 		case layer.prefer.state == layerUnknown:
 			result.prefer, result.preferFrom = layer.prefer, layer.name
