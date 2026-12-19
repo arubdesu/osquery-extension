@@ -1330,8 +1330,8 @@ func TestDeclarationsAfterTheReadBoundAreStillTaken(t *testing.T) {
 	}
 }
 
-// TestADeclarationInTwoCases: on Windows a manifest that declares one file in two cases reads it
-// once and reports its parse failure once. Elsewhere the spellings are two files: a
+// TestADeclarationInTwoCases: a manifest that declares one file in two cases reads each spelling,
+// on every platform, because a directory can be case-sensitive on Windows too. A
 // case-insensitive volume reads the one file twice and reports it twice, and on a case-sensitive
 // one the second spelling is a missing file.
 func TestADeclarationInTwoCases(t *testing.T) {
@@ -1342,8 +1342,7 @@ func TestADeclarationInTwoCases(t *testing.T) {
 		`{"name":"p","mcpServers":["./broken.json","./Broken.json"]}`)
 	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
 	want := 1
-	if runtime.GOOS != "windows" &&
-		testutil.SameFile(t, filepath.Join(version, "broken.json"), filepath.Join(version, "Broken.json")) {
+	if testutil.SameFile(t, filepath.Join(version, "broken.json"), filepath.Join(version, "Broken.json")) {
 		want = 2
 	}
 	failures := 0

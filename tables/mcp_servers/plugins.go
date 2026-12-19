@@ -656,7 +656,7 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	// Each repeat is one entry however often it recurs, so the repeats add at most the cap. The
 	// root .mcp.json counts as taken, since it is read before any declaration, so an over-cap
 	// ./.mcp.json keeps its path and the merge can use what the root read found.
-	takenRels := map[string]bool{fsscan.SamePathKey(filepath.Join(versionRel, claudePluginConfigName)): true}
+	takenRels := map[string]bool{filepath.Join(versionRel, claudePluginConfigName): true}
 	repeatedRels := map[string]bool{}
 	for _, element := range elements {
 		source, kind := manifestDeclaration(home, versionRel, element)
@@ -673,7 +673,7 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			unread()
 		case declUsable:
 			usable++
-			key := fsscan.SamePathKey(source.Rel)
+			key := source.Rel
 			switch {
 			case taken < maxManifestSourcesPerVersion:
 				taken++
@@ -845,7 +845,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// survives, so dropping it would change precedence rather than just save a read. Keyed
 		// by whether the source was declared as well as by path, because the root .mcp.json is
 		// followed one hop when it is a link and a declared source is not: a manifest that
-		// declares ./.mcp.json gets its own read under the declared rules, and is charged.
+		// declares ./.mcp.json gets its own read under the declared rules, and is charged. Keyed
+		// by the path as spelled, not folded for case: a directory can be case-sensitive on any
+		// platform, Windows included, where s.json and S.json are two files. On a case-insensitive
+		// volume the two spellings of one file are two reads, each charged.
 		type cachedRead struct {
 			data []byte
 			err  error
@@ -889,7 +892,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			if source.Inline != nil || source.Rel == "" {
 				return false
 			}
-			key := fsscan.SamePathKey(source.Rel)
+			key := source.Rel
 			memo, cached := cache[readKey{key, source.Declared}]
 			if cached && (!source.Declared || fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath) {
 				return establishesAbsence(memo.err) || memo.empty
@@ -938,7 +941,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			var key readKey
 			if source.Inline == nil {
 				path = filepath.Join(home, source.Rel)
-				key = readKey{fsscan.SamePathKey(source.Rel), source.Declared}
+				key = readKey{source.Rel, source.Declared}
 				memo, cached := cache[key]
 				repeated = cached
 				read, readErr := memo.data, memo.err
@@ -1055,7 +1058,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				if row.rawName == "" {
 					// A diagnostic from this source, which belongs to no name and so
 					// cannot be superseded by one.
-					finding := fsscan.SamePathKey(row.SourcePath) + "\x00" + row.Warning.render()
+					finding := row.SourcePath + "\x00" + row.Warning.render()
 					if !repeated && (source.Inline != nil || !reported[finding]) {
 						if source.Inline == nil {
 							reported[finding] = true
