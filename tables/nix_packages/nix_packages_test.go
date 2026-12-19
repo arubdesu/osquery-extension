@@ -1287,3 +1287,17 @@ func TestScopeDiagnosticsPerUserChild(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+// TestSystemCapNotReportedWhenNothingIsRead: a query that names a user and only an accountless
+// system directory reads no system directory, so a cap the account scan reached gives no system
+// cap warning.
+func TestSystemCapNotReportedWhenNothingIsRead(t *testing.T) {
+	nixRoot(t)
+	generationIn(t, systemProfilesDir(), "a", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(map[string]string{}), userFilter: map[string]struct{}{"alice": {}},
+		wanted: map[string]struct{}{systemProfilesDir(): {}}, room: projectscan.Limits{Rows: 0, Bytes: maxOutputBytes}})
+	if len(rows) != 0 {
+		t.Errorf("rows = %+v, want none", rows)
+	}
+}

@@ -68,8 +68,12 @@ func wantsPerUser(wanted map[string]struct{}) bool {
 // systemRows lists the system profiles within what the account scan left of the output caps,
 // then reports a stop for the budget or a cancellation and the cap it reached. Each profile's rows
 // are fitted as they are read, and reading stops once a cap is reached, so the pass never holds
-// more rows than it can return.
+// more rows than it can return. A query that names users and no per-user directory reads no
+// system directory, so it gets no rows, and no cap warning for a pass that read nothing.
 func systemRows(scope systemScope) []row {
+	if scope.userFilter != nil && !wantsPerUser(scope.wanted) {
+		return nil
+	}
 	fitter := newSystemFitter(scope.room)
 	stopped := false
 	inBudget := func() bool {
