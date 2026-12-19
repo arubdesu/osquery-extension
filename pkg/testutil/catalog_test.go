@@ -78,6 +78,11 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"only a pre copy", "<pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n</pre>\n", true},
 		{"pre example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<PRE class=\"x\">\n" + header + "| `one` | a wrong sentence | none |\n</Pre>\n", false},
 		{"catalog after a pre block", "<pre>\ncode\n</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		// cmark-gfm ends a <script>, <pre>, <style> or <textarea> block at any of the four closing
+		// tags, and its spacechar includes a vertical tab and a form feed after the name.
+		{"catalog after a pre block closed by another closing tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre>\ncode\n</SCRIPT>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"pre example opened with a form feed", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre\f>\n\n" + header + "| `one` | a wrong sentence | none |\n</pre>\n", false},
+		{"pre example opened with a vertical tab", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre\v>\n\n" + header + "| `one` | a wrong sentence | none |\n</pre>\n", false},
 		{"catalog after a one-line pre block", "<pre>code</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"only a copy in a declaration", "<!DOCTYPE html\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n>\n", true},
 		{"catalog after a lowercase declaration line", "<!doctype html\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
