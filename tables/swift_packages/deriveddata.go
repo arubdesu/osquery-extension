@@ -148,8 +148,20 @@ func derivedDataRows(scope projectscan.HomeScope) []row {
 			continue
 		}
 		read := readFile(scope, dirRel, fileDerivedState, fileDerivedState, projectPath, dirAbs)
+		stopped := false
 		if ok && finding == nil {
-			read = append(read, resolvedRows(scope, found)...)
+			var resolved []row
+			resolved, stopped = resolvedRows(scope, found)
+			read = append(read, resolved...)
+		}
+		if stopped {
+			// The Xcode project's Package.resolved was left unread, so the rows of its directory
+			// are incomplete, as HomeScope.Continue asks.
+			for index := range read {
+				read[index].ScanComplete = false
+			}
+			rows = append(rows, read...)
+			break
 		}
 		for _, r := range read {
 			if r.Entry.Listed() {
@@ -169,10 +181,10 @@ func derivedDataRows(scope projectscan.HomeScope) []row {
 
 // resolvedRows reads the Package.resolved of the Xcode project a record names, after the storage
 // checks on the directory containing it. One stored elsewhere is counted as a recorded project
-// is, and not read.
-func resolvedRows(scope projectscan.HomeScope, found record) []row {
+// is, and not read. stopped is set when scope.Continue returned false before the read.
+func resolvedRows(scope projectscan.HomeScope, found record) (rows []row, stopped bool) {
 	if !scope.Continue() {
-		return nil
+		return nil, true
 	}
 	if class, skip := storedElsewhere(scope, found.projectRel); skip {
 		code := projectscan.WarnProjectDirUnreadable
@@ -188,12 +200,12 @@ func resolvedRows(scope projectscan.HomeScope, found record) []row {
 		if code == projectscan.WarnProjectDirUnreadable {
 			warning.Class = class
 		}
-		return []row{{ProjectPath: found.projectAbs, Warning: warning}}
+		return []row{{ProjectPath: found.projectAbs, Warning: warning}}, false
 	}
 	if !scope.Continue() {
-		return nil
+		return nil, true
 	}
-	return readFile(scope, found.projectRel, found.resolvedRel, found.sourceFile, found.projectAbs, "")
+	return readFile(scope, found.projectRel, found.resolvedRel, found.sourceFile, found.projectAbs, ""), false
 }
 
 // readRecord reads a project directory's info.plist. ok is set for a record in the form Xcode

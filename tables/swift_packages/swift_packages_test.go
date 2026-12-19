@@ -14,6 +14,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -232,6 +233,52 @@ func TestDerivedDataRecordForms(t *testing.T) {
 		want := warnSentences[warnDerivedDataRecordUnsupported] + " [count=1]"
 		if len(rows) != 1 || rows[0]["warning"] != want {
 			t.Errorf("%s: rows %v, want one record_unsupported row", name, rows)
+		}
+	}
+}
+
+// TestStopBeforeXcodeResolved: a stop for the time budget or a cancellation before the Xcode
+// project's Package.resolved is read, at either check before it, leaves that file unread and marks
+// the rows already read from the DerivedData workspace state incomplete.
+func TestStopBeforeXcodeResolved(t *testing.T) {
+	withDerivedData(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	app := filepath.Join(home, "Code", "App")
+	copyFixture(t, filepath.Join(app, "App.xcodeproj", filepath.FromSlash(xcodeprojResolved)), "real",
+		"resolved-3", "codeedit", fileResolved)
+	appData := filepath.Join(home, filepath.FromSlash(derivedDataRel), "App-"+hash)
+	testutil.WriteFile(t, filepath.Join(appData, fileInfoPlist), infoPlist(t, filepath.Join(app, "App.xcodeproj")))
+	testutil.WriteFile(t, filepath.Join(appData, filepath.FromSlash(fileDerivedState)), derivedState)
+	// derivedDataRows checks Continue five times before the workspace state is read, then twice in
+	// resolvedRows before the Package.resolved is read.
+	for _, allowed := range []int{5, 6, 7} {
+		calls := 0
+		scope := projectscan.HomeScope{Home: home, Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				calls++
+				return calls <= allowed
+			}}
+		rows := derivedDataRows(scope)
+		listed, complete, resolved := 0, 0, 0
+		for _, r := range rows {
+			if !r.Entry.Listed() {
+				continue
+			}
+			listed++
+			if r.ScanComplete {
+				complete++
+			}
+			if r.SourceFile == fileXcodeprojResolved {
+				resolved++
+			}
+		}
+		wantComplete, wantResolved := 0, 0
+		if allowed == 7 {
+			wantComplete, wantResolved = 36, 34
+		}
+		if listed != 2+wantResolved || complete != wantComplete || resolved != wantResolved {
+			t.Errorf("%d checks allowed: %d rows listed, %d complete, %d from the Xcode Package.resolved, "+
+				"want %d, %d, %d", allowed, listed, complete, resolved, 2+wantResolved, wantComplete, wantResolved)
 		}
 	}
 }
