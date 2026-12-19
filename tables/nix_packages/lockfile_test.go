@@ -429,7 +429,8 @@ func TestParseLockInfo(t *testing.T) {
 func TestNumberOverflowIsMalformed(t *testing.T) {
 	lock := lockWith(`"a":"a"`, `"a":`+githubNode("o", "r", "", ""))
 	manifest := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, "") + `}}`
-	for _, number := range []string{"1e309", "-1e400", "0.0001e400", "1" + strings.Repeat("0", 400), "1E+999999999999"} {
+	for _, number := range []string{"1e309", "-1e400", "0.0001e400", "1" + strings.Repeat("0", 400), "1E+999999999999",
+		"0." + strings.Repeat("0", 10000) + "1e100000", "1.8e308", "17976931348623159" + strings.Repeat("0", 292)} {
 		withExtra := func(document string) []byte { return []byte(`{"extra":` + number + `,` + document[1:]) }
 		if result := parseLock(withExtra(lock)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("lock with %s: %+v", number, result)
@@ -438,7 +439,8 @@ func TestNumberOverflowIsMalformed(t *testing.T) {
 			t.Errorf("manifest with %s: %+v", number, result)
 		}
 	}
-	for _, number := range []string{"1e308", "1.7e308", "1e-400", "1" + strings.Repeat("0", 300) + "e-100", `"1e999"`} {
+	for _, number := range []string{"1e308", "1.7e308", "1e-400", "1" + strings.Repeat("0", 300) + "e-100", `"1e999"`,
+		"1.7976931348623157e308", "0." + strings.Repeat("0", 10000) + "1e10308", "0e99999", "-0.000e999"} {
 		if result := parseLock([]byte(`{"extra":` + number + `,` + lock[1:])); result.Malformed || len(result.Entries) != 1 {
 			t.Errorf("lock with %s: %+v", number, result)
 		}

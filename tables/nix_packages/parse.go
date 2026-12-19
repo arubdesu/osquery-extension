@@ -320,11 +320,8 @@ func numberOverflows(data []byte) bool {
 			for end < len(data) && strings.IndexByte("+-.0123456789eE", data[end]) >= 0 {
 				end++
 			}
-			if numberMayOverflow(data[index:end]) {
-				value, _ := strconv.ParseFloat(string(data[index:end]), 64)
-				if math.IsInf(value, 0) {
-					return true
-				}
+			if numberOverflowsDouble(data[index:end]) {
+				return true
 			}
 			index = end - 1
 		}
@@ -332,28 +329,59 @@ func numberOverflows(data []byte) bool {
 	return false
 }
 
-// numberMayOverflow reports whether a JSON number's integer digits, leading zeros left out, plus
-// its exponent reach 309, the least at which its magnitude can exceed the largest double.
-func numberMayOverflow(number []byte) bool {
+// numberOverflowsDouble reports whether a JSON number's magnitude exceeds the largest double.
+// The number is 0.<significant digits> x 10^scale, where scale is its integer digits, leading
+// zeros left out, or minus the zeros that lead its fraction when it has none, plus its exponent.
+// It overflows for a scale above 309 and fits for one below, so only a number of scale 309 is
+// parsed, rewritten with that exponent, since strconv.ParseFloat stops reading an exponent past
+// five digits and would read 0.<10,000 zeros>1e100000 as a small number.
+func numberOverflowsDouble(number []byte) bool {
 	mantissa, exponent := number, []byte(nil)
 	if cut := bytes.IndexAny(number, "eE"); cut >= 0 {
 		mantissa, exponent = number[:cut], number[cut+1:]
 	}
-	integer, _, _ := bytes.Cut(bytes.TrimPrefix(mantissa, []byte("-")), []byte("."))
-	digits := len(bytes.TrimLeft(integer, "0"))
-	power, negative := 0, false
+	integer, fraction, _ := bytes.Cut(bytes.TrimPrefix(mantissa, []byte("-")), []byte("."))
+	integer = bytes.TrimLeft(integer, "0")
+	scale := int64(len(integer))
+	if scale == 0 {
+		trimmed := bytes.TrimLeft(fraction, "0")
+		if len(trimmed) == 0 {
+			return false
+		}
+		scale = -int64(len(fraction) - len(trimmed))
+		fraction = trimmed
+	}
+	// The exponent is capped far above any scale a capped file can reach.
+	power, negative := int64(0), false
 	for _, char := range exponent {
 		switch {
 		case char == '-':
 			negative = true
-		case char >= '0' && char <= '9' && power < 1<<20:
-			power = power*10 + int(char-'0')
+		case char >= '0' && char <= '9' && power < 1<<32:
+			power = power*10 + int64(char-'0')
 		}
 	}
 	if negative {
 		power = -power
 	}
-	return digits+power >= 309
+	switch scale += power; {
+	case scale < 309:
+		return false
+	case scale > 309:
+		return true
+	}
+	// 800 significant digits decide the rounding as strconv reads them, and a nonzero digit past
+	// them is kept as a final 1, so the digits that remain cannot round the value down.
+	digits := append(append([]byte("0."), integer...), fraction...)
+	if len(digits) > 802 {
+		rest := digits[802:]
+		digits = digits[:802]
+		if len(bytes.Trim(rest, "0")) > 0 {
+			digits = append(digits, '1')
+		}
+	}
+	value, _ := strconv.ParseFloat(string(digits)+"e309", 64)
+	return math.IsInf(value, 0)
 }
 
 // surrogateEscape reports whether data has a `\u` escape of a UTF-16 surrogate, U+D800 to
