@@ -1974,19 +1974,20 @@ func TestPipenvLocalLineAsPipReads(t *testing.T) {
 // drops the `markers` when an `or` branch has only group conditions, which leaves a true
 // `os_markers` that is not a string to be joined alone, which fails. A marker whose quoted
 // string `ast.literal_eval` reads by rules this table does not follow is listed and counted in
-// values_unchecked.
+// values_unchecked, as is a kept `markers` beside a true `os_markers` that is not a string, which
+// pip refuses unless it leaves the markers out.
 func TestPipenvDependencyGroupsMarker(t *testing.T) {
 	deep := strings.Repeat("(", 101) + "'dev' in dependency_groups" + strings.Repeat(")", 101)
 	for fields, want := range map[string]string{
 		`"markers": "'dev' in dependency_groups", "os_markers": 123`:                                                   "dropped",
 		`"markers": "'dev' in dependency_groups or os_name == 'nt'", "os_markers": 123`:                                "dropped",
-		`"markers": "os_name == 'nt' and ('dev' in dependency_groups or 'a' in dependency_groups)", "os_markers": 123`: "listed",
+		`"markers": "os_name == 'nt' and ('dev' in dependency_groups or 'a' in dependency_groups)", "os_markers": 123`: "unchecked",
 		`"markers": "(('dev' in dependency_groups)) or os_name == 'nt'", "os_markers": true`:                           "dropped",
 		`"markers": "not a marker dependency_groups"`:                                                                  "dropped",
 		`"markers": "dependency_groups"`:                                                                               "dropped",
 		`"markers": "'dev' in dependency_groups and"`:                                                                  "dropped",
 		`"markers": "'dev' not  in dependency_groups"`:                                                                 "listed",
-		`"markers": "'dev' in dependency_groups and python_version >= '3.10'", "os_markers": 123`:                      "listed",
+		`"markers": "'dev' in dependency_groups and python_version >= '3.10'", "os_markers": 123`:                      "unchecked",
 		`"markers": "'dev' in dependency_groups"`:                                                                      "listed",
 		`"markers": "'dev' in dependency_groups", "os_markers": "os_name == 'nt'"`:                                     "listed",
 		`"markers": "\t'dev'\tnot in\tdependency_groups ", "os_markers": 123`:                                          "dropped",
@@ -3398,18 +3399,25 @@ func TestPipenvLineRenamed(t *testing.T) {
 
 // TestPipenvOrdinaryMarker: pipenv joins a `markers` without "dependency_groups", and any
 // `os_markers`, into the requirement line as written, and pip refuses the line when packaging does
-// not parse the marker, so the entry is dropped and counted (CodeRabbit). A marker pip's
-// requirements file reader may change first is listed and counted as unchecked.
+// not parse the marker, unless it leaves the marker out or does not parse it, as for an editable
+// repository, a marker starting with `-` or one of only white space, so a marker this table does
+// not parse is listed and counted as unchecked, never dropped (Gemini). So are two true parts of
+// which one is not a string, which pipenv joins as `(True) and (...)`, which pip refuses.
 func TestPipenvOrdinaryMarker(t *testing.T) {
 	for fields, want := range map[string]struct{ listed, unchecked bool }{
-		`"markers": "python_version >= '3.8'"`:                             {true, false},
-		`"markers": "python_version >="`:                                   {false, false},
-		`"os_markers": "python_version >="`:                                {false, false},
-		`"markers": "os_name == 'a.whl"`:                                   {false, false},
-		`"markers": "(os_name == 'a'", "os_markers": "os_name == 'b')"`:    {false, false},
-		`"markers": "os_name == 'a'", "os_markers": "sys_platform == 'x'"`: {true, false},
-		`"markers": "python_version >= #"`:                                 {true, true},
-		`"markers": "os_name == 'a' --hash=sha256:00"`:                     {true, true},
+		`"markers": "python_version >= '3.8'"`:                                                  {true, false},
+		`"markers": "python_version >="`:                                                        {true, true},
+		`"os_markers": "python_version >="`:                                                     {true, true},
+		`"markers": "os_name == 'a.whl"`:                                                        {true, true},
+		`"markers": "(os_name == 'a'", "os_markers": "os_name == 'b')"`:                         {true, true},
+		`"markers": "os_name == 'a'", "os_markers": "sys_platform == 'x'"`:                      {true, false},
+		`"markers": "python_version >= #"`:                                                      {true, true},
+		`"markers": "os_name == 'a' --hash=sha256:00"`:                                          {true, true},
+		`"markers": "--hash=sha256:00"`:                                                         {true, true},
+		`"markers": "   "`:                                                                      {true, true},
+		`"markers": "not a valid marker", "git": "https://example.com/r.git", "editable": true`: {true, true},
+		`"markers": "os_name == 'posix'", "os_markers": true`:                                   {true, true},
+		`"markers": [1], "os_markers": "os_name == 'posix'"`:                                    {true, true},
 		`"markers": ""`: {true, false},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +

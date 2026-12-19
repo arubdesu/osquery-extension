@@ -1846,9 +1846,10 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
-// text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, each string
-// part pip reads as written is a marker packaging parses, and `extras`, when present, for a file or path when Python reads it as true, is a string,
-// an object, whose keys are strings, or a list of strings.
+// text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, and `extras`,
+// when present, for a file or path when Python reads it as true, is a string, an object, whose
+// keys are strings, or a list of strings. unchecked reports a string part pip may read as written
+// that this table does not parse, or two true parts of which one is not a string.
 func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unchecked bool) {
 	// The parts Python reads as true are joined with `' and '.join`, which fails on one that is
 	// not a string, while two are each first written as `f"({part})"`, which reads any type.
@@ -1864,8 +1865,16 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 	}
 	// A string part without "dependency_groups" is joined into the line as written, and pip
 	// refuses the line when packaging's `Marker` does not parse it. Two parts are joined as
-	// `(os_markers) and (markers)`, which parses when each part does, so each is checked alone,
-	// which may refuse a pair whose parentheses only parse joined.
+	// `(os_markers) and (markers)`, which parses when each part does, so each is checked alone.
+	// pip does not always parse the part: an editable or `file://` repository's line leaves the
+	// markers out, a line starting `-e` is read as options, a part starting with `-` or of only
+	// white space is peeled off or stripped, and a rewritten `os_markers` may hide the `markers`
+	// after it. So a part this table does not parse, or does not decide, never drops the entry and
+	// is counted as unchecked, as are two true parts of which one is not a string, which pipenv
+	// joins as `(True) and (...)`.
+	if truthy == 2 && other {
+		unchecked = true
+	}
 	for _, key := range []string{"markers", "os_markers"} {
 		raw, present := fields[key]
 		if !present || jsonFalsy(raw) || jsonFirst(raw) != '"' {
@@ -1885,11 +1894,7 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 			unchecked = true
 			continue
 		}
-		parsed, _, decided := pipMarkerGroups(text)
-		switch {
-		case !parsed && decided:
-			return false, false
-		case !decided:
+		if parsed, _, decided := pipMarkerGroups(text); !parsed || !decided {
 			unchecked = true
 		}
 	}
