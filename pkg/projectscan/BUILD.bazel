@@ -29,6 +29,7 @@ go_library(
 go_test(
     name = "projectscan_test",
     srcs = [
+        "dropped_test.go",
         "expand_test.go",
         "homeonly_test.go",
         "projectrows_test.go",

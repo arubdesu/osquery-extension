@@ -232,6 +232,9 @@ type Warning struct {
 	Class  fsscan.ErrClass       // which refusal, from fsscan's closed set
 	Reason fsscan.OmissionReason // why the roster skipped an account, from fsscan's closed set
 	Source devclients.Origin     // which client's project list, from devclients' closed set
+	// Dropped counts the values a table dropped by their grammar on a row whose warning is about
+	// something else, so the count is not lost to the row's one warning.
+	Dropped int
 }
 
 // Empty reports whether the warning is the zero value, which renders as no warning.
@@ -265,6 +268,9 @@ func (w Warning) Render(sentences map[Code]string) string {
 	}
 	if w.Source != "" {
 		details = append(details, "source="+string(w.Source))
+	}
+	if w.Dropped > 0 {
+		details = append(details, "dropped="+strconv.Itoa(w.Dropped))
 	}
 	if len(details) == 0 {
 		return sentence
