@@ -402,6 +402,40 @@ func TestParseLockExtensions(t *testing.T) {
 	}
 }
 
+// TestParseLockFactsVersions: in lock file version 28, a factsVersions value Gson refuses or that
+// is outside the modeled form lists nothing, and other versions' readers skip the member.
+func TestParseLockFactsVersions(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`
+	lock := func(version, factsVersions string) []byte {
+		return []byte(`{"lockFileVersion": ` + version + `, "registryFileHashes": {` + hashes +
+			`}, "moduleExtensions": {}, "factsVersions": ` + factsVersions + `}`)
+	}
+	for name, data := range map[string][]byte{
+		"string value":    lock("28", `{"//:x.bzl%ext": "1"}`),
+		"fraction":        lock("28", `{"//:x.bzl%ext": 1.5}`),
+		"null value":      lock("28", `{"//:x.bzl%ext": null}`),
+		"object value":    lock("28", `{"//:x.bzl%ext": {}}`),
+		"too large":       lock("28", `{"//:x.bzl%ext": 2147483648}`),
+		"not a label":     lock("28", `{"not_a_label": 1}`),
+		"main repo twice": lock("28", `{"//:x.bzl%ext": 1, "@@//:x.bzl%ext": 2}`),
+		"null":            lock("28", `null`),
+		"array":           lock("28", `[]`),
+	} {
+		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	for name, data := range map[string][]byte{
+		"empty":      lock("28", `{}`),
+		"integers":   lock("28", `{"//:x.bzl%ext": 0, "@@rules_go+//go:extensions.bzl%go_sdk": -2147483648}`),
+		"version 26": lock("26", `{"not_a_label": "1"}`),
+	} {
+		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
 // TestParseLockExtensionAllocations: a lock file at the size cap made of module extension records
 // allocates a bounded multiple of its size.
 func TestParseLockExtensionAllocations(t *testing.T) {

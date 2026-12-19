@@ -152,7 +152,7 @@ func parseLock(data []byte) lockResult {
 	if !ok {
 		return lockResult{Malformed: true}
 	}
-	if !modeledExtensions(top["moduleExtensions"], version) {
+	if !modeledExtensions(top["moduleExtensions"], version) || !modeledFactsVersions(top["factsVersions"], version) {
 		return lockResult{NotModeled: true, Version: version}
 	}
 	keys := make([]moduleKey, 0, len(modules))

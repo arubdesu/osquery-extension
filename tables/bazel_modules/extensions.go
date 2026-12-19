@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -114,10 +115,26 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 		return false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	// The IDs in the main repo, where //x:y.bzl%e and @@//x:y.bzl%e are one map key twice, which
-	// Gson's map adapter refuses.
-	mainIDs := map[string]struct{}{}
+	modeledID := extensionIDChecker(version)
 	return eachMember(decoder, func(id string) bool {
+		if !modeledID(id) {
+			return false
+		}
+		return eachMember(decoder, func(factors string) bool {
+			if !extensionFactorsRe.MatchString(factors) {
+				return false
+			}
+			return modeledExtension(decoder, version)
+		})
+	})
+}
+
+// extensionIDChecker returns a function that reports whether each ID of one map is in the modeled
+// form for the lock file version, and false for a main repo ID seen before, as //x:y.bzl%e and
+// @@//x:y.bzl%e are one map key twice, which Gson's map adapter refuses.
+func extensionIDChecker(version int) func(id string) bool {
+	mainIDs := map[string]struct{}{}
+	return func(id string) bool {
 		mainID, ok := modeledExtensionID(id, version)
 		if !ok {
 			return false
@@ -128,12 +145,39 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 			}
 			mainIDs[mainID] = struct{}{}
 		}
-		return eachMember(decoder, func(factors string) bool {
-			if !extensionFactorsRe.MatchString(factors) {
-				return false
-			}
-			return modeledExtension(decoder, version)
-		})
+		return true
+	}
+}
+
+// factsVersionsVersion is the lock file version whose readers have factsVersions, Bazel 8.8.0 and
+// later, and factsVersionRe is an int as Gson writes one.
+const factsVersionsVersion = 28
+
+var factsVersionRe = regexp.MustCompile(`^(?:0|-?[1-9][0-9]{0,9})$`)
+
+// modeledFactsVersions reports whether factsVersions, which Gson reads in lock file version 28
+// as an ImmutableMap of extension ID to Integer (BazelLockFileValue.java at 9.3.3) and fails the
+// whole read on a key or value it refuses, is missing or an object of extension IDs in the
+// modeled form, each with an integer that fits an int. raw is valid JSON, or nil when the member
+// is missing. Other versions' readers have no such field and skip it.
+func modeledFactsVersions(raw json.RawMessage, version int) bool {
+	if raw == nil || version != factsVersionsVersion {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	modeledID := extensionIDChecker(version)
+	return eachMember(decoder, func(id string) bool {
+		if !modeledID(id) {
+			return false
+		}
+		token, err := decoder.Token()
+		number, isNumber := token.(json.Number)
+		if err != nil || !isNumber || !factsVersionRe.MatchString(string(number)) {
+			return false
+		}
+		_, err = strconv.ParseInt(string(number), 10, 32)
+		return err == nil
 	})
 }
 
