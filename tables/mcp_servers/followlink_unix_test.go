@@ -5,6 +5,7 @@ package mcp_servers
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,6 +170,54 @@ func TestALinkedPluginCacheLevelIsReported(t *testing.T) {
 			}
 			if !listed || refused != 1 {
 				t.Errorf("real plugin listed = %v, refused listings = %d; want true and 1", listed, refused)
+			}
+		})
+	}
+}
+
+// TestARefusedRootDeclarationOfAKnownEmptyLinkDoesNotShadow: a plugin's root .mcp.json that links
+// to a file in the same home is followed by the root read and refused by the read of a declared
+// ./.mcp.json. When the root read found the target declaring nothing, or the link dangling, the
+// declaration cannot redefine an earlier server, so the inline server's row is incomplete, from
+// the missing-source finding, without plugin_declaration_shadowed.
+func TestARefusedRootDeclarationOfAKnownEmptyLinkDoesNotShadow(t *testing.T) {
+	for _, tc := range []struct{ name, target string }{
+		{"declares nothing", `{"mcpServers":{}}`},
+		{"dangling", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			target := filepath.Join(home, "dotfiles", "plugin.json")
+			if tc.target != "" {
+				testutil.WriteFile(t, target, tc.target)
+			}
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			symlink(t, target, filepath.Join(version, ".mcp.json"))
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var server *Server
+			missing := false
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].ServerName == "s" {
+					server = &rows[i]
+				}
+				if rows[i].Warning.Code == warnPluginManifestMissing &&
+					rows[i].Warning.Class == fsscan.ClassRefusedPath {
+					missing = true
+				}
+			}
+			if server == nil || !missing {
+				t.Fatalf("s listed = %v, refused plugin_manifest_missing_source = %v; want both (fixture wrong)",
+					server != nil, missing)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
 			}
 		})
 	}

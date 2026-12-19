@@ -981,8 +981,9 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 					// Either way, a file that exists and was not read may redefine a server an earlier
 					// source declared, so those servers are marked as possibly replaced. An absent file,
 					// or one under a path component that is not a directory, is not, since the client
-					// cannot load it either.
-					if !establishesAbsence(readErr) {
+					// cannot load it either, and neither is a declared ./.mcp.json whose refused read
+					// follows a root read that found it absent or declaring nothing.
+					if mayOverride(source) {
 						shadowEarlier()
 					}
 					switch {
