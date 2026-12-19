@@ -679,12 +679,19 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		}
 		// A *.jdk is counted whatever is in it, any other directory only when it has a
 		// Contents/Home, which Gradle could take.
+		exists := isBundle(name) && !validName(name)
+		if !exists {
+			var halted bool
+			if exists, halted = rd.hasHome(subRel); halted {
+				return result(true, true)
+			}
+		}
 		if !validName(name) {
-			undecidedDropped += btoi(isBundle(name) || rd.hasHome(subRel))
+			undecidedDropped += btoi(exists)
 			continue
 		}
 		local[name] = true
-		if rd.hasHome(subRel) {
+		if exists {
 			homes = append(homes, name)
 		}
 	}
@@ -787,7 +794,11 @@ func (rd reader) linkedHomes(dirRel string, dir gradleDir, local map[string]bool
 		if !rd.proceed() {
 			return count, true
 		}
-		count += btoi(rd.hasHome(filepath.Join(dirRel, filepath.FromSlash(rel))))
+		exists, halted := rd.hasHome(filepath.Join(dirRel, filepath.FromSlash(rel)))
+		if halted {
+			return count, true
+		}
+		count += btoi(exists)
 	}
 	return count, false
 }
@@ -834,7 +845,10 @@ func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTa
 		if !rd.proceed() {
 			return false, true
 		}
-		if rd.hasHome(dirRel) {
+		exists, halted := rd.hasHome(dirRel)
+		if halted {
+			return false, true
+		} else if exists {
 			notFound()
 			return true, false
 		}
@@ -907,8 +921,8 @@ func (rd reader) forwarded(loc location, subRel string, tally *gradleTally) (exi
 			return false, true
 		}
 	}
-	if !rd.hasHome(subRel) {
-		return false, false
+	if exists, halted := rd.hasHome(subRel); halted || !exists {
+		return false, halted
 	}
 	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(subRel, bundleHome), true)
 	if done || halted {
@@ -946,20 +960,25 @@ func forwardedHome(dir gradleDir, dirPath, home string) (sub string, ok bool) {
 // for a reason other than its absence, such as a link on the way, which Gradle would follow. In
 // a home, the directory's Contents is probed first, so nothing is opened in one stored elsewhere:
 // such a Contents may have a Contents/Home, and the read that follows reports where it is stored.
-func (rd reader) hasHome(dirRel string) bool {
+// A probe can end past the deadline, so the budget is checked again before the open, and stopped
+// reports that it ran out, which leaves exists undecided.
+func (rd reader) hasHome(dirRel string) (exists, stopped bool) {
 	if rd.home {
 		if finding, absent := rd.probe(filepath.Join(dirRel, "Contents"), false); absent {
-			return false
+			return false, false
 		} else if finding != nil {
-			return true
+			return true, false
+		}
+		if !rd.proceed() {
+			return false, true
 		}
 	}
 	file, err := fsscan.OpenBeneath(rd.base, filepath.Join(dirRel, bundleHome))
 	if err == nil {
 		_ = file.Close()
-		return true
+		return true, false
 	}
-	return fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
+	return fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err), false
 }
 
 // linkedRelease is the release file, relative to dirPath with "/" separators, that a refused home

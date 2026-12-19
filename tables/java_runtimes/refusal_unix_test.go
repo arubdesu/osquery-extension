@@ -366,6 +366,37 @@ func TestABudgetStopAfterABundleContentsProbeProbesNothingMore(t *testing.T) {
 	}
 }
 
+// TestABudgetStopBeforeAGradleHomeLookupIsReported: on macOS Gradle, a stop while a directory's
+// Contents is probed to decide whether its Contents/Home is there is reported, and no
+// java_home_not_found is decided after it.
+func TestABudgetStopBeforeAGradleHomeLookupIsReported(t *testing.T) {
+	gradle := homeLocations("darwin")[1]
+	home := filepath.Join(t.TempDir(), "alice")
+	runtimeDir := filepath.Join(home, gradle.folder, "jdk-21")
+	if err := os.MkdirAll(filepath.Join(runtimeDir, bundleHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	// The first probe of Contents is the read of Contents/Home, the second the lookup that
+	// decides whether it is there.
+	contentsProbes := 0
+	seams.ProbeProject = func(base, rel string) error {
+		if filepath.Join(base, rel) == filepath.Join(runtimeDir, "Contents") {
+			contentsProbes++
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rd := reader{base: home, home: true, proceed: func() bool { return contentsProbes < 2 }}
+	rows, stopped := rd.read(gradle)
+	if contentsProbes != 2 || !stopped || slices.ContainsFunc(rows, func(r row) bool {
+		return r.Warning.Code == warnHomeNotFound
+	}) {
+		t.Errorf("Contents probed %d times, stopped %v, rows %+v, want a stop at the second probe "+
+			"and no java_home_not_found", contentsProbes, stopped, rows)
+	}
+}
+
 // TestTheBudgetIsCheckedBeforeAForwardedHomeIsProbed: a Contents link to a subdirectory's
 // Contents is read at that subdirectory, and a stop before it starts no probe of the subdirectory
 // and is reported, whatever the probe would find.
