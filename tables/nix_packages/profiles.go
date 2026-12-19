@@ -347,6 +347,13 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		generation.Entry.DefaultProfile = ""
 		generation.ScanComplete = false
 		tally.droppedValues++
+	case reader.defaultTarget.target == filepath.Join(reader.dir, name) &&
+		reader.defaultTarget.tested && !storePathExists(storeBase):
+		// The scripts' `[ -e ]` on ~/.local/state/nix/profile follows the links to this store
+		// path, so whether the profile is on PATH is not established when it cannot be opened.
+		generation.Entry.DefaultProfile = ""
+		generation.ScanComplete = false
+		tally.droppedValues++
 	case reader.defaultTarget.target == filepath.Join(reader.dir, name):
 		generation.Entry.DefaultProfile = "1"
 	}
@@ -440,13 +447,28 @@ type defaultProfile struct {
 	// undetermined is set when the links do not establish which profile is on PATH: one could not
 	// be read, or both are present and name different profiles.
 	undetermined bool
+	// tested is set when target comes from ~/.local/state/nix/profile with no ~/.nix-profile, so
+	// the scripts put it on PATH only when `[ -e ]` finds the generation's store path.
+	tested bool
+}
+
+// storePathExists reports whether a generation's store path opens, as a directory or a file,
+// with no symbolic link on the way.
+func storePathExists(storeBase string) bool {
+	file, err := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase))
+	if err != nil {
+		return false
+	}
+	_ = file.Close()
+	return true
 }
 
 // defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which
 // scripts/nix-profile.sh.in and nix-profile-daemon.sh.in put on PATH when it exists, and
-// ~/.nix-profile, which they put there otherwise. The links are read, not followed, so whether a
-// link's target exists, which the scripts test, is not checked. Both present and naming different
-// profiles is undetermined. A relative target is resolved against the link's directory and the
+// ~/.nix-profile, which they put there otherwise. The links are read, not followed. The scripts
+// test whether ~/.local/state/nix/profile's target exists, so when it is the only link, the
+// profile reader checks the generation's store path before marking it. Both present and naming
+// different profiles is undetermined. A relative target is resolved against the link's directory and the
 // path cleaned, as getDefaultProfile in profiles.cc does with absPath, which canonPath cleans
 // without reading links.
 func defaultProfileTarget(home string) defaultProfile {
@@ -470,7 +492,7 @@ func defaultProfileTarget(home string) defaultProfile {
 	case xdgErr != nil || legacyErr != nil || (xdgPresent && legacyPresent && xdg != legacy):
 		return defaultProfile{undetermined: true}
 	case xdgPresent:
-		return defaultProfile{target: xdg}
+		return defaultProfile{target: xdg, tested: !legacyPresent}
 	}
 	return defaultProfile{target: legacy}
 }
