@@ -1045,6 +1045,11 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	setModTime(t, filepath.Join(updatedRef, ".git", "FETCH_HEAD"), fetchTime.Add(time.Second*2/5))
 	setModTime(t, filepath.Join(updatedRef, logFile), fetchTime.Add(time.Second*3/5))
 	setModTime(t, filepath.Join(updatedRef, ".git", "HEAD"), fetchTime.Add(time.Second*4/5))
+	// Round 28, Gemini: the checkout writes .git/HEAD and its log within one step of a clock that
+	// advances in milliseconds, which gives both the same time.
+	sameTick := writeClone(t, home, "repoffffffff", shallowFetchHead, commitA+"\n")
+	setModTime(t, filepath.Join(sameTick, ".git", "HEAD"), fetchTime.Add(time.Second/2))
+	setModTime(t, filepath.Join(sameTick, logFile), fetchTime.Add(time.Second/2))
 	byPath := map[string][]string{}
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["rev"]+" "+r["scan_complete"]+
@@ -1053,7 +1058,7 @@ func TestAReflogRewriteAfterALaterFetchGivesNoRevision(t *testing.T) {
 	withheld := []string{" 0 ", " 0 " + fetchHeadFile + ": " + warnSentences[warnValuesDropped] +
 		" [count=1]", configDropped}
 	for clone, want := range map[string][]string{installed: {"v1.25.1 1 "}, rewritten: withheld,
-		inSecond: withheld, sameSecond: withheld, updatedRef: withheld} {
+		inSecond: withheld, sameSecond: withheld, updatedRef: withheld, sameTick: {"v1.25.1 1 "}} {
 		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
 		}

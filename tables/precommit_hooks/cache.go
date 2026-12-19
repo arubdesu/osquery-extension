@@ -689,11 +689,15 @@ func shallowFetchRecorded(home, owner, cloneRel, commit string, checkedAt int64,
 // second. A log rewritten in that same second still passes, so a FETCH_HEAD modified in the
 // checkout's second must also be older than .git/HEAD, which the checkout writes before its log
 // entry (files_transaction_prepare and files_transaction_finish in refs/files-backend.c) and the
-// log rewrite does not touch, and .git/HEAD must also be older than HEAD's log. `git reflog expire
+// log rewrite does not touch, and .git/HEAD must not be newer than HEAD's log. `git reflog expire
 // --updateref` writes the log and then .git/HEAD again with the same commit (files_reflog_expire),
-// so after it .git/HEAD is the newer file, while the checkout leaves it the older. Two equal
-// modification times, which a file system that keeps times
-// to the second can give, or a time that cannot be read, leave the order undecided. readAt is
+// so after it .git/HEAD can be the newer file, while the checkout leaves it the older. .git/HEAD
+// and its log having equal times is accepted: the checkout writes them in one process well under
+// a millisecond apart, so a clock that advances in steps of milliseconds, as Linux file times and
+// NTFS commonly do, gives them the same time, and an --updateref rewrite that gives them the same
+// time too is not told apart. Two equal modification times of FETCH_HEAD and a file it must
+// precede, which a file system that keeps times to the second can give, or a time that cannot be
+// read, leave the order undecided. readAt is
 // FETCH_HEAD's modification time read before its contents, and a FETCH_HEAD modified since
 // leaves the order undecided, as the contents read may be another fetch's. proceed is called
 // before each time is read, and stopped is set when it returned false. fetchTime is FETCH_HEAD's
@@ -720,7 +724,7 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64, readAt time.T
 			return false, time.Time{}, true
 		}
 		headTime, ok := modTime(home, filepath.Join(cloneRel, headFile))
-		if !ok || !fetchTime.Before(headTime) || !headTime.Before(logTime) {
+		if !ok || !fetchTime.Before(headTime) || headTime.After(logTime) {
 			return false, time.Time{}, false
 		}
 	}
