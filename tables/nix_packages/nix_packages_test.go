@@ -634,3 +634,26 @@ func TestSystemPassStopsAtTheCaps(t *testing.T) {
 		t.Errorf("no system row limit among %d rows", len(rows))
 	}
 }
+
+// TestPerUserDirectoryConstraintKeepsTheUnattributedCount: a project_path constraint naming the
+// per-user directory keeps the count of its directories that are not a rostered account, which
+// is reported under that directory.
+func TestPerUserDirectoryConstraintKeepsTheUnattributedCount(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	generationIn(t, filepath.Join(perUserDir, "bob"), "profile", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", perUserDir))
+	found := false
+	for _, r := range rows {
+		found = found || (r["project_path"] == perUserDir &&
+			strings.Contains(r["warning"], "per-user Nix profiles are not listed") &&
+			strings.Contains(r["warning"], "[count=1]"))
+	}
+	if !found {
+		t.Errorf("no unattributed count for the per-user directory: %v", rows)
+	}
+}

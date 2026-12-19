@@ -153,11 +153,15 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
 			continue
 		}
-		if !want(dir) {
+		// The count is reported under the per-user directory, so a constraint naming that directory
+		// keeps the directories it covers.
+		if !rostered || !validPerUserName(name) {
+			if want(dir) || want(perUserDir) {
+				unattributed++
+			}
 			continue
 		}
-		if !rostered || !validPerUserName(name) {
-			unattributed++
+		if !want(dir) {
 			continue
 		}
 		reader := profileReader{base: nixStateDir, rel: filepath.Join(perUserRel, name), dir: dir,
