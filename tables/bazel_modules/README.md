@@ -43,7 +43,7 @@ These files Bazel refuses list nothing, with `bazel_lockfile_malformed`: a hash 
 | --- | --- |
 | `module_name` | the module's name, as the registry file URL names it |
 | `version` | the module version, as the registry file URL names it |
-| `selected` | `1` when the lock file records a `source.json` hash for this version, `0` when it records only its `MODULE.bazel` |
+| `selected` | `1` when the lock file records a `source.json` hash for this version, `0` when it records only its `MODULE.bazel`, NULL in place of `0` when the registry file hashes were cut at 40,000, as its `source.json` can be past the cut |
 | `yanked` | `1` when `selectedYankedVersions` lists this version, `0` when it does not, NULL when a key there has a second `@`, or a build part in a version 11 file |
 | `registry_host` | the registry's host, with its port when it has one and it is no larger than 65535, for an `https://` or `http://` registry. Empty for a `file:` registry and a URL this table does not read |
 | `module_file_sha256` | the SHA-256 the lock file records for the version's `MODULE.bazel`, empty when it records `not found` |
@@ -81,7 +81,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | --- | --- | --- |
 | each lock file | 16 MiB | `source_too_large` |
 | module versions listed from one lock file | 10,000 | `entries_truncated` |
-| registry file hashes read from one lock file | 40,000 | `entries_truncated` |
+| registry file hashes read from one lock file | 40,000 | `entries_truncated`, and `selected` NULL on each row with no `source.json` read |
 | `selectedYankedVersions` keys read from one lock file | 10,000 | `bazel_yanked_versions_truncated`, and none of its modules are listed, as two keys that name one version past the cap are not checked |
 | rows per query | 50,000 | `row_limit_reached_during_home` |
 | bytes per query | 64 MiB | `output_size_reached_during_home` |

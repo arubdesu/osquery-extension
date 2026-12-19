@@ -37,6 +37,7 @@ func BazelModulesColumns() []table.ColumnDefinition {
 		table.TextColumn("version"),
 		// 1 when the lock file records a source.json hash for this version, which Bazel fetches
 		// only for the version resolution selected, and 0 when it records only the MODULE.bazel.
+		// NULL when the registry file hashes were cut short before a source.json was read.
 		table.IntegerColumn("selected"),
 		// 1 when selectedYankedVersions lists this version, which the project allows although
 		// the registry yanked it, NULL when a key there could not be read.
@@ -104,7 +105,9 @@ func publish(r row) map[string]string {
 	if validModuleName(entry.Name) && validVersion(entry.Version) {
 		columns["module_name"], columns["version"] = entry.Name, entry.Version
 	}
-	columns["selected"] = utils.BoolToIntString(entry.Selected)
+	if !entry.SelectedUnknown {
+		columns["selected"] = utils.BoolToIntString(entry.Selected)
+	}
 	columns["yanked"] = projectscan.ClosedValue(entry.Yanked, allowedBits)
 	if validHost(entry.RegistryHost) {
 		columns["registry_host"] = entry.RegistryHost

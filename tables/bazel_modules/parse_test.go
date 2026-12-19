@@ -140,6 +140,10 @@ func TestParseFileRecordsTruncated(t *testing.T) {
 		parsed.Findings[0].Limit != maxRecordsPerFile || len(parsed.Value.Entries) != 1 {
 		t.Errorf("%+v, %d entries", parsed.Findings, len(parsed.Value.Entries))
 	}
+	// The source.json of m 1.0 can be past the cut, so selected is not known.
+	if entries := parsed.Value.Entries; len(entries) != 1 || publish(row{Entry: entries[0]})["selected"] != "" {
+		t.Errorf("selected decided past the cut: %+v", entries)
+	}
 }
 
 // TestParseLockAllocations: a lock file at the size cap made of registry file hashes allocates a

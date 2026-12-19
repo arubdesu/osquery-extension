@@ -89,8 +89,11 @@ var (
 
 // moduleEntry is one registry module version a lock file records.
 type moduleEntry struct {
-	Name, Version    string
-	Selected         bool
+	Name, Version string
+	Selected      bool
+	// SelectedUnknown is set when registryFileHashes was cut at maxRecordsPerFile with no
+	// source.json read for this version, which may be past the cut.
+	SelectedUnknown  bool
 	Yanked           string
 	RegistryHost     string
 	ModuleFileSHA256 string
@@ -182,6 +185,7 @@ func parseLock(data []byte) lockResult {
 		}
 		entry := *modules[key]
 		entry.Name, entry.Version, entry.LockfileVersion = key.name, key.version, version
+		entry.SelectedUnknown = result.RecordsTruncated && !entry.Selected
 		entry.Yanked = ""
 		if yankedKnown {
 			entry.Yanked = "0"
