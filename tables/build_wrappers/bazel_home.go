@@ -72,8 +72,10 @@ var bazeliskInstallerRe = regexp.MustCompile(`^bazel-.+-installer-(darwin|linux|
 // skipped when the name is a mapping or installer file's.
 var bazeliskTempRe = regexp.MustCompile(`^(.+)\.tmp[0-9]+$`)
 
-// bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary.
-var bazeliskLegacyRe = regexp.MustCompile(`^bazel(?:_nojdk)?-`)
+// bazeliskLegacyRe is the name of a directory Bazelisk v1.17.0 and earlier created per binary:
+// the flavor, the version, the operating system and the architecture
+// (platforms.DetermineBazelFilename at v1.17.0), counted whether or not it still holds bin/bazel.
+var bazeliskLegacyRe = regexp.MustCompile(`^bazel(?:_nojdk)?-.+-(?:darwin|linux|windows)-(?:x86_64|arm64)$`)
 
 // readHomeBazeliskrc reads ~/.bazeliskrc, which Bazelisk reads after the nearest .bazeliskrc, and
 // returns what it gave and a diagnostic row about it when it exists and could not be read. A

@@ -538,12 +538,15 @@ func TestBazeliskInstallerMapping(t *testing.T) {
 	}
 }
 
-// TestBazeliskLegacyOnly: a cache with only the legacy layout has its binaries counted.
+// TestBazeliskLegacyOnly: a cache with only the legacy layout has its binaries counted, and a
+// directory whose name is not a legacy binary directory's is not.
 func TestBazeliskLegacyOnly(t *testing.T) {
 	downloads := filepath.ToSlash(filepath.Dir(bazeliskFolderFor(runtime.GOOS)))
 	home := filepath.Join(t.TempDir(), "alice")
 	homeLayout(t, home, map[string]string{
 		downloads + "/bazelbuild/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/bazel": "old",
+		downloads + "/bazelbuild/bazel-notes/readme.txt":                           "x",
+		downloads + "/bazelbuild/bazel-6.0.0-plan9-arm64/bin/bazel":                "x",
 	})
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 0 || !strings.Contains(warned, "Bazelisk 1.17.0 and earlier downloaded") ||
