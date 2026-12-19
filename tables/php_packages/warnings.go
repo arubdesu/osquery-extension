@@ -38,8 +38,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	warnLockfileMalformed: "Composer 2.11.4 refuses this composer.lock or does not read it as a " +
 		"lock file, so none of its packages are listed",
-	warnLockfileUnsupported: "this composer.lock lists its packages in a form Composer reads " +
-		"and this table does not, so none of its packages are listed",
+	warnLockfileUnsupported: "this composer.lock lists its packages or aliases in a form Composer " +
+		"may read and this table does not, so none of its packages are listed",
 	warnInstalledMalformed: "Composer 2.11.4 refuses this install record, so none of its " +
 		"packages are listed",
 	warnLockfileNotSelected: "this composer.lock has no composer.json beside it, so Composer " +

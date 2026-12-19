@@ -462,21 +462,43 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 	}
 }
 
-// TestAnUnmodeledAliasIsCounted: an alias whose package Locker may look up, with an alias it
-// would refuse as a string, is counted, and the packages are still listed.
+// TestAnUnmodeledAliasIsCounted: an alias whose package is not a string, with a string alias and
+// alias_normalized, is counted, and the packages are still listed. An alias naming a loaded
+// package, in any ASCII letter case of the package's name, with an alias or alias_normalized
+// CompleteAliasPackage refuses or none, refuses the file, and one naming no loaded package is
+// never read. One whose package is neither a string nor null, with such an alias, is unsupported.
 func TestAnUnmodeledAliasIsCounted(t *testing.T) {
-	entry := `{"name":"a/b","version":"1.0.0"}`
-	for aliases, want := range map[string]int{
-		`[{"package":"a/b","alias":"1.1","alias_normalized":"1.1.0.0"}]`:     0,
-		`{"x":{"package":"a/b","alias":"1.1","alias_normalized":"1.1.0.0"}}`: 0,
-		`[{"package":"a/b","alias":1,"alias_normalized":"1.1.0.0"}]`:         1,
-		`[{"package":"a/b","alias":"1.1"}]`:                                  1,
-		`[{"package":1,"alias":"1.1","alias_normalized":"1.1.0.0"}]`:         1,
+	entry := `{"name":"A/b","version":"1.0.0"}`
+	type outcome struct {
+		malformed, unsupported bool
+		dropped                int
+	}
+	for aliases, want := range map[string]outcome{
+		`[{"package":"a/b","alias":"1.1","alias_normalized":"1.1.0.0"}]`:     {},
+		`{"x":{"package":"a/b","alias":"1.1","alias_normalized":"1.1.0.0"}}`: {},
+		`[{"package":"a/b","alias":1,"alias_normalized":"1.1.0.0"}]`:         {malformed: true},
+		`[{"package":"a/b","alias":"1.1"}]`:                                  {malformed: true},
+		`[{"package":"a/b","alias":"1.1","alias_normalized":null}]`:          {malformed: true},
+		`[{"package":"c/d","alias":1,"alias_normalized":"1.1.0.0"}]`:         {},
+		`[{"package":"A/b","alias":1,"alias_normalized":"1.1.0.0"}]`:         {},
+		`[{"package":"c/d"},{"package":"a/b","alias":[]}]`:                   {malformed: true},
+		`[{"package":1,"alias":"1.1","alias_normalized":"1.1.0.0"}]`:         {dropped: 1},
+		`[{"package":1,"alias":1,"alias_normalized":"1.1.0.0"}]`:             {unsupported: true},
+		`[{"package":true}]`: {unsupported: true},
 	} {
 		got := parseLock([]byte(`{"packages":[` + entry + `],"aliases":` + aliases + `}`))
-		if got.Malformed || len(got.Entries) != 1 || got.DroppedValues != want {
-			t.Errorf("%s: %+v, want %d dropped", aliases, got, want)
+		listed := 1
+		if want.malformed || want.unsupported {
+			listed = 0
 		}
+		if got.Malformed != want.malformed || got.Unsupported != want.unsupported ||
+			len(got.Entries) != listed || got.DroppedValues != want.dropped {
+			t.Errorf("%s: %+v, want %+v", aliases, got, want)
+		}
+	}
+	dev := parseLock([]byte(`{"packages":[],"packages-dev":[` + entry + `],"aliases":[{"package":"a/b"}]}`))
+	if !dev.Malformed {
+		t.Errorf("an alias naming a dev package: %+v, want malformed", dev)
 	}
 }
 

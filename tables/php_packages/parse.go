@@ -730,10 +730,13 @@ func parseLock(data []byte) parseResult {
 	}
 	var result parseResult
 	if hasEntries && phpArray(aliases) {
-		switch aliasesModeled(aliases) {
-		case aliasRefused:
+		aliasState, targets := aliasesModeled(aliases)
+		switch {
+		case aliasState == aliasRefused || namesLoaded(targets, packages, packagesDev):
 			return parseResult{Malformed: true}
-		case aliasUnmodeled:
+		case aliasState == aliasUndecided:
+			return parseResult{Unsupported: true}
+		case aliasState == aliasUnmodeled:
 			result.DroppedValues++
 		}
 	}
@@ -783,11 +786,15 @@ type aliasResult int
 const (
 	// aliasRead: every alias is one Locker reads without an error.
 	aliasRead aliasResult = iota
-	// aliasUnmodeled: an alias may be read with a value CompleteAliasPackage refuses, or the
-	// aliases are past maxEntriesPerFile.
+	// aliasUnmodeled: an alias with string `alias` and `alias_normalized` has a `package` that is
+	// not a string, so whether Locker adds it is not modeled.
 	aliasUnmodeled
 	// aliasRefused: an alias makes Locker throw, so Composer refuses the file.
 	aliasRefused
+	// aliasUndecided: an alias whose `package` is neither a string nor null has an `alias` or
+	// `alias_normalized` CompleteAliasPackage refuses, or the aliases are past maxEntriesPerFile,
+	// so whether Locker throws is not known.
+	aliasUndecided
 )
 
 // aliasesModeled checks every alias of a lock file's `aliases` array as
@@ -796,14 +803,17 @@ const (
 // alias that is not an array (a TypeError on a string, a warning on any other scalar), an array
 // with no `package` (a warning) and a `package` that is an array (a TypeError for the offset) all
 // stop Composer, as its ErrorHandler throws every warning, and the file is refused. A null
-// `package` is read as no match. Any other `package` is read only when its `package`, `alias` and
-// `alias_normalized` are strings, as CompleteAliasPackage takes them, and any other one, and an
-// `aliases` past maxEntriesPerFile values, is not modeled.
-func aliasesModeled(aliases []byte) aliasResult {
-	result, visited := aliasRead, 0
+// `package` is read as no match. For an alias that matches a loaded package, Locker passes its
+// `alias_normalized` and `alias` to CompleteAliasPackage, which takes strings under strict_types,
+// so a missing one (a warning) or one that is not a string makes Locker throw. targets has the
+// string `package` of each alias with such an `alias` or `alias_normalized`, which refuses the
+// file when it names a loaded package. A `package` that is neither a string nor null is a PHP
+// array key this table does not model.
+func aliasesModeled(aliases []byte) (result aliasResult, targets map[string]struct{}) {
+	visited := 0
 	phpValues(aliases, maxEntriesPerFile+1, func(alias []byte) bool {
 		if visited++; visited > maxEntriesPerFile {
-			result = aliasUnmodeled
+			result = aliasUndecided
 			return false
 		}
 		if alias[0] != '{' {
@@ -811,18 +821,62 @@ func aliasesModeled(aliases []byte) aliasResult {
 			return false
 		}
 		target := lastMember(alias, "package")
+		fieldsRead := jsonIsString(lastMember(alias, "alias")) &&
+			jsonIsString(lastMember(alias, "alias_normalized"))
 		switch {
 		case target == nil || phpArray(target):
 			result = aliasRefused
 			return false
-		case jsonNull(target):
-		case !jsonIsString(target) || !jsonIsString(lastMember(alias, "alias")) ||
-			!jsonIsString(lastMember(alias, "alias_normalized")):
+		case jsonNull(target) || fieldsRead && jsonIsString(target):
+		case jsonIsString(target):
+			name, _ := jsonString(target)
+			if targets == nil {
+				targets = map[string]struct{}{}
+			}
+			targets[name] = struct{}{}
+		case !fieldsRead:
+			result = aliasUndecided
+			return false
+		default:
 			result = aliasUnmodeled
 		}
 		return true
 	})
-	return result
+	return result, targets
+}
+
+// namesLoaded reports whether an entry of packages or packages-dev has a `name` that is one of
+// targets once lowercased, as Locker keys each loaded package by Package::getName, the name
+// ArrayLoader lowercases with strtolower, which lowercases ASCII letters only. An entry whose
+// `name` is not a string is one parseLock refuses.
+func namesLoaded(targets map[string]struct{}, lists ...[]byte) bool {
+	found := false
+	if len(targets) == 0 {
+		return false
+	}
+	for _, list := range lists {
+		if found || jsonNull(list) || list[0] != '[' {
+			continue
+		}
+		jsonElements(list, func(element []byte) bool {
+			if name, ok := jsonString(lastMember(element, "name")); ok {
+				_, found = targets[asciiLower(name)]
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// asciiLower lowercases the ASCII letters of text and leaves every other byte as it is.
+func asciiLower(text string) string {
+	lower := []byte(text)
+	for index, char := range lower {
+		if char >= 'A' && char <= 'Z' {
+			lower[index] = char + 'a' - 'A'
+		}
+	}
+	return string(lower)
 }
 
 // parseInstalled reads an install record as FilesystemRepository::initialize does at 2.11.4:
