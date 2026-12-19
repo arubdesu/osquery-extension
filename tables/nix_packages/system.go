@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -240,7 +241,10 @@ func publishedSystemPath(path string) string {
 // scopeDiagnostics gives each system diagnostic row that belongs to no account the query's
 // constraints, as rosterFailureRows in pkg/projectscan does, so osquery's own filtering does not
 // drop the row that explains an empty result: one copy for each requested user, and, when the
-// row's directory is not one a project_path constraint names, one copy for each named directory.
+// row's directory is not one a project_path constraint names, one copy for each named directory
+// inside it, such as a per-user directory under an unreadable per-user parent, or for each named
+// directory when the row has none, such as a budget stop. A row whose directory holds no named
+// directory keeps its own, so it does not describe a directory it is not about.
 func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row {
 	sorted := func(set map[string]struct{}) []string {
 		names := make([]string, 0, len(set))
@@ -263,7 +267,9 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 		}
 		rowPaths := []string{r.ProjectPath}
 		if _, named := wanted[r.ProjectPath]; wanted != nil && !named {
-			rowPaths = paths
+			if inside := pathsInside(paths, r.ProjectPath); len(inside) > 0 {
+				rowPaths = inside
+			}
 		}
 		for _, user := range rowUsers {
 			for _, path := range rowPaths {
@@ -274,6 +280,20 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 		}
 	}
 	return out
+}
+
+// pathsInside returns the paths that are dir or inside it, or every path when dir is "".
+func pathsInside(paths []string, dir string) []string {
+	if dir == "" {
+		return paths
+	}
+	var inside []string
+	for _, path := range paths {
+		if path == dir || strings.HasPrefix(path, dir+"/") {
+			inside = append(inside, path)
+		}
+	}
+	return inside
 }
 
 // systemFitter applies what the account scan left of the output caps to the system rows, in

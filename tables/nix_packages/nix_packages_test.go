@@ -680,6 +680,40 @@ func TestSystemDiagnosticsKeepTheQueryScope(t *testing.T) {
 	}
 }
 
+// TestParentDiagnosticKeepsToItsChildren: a per-user directory that cannot be listed is reported
+// under each requested directory inside it, and not under a requested system-profiles directory,
+// which was read and is not what the warning describes.
+func TestParentDiagnosticKeepsToItsChildren(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists a directory with no permissions")
+	}
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	alice := filepath.Join(perUserDir, "alice")
+	extra := filepath.Join(nixStateDir, systemExtraRel)
+	generationIn(t, alice, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, extra, "work", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	if err := os.Chmod(perUserDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(perUserDir, 0o755) })
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", extra, alice))
+	const unreadable = "Nix profiles directory, or a link in it, could not be read"
+	var paths []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], unreadable) {
+			paths = append(paths, r["project_path"])
+		}
+	}
+	if len(paths) != 1 || paths[0] != alice || len(bySource(rows, sourceGeneration)) != 1 {
+		t.Errorf("unreadable warning under %v, rows %v", paths, rows)
+	}
+}
+
 // TestPerUserRosterFailure: a roster that cannot be read is reported, not counted as per-user
 // directories whose name is not an account.
 func TestPerUserRosterFailure(t *testing.T) {
