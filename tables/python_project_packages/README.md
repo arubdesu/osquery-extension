@@ -398,7 +398,7 @@ WHERE resolved_host != '' AND (CASE WHEN instr(resolved_host, ':') > 0
   NOT IN ('pypi.org', 'files.pythonhosted.org');
 ```
 
-Packages pinned from a remote source with no hash, which the project manager cannot verify on the next install:
+Packages pinned from a remote source with no recorded archive hash. For a remote package the project manager has no hash to check the download against on the next install. `hashes_recorded` does not count a git commit pin, so git packages are listed too, though their commit identifies the content they install:
 
 ```sql
 SELECT user, project_path, source_file, package_name, version, resolved_kind FROM python_project_packages
