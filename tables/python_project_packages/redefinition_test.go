@@ -30,3 +30,24 @@ func TestTOMLRedefinitionRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestTOMLDottedKeyThroughArrayOfTables: a dotted key whose path goes through an array of tables
+// makes poetry.lock malformed at its line and the Pipfile unusable, as Poetry's tomllib or tomli
+// 2.5.0 (`Cannot redefine namespace` in `key_value_rule`) and pipenv's tomlkit 0.15.0 and its
+// tomllib fallback refuse it, and uv.lock is read, as uv's toml crate 1.1.8 reads the key into the
+// array's last table.
+func TestTOMLDottedKeyThroughArrayOfTables(t *testing.T) {
+	const through = "[[note.items]]\n[note]\nitems.child.value = 1\n"
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	if result := parseUV([]byte(uv + through)); result.Malformed || len(result.Entries) != 1 {
+		t.Errorf("uv.lock: %+v, want idna listed", result)
+	}
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	if result := parsePoetry([]byte(poetry + through)); !result.Malformed ||
+		result.ErrorLine != strings.Count(poetry, "\n")+3 || len(result.Entries) != 0 {
+		t.Errorf("poetry.lock: %+v, want malformed at line %d", result, strings.Count(poetry, "\n")+3)
+	}
+	if got := parsePipfile([]byte("[pipenv]\ninstall_search_all_sources = true\n" + through)); got != pipfileUnusable {
+		t.Errorf("Pipfile: %v, want unusable", got)
+	}
+}

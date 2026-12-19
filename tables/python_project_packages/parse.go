@@ -999,12 +999,15 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 // not part of CRLF as a line feed before tomlkit parses the text. uv's toml crate 1.1.8, tomllib,
 // tomli 2.5.0 and tomlkit 0.15.0 each refuse a key or table defined twice that the decoder
 // accepts, such as `a.b = 1` and then `a = 2` (RefuseRedefinitions), and pipenv falls back to
-// tomllib only when tomlkit refuses the Pipfile (`_parse` in pipenv/utils/pipfile.py).
+// tomllib only when tomlkit refuses the Pipfile (`_parse` in pipenv/utils/pipfile.py). tomllib,
+// tomli and tomlkit also refuse a dotted key whose path goes through an array of tables, which
+// the toml crate reads into the array's last table (RefuseDottedArrayTables).
 var (
-	pythonTOML  = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true}
+	pythonTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
+		RefuseDottedArrayTables: true}
 	uvTOML      = tomlscan.Options{StrictOffsets: true, LeapSeconds: true, RefuseRedefinitions: true}
 	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
-		UniversalNewlines: true}
+		RefuseDottedArrayTables: true, UniversalNewlines: true}
 )
 
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in
