@@ -861,3 +861,33 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		}
 	}
 }
+
+// TestPoetryLegacyConfirmedOncePerKey: rows of one name, version and host, kept apart by their
+// hashes, have each key's records confirmed once, so 2,000 records whose uppercase reference
+// each confirmation lowers allocate in proportion to the records, not their square (Sol).
+func TestPoetryLegacyConfirmedOncePerKey(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks this")
+	}
+	const count = 2000
+	url := "https://pypi.corp.example.com/simple"
+	key := poetryLegacyKey("demo", "1.0", "pypi.corp.example.com")
+	legacy := poetryLegacySources{checks: map[string][]poetryLegacyCheck{}}
+	entries := make([]lockEntry, count)
+	for index := range entries {
+		legacy.checks[key] = append(legacy.checks[key],
+			poetryLegacyCheck{reference: strings.Repeat("A", 200), url: url, valid: true})
+		entries[index] = lockEntry{Name: "demo", Version: "1.0", Kind: kindRemote,
+			Host: "pypi.corp.example.com"}
+	}
+	sources := pyprojectSources{read: true, urls: map[string]string{strings.Repeat("a", 200): url}}
+	allocations := testing.AllocsPerRun(1, func() {
+		kept, dropped := legacy.withhold(entries, sources)
+		if dropped != 0 || kept[0].Host == "" {
+			t.Fatalf("dropped %d, host %q, want the host confirmed", dropped, kept[0].Host)
+		}
+	})
+	if allocations > 4*count {
+		t.Errorf("%.0f allocations for %d records, want at most %d", allocations, count, 4*count)
+	}
+}

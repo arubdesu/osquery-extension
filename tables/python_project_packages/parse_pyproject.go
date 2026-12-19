@@ -194,7 +194,7 @@ func (check poetryLegacyCheck) confirms(sources pyprojectSources) bool {
 // withhold clears the host of each listed package with a `legacy` source unless pyproject.toml's
 // sources confirm every record of its key, and returns the entries and how many more values are
 // counted as dropped: one for each entry whose host it clears, less those whose location was
-// already counted.
+// already counted. Each key's records are confirmed once, as many entries can share a key.
 func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojectSources) (
 	[]lockEntry, int) {
 	if len(legacy.checks) == 0 {
@@ -202,15 +202,20 @@ func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojec
 	}
 	entries = append([]lockEntry(nil), entries...)
 	cleared := map[string]int{}
+	confirmedBy := map[string]bool{}
 	for index, entry := range entries {
 		key := poetryLegacyKey(entry.Name, entry.Version, entry.Host)
 		checks := legacy.checks[key]
 		if entry.Host == "" || len(checks) == 0 {
 			continue
 		}
-		confirmed := true
-		for _, check := range checks {
-			confirmed = confirmed && check.confirms(sources)
+		confirmed, decided := confirmedBy[key]
+		if !decided {
+			confirmed = true
+			for _, check := range checks {
+				confirmed = confirmed && check.confirms(sources)
+			}
+			confirmedBy[key] = confirmed
 		}
 		if !confirmed {
 			entries[index].Host = ""
