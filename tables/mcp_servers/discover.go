@@ -340,6 +340,14 @@ var handWrittenHomeProbes = []probe{
 	// Copilot's portable config, which Microsoft documents as shared across the Agent Host
 	// and other Copilot tools. Note the hyphen, which is why it needs its own entry.
 	{relPath: ".copilot/mcp-config.json", client: "copilot", jsonc: true, extract: extractEnvelopeSimple},
+	// Cline 4's MCP settings, shared by its VS Code extension and CLI: resolveMcpSettingsPath in
+	// sdk/packages/shared/src/storage/paths.ts, which the extension's McpHub reads through
+	// SdkController, at cline/cline v4.1.26. CLINE_MCP_SETTINGS_PATH, CLINE_DATA_DIR and
+	// CLINE_DIR move it, and this table does not read another account's environment, so a moved
+	// file is not read. Strict JSON, because McpHub parses it with JSON.parse. Cline 3 kept the
+	// file in each editor's extension storage, which vscodeFamilySources probes.
+	{relPath: filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json"), client: "cline",
+		jsonc: false, extract: extractEnvelopeSimple},
 	// Codex's actual configuration. TOML, not JSON, so jsonc is false and the extractor is a
 	// TOML one: the probe abstraction only ever promised bytes in and Servers out, so a
 	// second format needed no change to it.

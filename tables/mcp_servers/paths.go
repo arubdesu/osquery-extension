@@ -15,8 +15,9 @@ func appSupport(parts ...string) string {
 // because the extension's storage path is shared with the stable channel.
 var clineHostDirs = []string{"Code", "Cursor", "Windsurf", "VSCodium"}
 
-// clineSettingsParts is the path below a fork's application-support directory where Cline
-// keeps its MCP settings.
+// clineSettingsParts is the path below a fork's application-support directory where Cline 3
+// keeps its MCP settings. Cline 4 copies this file once into ~/.cline/data/settings and reads
+// only that copy after, while Cline 3 still reads this one, so both are probed.
 var clineSettingsParts = []string{
 	"User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json",
 }

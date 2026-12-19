@@ -21,9 +21,12 @@ Every path is relative to a user's home directory. The application-support root 
 | `codex` | `.codex/config.toml` | TOML | [Codex MCP](https://developers.openai.com/codex/mcp) |
 | `codex` | `.codex/mcp.json`, `.codex/.mcp.json` | JSONC (older builds) | [Codex MCP](https://developers.openai.com/codex/mcp) |
 | `vscode`, `cursor`, `windsurf` | `<appsupport>/<fork>/User/mcp.json` | JSONC | [VS Code MCP servers](https://code.visualstudio.com/docs/copilot/chat/mcp-servers) |
-| `cline` | `<appsupport>/<fork>/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` | JSONC | [Cline MCP](https://docs.cline.bot/mcp/configuring-mcp-servers) |
+| `cline` | `.cline/data/settings/cline_mcp_settings.json` | JSON (Cline 4) | [Cline MCP](https://docs.cline.bot/mcp/configuring-mcp-servers) |
+| `cline` | `<appsupport>/<fork>/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` | JSONC (Cline 3) | [Cline MCP](https://docs.cline.bot/mcp/configuring-mcp-servers) |
 
 Each link is the vendor's own documentation for the file this table reads, so a reader can check a path against its source rather than against this table's reading of it. All resolved in October 2026; a vendor reorganising its docs will break them, which is the ordinary cost of citing a URL instead of restating the claim.
+
+Cline 4, in its VS Code extension and its CLI, reads `~/.cline/data/settings/cline_mcp_settings.json` with `JSON.parse` (`resolveMcpSettingsPath` and `McpHub` at cline/cline v4.1.26), so a comment in that file is `parse_failed`. `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR` and `CLINE_DIR` move the file, and this table does not read another account's environment, so a moved file is not read and nothing reports it. Cline 4 also accepts a server written as a nested `transport` object, which its VS Code extension writes when it copies the Cline 3 file. That form is not read, and each such server is counted in `entries_skipped`, so its siblings read `scan_complete = 0`. Cline 3 reads the file in each editor's extension storage. Cline 4 copies that file once into its own and does not read it again, but the copy leaves it in place, so both are read, and a server Cline 4 copied is listed once from each file, with each file's `source_path`.
 
 VS Code family forks are `Code`, `Code - Insiders`, `Cursor`, `Windsurf` and `VSCodium`. Insiders and VSCodium report as `client = 'vscode'`, because they are the same editor and an operator filtering for it means all of them.
 

@@ -139,3 +139,54 @@ func TestGeneratedProfileConfigsAreFound(t *testing.T) {
 		t.Errorf("a Codex named-profile config was not found: %v", found)
 	}
 }
+
+// TestClineSharedSettingsAreRead: Cline 4 reads its MCP settings from
+// ~/.cline/data/settings/cline_mcp_settings.json on every platform, with JSON.parse. A server in
+// the flat form is listed as client cline. A server in the nested transport form Cline 4 also
+// accepts is not read, and is counted as a skipped entry, so its siblings read scan_complete = 0.
+// A comment makes the file one Cline cannot parse, so it lists nothing.
+func TestClineSharedSettingsAreRead(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body string
+		complete   bool
+		skipped    int
+		listed     bool
+	}{
+		{"flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, true, 0, true},
+		{"nested beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
+			`"nested":{"transport":{"type":"stdio","command":"npx"}}}}`, false, 1, true},
+		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			var flat *Server
+			skipped, parseFailed := 0, false
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case rows[i].rawName == "flat":
+					flat = &rows[i]
+				case rows[i].Warning.Code == warnEntriesSkipped:
+					skipped += rows[i].Warning.Count
+				case rows[i].Warning.Code == warnParseFailed:
+					parseFailed = true
+				}
+			}
+			if tc.listed != (flat != nil) || parseFailed == tc.listed {
+				t.Fatalf("flat listed = %v, parse_failed = %v; want listed = %v", flat != nil,
+					parseFailed, tc.listed)
+			}
+			if skipped != tc.skipped {
+				t.Errorf("entries skipped = %d, want %d", skipped, tc.skipped)
+			}
+			if flat != nil && (flat.Client != "cline" || flat.ScanComplete != tc.complete) {
+				t.Errorf("flat client = %q, scan_complete = %v; want cline and %v", flat.Client,
+					flat.ScanComplete, tc.complete)
+			}
+		})
+	}
+}
