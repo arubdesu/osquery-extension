@@ -229,7 +229,8 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //     skips;
 //   - each `config` member a key composer-schema.json lists, so not `home`, which moves the
 //     Composer home and its global plugins, and not an integer key; `lock` and `allow-plugins` are
-//     left to readConfig, and so are the values of an array `preferred-install`;
+//     left to readConfig, and a `preferred-install` array is one preferredInstallMayStop
+//     checked;
 //   - a scalar value of a type the schema allows that is not a string, an integral float for the
 //     members castIntegers names included, other than a negative `cache-files-maxsize`;
 //   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
@@ -327,7 +328,10 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 		if homeConfigStringLists[key] {
 			return stringValues(value) != schemaPassed
 		}
-		return key != "preferred-install" && !phpEmptyArray(value)
+		if key == "preferred-install" {
+			return preferredInstallMayStop(value)
+		}
+		return !phpEmptyArray(value)
 	case valueType == 0:
 		return !(castIntegers[key] && integralFloat(value))
 	}
@@ -376,8 +380,9 @@ func parseJSONInteger(raw []byte) (int64, bool) {
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
 // removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
-// `cache-files-maxsize`, or a string configStringMayStop finds, with `cache-files-maxsize` not
-// checked when the file's `cache-files-ttl` gives no file cache. The last
+// `cache-files-maxsize`, a string configStringMayStop finds, with `cache-files-maxsize` not
+// checked when the file's `cache-files-ttl` gives no file cache, or a `preferred-install`
+// preferredInstallMayStop finds, such as one with an integer key. The last
 // of a repeated key is checked, as json_decode keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
@@ -424,9 +429,31 @@ func manifestConfigMayStop(config []byte) bool {
 			continue
 		}
 		if text, isString := jsonString(value); isString && configStringMayStop(key, text) ||
-			negativeMaxSize(key, value) {
+			negativeMaxSize(key, value) ||
+			key == "preferred-install" && preferredInstallMayStop(value) {
 			return true
 		}
 	}
 	return false
+}
+
+// preferredInstallMayStop reports whether value, a `preferred-install` that is a PHP array, is
+// outside the forms checked: an empty array, or an object whose keys json_decode keeps as strings
+// and whose values are strings. Factory::createDownloadManager passes any array to
+// DownloadManager::setPreferences, and resolvePackageInstallPreference passes each key to
+// preg_quote for every package it installs, a TypeError under strict_types for an integer key,
+// as a list has (Factory.php:526-541 and DownloadManager.php:394-397 at 2.11.4).
+func preferredInstallMayStop(value []byte) bool {
+	if !phpArray(value) || phpEmptyArray(value) {
+		return false
+	}
+	if value[0] != '{' {
+		return true
+	}
+	stops := false
+	jsonMembers(value, func(key string, member []byte) bool {
+		stops = phpIntegerKey(key) || !jsonIsString(member)
+		return !stops
+	})
+	return stops
 }

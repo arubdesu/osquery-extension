@@ -304,21 +304,24 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		home, project string
 		withheld      bool
+		// homeUnsure is set when the home's config.json leaves the home unsure, so the install
+		// record's rows are incomplete too.
+		homeUnsure bool
 	}{
-		"unset":                                {"", `{}`, false},
-		"dist":                                 {"", `{"config":{"preferred-install":"dist"}}`, false},
-		"a dist wildcard":                      {"", `{"config":{"preferred-install":{"*":"dist"}}}`, false},
-		"source":                               {"", `{"config":{"preferred-install":"source"}}`, true},
-		"auto":                                 {"", `{"config":{"preferred-install":"auto"}}`, true},
-		"a source pattern":                     {"", `{"config":{"preferred-install":{"monolog/*":"source","*":"dist"}}}`, true},
-		"dist without a wildcard":              {"", `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false},
-		"dist patterns over the home's source": {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, true},
-		"dist patterns over the home's dist":   {`{"config":{"preferred-install":{"x/*":"dist"}}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false},
-		"the home's source":                    {`{"config":{"preferred-install":"source"}}`, `{}`, true},
-		"the project replaces":                 {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false},
-		"an object is not undone":              {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
-		"an integer key":                       {"", `{"config":{"preferred-install":{"0":"dist","*":"dist"}}}`, true},
-		"the home's integer key is not undone": {`{"config":{"preferred-install":{"0":"dist"}}}`, `{"config":{"preferred-install":"dist"}}`, true},
+		"unset":                                {"", `{}`, false, false},
+		"dist":                                 {"", `{"config":{"preferred-install":"dist"}}`, false, false},
+		"a dist wildcard":                      {"", `{"config":{"preferred-install":{"*":"dist"}}}`, false, false},
+		"source":                               {"", `{"config":{"preferred-install":"source"}}`, true, false},
+		"auto":                                 {"", `{"config":{"preferred-install":"auto"}}`, true, false},
+		"a source pattern":                     {"", `{"config":{"preferred-install":{"monolog/*":"source","*":"dist"}}}`, true, false},
+		"dist without a wildcard":              {"", `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false, false},
+		"dist patterns over the home's source": {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, true, false},
+		"dist patterns over the home's dist":   {`{"config":{"preferred-install":{"x/*":"dist"}}}`, `{"config":{"preferred-install":{"monolog/*":"dist"}}}`, false, false},
+		"the home's source":                    {`{"config":{"preferred-install":"source"}}`, `{}`, true, false},
+		"the project replaces":                 {`{"config":{"preferred-install":"source"}}`, `{"config":{"preferred-install":{"*":"dist"}}}`, false, false},
+		"an object is not undone":              {`{"config":{"preferred-install":{"x/*":"source"}}}`, `{"config":{"preferred-install":"dist"}}`, true, false},
+		"an integer key":                       {"", `{"config":{"preferred-install":{"0":"dist","*":"dist"}}}`, true, false},
+		"the home's integer key is not undone": {`{"config":{"preferred-install":{"0":"dist"}}}`, `{"config":{"preferred-install":"dist"}}`, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
@@ -339,7 +342,7 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 						t.Errorf("dist only: %v", r)
 					}
 				case r["package_name"] == "monolog/monolog" && r["source_file"] == installedDefaultFile:
-					if r["resolved_host"] != "api.github.com" || r["scan_complete"] != "1" {
+					if r["resolved_host"] != "api.github.com" || (r["scan_complete"] == "1") == testCase.homeUnsure {
 						t.Errorf("installed: %v", r)
 					}
 				case r["package_name"] == "monolog/monolog":

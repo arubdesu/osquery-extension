@@ -166,7 +166,7 @@ func TestReadSettings(t *testing.T) {
 			state: layerSet, rules: []allowRule{{"9223372036854775808", false}, {"acme/*", true}}}},
 		`{"config":{"preferred-install":{"9223372036854775808":"dist"}}}`: {prefer: preferLayer{
 			state: layerSet, value: "dist", patterns: true}},
-		`{"config":{"preferred-install":{"9223372036854775807":"dist"}}}`: {prefer: preferLayer{state: layerUnknown}},
+		`{"config":{"preferred-install":{"9223372036854775807":"dist"}}}`: stoppingVendorUnset,
 		`{"config":{"allow-plugins":{"a/b":1}}}`:                          {allow: allowLayer{state: layerUnknown}},
 		`{"\u0000x":1,"config":{"allow-plugins":true}}`:                   {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
@@ -914,5 +914,28 @@ func TestAConfigStringWithNULMayStopComposer(t *testing.T) {
 	}
 	if got := readSettings([]byte(`{"config":{"cache-dir":"/srv/cache"}}`), false); got.opaque {
 		t.Error("a plain cache-dir is opaque")
+	}
+}
+
+// TestAPreferredInstallOutsideTheCheckedFormsMayStopComposer: a preferred-install array with an
+// integer key, a list with elements, or in a config.json a value that is not a string, makes a
+// home config.json opaque and a composer.json refused, and the checked forms do not.
+func TestAPreferredInstallOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
+	for document, want := range map[string]struct{ homeStops, manifestRefused bool }{
+		`{"config":{"preferred-install":{"0":"dist","*":"dist"}}}`: {true, true},
+		`{"config":{"preferred-install":{"-5":"source"}}}`:         {true, true},
+		`{"config":{"preferred-install":["dist"]}}`:                {true, true},
+		`{"config":{"preferred-install":{"*":1}}}`:                 {true, true},
+		`{"config":{"preferred-install":{"*":"dist"}}}`:            {false, false},
+		`{"config":{"preferred-install":{"a/*":"source"}}}`:        {false, false},
+		`{"config":{"preferred-install":{}}}`:                      {false, false},
+		`{"config":{"preferred-install":"auto"}}`:                  {false, false},
+	} {
+		if got := readSettings([]byte(document), false); got.opaque != want.homeStops {
+			t.Errorf("home %s: opaque %v, want %v", document, got.opaque, want.homeStops)
+		}
+		if got := readSettings([]byte(document), true); got.refused != want.manifestRefused {
+			t.Errorf("manifest %s: refused %v, want %v", document, got.refused, want.manifestRefused)
+		}
 	}
 }
