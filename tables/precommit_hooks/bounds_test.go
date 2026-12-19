@@ -372,7 +372,8 @@ func TestOversizedHookValuesAreNotHashed(t *testing.T) {
 // each `!` searched the rest of the file for a line break. The text check is one pass, so the file
 // lists nothing and has no warning in milliseconds, as do files yaml.v3 refuses with as many tags
 // and quotes and one it loads with as many tagged items. Each file is also checked for whether it
-// is malformed, so a valid one cannot pass by being refused early.
+// is malformed, so a valid one cannot pass by being refused early, and for whether it is truncated
+// or undecided, so none can pass by stopping early.
 func TestTextCheckIsLinear(t *testing.T) {
 	gemini := "# " + strings.Repeat("! ", 65500) + "x\nrepos: []\n"
 	for name, testCase := range map[string]struct {
@@ -396,9 +397,9 @@ func TestTextCheckIsLinear(t *testing.T) {
 		result := parseConfig([]byte(testCase.data))
 		elapsed := time.Since(start)
 		if len(result.Entries) != 0 || (result.UnreadableYAML > 0) != testCase.unreadable ||
-			result.Malformed != testCase.malformed {
-			t.Errorf("%s: result %+v, want unreadable %v and malformed %v", name, result,
-				testCase.unreadable, testCase.malformed)
+			result.Malformed != testCase.malformed || result.Truncated || result.Undecided {
+			t.Errorf("%s: result %+v, want unreadable %v, malformed %v, not truncated or undecided",
+				name, result, testCase.unreadable, testCase.malformed)
 		}
 		if !raceEnabled && elapsed > 2*time.Second {
 			t.Errorf("%s: parse took %v", name, elapsed)
