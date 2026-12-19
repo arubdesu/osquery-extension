@@ -666,8 +666,9 @@ func TestGenerationNumberPastInt64(t *testing.T) {
 	if len(got) != len(want) || got["big"] != want["big"] || got["over"] != want["over"] {
 		t.Errorf("generations %v, want %v", got, want)
 	}
-	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
-		t.Errorf("warnings %s, want one value dropped", joined)
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") ||
+		!strings.Contains(joined, "priority, generation or default_profile") {
+		t.Errorf("warnings %s, want one value dropped, naming generation", joined)
 	}
 }
 
