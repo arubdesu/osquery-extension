@@ -310,7 +310,8 @@ func TestManifestNameUnchecked(t *testing.T) {
 
 // TestStoreProbeChecksBudget: a budget that runs out at the last check a full read makes stops
 // the read before the store path of the profile on PATH is opened, so default_profile is left out
-// rather than set to 1 on a stopped read.
+// rather than set to 1 on a stopped read. That check comes after the manifest is read, so the
+// stopped read still has the manifest's package rows, which a stop at an earlier check would not.
 func TestStoreProbeChecksBudget(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -332,10 +333,17 @@ func TestStoreProbeChecksBudget(t *testing.T) {
 	if !stopped {
 		t.Errorf("a budget out at check %d did not stop the read", full)
 	}
+	packages := 0
 	for _, r := range rows {
 		if r.Entry.Source == sourceGeneration && r.Entry.DefaultProfile == "1" {
 			t.Errorf("default_profile 1 on a stopped read: %+v", r)
 		}
+		if r.Entry.Source == sourceProfile {
+			packages++
+		}
+	}
+	if packages == 0 {
+		t.Errorf("the stopped read has no package rows, so it stopped before the store probe: %+v", rows)
 	}
 }
 
