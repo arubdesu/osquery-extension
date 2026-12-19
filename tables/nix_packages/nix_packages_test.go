@@ -822,3 +822,21 @@ func TestRegularFileOnTheXDGProfilePath(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 }
+
+// TestRegularFileInPerUserIsNotCounted: a regular file in the per-user directory, such as a
+// README, holds no profiles, so it is neither counted as an unattributed directory nor, when it
+// has a rostered account's name, reported as an unreadable profiles directory.
+func TestRegularFileInPerUserIsNotCounted(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	testutil.WriteFile(t, filepath.Join(perUserDir, "README"), "not a profiles directory")
+	testutil.WriteFile(t, filepath.Join(perUserDir, "alice"), "not a profiles directory")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if found := warnings(rows); len(found) != 0 {
+		t.Errorf("warnings = %v", found)
+	}
+}

@@ -153,6 +153,9 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 		if _, asked := scope.userFilter[name]; scope.userFilter != nil && !asked {
 			continue
 		}
+		if perUserEntryIsFile(name) {
+			continue
+		}
 		// The count is reported under the per-user directory, so a constraint naming that directory
 		// keeps the directories it covers.
 		if !rostered || !validPerUserName(name) {
@@ -189,6 +192,19 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 			Code: warnProfilesTruncated, Limit: maxProfileEntries}})
 	}
 	return rows
+}
+
+// perUserEntryIsFile reports whether a per-user entry opens as something other than a directory,
+// such as a README, which holds no profiles. A symbolic link, which the open refuses, and an entry
+// that cannot be opened are not taken as files, so they are still counted or reported.
+func perUserEntryIsFile(name string) bool {
+	file, err := fsscan.OpenBeneath(nixParent, underNixParent(nixStateDir, perUserRel, name))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	return err == nil && !info.IsDir()
 }
 
 // validPerUserName reports whether a per-user directory's name can be reported in project_path.
