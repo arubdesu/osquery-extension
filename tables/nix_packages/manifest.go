@@ -390,8 +390,10 @@ var flakeURLQuery = map[string]map[string]attrRule{
 
 // parseFlakeURL reads a flake reference as a manifest writes it into the attributes of the input
 // it names, and checks them as a lock file's are. Modeled: `github:`, `gitlab:` and `sourcehut:`
-// references, `path:` with an absolute path, `git+https`, `git+http`, `git+ssh` and `git+file`
-// URLs, and, as an original reference, a flake id with an optional ref, bare or after `flake:`.
+// references, `path:` with an absolute path, `git://`, `git+https`, `git+http`, `git+ssh`,
+// `git+git` and `git+file` URLs, and, as an original reference, a flake id with an optional ref,
+// bare or after `flake:`. GitInputScheme::toURL in src/libfetchers/git.cc writes a `git://`
+// remote with its scheme unchanged, and inputFromURL reads it as a git input.
 func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 	if !urlChars(reference) {
 		return inputModel{}, false
@@ -430,7 +432,7 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 		put("type", typePath)
 		put("path", rest)
 		queryKind = typePath
-	case hasScheme && strings.HasPrefix(scheme, "git+"):
+	case hasScheme && (scheme == typeGit || strings.HasPrefix(scheme, "git+")):
 		put("type", typeGit)
 		put("url", strings.TrimPrefix(body, "git+"))
 		queryKind = typeGit

@@ -170,6 +170,7 @@ func TestParseFlakeURLForms(t *testing.T) {
 		"flake id rev":       {lockedRipgrep, "nixpkgs/" + revA, typeGitHub, "github.com", false},
 		"github brackets":    {lockedRipgrep, "github:o/r[1]", "", "", true},
 		"path brackets":      {"path:/srv/a[b]?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "path:/srv/a[b]", "", "", true},
+		"git scheme":         {"git://git.corp.example.com/team/flake?ref=main&rev=" + revA, "git://git.corp.example.com/team/flake?ref=main", typeGit, "git.corp.example.com", false},
 		"git port zero":      {"git+https://corp.example.com:0/repo?rev=" + revA, "nixpkgs", "", "", true},
 		"git bad escape":     {"git+https://corp.example.com/a%zz?rev=" + revA, "nixpkgs", "", "", true},
 	} {
