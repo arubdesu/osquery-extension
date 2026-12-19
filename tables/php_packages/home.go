@@ -104,6 +104,67 @@ type homeState struct {
 	// authReported each one whose config.json or auth.json findings a project's rows reported
 	// there, so a finding is not reported twice.
 	manifestReported, configReported, authReported map[string]bool
+	// reads keeps each read of a file below a Composer home, keyed by the home's rel and the
+	// file's path below it, so every project's lock file and the global install's rows are
+	// decided from one read of its install record. homeRows drops them.
+	reads map[string]keptRead
+	// globalChecked is set once globalSure is decided, as globalOK.
+	globalChecked, globalOK bool
+}
+
+// keptRead is one read of a file below a Composer home, as readBelow returns it.
+type keptRead struct {
+	data    []byte
+	finding *projectscan.Warning
+	present bool
+}
+
+// homeRead returns the read of files below the Composer home dirRel, each read once and kept
+// until homeRows drops them. A stop before a read is not kept.
+func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, dirRel string,
+	continueReads func() bool) func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
+	return func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
+		key := filepath.Clean(dirRel) + "\x00" + rel
+		if kept, found := state.reads[key]; found {
+			return kept.data, kept.finding, kept.present, false
+		}
+		if !continueReads() {
+			return nil, nil, false, true
+		}
+		data, finding, present := readBelow(home, owner, storage, dirRel, rel, maxLockfileSize)
+		if state.reads == nil {
+			state.reads = map[string]keptRead{}
+		}
+		state.reads[key] = keptRead{data, finding, present}
+		return data, finding, present, false
+	}
+}
+
+// globalSure reports whether every project's lock file can be complete as far as the Composer
+// home's global install is concerned. Composer loads the global install's plugins, with the
+// global install's own allow-plugins, before any project's composer.lock, and stops on an install
+// record it cannot read or on a plugin no rule decides (Factory::createComposer and
+// PluginManager::loadInstalledPlugins at 2.11.4), but only when the home has a composer.json, as
+// Factory::createGlobalComposer gives no global install without one. So it is set when the home
+// Composer uses is absent or has no composer.json, or its install record is fully read with every
+// plugin decided, as installed reports it. An unsure home reports false, and its findings already
+// leave every row incomplete.
+func (state *homeState) globalSure(home, owner string, storage fsscan.ErrClass,
+	continueReads func() bool) bool {
+	if state.unsure || len(state.dirs) != 1 {
+		return false
+	}
+	if !state.globalChecked {
+		state.globalChecked = true
+		dir := state.dirs[0]
+		state.globalOK = true
+		if dir.exists && dir.manifestPresent {
+			settings, allow := globalSettings(newReporter(""), dir, false, homeReported{})
+			state.globalOK = newReporter("").installed(settings, allow,
+				state.homeRead(home, owner, storage, dir.rel, continueReads), false)
+		}
+	}
+	return state.globalOK
 }
 
 // fileFinding is a finding about one of a Composer home's settings files.
@@ -224,6 +285,11 @@ func (states homeStates) stateFor(home, owner string, storage fsscan.ErrClass,
 	key := home + "\x00" + owner
 	if state, found := states[key]; found {
 		return state
+	}
+	// Accounts are scanned one at a time, so the reads another account kept, which its homeRows
+	// drops unless a stop skipped it, are dropped here, and at most one account's are kept.
+	for _, other := range states {
+		other.reads = nil
 	}
 	state := readHomeState(home, owner, storage, continueReads)
 	states[key] = state
@@ -566,6 +632,7 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		var rows []row
+		defer func() { state.reads = nil }()
 		if state.undetermined {
 			rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
 				Warning: projectscan.Warning{Code: warnHomeUndetermined}})
@@ -584,7 +651,7 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
-			rows = append(rows, globalRows(scope, dir, path, state.unsure, homeReported{
+			rows = append(rows, globalRows(state, scope, dir, path, homeReported{
 				manifestFile: state.manifestReported[dir.rel], homeConfigFile: state.configReported[dir.rel],
 				authFile: state.authReported[dir.rel]})...)
 		}
@@ -624,21 +691,15 @@ func globalSettings(report *reporter, dir composerHome, unsure bool,
 // project's rows reported under the project_path its global install uses.
 type homeReported map[string]bool
 
-// globalRows lists one Composer home's global install. When unsure is set, every plugin_allowed
+// globalRows lists one Composer home's global install, from the read of its install record the
+// projects' lock files were decided from, if any. When the account's homes are unsure, every plugin_allowed
 // is withheld and counted and every row is incomplete. Otherwise a home without a composer.json
 // loads no plugin, so its plugins read 0.
-func globalRows(scope projectscan.HomeScope, dir composerHome, path string, unsure bool,
+func globalRows(state *homeState, scope projectscan.HomeScope, dir composerHome, path string,
 	reported homeReported) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, unsure, reported)
-	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
-		if !scope.Continue() {
-			return nil, nil, false, true
-		}
-		data, finding, present := readBelow(scope.Home, scope.Owner, scope.Storage, dir.rel, rel,
-			maxLockfileSize)
-		return data, finding, present, false
-	}
-	report.installed(settings, allow, read, false)
+	settings, allow := globalSettings(report, dir, state.unsure, reported)
+	report.installed(settings, allow,
+		state.homeRead(scope.Home, scope.Owner, scope.Storage, dir.rel, scope.Continue), false)
 	return report.rows
 }

@@ -214,6 +214,25 @@ func projectRows(states homeStates,
 		// when the lock file's rows reported that finding, are not reported again beside the
 		// home's install record.
 		path := filepath.Join(scope.Home, dir.rel)
+		// checkRecords is set when the lock file's rows depend on the install records Composer
+		// loads first: Factory::createComposer runs PluginManager::loadInstalledPlugins, which
+		// reads the project's install record and, beside a Composer home with a composer.json,
+		// the global one, and runs isPluginAllowed on each plugin, before any command reads
+		// composer.lock (Factory.php:444-457 and PluginManager.php:107-117,542-586 at 2.11.4).
+		// recordsSure is set when each was fully read and lists no plugin that no allow-plugins
+		// value or rule decides, as installed reports it. The skip of a local plugin the root
+		// package no longer requires is not modeled, so such a plugin leaves the rows
+		// incomplete too.
+		checkRecords := lock.Present && !notSelected
+		recordsSure := true
+		homeRead := state.homeRead(scope.Home, scope.Owner, scope.Storage, dir.rel, scope.Continue)
+		if checkRecords && isHome {
+			// Composer run in the Composer home is the global install, so it loads only the
+			// home's install record, with the project's merged settings, and no other global
+			// install (Factory.php:329,446). The read is kept for the global install's rows.
+			recordsSure = !dir.unread &&
+				newReporter("").installed(settings, settings.allow, homeRead, true)
+		}
 		switch {
 		case !isHome:
 			// A project with no composer.json or composer.lock, which may be no PHP project,
@@ -221,19 +240,15 @@ func projectRows(states homeStates,
 			// only beside an install record row.
 			composerFiles := manifest.Present || manifest.Noted || lock.Present || lock.Noted
 			before := len(report.rows)
-			plugin := report.installed(settings, settings.allow, read, !composerFiles)
+			projectSure := report.installed(settings, settings.allow, read, !composerFiles)
 			if len(report.rows) > before {
 				reportHome()
 			}
-			// PluginManager::loadInstalledPlugins runs isPluginAllowed on each installed plugin
-			// in Factory::createComposer, before any command reads composer.lock, and with an
-			// empty allow-plugins it asks an interactive user or throws, also for a lock file
-			// whose plugin-api-version is below 2.2.0 (Factory.php:457 and
-			// PluginManager.php:213,747-750,799-807,878 at 2.11.4). So the lock file's rows are
-			// incomplete when the install record lists a plugin, or a package whose type is
-			// withheld, and the merged allow-plugins is empty or unknown.
-			if plugin && !settings.allow.isBoolean && len(settings.allow.rules) == 0 {
-				report.installedPluginBlocks()
+			// An unsure home already leaves every row incomplete beside its findings, and its
+			// global install record is not looked at for the lock file.
+			if checkRecords {
+				recordsSure = projectSure && (state.unsure ||
+					state.globalSure(scope.Home, scope.Owner, scope.Storage, scope.Continue))
 			}
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
@@ -269,8 +284,11 @@ func projectRows(states homeStates,
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
 				homeConfigFile: report.reportedFinding(homeConfigFile, dir.configFinding),
 				authFile:       dir.auth && report.reported[authFile]})
-			globalReport.installed(global, allow, read, false)
+			globalReport.installed(global, allow, homeRead, false)
 			report.rows = append(report.rows, globalReport.rows...)
+		}
+		if checkRecords && !recordsSure {
+			report.installedPluginBlocks()
 		}
 		if phar.Present {
 			for _, entry := range phar.Entries {
@@ -377,9 +395,10 @@ func (report *reporter) blame(file string, setting settingMask) {
 // file's values_dropped, and the settings file that left it unknown, if any, is blamed. When
 // settings.homeUnsure is set, every plugin_allowed is NULL and every row incomplete, and the
 // findings about the home's files are already reported. Its rows are complete when nothing was
-// left out and neither incomplete nor settings.homeUnsure is set.
+// left out and neither incomplete nor settings.homeUnsure is set. undecided is set when a plugin
+// row's plugin_allowed is NULL or a package's type is withheld.
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
-	incomplete bool) {
+	incomplete bool) (undecided bool) {
 	dropped := result.DroppedValues
 	matcher := newAllowMatcher(settings.allow)
 	for index := range result.Entries {
@@ -393,7 +412,11 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 			}
 			report.blame(settings.preferFrom, settingPrefer)
 		}
-		if entry.plugin() != "1" {
+		switch entry.plugin() {
+		case "0":
+			continue
+		case "":
+			undecided = true
 			continue
 		}
 		value, unknown := matcher.pluginAllowed(entry.Name)
@@ -402,6 +425,7 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		}
 		entry.PluginAllowed = value
 		if unknown {
+			undecided = true
 			dropped++
 			report.blame(settings.allowFrom, settingAllow)
 		}
@@ -426,10 +450,11 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: finding})
 	}
+	return undecided
 }
 
 // installedPluginBlocks marks the lock file's package rows incomplete, beside
-// php_lockfile_installed_plugin, when there are any.
+// php_lockfile_install_record_unchecked, when there are any.
 func (report *reporter) installedPluginBlocks() {
 	found := false
 	for index := range report.rows {
@@ -439,7 +464,7 @@ func (report *reporter) installedPluginBlocks() {
 	}
 	if found {
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: lockFile,
-			Warning: projectscan.Warning{Code: warnLockfileInstalledPlugin}})
+			Warning: projectscan.Warning{Code: warnLockfileRecordUnchecked}})
 	}
 }
 
@@ -448,11 +473,14 @@ func (report *reporter) installedPluginBlocks() {
 // vendorDirRel accepts, is not followed: php_vendor_dir_unread says so, beside the finding about
 // the settings file that made it unknown or a values_dropped row about the one that set it,
 // unless quiet is set, for a project with no composer.json or composer.lock, which reports only
-// an install record it found. It reports whether it listed a plugin, or a package whose type is
-// withheld.
+// an install record it found. It reports whether the install record was fully read, absent or
+// read with no entry dropped and none past the limit, below a vendor-dir no unread settings file
+// can move, and every plugin it lists has a plugin_allowed of 1 or 0, with no package's type
+// withheld. Composer loads that record's plugins before it reads composer.lock, and stops on one
+// it cannot read or on a plugin no rule decides (PluginManager::loadInstalledPlugins at 2.11.4).
 func (report *reporter) installed(settings merged, allow allowLayer,
 	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool),
-	quiet bool) bool {
+	quiet bool) (sure bool) {
 	unread := row{ProjectPath: report.path, SourceFile: installedOtherFile,
 		Warning: projectscan.Warning{Code: warnVendorDirUnread}}
 	if settings.vendor.state == layerUnknown {
@@ -486,7 +514,7 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 			report.rows = append(report.rows, unread)
 			report.blame(homeConfigFile, settingVendor)
 		}
-		return false
+		return !settings.vendorUnsure
 	case finding != nil:
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: *finding})
@@ -502,11 +530,6 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 	if settings.vendorUnsure {
 		report.blame(homeConfigFile, settingVendor)
 	}
-	report.entries(result, sourceFile, settings, settings.vendorUnsure)
-	for _, entry := range result.Entries {
-		if entry.plugin() != "0" {
-			return true
-		}
-	}
-	return false
+	undecided := report.entries(result, sourceFile, settings, settings.vendorUnsure)
+	return !undecided && !settings.vendorUnsure && !result.Truncated && result.Dropped == 0
 }

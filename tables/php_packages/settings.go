@@ -492,13 +492,14 @@ func newAllowMatcher(allow allowLayer) allowMatcher {
 // pluginAllowed is the plugin_allowed column for a plugin package, as PluginManager's
 // isPluginAllowed decides at 2.11.4 on the merged allow-plugins, reported as "1", "0" or "" for
 // NULL. A boolean decides for every plugin. Otherwise the first pattern that matches the name
-// decides, and only the boolean true allows. With patterns and no match, Composer skips the plugin
-// or asks, so the plugin does not run until a file allows it, which is "0". An empty array, which
-// is also what Composer has when neither file sets allow-plugins, is NULL and unknown: Composer
-// then asks an interactive user, refuses composer/package-versions-deprecated, or stops when the
-// lock file's plugin-api-version is below 2.2.0 and the run is not interactive
-// (PluginManager.php:749-751,801-822). unknown is set whenever the column is NULL, so the value is
-// counted and the row's file is incomplete.
+// decides, and only the boolean true allows. With patterns and no match, Composer refuses
+// composer/package-versions-deprecated without asking, which is "0", and asks an interactive user
+// about any other plugin or stops (PluginManager.php:820-882), which is NULL and unknown. An empty
+// array, which is also what Composer has when neither file sets allow-plugins, is NULL and
+// unknown: Composer then asks an interactive user, or stops when the lock file's
+// plugin-api-version is below 2.2.0 and the run is not interactive (PluginManager.php:749-751,
+// 801-822). unknown is set whenever the column is NULL, so the value is counted and the row's
+// file is incomplete.
 func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bool) {
 	allow := matcher.allow
 	if allow.isBoolean {
@@ -516,10 +517,10 @@ func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bo
 			return "0", false
 		}
 	}
-	if allow.state == layerUnknown || len(allow.rules) == 0 {
-		return "", true
+	if allow.state == layerSet && len(allow.rules) > 0 && name == "composer/package-versions-deprecated" {
+		return "0", false
 	}
-	return "0", false
+	return "", true
 }
 
 // globMatch reports whether name matches an allow-plugins pattern as

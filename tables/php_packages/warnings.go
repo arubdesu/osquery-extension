@@ -16,7 +16,7 @@ const (
 	warnLockfileNotSelected     warnCode = "php_lockfile_not_selected"
 	warnLockfileDisabled        warnCode = "php_lockfile_disabled"
 	warnLockfileNoDevList       warnCode = "php_lockfile_no_dev_list"
-	warnLockfileInstalledPlugin warnCode = "php_lockfile_installed_plugin"
+	warnLockfileRecordUnchecked warnCode = "php_lockfile_install_record_unchecked"
 	warnSettingsUnusable        warnCode = "php_settings_unusable"
 	warnSettingsChanged         warnCode = "php_settings_changed"
 	warnVendorDirUnread         warnCode = "php_vendor_dir_unread"
@@ -54,9 +54,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileNoDevList: "this composer.lock has no packages-dev list, so Composer refuses it " +
 		"for an install with dev requirements, the default, and reads it only with --no-dev; its " +
 		"packages are listed as incomplete",
-	warnLockfileInstalledPlugin: "the install record beside this composer.lock lists a plugin, or " +
-		"a package whose type is not reported, and the merged allow-plugins is empty or not known, " +
-		"where Composer asks an interactive user about the plugin or stops before it reads this " +
+	warnLockfileRecordUnchecked: "an install record Composer loads before this composer.lock, " +
+		"the project's or the Composer home's global one, was not fully read, or lists a plugin, or " +
+		"a package whose type is not reported, that no allow-plugins value or rule allows or " +
+		"denies, where Composer may ask an interactive user or stop before it reads this " +
 		"composer.lock; its packages are listed as incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
 		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +

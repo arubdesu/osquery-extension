@@ -246,13 +246,13 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 		"an empty object is unset":     {"", `{"config":{"allow-plugins":{}}}`, ""},
 		"the project allows":           {"", allowInstallers, "1"},
 		"the project denies":           {"", `{"config":{"allow-plugins":{"composer/*":false}}}`, "0"},
-		"no pattern matches":           {"", `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
+		"no pattern matches":           {"", `{"config":{"allow-plugins":{"other/x":true}}}`, ""},
 		"case is ignored":              {"", `{"config":{"allow-plugins":{"Composer/Install*":true}}}`, "1"},
 		"the home allows":              {`{"config":{"allow-plugins":{"composer/installers":true}}}`, `{}`, "1"},
 		"the project's pattern first":  {`{"config":{"allow-plugins":{"composer/*":true}}}`, `{"config":{"allow-plugins":{"composer/installers":false}}}`, "0"},
 		"the home's pattern after":     {`{"config":{"allow-plugins":{"composer/*":true}}}`, `{"config":{"allow-plugins":{"other/x":false}}}`, "1"},
 		"the project's true wins":      {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":true}}`, "1"},
-		"the home's false is replaced": {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
+		"the home's false is replaced": {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":{"other/x":true}}}`, ""},
 		"a repeated key keeps its last": {"", `{"config":{"allow-plugins":{"composer/installers":true,` +
 			`"composer/installers":false}}}`, "0"},
 		"an unknown home the project cannot decide": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, ""},
@@ -262,6 +262,7 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 		"a home list is no settings":                {`[{"config":{"allow-plugins":false}}]`, allowInstallers, "1"},
 		"package-versions-deprecated unset":         {"", `{}`, ""},
 		"package-versions-deprecated allowed":       {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
+		"package-versions-deprecated unmatched":     {"", `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
 		"package-versions-deprecated unknown":       {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1961,7 +1962,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
 		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread, warnLockfileNoDevList,
-		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread, warnLockfileInstalledPlugin,
+		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread, warnLockfileRecordUnchecked,
 		projectscan.WarnSourceLinkRefused} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
@@ -2110,37 +2111,107 @@ func TestAnUnsureHomeIsReportedOnlyBesideRows(t *testing.T) {
 	}
 }
 
-// TestAnInstalledPluginComposerMayStopOnLeavesTheLockIncomplete: with an empty allow-plugins,
-// Composer asks about or stops on an installed plugin before it reads composer.lock, for a lock
-// file of any plugin-api-version, so the lock file's rows are incomplete beside
-// php_lockfile_installed_plugin, and a boolean or a pattern list leaves them complete.
-func TestAnInstalledPluginComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
+// TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete: Composer loads the project's
+// install record, and the global install's beside a Composer home with a composer.json, and runs
+// isPluginAllowed on each plugin before it reads composer.lock, so the lock file's rows are
+// complete only when each record was fully read and every plugin in it is allowed or denied,
+// and incomplete beside one php_lockfile_install_record_unchecked otherwise.
+func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
+	deprecated := strings.Replace(installersEntry, "composer/installers",
+		"composer/package-versions-deprecated", 1)
+	badName := strings.Replace(installersEntry, `"composer/installers"`, `"Not A Name"`, 1)
 	for name, testCase := range map[string]struct {
-		manifest, pluginAPI string
-		incomplete          bool
+		manifest, pluginAPI, installed string
+		// homeManifest and homeInstalled are the Composer home's composer.json and install
+		// record, none when empty.
+		homeManifest, homeInstalled string
+		incomplete                  bool
 	}{
-		"pre-2.2 and empty":   {`{}`, "2.1.0", true},
-		"2.6 and empty":       {`{}`, "2.6.0", true},
-		"an allowing pattern": {allowInstallers, "2.1.0", false},
-		"false":               {`{"config":{"allow-plugins":false}}`, "2.1.0", false},
-		"a missing pattern":   {`{"config":{"allow-plugins":{"other/*":true}}}`, "2.6.0", false},
+		"pre-2.2 and empty":   {manifest: `{}`, pluginAPI: "2.1.0", installed: installedWith(nil, installersEntry), incomplete: true},
+		"2.6 and empty":       {manifest: `{}`, pluginAPI: "2.6.0", installed: installedWith(nil, installersEntry), incomplete: true},
+		"an allowing pattern": {manifest: allowInstallers, pluginAPI: "2.1.0", installed: installedWith(nil, installersEntry)},
+		"false":               {manifest: `{"config":{"allow-plugins":false}}`, pluginAPI: "2.1.0", installed: installedWith(nil, installersEntry)},
+		"a missing pattern": {manifest: `{"config":{"allow-plugins":{"other/*":true}}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, installersEntry), incomplete: true},
+		"package-versions-deprecated unmatched": {manifest: `{"config":{"allow-plugins":{"other/*":true}}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, deprecated)},
+		"a malformed record": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: `{bad`, incomplete: true},
+		"a dropped entry": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, badName), incomplete: true},
+		"an unread vendor-dir": {manifest: `{"config":{"allow-plugins":true,"vendor-dir":"/opt/v"}}`,
+			pluginAPI: "2.6.0", incomplete: true},
+		"no record": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0"},
+		"a global plugin the home does not decide": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", homeManifest: `{"config":{"allow-plugins":{"other/*":true}}}`,
+			homeInstalled: installedWith(nil, installersEntry), incomplete: true},
+		"a global plugin the home allows": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", homeManifest: allowInstallers, homeInstalled: installedWith(nil, installersEntry)},
+		"a malformed global record": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			homeManifest: `{}`, homeInstalled: `{bad`, incomplete: true},
+		"a global record without a home composer.json": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", homeInstalled: `{bad`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lock := strings.Replace(lockWith(monologEntry), `"2.6.0"`, strconv.Quote(testCase.pluginAPI), 1)
-			home, _ := projectWith(t, map[string]string{manifestFile: testCase.manifest, lockFile: lock,
-				installedDefaultFile: installedWith(nil, installersEntry)})
+			files := map[string]string{manifestFile: testCase.manifest, lockFile: lock}
+			if testCase.installed != "" {
+				files[installedDefaultFile] = testCase.installed
+			}
+			home, _ := projectWith(t, files)
+			composerHome := filepath.Join(home, composerHomeRel())
+			if testCase.homeManifest != "" {
+				testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), testCase.homeManifest)
+			}
+			if testCase.homeInstalled != "" {
+				testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+					testCase.homeInstalled)
+			}
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 			wantComplete := "1"
 			if testCase.incomplete {
 				wantComplete = "0"
 			}
+			found := false
 			for _, r := range rows {
-				if r["package_name"] == "monolog/monolog" && r["scan_complete"] != wantComplete {
-					t.Errorf("lock row = %v", r)
+				if r["package_name"] == "monolog/monolog" && r["source_file"] == lockFile {
+					found = true
+					if r["scan_complete"] != wantComplete {
+						t.Errorf("lock row = %v", r)
+					}
 				}
 			}
-			if hasWarning(rows, lockFile, warnLockfileInstalledPlugin) != testCase.incomplete {
+			if !found {
+				t.Errorf("no lock row: %v", rows)
+			}
+			if hasWarning(rows, lockFile, warnLockfileRecordUnchecked) != testCase.incomplete {
 				t.Errorf("warnings = %v", warnings(rows))
+			}
+		})
+	}
+}
+
+// TestAComposerHomeProjectChecksItsOwnInstallRecord: Composer run in the Composer home is the
+// global install, which loads the home's install record before composer.lock, so a plugin no rule
+// decides there leaves the home's lock file incomplete, with its global row NULL and counted,
+// both when homeRows lists the home and when a project_path constraint names it.
+func TestAComposerHomeProjectChecksItsOwnInstallRecord(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile),
+		`{"config":{"allow-plugins":{"other/*":true}}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, composerHome)
+	for name, qc := range map[string]table.QueryContext{"every row": {}, "the home's path": onPath(composerHome)} {
+		t.Run(name, func(t *testing.T) {
+			rows := run(t, roster(map[string]string{"alice": home}), qc)
+			want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+				"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+			if got := packages(rows); !reflect.DeepEqual(got, want) ||
+				!hasWarning(rows, lockFile, warnLockfileRecordUnchecked) {
+				t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 			}
 		})
 	}
