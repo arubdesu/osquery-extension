@@ -38,6 +38,7 @@ go_test(
     embed = [":swift_packages"],
     deps = [
         "//pkg/fsscan",
+        "//pkg/projectscan",
         "//pkg/testutil",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
