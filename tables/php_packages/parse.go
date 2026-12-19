@@ -292,9 +292,9 @@ func readMembers(raw []byte) (packageMembers, bool) {
 // too, as is a member checkTypedMembers refuses, and an entry whose check is undecided is dropped
 // and counted. installed is set for an install record's entry, whose `installation-source` says whether
 // Composer installed the dist or the source, which then decides the location. It drops, with
-// listed false, an entry whose version is false or whose name or version fails its grammar, lists
-// an entry whose version is a number or true with the version withheld, and counts each value it
-// does not report in result.DroppedValues.
+// listed false, an entry whose name or string version fails its grammar, lists an entry whose
+// version is a number or a boolean with the version withheld, and counts each value it does not
+// report in result.DroppedValues.
 func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry, listed,
 	malformed bool) {
 	if len(raw) == 0 || raw[0] != '{' {
@@ -342,10 +342,10 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	}
 	name, _ := jsonString(members.name)
 	version, versionOK := jsonString(members.version)
-	// createObject casts a number or true to a string before it normalizes it, and false to "",
-	// which normalize refuses (ArrayLoader.php:122-126 at 2.11.4). The cast is not modeled, so the
-	// entry is listed with the version withheld and counted.
-	versionWithheld := !jsonIsString(members.version) && !bytes.Equal(members.version, []byte("false"))
+	// createObject casts a number or a boolean to a string, false to "", and normalizes it only
+	// when the entry has no string version_normalized (ArrayLoader.php:122-145 at 2.11.4). The
+	// cast is not modeled, so the entry is listed with the version withheld and counted.
+	versionWithheld := !jsonIsString(members.version)
 	if !validName(name) || !versionWithheld && (!versionOK || !validVersion(version)) {
 		result.Dropped++
 		return phpEntry{}, false, false

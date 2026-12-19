@@ -36,7 +36,7 @@ import (
 func PHPPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name"),
-		// The version as written, such as v6.4.3 or dev-main, empty when it is a number or true.
+		// The version as written, such as v6.4.3 or dev-main, empty when it is a number or a boolean.
 		table.TextColumn("version"),
 		// The package type as written, such as library, composer-plugin or wordpress-plugin, empty
 		// when the entry has none, which Composer reads as library.
