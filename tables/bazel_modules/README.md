@@ -67,7 +67,7 @@ On a listed row, `scan_complete = 1` means the lock file was read in full and ev
 | --- | --- | --- |
 | `bazel_lockfile_malformed` | this MODULE.bazel.lock is not a JSON object whose lockFileVersion Bazel reads as an integer | a lock file |
 | `bazel_lockfile_version_unsupported` | this MODULE.bazel.lock has a lockFileVersion other than 11 to 28 | a lock file |
-| `bazel_lockfile_not_modeled` | this MODULE.bazel.lock has no moduleExtensions, or has them in a form this table does not check against Bazel's reader, or has a key Bazel can read as different text | a lock file |
+| `bazel_lockfile_not_modeled` | this MODULE.bazel.lock has no moduleExtensions, or has moduleExtensions, facts or factsVersions in a form this table does not check against Bazel's reader, or has a key Bazel can read as different text | a lock file |
 | `values_dropped` | registry file hashes or yanked versions in this lock file have a URL, module name, version or hash outside the form this table reads | a lock file, `count=` |
 | `entries_truncated` | this lock file lists more module versions or registry file hashes than this scan reads, one row for each cap reached | a lock file, `limit=` with that cap, 10,000 or 40,000 |
 | `bazel_yanked_versions_truncated` | this lock file lists more yanked versions than this scan reads | a lock file, `limit=` |

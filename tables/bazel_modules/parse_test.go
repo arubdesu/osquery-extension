@@ -488,6 +488,14 @@ func TestParseLockFacts(t *testing.T) {
 	}
 }
 
+// TestNotModeledSentenceNamesFacts: the bazel_lockfile_not_modeled sentence names facts and
+// factsVersions, which also give the code.
+func TestNotModeledSentenceNamesFacts(t *testing.T) {
+	if sentence := warnSentences[warnLockNotModeled]; !strings.Contains(sentence, "facts or factsVersions") {
+		t.Errorf("sentence = %q", sentence)
+	}
+}
+
 // TestParseLockExtensionAllocations: a lock file at the size cap made of module extension records
 // allocates a bounded multiple of its size.
 func TestParseLockExtensionAllocations(t *testing.T) {
