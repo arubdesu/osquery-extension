@@ -142,7 +142,7 @@ func buildRows(values []parsed, stats *wrapperStats) []row {
 // not looked at.
 func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	project := &bazelProject{version: version.bazelVersion, readersDiffer: version.bazelReadersDiffer,
-		nearest: rc.bazeliskrc, nearestUnread: rc.noted}
+		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile)}
 	switch {
 	case stats == nil || !stats.root || stats.earlier || wrapper.noted:
 		project.wrapperUndecided = true
@@ -167,6 +167,10 @@ var bazelGOOS = runtime.GOOS
 // earlier when a wrapper Bazelisk tries before tools/bazel can be there.
 type wrapperStats struct {
 	root, earlier bool
+	// rcNotFile is set when the first .bazeliskrc from the project root up to the home that is
+	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
+	// such as a FIFO, which projectscan's upward search walks past.
+	rcNotFile bool
 }
 
 // wrapperProbe keeps what Observe found at one project root until Build takes it.
@@ -196,7 +200,50 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 			break
 		}
 	}
+	if there, _, _ := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there {
+		stats.rcNotFile = nearestRcNotFile(home, projectRel)
+	}
 	probe.rel, probe.stats = projectRel, stats
+}
+
+// nearestRcNotFile reports whether the first .bazeliskrc from projectRel up to the home that
+// ws.FindFile stops at, anything but an absent name or a directory, is not a regular file. One
+// that cannot be opened or inspected ends the search as projectscan's does, which reports it
+// unread.
+func nearestRcNotFile(home, projectRel string) bool {
+	for _, dir := range bazelAncestorDirs(projectRel) {
+		file, err := fsscan.OpenBeneath(home, filepath.Join(dir, bazeliskrcFile))
+		if err != nil {
+			if fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+				continue
+			}
+			return false
+		}
+		info, err := file.Stat()
+		_ = file.Close()
+		switch {
+		case err != nil:
+			return false
+		case info.IsDir():
+			continue
+		}
+		return !info.Mode().IsRegular()
+	}
+	return false
+}
+
+// bazelAncestorDirs is rel, then each parent up to the home, ".", as projectscan's upward search
+// visits them. A path the home does not contain is itself only.
+func bazelAncestorDirs(rel string) []string {
+	if rel != "." && !filepath.IsLocal(rel) {
+		return []string{rel}
+	}
+	dirs := []string{rel}
+	for rel != "." {
+		rel = filepath.Dir(rel)
+		dirs = append(dirs, rel)
+	}
+	return dirs
 }
 
 // take returns what observe found at projectRel, or nil when it did not look there last, and

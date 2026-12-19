@@ -182,3 +182,19 @@ func TestBazelWrapperNotExecutable(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazeliskrcFIFO: Bazelisk's ws.FindFile stops at a .bazeliskrc that is a FIFO, which the
+// upward search walks past, so the row does not take ~/.bazeliskrc's settings as the nearest
+// file's and is incomplete, with bazeliskrc_unread.
+func TestBazeliskrcFIFO(t *testing.T) {
+	home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": ""})
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "USE_BAZEL_VERSION=8.0.0\n")
+	if err := syscall.Mkfifo(filepath.Join(project, bazeliskrcFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, bazeliskrcFile+": "+warnSentences[warnBazeliskrcUnread]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
