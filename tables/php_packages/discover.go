@@ -165,7 +165,15 @@ func projectRows(states homeStates,
 			// Composer stops in PluginManager's constructor on such an allow-plugins before it
 			// reads composer.lock for any command, so every row is incomplete.
 			allowStops := !notSelected && settings.allow.mayStop()
-			report.entries(lock, lockFile, settings, notSelected || disabled || lockUnknown || allowStops)
+			report.entries(lock, lockFile, settings,
+				notSelected || disabled || lockUnknown || allowStops || lock.NoDevList)
+			if lock.NoDevList {
+				// A default install reads the lock file with its dev requirements and refuses
+				// one without them (InstallCommand.php:137, Installer.php:787 at 2.11.4), and
+				// only --no-dev reads its packages.
+				report.rows = append(report.rows, row{SourceFile: lockFile,
+					Warning: projectscan.Warning{Code: warnLockfileNoDevList}})
+			}
 			switch {
 			case notSelected:
 				report.rows = append(report.rows, row{SourceFile: lockFile,

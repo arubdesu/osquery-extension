@@ -756,6 +756,23 @@ func TestALockFileTheSettingsDisableIsIncomplete(t *testing.T) {
 	}
 }
 
+// TestALockWithoutADevListIsIncomplete: a composer.lock whose packages-dev is absent or null,
+// which Composer refuses for a default install, lists its packages incomplete with
+// php_lockfile_no_dev_list.
+func TestALockWithoutADevListIsIncomplete(t *testing.T) {
+	for _, lock := range []string{`{"packages":[` + monologEntry + `]}`,
+		`{"packages":[` + monologEntry + `],"packages-dev":null}`} {
+		home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lock})
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
+			t.Errorf("%s: packages = %v", lock, got)
+		}
+		if !hasWarning(rows, lockFile, warnLockfileNoDevList) {
+			t.Errorf("%s: warnings = %v", lock, warnings(rows))
+		}
+	}
+}
+
 // TestAMalformedLockListsNothing: a lock file Composer refuses lists nothing and is reported,
 // and the project's install record is still listed.
 func TestAMalformedLockListsNothing(t *testing.T) {
@@ -1547,7 +1564,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
 		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
-		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread,
+		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread, warnLockfileNoDevList,
 		projectscan.WarnSourceLinkRefused} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)

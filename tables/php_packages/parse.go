@@ -80,6 +80,9 @@ type parseResult struct {
 	// when the file has more entries than are read.
 	Dropped, DroppedValues int
 	Truncated              bool
+	// NoDevList is set for a composer.lock whose `packages-dev` is absent or null, which
+	// Locker::getLockedRepository(true) refuses (Locker.php:183-189 at 2.11.4).
+	NoDevList bool
 }
 
 // maxEntriesPerFile bounds the package entries read from one lock file or install record. A large
@@ -729,6 +732,7 @@ func parseLock(data []byte) parseResult {
 		return parseResult{Malformed: true}
 	}
 	var result parseResult
+	result.NoDevList = jsonNull(packagesDev)
 	if hasEntries && phpArray(aliases) {
 		aliasState, targets := aliasesModeled(aliases)
 		switch {
