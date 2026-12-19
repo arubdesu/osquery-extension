@@ -325,7 +325,7 @@ func TestBazeliskrcProbeStorageChecks(t *testing.T) {
 		}
 		return saved.ProbeProject(base, rel)
 	}
-	scanner := newScanner(map[string]*bazelHome{})
+	scanner := newScanner(map[string]*bazelHome{}, func() bool { return true })
 	projectRel := filepath.Join("netmount", "app")
 	scanner.Observe(home, fsscan.ClassNone, projectRel)
 	values := make([]parsed, bazeliskrcIndex+1)

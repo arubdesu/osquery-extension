@@ -67,9 +67,11 @@ type row = projectscan.Row[wrapperEntry, struct{}]
 // newScanner is the scan of the wrapper files in each recorded project and the distribution
 // folders in each home. homes receives what each home's ~/.bazeliskrc gave, keyed by homeKey,
 // which generate needs to settle the Bazelisk project rows: the home rows are read after the
-// projects, and Build cannot read a file outside the project.
-func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, struct{}, parsed] {
-	probe := &wrapperProbe{}
+// projects, and Build cannot read a file outside the project. budget reports whether the scan's
+// time budget and the query remain, for the upward .bazeliskrc probe, which Observe makes after a
+// single budget check.
+func newScanner(homes map[string]*bazelHome, budget func() bool) projectscan.Scanner[wrapperEntry, struct{}, parsed] {
+	probe := &wrapperProbe{budget: budget}
 	return projectscan.Scanner[wrapperEntry, struct{}, parsed]{
 		Files:          sourceFiles,
 		MaxFileSize:    maxFileSize,
@@ -179,8 +181,9 @@ type wrapperStats struct {
 
 // wrapperProbe keeps what Observe found at one project root until Build takes it.
 type wrapperProbe struct {
-	rel   string
-	stats *wrapperStats
+	rel    string
+	stats  *wrapperStats
+	budget func() bool
 }
 
 // observe looks at the names Bazelisk stats at the project root, opened as a source file is,
@@ -211,7 +214,7 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {
-		stats.rcNotFile = nearestRcNotFile(home, homeStorage, projectRel)
+		stats.rcNotFile = nearestRcNotFile(home, homeStorage, projectRel, probe.budget)
 	}
 	probe.rel, probe.stats = projectRel, stats
 }
@@ -244,9 +247,13 @@ func wrapperStat(home string, homeStorage fsscan.ErrClass, projectRel string) (t
 // reading the file it names or reporting the settings unread, so a FIFO above it is not what
 // either reads. A directory above the project root first passes the storage checks projectscan's
 // upward search makes, and one they refuse ends the search unopened, as projectscan reports the
-// settings unread there.
-func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string) bool {
+// settings unread there. A search the budget stops before a directory reports true, as what
+// Bazelisk reads is then not known, and the settings are reported unread.
+func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string, budget func() bool) bool {
 	for _, dir := range bazelAncestorDirs(projectRel) {
+		if !budget() {
+			return true
+		}
 		if dir != projectRel && dir != "." && !ancestorStoredAlike(home, homeStorage, dir) {
 			return false
 		}

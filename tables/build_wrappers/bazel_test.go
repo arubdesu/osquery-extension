@@ -13,6 +13,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -864,6 +865,27 @@ func TestFormatPlatforms(t *testing.T) {
 		if len(got) != 2 || got[0] != (formatPlatform{goos, "x86_64", suffix}) ||
 			got[1] != (formatPlatform{goos, "arm64", suffix}) {
 			t.Errorf("%s: %v", goos, got)
+		}
+	}
+}
+
+// TestBazeliskrcProbeStopsWithTheBudget: the upward .bazeliskrc probe checks the budget before
+// each directory, and a probe the budget stops reports the settings unread rather than absent.
+func TestBazeliskrcProbeStopsWithTheBudget(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	projectRel := filepath.Join("a", "b", "app")
+	testutil.WriteFile(t, filepath.Join(home, projectRel, bazelVersionFile), "7.4.1\n")
+	testutil.WriteFile(t, filepath.Join(home, projectRel, "MODULE.bazel"), "")
+	values := make([]parsed, bazeliskrcIndex+1)
+	values[bazelVersionIndex] = parsed{present: true, bazelVersion: bazelVersionLine{text: "7.4.1"}}
+	for _, remains := range []bool{true, false} {
+		checks := 0
+		scanner := newScanner(map[string]*bazelHome{}, func() bool { checks++; return remains })
+		scanner.Observe(home, fsscan.ClassNone, projectRel)
+		rows := scanner.Build(devclients.Project{Rel: projectRel}, values)
+		if len(rows) != 1 || rows[0].Entry.Bazel == nil || rows[0].Entry.Bazel.nearestUnread == remains ||
+			checks == 0 {
+			t.Errorf("budget %v: %d checks, rows = %+v", remains, checks, rows)
 		}
 	}
 }

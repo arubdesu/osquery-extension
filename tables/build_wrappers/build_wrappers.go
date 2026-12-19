@@ -29,6 +29,7 @@ package build_wrappers
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/osquery/osquery-go/plugin/table"
 
@@ -153,7 +154,11 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
 	homes := map[string]*bazelHome{}
-	found := newScanner(homes).DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	// The scan sets its own deadline from the same budget just after this one, so this one
+	// passes first.
+	deadline := time.Now().Add(fsscan.WalkTimeout())
+	budget := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
+	found := newScanner(homes, budget).DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range settleBazelRows(found, homes) {
 		rows = append(rows, publish(r))
