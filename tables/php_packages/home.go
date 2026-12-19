@@ -3,8 +3,8 @@ package php_packages
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
+	"slices"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -132,15 +132,47 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		state.undecided = true
 		xdgLayer, xdgFindings := projectLayerOf(xdg)
 		dotLayer, dotFindings := projectLayerOf(dot)
-		if reflect.DeepEqual(xdgLayer, dotLayer) {
-			state.layer = xdgLayer
+		var agree bool
+		state.layer, agree = agreeingLayer(xdgLayer, dotLayer)
+		if agree {
 			state.findings = append(xdgFindings, dotFindings...)
 		} else {
-			state.layer = unknownLayer
 			state.findings = []projectscan.Warning{{Code: warnHomeUndecided}}
 		}
 	}
 	return state
+}
+
+// agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
+// be the one Composer uses: each setting whose effective value is the same in both, with an unset
+// value read as Composer's default (`vendor` and an empty allow-plugins, which merge as an unset
+// one does), and unknown where they differ. agree is false when a setting differs.
+func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool) {
+	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
+	effectiveVendor := func(vendor vendorLayer) vendorLayer {
+		if vendor.state == layerUnset {
+			return defaultVendor
+		}
+		return vendor
+	}
+	effectiveAllow := func(allow allowLayer) allowLayer {
+		if allow.state == layerUnset {
+			return allowLayer{state: layerSet}
+		}
+		return allow
+	}
+	agree = true
+	layer.vendor = effectiveVendor(first.vendor)
+	if layer.vendor != effectiveVendor(second.vendor) {
+		layer.vendor, agree = vendorLayer{state: layerUnknown}, false
+	}
+	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
+	layer.allow = firstAllow
+	if firstAllow.state != secondAllow.state || firstAllow.isBoolean != secondAllow.isBoolean ||
+		firstAllow.boolean != secondAllow.boolean || !slices.Equal(firstAllow.rules, secondAllow.rules) {
+		layer.allow, agree = allowLayer{state: layerUnknown}, false
+	}
+	return layer, agree
 }
 
 // projectLayerOf is the config.json layer a Composer home gives the projects, and the findings

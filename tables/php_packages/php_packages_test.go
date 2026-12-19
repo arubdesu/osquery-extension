@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -416,6 +417,29 @@ func TestAnUndecidedComposerHomeIsReported(t *testing.T) {
 	}
 	if got := packages(found); len(got) != 1 || !strings.Contains(got[0], "plugin=1/1 complete=1") {
 		t.Errorf("with /etc/xdg: packages = %v", got)
+	}
+}
+
+// TestAnUndecidedHomeKeepsTheSettingsThatAgree: when the two Composer homes differ only in
+// allow-plugins, the vendor-dir both give is still followed, and a home setting the default
+// explicitly agrees with one that leaves it unset.
+func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(installersEntry),
+		installedDefaultFile: installedWith(nil, monologEntry)})
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+		`{"config":{"allow-plugins":true,"vendor-dir":"vendor"}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if hasWarning(rows, installedOtherFile, warnVendorDirUnread) {
+		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
 
