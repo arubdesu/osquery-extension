@@ -578,8 +578,9 @@ type manifestSource struct {
 	// does not follow. It also stands for every declaration of a manifest that exists and could
 	// not be read or parsed. None of them is read, so any may redefine a server an earlier source
 	// declared, and the merge marks those servers there. Inline is not set. Rel is set only on
-	// an over-cap repeat of a file taken under the cap, so the merge can leave earlier servers
-	// unmarked when that file's read established it is absent or declares nothing.
+	// an over-cap repeat of a file taken under the cap, or of the root .mcp.json, so the merge can
+	// leave earlier servers unmarked when that file's read established it is absent or declares
+	// nothing.
 	Unread bool
 }
 
@@ -652,8 +653,11 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 		}
 	}
 	// The files taken under the cap, and those an over-cap declaration has already repeated.
-	// Each repeat is one entry however often it recurs, so the repeats add at most the cap.
-	takenRels, repeatedRels := map[string]bool{}, map[string]bool{}
+	// Each repeat is one entry however often it recurs, so the repeats add at most the cap. The
+	// root .mcp.json counts as taken, since it is read before any declaration, so an over-cap
+	// ./.mcp.json keeps its path and the merge can use what the root read found.
+	takenRels := map[string]bool{fsscan.SamePathKey(filepath.Join(versionRel, claudePluginConfigName)): true}
+	repeatedRels := map[string]bool{}
 	for _, element := range elements {
 		source, kind := manifestDeclaration(home, versionRel, element)
 		switch kind {

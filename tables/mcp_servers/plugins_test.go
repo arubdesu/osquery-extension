@@ -1974,6 +1974,59 @@ func TestAnOverCapRepeatOfAnEmptySourceDoesNotShadow(t *testing.T) {
 	}
 }
 
+// TestAnOverCapRootDeclarationOfAKnownEmptyRootDoesNotShadow: a ./.mcp.json declared past the
+// per-version cap names the root .mcp.json, which the root read already found absent or
+// declaring nothing, so it cannot redefine an earlier server. The inline servers' rows are
+// incomplete, from the truncation finding, without plugin_declaration_shadowed. A root that
+// declares a server can, so they name it then.
+func TestAnOverCapRootDeclarationOfAKnownEmptyRootDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct {
+		name, root string
+		shadowed   bool
+	}{
+		{"absent", "", false},
+		{"declares nothing", `{"mcpServers":{}}`, false},
+		{"declares a server", `{"mcpServers":{"other":{"command":"npx"}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), tc.root)
+			}
+			var declarations []string
+			for index := range maxManifestSourcesPerVersion {
+				declarations = append(declarations, fmt.Sprintf(`{"s%d":{"command":"npx"}}`, index))
+			}
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`,"./.mcp.json"]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			listed, truncated := 0, 0
+			for _, row := range discoverForTest("alice", home) {
+				if row.Warning.Code == warnPluginManifestTruncated {
+					truncated++
+				}
+				if !strings.HasPrefix(row.rawName, "s") {
+					continue
+				}
+				listed++
+				codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+				if row.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) != tc.shadowed {
+					t.Errorf("%s scan_complete = %v, warning = %+v; want 0 and %s present = %v",
+						row.rawName, row.ScanComplete, row.Warning, warnPluginShadowedDecl, tc.shadowed)
+				}
+			}
+			if listed != maxManifestSourcesPerVersion || truncated != 1 {
+				t.Errorf("inline servers listed = %d with %d truncation rows; want %d and 1 (fixture wrong)",
+					listed, truncated, maxManifestSourcesPerVersion)
+			}
+		})
+	}
+}
+
 // TestACancellationBeforeAKnownEmptySourceDoesNotShadow: a query cancelled when the only
 // declarations left repeat a file this version already found absent, or found to declare
 // nothing, leaves no source that can redefine an earlier server. The scan still stops and the
