@@ -491,6 +491,30 @@ func TestParseLocationTwoAts(t *testing.T) {
 	}
 }
 
+// TestParseLocationColonsInHost: a host with more than one `:` after the user information, which
+// net/url accepts in an ssh or git URL and RFC 3986 does not, is outside the modeled forms, as an
+// original or a locked input in a lock file and in a manifest's git reference, while a `:` in the
+// user information is not counted.
+func TestParseLocationColonsInHost(t *testing.T) {
+	good := githubNode("NixOS", "nixpkgs", "", "")
+	for name, node := range map[string]string{
+		"original": `{"locked":{"type":"git","url":"ssh://corp.example.com/r","rev":"` + revA + `"},"original":{"type":"git","url":"ssh://a:b:22/r"}}`,
+		"locked":   `{"locked":{"type":"git","url":"git://a:b:9418/r","rev":"` + revA + `"},"original":{"type":"git","url":"git://corp.example.com/r"}}`,
+		"empty":    `{"locked":{"type":"hg","url":"ssh://corp.example.com/r","rev":"` + revA + `"},"original":{"type":"hg","url":"ssh://a:b:/r"}}`,
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","b":"b"`, `"a":`+node, `"b":`+good)))
+		if result.Unchecked != 1 || result.DroppedValues != 0 || strings.Join(names(result.Entries), ",") != "b|b|direct" {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	if _, ok := parseFlakeURL("git+ssh://a:b:22/r", false); ok {
+		t.Error("manifest git reference with two : in the host is modeled")
+	}
+	if location, ok := parseLocation("ssh://git:x@corp.example.com:22/r", typeGit); !ok || location.host != "corp.example.com:22" {
+		t.Errorf("one : in the user information and one before the port: %+v %v", location, ok)
+	}
+}
+
 // TestParseLocationLeadingZeroPort: a port written with a leading zero, which Nix reads as a
 // number and writes without the zero, is outside the modeled forms.
 func TestParseLocationLeadingZeroPort(t *testing.T) {

@@ -660,7 +660,9 @@ var locationSchemes = map[string]map[string][2]bool{
 // parseLocation reads an input's URL, and reports whether it is in a form this table models: only
 // the characters urlChars allows, at most one `@` in the authority, since RFC 3986, which
 // boost::urls follows in parseURL in src/libutil/url.cc, allows `@` in neither the user
-// information nor the host, and a port, when there is one, from 1 to 65535, since
+// information nor the host, at most one `:` after the user information, since net/url reads the
+// last `:` of a host such as `a:b:22` in an ssh or git URL as the port separator where RFC 3986
+// allows no `:` in a host name, and a port, when there is one, from 1 to 65535, since
 // ParsedURL::Authority::parse refuses port 0 and one too large. A port written with a leading
 // zero is outside the form too, since Nix reads it as a number and writes it without the zero, so
 // the host as written is not the one Nix uses.
@@ -675,6 +677,13 @@ func parseLocation(raw, kind string) (location, bool) {
 		authority = rest[:end]
 	}
 	if strings.Count(authority, "@") > 1 {
+		return location{}, false
+	}
+	hostPort := authority
+	if _, afterUser, hasUser := strings.Cut(authority, "@"); hasUser {
+		hostPort = afterUser
+	}
+	if strings.Count(hostPort, ":") > 1 {
 		return location{}, false
 	}
 	parsed, err := url.Parse(raw)
