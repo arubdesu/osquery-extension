@@ -487,13 +487,17 @@ func TestAnUnusableSettingsFileIsReported(t *testing.T) {
 	}
 }
 
-// TestAHomeConfigComposerMayStopAtIsReported: a home config.json member Composer may stop on
-// before it merges the project's composer.json leaves plugin_allowed NULL whatever the project
+// TestAHomeConfigComposerMayStopAtIsReported: a home config.json form Composer may stop on
+// before it merges the project's composer.json, such as a member of a type the schema refuses, a
+// non-empty list or integer key in `config`, a `bin-compat` outside its enum or a repository
+// definition, leaves plugin_allowed NULL whatever the project
 // allows, counted in the lock file's values_dropped, with php_settings_unusable about config.json,
 // and the lock file's rows incomplete.
 func TestAHomeConfigComposerMayStopAtIsReported(t *testing.T) {
 	for _, config := range []string{`{"config":{"github-oauth":"not-an-array"}}`,
-		`{"config":{"vendor-dir":[]}}`, `{"config":{"process-timeout":"bad"}}`} {
+		`{"config":{"vendor-dir":[]}}`, `{"config":{"process-timeout":"bad"}}`,
+		`{"config":["x"]}`, `{"config":{"0":"x"}}`, `{"config":{"bin-compat":"x"}}`,
+		`{"repositories":[{"url":"https://example.com"}]}`} {
 		home, _ := projectWith(t, map[string]string{
 			manifestFile: `{"config":{"allow-plugins":{"composer/installers":true}}}`,
 			lockFile:     lockWith(installersEntry)})

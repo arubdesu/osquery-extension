@@ -82,8 +82,8 @@ type settingsLayer struct {
 	// unparsed is set when the file was read and is not a JSON object json_decode decodes.
 	unparsed bool
 	// opaque is set when the file may be one Composer stops at: it could not be read, is not a
-	// JSON object, which JsonFile::read or Config::merge throws on, or is a config.json with a
-	// `config` member homeConfigMayStop finds. In a Composer home this is
+	// JSON object, which JsonFile::read or Config::merge throws on, or is a config.json
+	// homeConfigMayStop takes as one Composer may stop on. In a Composer home this is
 	// config.json, which Factory::createConfig reads before any composer.json is merged, so no
 	// later file decides a value over it.
 	opaque bool
@@ -155,11 +155,12 @@ const (
 // `preferred-install` unknown, and its `vendor-dir` is still read, as the install record there is
 // on disk whatever Composer does. Composer only warns about a config.json outside the schema and
 // merges it anyway (Factory::validateJsonSchema), so there a value of the wrong type is unknown on
-// its own, unless homeConfigMayStop finds a member Composer may stop on, which leaves
-// `allow-plugins`, `lock` and `preferred-install` unknown and the layer opaque. `lock` is read as the booleans true and false, and any other value, which Config::get
-// casts with PHP's truthiness, is unknown. Config::merge reads `config` only when it is a
-// non-empty array, and a list has no string keys, so in a config.json a `config` that is not an
-// object leaves the values unset.
+// its own, unless homeConfigMayStop finds a form outside the ones it checked, which leaves
+// `allow-plugins`, `lock` and `preferred-install` unknown and the layer opaque. `lock` is read as
+// the booleans true and false, and any other value, which Config::get casts with PHP's
+// truthiness, is unknown. Config::merge skips a `config` PHP's empty() takes as empty, so in a
+// config.json one leaves the values unset, and homeConfigMayStop makes any other `config` that is
+// not an object opaque.
 func readSettings(data []byte, manifest bool) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
@@ -182,13 +183,13 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 	var layer settingsLayer
 	if config := lastMember(trimmed, "config"); len(config) > 0 && config[0] == '{' {
 		layer = readConfig(config)
-		if !manifest && homeConfigMayStop(config) {
-			// Composer may stop at this config.json before it merges any composer.json.
-			layer.allow = allowLayer{state: layerUnknown}
-			layer.lock = lockLayer{state: layerUnknown}
-			layer.prefer = preferLayer{state: layerUnknown}
-			layer.opaque = true
-		}
+	}
+	if !manifest && homeConfigMayStop(trimmed) {
+		// Composer may stop at this config.json before it merges any composer.json.
+		layer.allow = allowLayer{state: layerUnknown}
+		layer.lock = lockLayer{state: layerUnknown}
+		layer.prefer = preferLayer{state: layerUnknown}
+		layer.opaque = true
 	}
 	// validateSchema decodes the file with objects kept as objects, which refuses a key that starts
 	// with NUL, and then checks null against the schema, which fails.

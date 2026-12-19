@@ -3,6 +3,7 @@ package php_packages
 import (
 	"math"
 	"strconv"
+	"strings"
 )
 
 // Factory::createComposer validates a composer.json against res/composer-schema.json with
@@ -201,39 +202,124 @@ func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]
 	return schemaPassed
 }
 
-// homeConfigTypes are the `config` members a Composer home's config.json is checked for, and the
-// JSON types each allows. Factory::createConfig only warns about a config.json outside the schema
-// and merges it with Config::merge, and then Factory::createConfig and Factory::createComposer
-// read members such as `home`, `cache-dir`, `vendor-dir` and `process-timeout` with Config::get,
-// all before any plugin or composer.lock is loaded (Factory.php:189-211,335-364 at 2.11.4). A
-// member of a type outside the schema can stop Composer there: Config::merge passes the value of
-// keys such as `github-oauth`, `http-basic` or `audit` to array_merge (Config.php:205-241),
-// Config::get casts a path such as `cache-dir` with (string), which warns on an array
-// (Config.php:391), and ProcessExecutor::setTimeout(int) refuses a `process-timeout` that is not
-// an integer under strict_types. So every schema `config` member is checked for its type, a JSON
-// object and a list taken as the same PHP array, as JsonFile::read decodes them alike. `lock` and
-// `allow-plugins` are left to readConfig, as Config::get casts `lock` and an `allow-plugins` of
-// another type is read as unknown on its own. `home`, which the schema does not list, is allowed
-// no type: Factory::createComposer ignores it only in a composer.json (Factory.php:330-334), so in
-// config.json it moves the Composer home that Factory::createGlobalComposer and its global plugins
-// come from. A rule below a member's type, such as an `audit.ignore` that is not an array or a
-// list inside `github-domains`, is not checked, as in a composer.json.
-var homeConfigTypes = func() map[string]jsonType {
-	types := map[string]jsonType{"home": 0}
-	for key, allowed := range configMemberTypes {
-		if key == "lock" || key == "allow-plugins" {
-			continue
-		}
-		if allowed&(typeArray|typeObject) != 0 {
-			allowed |= typeArray | typeObject
-		}
-		types[key] = allowed
-	}
-	return types
-}()
+// A Composer home's config.json is merged by Factory::createConfig, which only warns about one
+// outside the schema, and Config::merge reads its `config` and `repositories` members
+// (Factory.php:189-190, Config.php:203-345 at 2.11.4). Then Factory::createConfig and
+// Factory::createComposer read the merged values, in BaseIO::loadConfiguration, Config::get,
+// createHttpDownloader, RootPackageLoader's repositories and the downloaders, all before any plugin
+// or composer.lock is loaded, and many of those throw on a value they do not expect: an integer
+// `config` key passed to setSourceOfConfigValue(string) under strict_types, a non-array
+// `github-oauth` passed to array_merge, a `github-oauth` token that is not a string, a `bin-compat`
+// outside its enum, a `{$name}` reference that refers back to itself, a `cafile` that is not a
+// readable CA bundle, a `cache-files-maxsize` string Config::get cannot parse, a repository without
+// a type. homeConfigMayStop does not model those: it takes a small set of forms it checked as ones
+// Composer does not stop on, and any other form makes the layer opaque.
 
-// homeConfigMayStop reports whether a Composer home's config.json `config` object has a member
-// homeConfigTypes names with a type it does not allow, the last of a repeated key checked.
-func homeConfigMayStop(config []byte) bool {
-	return checkMemberTypes(config, homeConfigTypes, nil) != schemaPassed
+// homeConfigStringLists are the `config` members Config::merge and BaseIO::loadConfiguration read
+// as a list of strings, with array_merge, array_unique and in_array (Config.php:212-214,
+// BaseIO.php:135-167 at 2.11.4), so any PHP array of strings is a form checked.
+var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-svn-domains": true,
+	"github-domains": true, "gitlab-domains": true, "forgejo-domains": true}
+
+// homeConfigMayStop reports whether Composer may stop on a Composer home's config.json, the
+// JSON object top, before it loads any plugin or composer.lock. These forms are checked, and any
+// other is one it may stop on:
+//   - a `config` that is an object, or one PHP's empty() takes as empty, which Config::merge skips;
+//   - each `config` member a key composer-schema.json lists, so not `home`, which moves the
+//     Composer home and its global plugins, and not an integer key; `lock` and `allow-plugins` are
+//     left to readConfig, and so are the values of an array `preferred-install`;
+//   - a scalar value of a type the schema allows that is not a string, an integral float for the
+//     members castIntegers names included;
+//   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
+//     members, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
+//     `cache-files-maxsize`, which Config::get parses; for `bin-compat` and `gitlab-protocol`, one
+//     of its enum strings;
+//   - for a member homeConfigStringLists names, a PHP array of strings, and for any other member
+//     the schema types as an object or a list, an empty array;
+//   - a `repositories` PHP's empty() takes as empty, or a PHP array whose every entry is `false` or an
+//     object with one member whose value is `false`, which Config::merge takes as disabling a
+//     repository by name.
+//
+// The last of a repeated key is checked, as json_decode keeps it.
+func homeConfigMayStop(top []byte) bool {
+	if repositories := lastMember(top, "repositories"); repositories != nil &&
+		!phpEmpty(repositories) {
+		if !phpArray(repositories) {
+			return true
+		}
+		all, decided := phpValuesAll(repositories, func(value []byte) bool {
+			if string(value) == "false" {
+				return true
+			}
+			members, exceeded, ok := orderedMembers(value, 1)
+			return ok && !exceeded && len(members) == 1 && string(members[0].value) == "false"
+		})
+		if !all || !decided {
+			return true
+		}
+	}
+	config := lastMember(top, "config")
+	if config == nil || phpEmpty(config) {
+		return false
+	}
+	if config[0] != '{' {
+		return true
+	}
+	stops := false
+	jsonMembers(config, func(key string, _ []byte) bool {
+		_, typed := configMemberTypes[key]
+		_, enumerated := configMemberEnums[key]
+		stops = !typed && !enumerated
+		return !stops
+	})
+	if stops {
+		return true
+	}
+	last := map[string][]byte{}
+	jsonMembers(config, func(key string, value []byte) bool {
+		last[key] = value
+		return true
+	})
+	for key, value := range last {
+		if homeConfigValueMayStop(key, value) {
+			return true
+		}
+	}
+	return false
+}
+
+// homeConfigValueMayStop reports whether value, the last value of the config.json `config` member
+// key, a key the schema lists, is outside the forms homeConfigMayStop describes.
+func homeConfigValueMayStop(key string, value []byte) bool {
+	if key == "lock" || key == "allow-plugins" {
+		return false
+	}
+	if allowed, enumerated := configMemberEnums[key]; enumerated {
+		text, isString := jsonString(value)
+		for _, candidate := range allowed {
+			if isString && text == candidate {
+				return false
+			}
+		}
+		return true
+	}
+	allowed := configMemberTypes[key]
+	valueType := typeOf(value)
+	switch {
+	case valueType == typeString:
+		text, ok := jsonString(value)
+		return !ok || allowed&typeString == 0 || strings.Contains(text, "{$") ||
+			(key == "cafile" || key == "capath") && text != "" || key == "cache-files-maxsize"
+	case valueType == typeArray || valueType == typeObject:
+		if allowed&(typeArray|typeObject) == 0 {
+			return true
+		}
+		if homeConfigStringLists[key] {
+			return stringValues(value) != schemaPassed
+		}
+		return key != "preferred-install" && !phpEmptyArray(value)
+	case valueType == 0:
+		return !(castIntegers[key] && integralFloat(value))
+	}
+	return valueType&allowed == 0
 }

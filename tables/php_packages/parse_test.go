@@ -145,13 +145,15 @@ func TestGlobMatch(t *testing.T) {
 func TestReadSettings(t *testing.T) {
 	stopping := settingsLayer{vendor: vendorLayer{state: layerUnknown}, allow: allowLayer{state: layerUnknown},
 		lock: lockLayer{state: layerUnknown}, prefer: preferLayer{state: layerUnknown}, opaque: true}
+	stoppingVendorUnset := stopping
+	stoppingVendorUnset.vendor = vendorLayer{}
 	for document, want := range map[string]settingsLayer{
 		`{}`:                                      {},
 		`{"config":{}}`:                           {},
 		`{"config":[]}`:                           {},
 		`{"config":null}`:                         {},
 		`{"Config":{"vendor-dir":"x"}}`:           {},
-		`{"config":{"Vendor-Dir":"x"}}`:           {},
+		`{"config":{"Vendor-Dir":"x"}}`:           stoppingVendorUnset,
 		`{"config":{"vendor-dir":"x"}}`:           {vendor: vendorLayer{state: layerSet, value: "x"}},
 		`{"config":{"vendor-dir":5}}`:             stopping,
 		`{"config":{"vendor-dir":null}}`:          stopping,
@@ -168,9 +170,10 @@ func TestReadSettings(t *testing.T) {
 		`{"\u0000x":1,"config":{"allow-plugins":true}}`:                   {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
 			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
-		`{"config":"x"}`:                  {},
+		`{"config":"x"}`:                  stoppingVendorUnset,
 		`{"config":false}`:                {},
-		`{"config":[{"vendor-dir":"x"}]}`: {},
+		`{"config":"0"}`:                  {},
+		`{"config":[{"vendor-dir":"x"}]}`: stoppingVendorUnset,
 	} {
 		if got := readSettings([]byte(document), false); !reflect.DeepEqual(got, want) {
 			t.Errorf("readSettings(%s) = %+v, want %+v", document, got, want)
@@ -208,38 +211,63 @@ func TestReadSettings(t *testing.T) {
 	}
 }
 
-// TestAHomeConfigMemberComposerMayStopOn: a home config.json `config` member of a type the schema
-// refuses, which Config::merge or Config::get may stop on before any composer.json is merged, or
-// any `home`, makes the layer opaque. A JSON object and a list are the same PHP array there, a
-// `lock` or `allow-plugins` of another type is unknown on its own, and deeper rules are not
-// checked.
+// TestAHomeConfigMemberComposerMayStopOn: a home config.json is opaque unless every `config`
+// member is a key the schema lists with a value in a form homeConfigMayStop checked, and
+// `repositories` only disables repositories. A `lock` or `allow-plugins` of another type is
+// unknown on its own.
 func TestAHomeConfigMemberComposerMayStopOn(t *testing.T) {
 	for document, stops := range map[string]bool{
-		`{"config":{"github-oauth":"not-an-array"}}`:        true,
-		`{"config":{"http-basic":false}}`:                   true,
-		`{"config":{"github-domains":"github.com"}}`:        true,
-		`{"config":{"audit":false}}`:                        true,
-		`{"config":{"audit":null}}`:                         true,
-		`{"config":{"home":123}}`:                           true,
-		`{"config":{"home":"/srv/composer"}}`:               true,
-		`{"config":{"cache-dir":[]}}`:                       true,
-		`{"config":{"vendor-dir":[]}}`:                      true,
-		`{"config":{"preferred-install":123}}`:              true,
-		`{"config":{"process-timeout":"bad"}}`:              true,
-		`{"config":{"process-timeout":300.0}}`:              true,
-		`{"config":{"cafile":{}}}`:                          true,
-		`{"config":{"github-oauth":{},"github-oauth":1}}`:   true,
-		`{"config":{"github-oauth":1,"github-oauth":{}}}`:   false,
-		`{"config":{"github-oauth":[]}}`:                    false,
-		`{"config":{"github-domains":{"a":"github.com"}}}`:  false,
-		`{"config":{"audit":{"ignore":"x"}}}`:               false,
-		`{"config":{"process-timeout":300}}`:                false,
-		`{"config":{"cache-ttl":1e3}}`:                      false,
-		`{"config":{"lock":"yes"}}`:                         false,
-		`{"config":{"allow-plugins":null}}`:                 false,
-		`{"config":{"unknown-key":[]},"home":1}`:            false,
-		`{"config":{"preferred-install":{"*":"dist"}}}`:     false,
-		`{"config":{"vendor-dir":"deps","bin-compat":"x"}}`: false,
+		`{"config":{"github-oauth":"not-an-array"}}`:                        true,
+		`{"config":{"http-basic":false}}`:                                   true,
+		`{"config":{"github-domains":"github.com"}}`:                        true,
+		`{"config":{"audit":false}}`:                                        true,
+		`{"config":{"audit":null}}`:                                         true,
+		`{"config":{"home":123}}`:                                           true,
+		`{"config":{"home":"/srv/composer"}}`:                               true,
+		`{"config":{"cache-dir":[]}}`:                                       true,
+		`{"config":{"vendor-dir":[]}}`:                                      true,
+		`{"config":{"preferred-install":123}}`:                              true,
+		`{"config":{"process-timeout":"bad"}}`:                              true,
+		`{"config":{"process-timeout":300.0}}`:                              true,
+		`{"config":{"cafile":{}}}`:                                          true,
+		`{"config":{"github-oauth":{},"github-oauth":1}}`:                   true,
+		`{"config":{"vendor-dir":"deps","bin-compat":"x"}}`:                 true,
+		`{"config":{"bin-compat":null}}`:                                    true,
+		`{"config":{"gitlab-protocol":"ssh"}}`:                              true,
+		`{"config":["x"]}`:                                                  true,
+		`{"config":{"0":"x"}}`:                                              true,
+		`{"config":{"-1":"x"}}`:                                             true,
+		`{"config":{"unknown-key":"x"}}`:                                    true,
+		`{"config":{"audit":{"ignore":"x"}}}`:                               true,
+		`{"config":{"github-oauth":{"github.com":123}}}`:                    true,
+		`{"config":{"platform":{"php":"8.3"}}}`:                             true,
+		`{"config":{"github-domains":[["x"]]}}`:                             true,
+		`{"config":{"cache-dir":"{$cache-dir}"}}`:                           true,
+		`{"config":{"cafile":"/etc/ssl/missing.pem"}}`:                      true,
+		`{"config":{"capath":"/etc/ssl/missing"}}`:                          true,
+		`{"config":{"cache-files-maxsize":"x"}}`:                            true,
+		`{"repositories":[{"url":"https://example.com"}]}`:                  true,
+		`{"repositories":{"packagist.org":false,"private":{"type":"vcs"}}}`: true,
+		`{"repositories":"x"}`:                                              true,
+		`{"config":{"github-oauth":1,"github-oauth":{}}}`:                   false,
+		`{"config":{"github-oauth":[]}}`:                                    false,
+		`{"config":{"github-domains":{"a":"github.com"}}}`:                  false,
+		`{"config":{"github-protocols":["https","ssh"]}}`:                   false,
+		`{"config":{"process-timeout":300}}`:                                false,
+		`{"config":{"cache-ttl":1e3}}`:                                      false,
+		`{"config":{"cache-files-maxsize":1000000}}`:                        false,
+		`{"config":{"cafile":""}}`:                                          false,
+		`{"config":{"bin-compat":"proxy","gitlab-protocol":"https"}}`:       false,
+		`{"config":{"lock":"yes"}}`:                                         false,
+		`{"config":{"allow-plugins":null}}`:                                 false,
+		`{"config":{"preferred-install":{"*":"dist"}}}`:                     false,
+		`{"config":{"sort-packages":true,"cache-dir":"/srv/cache"}}`:        false,
+		`{"config":[]}`:                                                     false,
+		`{"config":null}`:                                                   false,
+		`{"home":1,"name":[]}`:                                              false,
+		`{"repositories":{"packagist.org":false}}`:                          false,
+		`{"repositories":[{"packagist.org":false},false]}`:                  false,
+		`{"repositories":[]}`:                                               false,
 	} {
 		if got := readSettings([]byte(document), false); got.opaque != stops ||
 			stops && (got.allow.state != layerUnknown || got.lock.state != layerUnknown ||
