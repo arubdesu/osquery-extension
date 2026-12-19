@@ -951,8 +951,9 @@ func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {
 // outside their grammar are dropped and counted, and the package is still listed.
 func TestACraftedValueNeverReachesAColumn(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1b2", 9)
+	const userMarker = "deployuserq7x"
 	entries := []string{
-		`{"name":"corp/private","version":"1.0.0","dist":{"type":"zip","url":"https://user:` + token +
+		`{"name":"corp/private","version":"1.0.0","dist":{"type":"zip","url":"https://` + userMarker + `:` + token +
 			`@repo.corp.example.com/dist.zip?token=` + token + `"}}`,
 		`{"name":"corp/hg","version":"1.0.0","source":{"type":"hg","url":"https://hg.example.com/r","reference":"tip"}}`,
 		`{"name":"corp/typed","version":"1.0.0","type":"Bad Type","dist":{"type":"zip","url":"https://h.example.com/a.zip","shasum":"XYZ"}}`,
@@ -962,7 +963,7 @@ func TestACraftedValueNeverReachesAColumn(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	for _, r := range rows {
 		for column, value := range r {
-			if strings.Contains(value, token) || strings.Contains(value, "user") && column != "warning" {
+			if strings.Contains(value, token) || strings.Contains(value, userMarker) && column != "warning" {
 				t.Errorf("%s = %q contains the credential", column, value)
 			}
 		}
