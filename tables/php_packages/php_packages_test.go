@@ -461,6 +461,34 @@ func TestGlobalRowsComeFromEachComposerHome(t *testing.T) {
 	}
 }
 
+// TestAHomeConfigComposerStopsAtDecidesNothingAfter: a home config.json that is not JSON is one
+// Factory::createConfig throws on before any composer.json is merged, so neither the project's
+// composer.json nor the home's own decides allow-plugins or lock over it, and a vendor-dir they
+// set is still followed.
+func TestAHomeConfigComposerStopsAtDecidesNothingAfter(t *testing.T) {
+	settings := `{"config":{"allow-plugins":true,"vendor-dir":"vendor","lock":true}}`
+	home, _ := projectWith(t, map[string]string{manifestFile: settings,
+		lockFile:             lockWith(installersEntry),
+		installedDefaultFile: installedWith(nil, installersEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{`)
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), settings)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	for _, r := range rows {
+		if r["package_name"] != "" && (r["plugin_allowed"] != "" || r["scan_complete"] != "0") {
+			t.Errorf("row = %v", r)
+		}
+	}
+	if got := packages(rows); len(got) != 3 {
+		t.Errorf("packages = %v", got)
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, lockFile, warnValuesDropped) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAComposerHomeNamedAsAProjectIsListedOnce: a project_path naming the Composer home lists its
 // global install once, with the global rule that no composer.json in the home loads no plugin.
 func TestAComposerHomeNamedAsAProjectIsListedOnce(t *testing.T) {

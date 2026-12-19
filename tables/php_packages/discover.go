@@ -135,7 +135,7 @@ func projectRows(states homeStates,
 			}
 		case manifest.Noted:
 			// The scan reported why composer.json was not read.
-			project = unknownLayer
+			project = opaqueLayer
 		}
 		settings := mergeSettings(state.layer, homeConfigFile, project, manifestFile)
 		notSelected := !manifest.Present && !manifest.Noted

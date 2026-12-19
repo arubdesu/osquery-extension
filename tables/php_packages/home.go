@@ -154,7 +154,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		_, redirected, ok := seams.RoamingAppDataFor(owner, home)
 		if !ok || redirected {
 			state.undetermined = true
-			state.layer = unknownLayer
+			state.layer = opaqueLayer
 			state.findings = []projectscan.Warning{{Code: warnHomeUndetermined}}
 			return state
 		}
@@ -176,7 +176,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		if stopped {
 			// Which home Composer uses, and its settings, are not known, and the scan reports
 			// the stop, so no home is listed.
-			state.dirs, state.layer = nil, unknownLayer
+			state.dirs, state.layer = nil, opaqueLayer
 			return state
 		}
 		state.dirs = append(state.dirs, dir)
@@ -228,6 +228,8 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool
 		return allow
 	}
 	agree = true
+	// Either home may be the one Composer uses, so one it may stop at makes the layer opaque.
+	layer.opaque = first.opaque || second.opaque
 	layer.vendor = effectiveVendor(first.vendor)
 	if layer.vendor != effectiveVendor(second.vendor) {
 		layer.vendor, agree = vendorLayer{state: layerUnknown}, false
@@ -256,7 +258,7 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, agree bool
 func projectLayerOf(dir composerHome) (settingsLayer, []projectscan.Warning) {
 	switch {
 	case dir.unread:
-		return unknownLayer, []projectscan.Warning{dir.finding}
+		return opaqueLayer, []projectscan.Warning{dir.finding}
 	case dir.configFinding != nil:
 		return dir.config, []projectscan.Warning{*dir.configFinding}
 	}
@@ -314,7 +316,7 @@ func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
 	}
 	data, finding, present := readBelow(home, owner, storage, dirRel, file, maxSize)
 	if finding != nil {
-		return unknownLayer, true, finding
+		return opaqueLayer, true, finding
 	}
 	if !present {
 		return settingsLayer{}, false, nil

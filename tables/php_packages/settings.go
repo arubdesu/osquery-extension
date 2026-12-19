@@ -59,11 +59,20 @@ type settingsLayer struct {
 	lock   lockLayer
 	// unparsed is set when the file was read and is not a JSON object json_decode decodes.
 	unparsed bool
+	// opaque is set when the file may be one Composer stops at: it could not be read, or is not a
+	// JSON object, which JsonFile::read or Config::merge throws on. In a Composer home this is
+	// config.json, which Factory::createConfig reads before any composer.json is merged, so no
+	// later file decides a value over it.
+	opaque bool
 }
 
-// unknownLayer is the layer of a file that may set the values and could not be read.
+// unknownLayer is the layer of a file that was read and sets the values in forms not modeled.
 var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
 	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}}
+
+// opaqueLayer is the layer of a file that may set the values and could not be read.
+var opaqueLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
+	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown}, opaque: true}
 
 // unusable reports whether a file that was read left a value unknown, which
 // php_settings_unusable reports.
@@ -91,15 +100,15 @@ func readSettings(data []byte) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
-			unparsed: true}
+			unparsed: true, opaque: true}
 	}
 	trimmed := data[jsonSpace(data, 0):]
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		// A top-level value that is not an object is outside the schema, and Config::merge
-		// reads no `config` from it.
+		// A top-level value that is not an object is outside the schema, and Config::merge,
+		// which takes an array, throws on a scalar.
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
-			unparsed: true}
+			unparsed: true, opaque: true}
 	}
 	config := lastMember(trimmed, "config")
 	var layer settingsLayer
@@ -209,7 +218,11 @@ type merged struct {
 // array_merge(project, home, project), the project's patterns in its order with its values and
 // then the home's the project does not name, in the home's order. When either is a boolean, the
 // later value replaces the earlier. homeName and projectName are the source files of each layer,
-// for the warning that names the file that made a value unknown.
+// for the warning that names the file that made a value unknown. An opaque home layer is one
+// Composer may stop at before it merges the project's file (Factory::createConfig reads config.json
+// with JsonFile::read, which throws), so allow-plugins and lock stay unknown whatever the project
+// sets. vendor-dir is still taken from the project, as the install record there is on disk
+// whatever Composer does.
 func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	projectName string) merged {
 	result := merged{vendor: vendorLayer{state: layerSet, value: "vendor"},
@@ -261,6 +274,11 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	case layerUnknown:
 		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, projectName
 		result.homeAllowUnknown = false
+	}
+	if home.opaque {
+		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, homeName
+		result.lock, result.lockFrom = lockLayer{state: layerUnknown}, homeName
+		result.homeAllowUnknown = true
 	}
 	return result
 }

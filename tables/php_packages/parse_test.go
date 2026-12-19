@@ -178,6 +178,14 @@ func TestMergeSettings(t *testing.T) {
 	if !reflect.DeepEqual(got.allow.rules, want) || got.vendor.value != "h" || got.vendorSetBy != homeConfigFile {
 		t.Errorf("merged = %+v", got)
 	}
+	decided := readSettings([]byte(`{"config":{"allow-plugins":true,"lock":true,"vendor-dir":"p"}}`))
+	for _, opaque := range []settingsLayer{readSettings([]byte(`{`)), readSettings([]byte(`"x"`))} {
+		got = mergeSettings(opaque, homeConfigFile, decided, manifestFile)
+		if got.allow.state != layerUnknown || got.allowFrom != homeConfigFile ||
+			got.lock.state != layerUnknown || got.lockFrom != homeConfigFile || got.vendor.value != "p" {
+			t.Errorf("over an opaque home: %+v", got)
+		}
+	}
 }
 
 // TestVendorDirRel: only a relative path of plain components is followed.
