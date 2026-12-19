@@ -248,7 +248,7 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //     left to readConfig, and a `preferred-install` array is one preferredInstallMayStop
 //     checked;
 //   - a scalar value of a type the schema allows that is not a string, an integral float for the
-//     members castIntegers names included, other than a negative `cache-files-maxsize`;
+//     members castIntegers names included, other than a negative or float `cache-files-maxsize`;
 //   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
 //     members, and no NUL byte, which PHP's filesystem functions refuse, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
 //     `cache-files-maxsize` outside the size grammar Config::get parses; for `bin-compat` and
@@ -328,7 +328,7 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 		}
 		return true
 	}
-	if negativeMaxSize(key, value) {
+	if maxSizeNumberMayStop(key, value) {
 		return true
 	}
 	allowed := configMemberTypes[key]
@@ -375,13 +375,20 @@ func configStringMayStop(key, text string) bool {
 var maxSizeGrammar = regexp.MustCompile(
 	`^[\t\n\v\f\r ]*[0-9.]+[\t\n\v\f\r ]*(?:[kKmMgG](?:[iI]?[bB])?)?[\t\n\v\f\r ]*$`)
 
-// negativeMaxSize reports whether value, the raw value of the `config` member key, is a negative
-// number for `cache-files-maxsize`, which the schema allows and Config::get refuses, as its size
-// grammar has no sign (Config.php:434-438 at 2.11.4), when FileDownloader's constructor collects the
-// cache. The integer `-0`, which json_decode makes the integer 0, is not negative.
-func negativeMaxSize(key string, value []byte) bool {
-	return key == "cache-files-maxsize" && len(value) > 0 && value[0] == '-' &&
-		string(value) != "-0"
+// maxSizeNumberMayStop reports whether value, the raw value of the `config` member key, is a
+// `cache-files-maxsize` number Composer may stop on when FileDownloader's constructor collects the
+// cache: a negative integer, which the schema allows and Config::get refuses, as its size grammar
+// has no sign, or any float, which Config::get casts with (string), at PHP's precision of 14
+// digits, so 1e14 and up has an exponent the grammar refuses (Config.php:434-438 at 2.11.4). Only
+// the float forms that pass are not told apart. The integer `-0`, which json_decode makes the
+// integer 0, is not negative.
+func maxSizeNumberMayStop(key string, value []byte) bool {
+	if key != "cache-files-maxsize" || len(value) == 0 {
+		return false
+	}
+	_, isInteger := parseJSONInteger(value)
+	return value[0] == '-' && string(value) != "-0" ||
+		!isInteger && (value[0] == '-' || value[0] >= '0' && value[0] <= '9')
 }
 
 // parseJSONInteger returns the raw JSON value as an integer, and reports false for any other
@@ -397,7 +404,7 @@ func parseJSONInteger(raw []byte) (int64, bool) {
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
 // removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
-// `cache-files-maxsize`, a string configStringMayStop finds, with `cache-files-maxsize` not
+// or float `cache-files-maxsize`, a string configStringMayStop finds, with `cache-files-maxsize` not
 // checked when the file's `cache-files-ttl` gives no file cache, or a `preferred-install`
 // preferredInstallMayStop finds, such as one with an integer key. The last
 // of a repeated key is checked, as json_decode keeps it.
@@ -446,7 +453,7 @@ func manifestConfigMayStop(config []byte) bool {
 			continue
 		}
 		if text, isString := jsonString(value); isString && configStringMayStop(key, text) ||
-			negativeMaxSize(key, value) ||
+			maxSizeNumberMayStop(key, value) ||
 			key == "preferred-install" && preferredInstallMayStop(value) {
 			return true
 		}
