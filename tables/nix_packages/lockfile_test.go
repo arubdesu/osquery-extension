@@ -413,7 +413,7 @@ func TestParseLockInfo(t *testing.T) {
 		override.Entries[0].Name != "b" {
 		t.Errorf("info override: %+v", override)
 	}
-	for _, info := range []string{`{"bad":[]}`, `{"bad":{}}`, `{"bad":null}`} {
+	for _, info := range []string{`{"bad":[]}`, `{"bad":{}}`, `{"bad":null}`, `[null]`, `[{}]`, `[[]]`} {
 		if result := parseLock(withInfo(info)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("info %s: %+v", info, result)
 		}

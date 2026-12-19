@@ -355,14 +355,28 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 
 // lockInfo classifies a node's `info`, whose attributes getFlakeRef in src/libflake/lockfile.cc
 // reads with jsonToAttrs and lays over `locked` for every version, so they replace the locked
-// revision or hash. An object with a value jsonToAttrs refuses, an object, an array or null, is a
-// file Nix refuses. Any other `info` is unmodeled, so the node is withheld and counted.
+// revision or hash. jsonToAttrs iterates an array's members as it does an object's values, so an
+// object or array with a member it refuses, an object, an array or null, is a file Nix refuses.
+// Any other `info` is unmodeled, so the node is withheld and counted.
 func lockInfo(raw json.RawMessage) form {
-	var attrs map[string]json.RawMessage
-	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &attrs) != nil {
+	var members []json.RawMessage
+	switch {
+	case len(raw) == 0:
 		return formUnmodeled
+	case raw[0] == '{':
+		var attrs map[string]json.RawMessage
+		if json.Unmarshal(raw, &attrs) != nil {
+			return formUnmodeled
+		}
+		for _, value := range attrs {
+			members = append(members, value)
+		}
+	case raw[0] == '[':
+		if json.Unmarshal(raw, &members) != nil {
+			return formUnmodeled
+		}
 	}
-	for _, value := range attrs {
+	for _, value := range members {
 		switch value[0] {
 		case '{', '[', 'n':
 			return formMalformed
