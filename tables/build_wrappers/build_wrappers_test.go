@@ -500,13 +500,15 @@ func TestMavenLayouts(t *testing.T) {
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/bin/mvnd.sh": "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/mvn/bin":     "/",
 	}, "distribution_name", "distribution_hash", "distribution_version", "installed", "scan_complete")
+	// A name outside the official rule, such as corp-maven or the tar.gz directory
+	// apache-maven-3.9.6-bin.tar, is not reported, so its row is incomplete.
 	want := []string{
+		" 4d4d4d4d  1 0",
+		" 6f6f6f6f 3.9.6 1 0",
 		"apache-maven-3.9.6-bin 1a1a1a1a 3.9.6 1 1",
 		// A root, whose files state 9.9.9: only-mvnw reuses it and the jar fails on it.
 		"apache-maven-3.9.6-bin 2b2b2b2b   0",
 		"apache-maven-3.9.6-bin 3c3c3c3c 3.9.6  0",
-		"apache-maven-3.9.6-bin.tar 4d4d4d4d  1 1",
-		"corp-maven 6f6f6f6f 3.9.6 1 1",
 		"maven-mvnd-1.0.2-darwin-aarch64 5e5e5e5e   0",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -518,7 +520,8 @@ func TestMavenLayouts(t *testing.T) {
 // download ends, so for the directory corp-maven a corp-maven.part file is either an unfinished
 // download of the extensionless URL corp-maven, which the jar downloads again, or the archive of
 // a URL ending in corp-maven.part, which it reuses. installed is NULL. The extensionless archive
-// itself, and one with another extension, install it.
+// itself, and one with another extension, install it. The custom name is not reported, so every
+// row is incomplete.
 func TestMavenPartFileIsUndecided(t *testing.T) {
 	m := ".m2/wrapper/dists/corp-maven/"
 	home := filepath.Join(t.TempDir(), "alice")
@@ -531,7 +534,7 @@ func TestMavenPartFileIsUndecided(t *testing.T) {
 		m + "3c3c3c3c/corp-maven-3.9.6": "/",
 	})
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "1a1a1a1a  0,2b2b2b2b 1 1,3c3c3c3c 1 1" ||
+	if strings.Join(got, ",") != "1a1a1a1a  0,2b2b2b2b 1 0,3c3c3c3c 1 0" ||
 		strings.Count(found, warnSentences[warnInstallUndecided]) != 1 {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}
@@ -767,9 +770,9 @@ func TestADistributionStoredElsewhereIsDescriptive(t *testing.T) {
 
 // TestScriptLayoutNameFromAQuery: the only-script mvnw names its directory from the text past the
 // URL's last /, so for https://h/a.zip?token=/private123-bin.zip it creates private123. A name
-// outside the official rule is reported only in the jar's layout, with its one directory and its
-// archive, and otherwise is not reported and is counted in values_dropped, including when the
-// script's command is gone. A root is installed NULL, as only-mvnw reuses it and the jar fails
+// outside the official rule is not reported and is counted in values_dropped, in the jar's layout
+// too, as the script can move a directory with those files into place, and when the script's
+// command is gone. A root is installed NULL, as only-mvnw reuses it and the jar fails
 // on it.
 func TestScriptLayoutNameFromAQuery(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
@@ -782,8 +785,8 @@ func TestScriptLayoutNameFromAQuery(t *testing.T) {
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/bin/mvn": "#!/bin/sh",
 		".m2/wrapper/dists/apache-maven-3.9.6/1a1a1a1a/lib":     "/",
 	}, "distribution_name", "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != " aabbccdd  0, d860c766  0,apache-maven-3.9.6 1a1a1a1a  0,corp-maven 1b1b1b1b 1 1" ||
-		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") ||
+	if strings.Join(got, ",") != " 1b1b1b1b 1 0, aabbccdd  0, d860c766  0,apache-maven-3.9.6 1a1a1a1a  0" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=3]") ||
 		strings.Contains(found, "private123") || strings.Contains(found, "private456") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
 	}

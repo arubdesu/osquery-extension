@@ -108,11 +108,10 @@ func jarReading(listed bool, dirs int, unsure bool, archives, temps []string, te
 
 // mavenLayout decides which wrappers can run against a Maven URL directory, sets installed, and
 // reads the version its files state: the directory's own when only a script can run or it is a
-// root with no file the jar writes, and its one directory's otherwise. It returns whether installed is undecided, and jarNamed when only
-// the jar can run against a directory whose name a wrapper writes, so the directory's name comes
-// from the URL's path.
+// root with no file the jar writes, and its one directory's otherwise. It returns whether
+// installed is undecided.
 func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
-	entry *wrapperEntry) (undecided bool, content distributionContent, jarNamed bool) {
+	entry *wrapperEntry) (undecided bool, content distributionContent) {
 	windows := lowerSHA256Re.MatchString(hash)
 	// A bin directory beside another directory the listing observed is a distribution's root,
 	// whose own files state the version. A bin directory alone can be the jar's one directory.
@@ -123,7 +122,7 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	if !windows {
 		archives, temps, filesUnsure = scan.mavenFiles(hashRel, name)
 		if scan.stopped {
-			return false, content, false
+			return false, content
 		}
 	}
 	jarLayout := listed && !filesUnsure && len(dirs) == 1 && len(archives) > 0
@@ -141,7 +140,7 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 			strings.EqualFold(archives[0][len(name):], ".part") {
 			mode, found, unsure := scan.probeEntry(filepath.Join(hashRel, name+".part"))
 			if scan.stopped {
-				return false, content, false
+				return false, content
 			}
 			tempAmbiguous = unsure || found && !mode.IsDir()
 		}
@@ -162,9 +161,7 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	case listed && len(dirs) == 1:
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
 	}
-	// A name no wrapper writes is not known to be the jar's, so the URL directory's name is not
-	// taken from the URL's path either.
-	return installed == readingUnknown, content, listed && jarRuns && !scriptRuns && validHash
+	return installed == readingUnknown, content
 }
 
 // mavenFiles lists a Maven URL directory and returns the files the jar writes for a directory

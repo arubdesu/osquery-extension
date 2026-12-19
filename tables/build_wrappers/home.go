@@ -281,12 +281,10 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	undecided := !listed
 	// unsure is set when installed or the version the files state is not established, and
 	// differs when names or files state different versions. Each counts a distribution once.
-	// pathName is set when the directory's name is the one a wrapper derives from the URL's path:
-	// every Gradle name, and a Maven name only the jar can run against.
-	unsure, differs, pathName := false, false, scan.folder.tool == toolGradle
+	unsure, differs := false, false
 	var content distributionContent
 	if scan.folder.tool == toolMaven {
-		undecided, content, pathName = scan.mavenLayout(name, hash, hashRel, dirs, listed, &entry)
+		undecided, content = scan.mavenLayout(name, hash, hashRel, dirs, listed, &entry)
 		// A decided install with a listing that refused a link or was cut short still leaves
 		// entries unread, so the row is incomplete and the listing is a finding.
 		if !undecided && !listed && !scan.stopped {
@@ -356,10 +354,11 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		content = distributionContent{}
 	}
 	// The only-script mvnw and mvnw.cmd name the directory after the text past the URL's last /,
-	// its query and fragment included, so a Maven name is reported only when it is in the naming
-	// rule of an official distribution, which no query value is private in, or the directory is
-	// one only the jar can run against, whose name comes from the URL's path.
-	if validDistributionName(name) && (known || pathName) {
+	// its query and fragment included, and a directory they write can have the files of the jar's
+	// layout, as they move the archive's top directory there whatever it has. So a Maven name is
+	// reported only when it is in the naming rule of an official distribution, which no query
+	// value is private in. Gradle names every directory from the URL's path.
+	if validDistributionName(name) && (known || scan.folder.tool == toolGradle) {
 		entry.DistributionName = name
 	} else {
 		scan.dropped++

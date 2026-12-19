@@ -40,7 +40,7 @@ func TestMavenArchiveOfAnyType(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = listener.Close() }()
-	want := "1a1a1a1a 1 1,2b2b2b2b  0,aaa111 0 1"
+	want := "1a1a1a1a 1 0,2b2b2b2b  0,aaa111 0 1"
 	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
 	if strings.Join(got, ",") != want || strings.Count(found, warnSentences[warnInstallUndecided]) != 1 {
 		t.Errorf("rows = %v, warnings = %s", got, found)

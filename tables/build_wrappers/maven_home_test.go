@@ -24,7 +24,7 @@ func TestMavenInstalledTable(t *testing.T) {
 		name   string
 		hash   string // only whether it is 64 digits matters, as each case gets its own
 		want   string
-		listed bool // the row stays complete
+		listed bool // the row stays complete, which a custom name such as corp-maven never does
 	}{
 		// only-mvnw.cmd alone: Test-Path -PathType Container, whatever the directory holds.
 		{"64 digits, bin/mvn.cmd", []string{"bin/mvn.cmd"}, "apache-maven-3.9.6", long, "1", true},
@@ -61,7 +61,7 @@ func TestMavenInstalledTable(t *testing.T) {
 		{"a download of another archive", []string{"corp-maven.zip", "corp-maven.7z.part",
 			"corp-maven-3.9.6/"}, "corp-maven", "1a2b3c4d", "", false},
 		{"archive beside its finished download", []string{"corp-maven.zip", "corp-maven.zip.part",
-			"corp-maven-3.9.6/"}, "corp-maven", "1a2b3c4d", "1", true},
+			"corp-maven-3.9.6/"}, "corp-maven", "1a2b3c4d", "1", false},
 		// <name>.part is the archive of a URL ending in .part or the download of the
 		// extensionless URL <name>, which only a name with no dot can be.
 		{"<name>.part, name without a dot", []string{"corp-maven.part", "corp-maven-3.9.6/"},
@@ -69,7 +69,7 @@ func TestMavenInstalledTable(t *testing.T) {
 		{"<name>.part, name with a dot", []string{"apache-maven-3.9.6-bin.part", "apache-maven-3.9.6/"},
 			"apache-maven-3.9.6-bin", "fec4c4d9", "1", true},
 		{"a directory at <name>.part", []string{"corp-maven.zip", "corp-maven.part/"}, "corp-maven",
-			"1a2b3c4d", "1", true},
+			"1a2b3c4d", "1", false},
 		// The jar and only-mvnw: nothing in the directory is the jar's, and nothing is a bin
 		// directory. The jar's archive can be in another zipStorePath, and only-mvnw can have
 		// moved part of a distribution, so they disagree or the jar is not known.
@@ -176,9 +176,9 @@ func TestMavenShortHashWithALeadingZero(t *testing.T) {
 	}
 }
 
-// TestMavenCustomNameUnderAHashNoWrapperWrites: a custom name is reported only when the jar alone
-// runs against a directory, and a hash directory no wrapper writes is not known to be the jar's,
-// so its custom name is dropped as well as its hash.
+// TestMavenCustomNameUnderAHashNoWrapperWrites: a custom Maven name is never reported, as
+// only-mvnw takes it from the URL's query as well and can write the jar's layout, and a hash
+// directory no wrapper writes drops its hash too.
 func TestMavenCustomNameUnderAHashNoWrapperWrites(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	homeLayout(t, home, map[string]string{
@@ -188,8 +188,8 @@ func TestMavenCustomNameUnderAHashNoWrapperWrites(t *testing.T) {
 		".m2/wrapper/dists/corp-maven/1a1a1a1a/corp-maven.zip":     "zip",
 	})
 	got, found := homeRowsIn(t, home, "distribution_name", "distribution_hash", "installed", "scan_complete")
-	if strings.Join(got, ",") != "   0,corp-maven 1a1a1a1a 1 1" ||
-		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") {
+	if strings.Join(got, ",") != "   0, 1a1a1a1a 1 0" ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=3]") {
 		t.Errorf("rows = %q, warnings = %s", got, found)
 	}
 }
