@@ -112,16 +112,18 @@ func TestParseReleaseBoundsItsAllocations(t *testing.T) {
 }
 
 // TestReportedValuesDoNotKeepTheReleaseFile: a reported value is copied out of the release file,
-// so a row keeps only its values and not the whole file it was read from.
+// so a row keeps only its values and not the whole file it was read from. Each file is read into
+// its own buffer after the first sample, as each release file of a scan is, so a value that keeps
+// its buffer keeps one file each.
 func TestReportedValuesDoNotKeepTheReleaseFile(t *testing.T) {
-	data := []byte(`JAVA_VERSION="21.0.2"` + "\nMODULES=\"" + strings.Repeat("m", 60<<10) + "\"\n")
+	content := `JAVA_VERSION="21.0.2"` + "\nMODULES=\"" + strings.Repeat("m", 60<<10) + "\"\n"
 	const files = 64
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	kept := make([]release, files)
 	for i := range kept {
-		parsed, ok := parseRelease(data)
+		parsed, ok := parseRelease([]byte(content))
 		if !ok || parsed.javaVersion != "21.0.2" {
 			t.Fatalf("parsed %+v, %v", parsed, ok)
 		}
