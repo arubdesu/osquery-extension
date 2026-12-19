@@ -113,6 +113,22 @@ func TestParseLockfileDropsValuesOutsideTheGrammar(t *testing.T) {
 	}
 }
 
+// TestParseLockfileCapCountsDistinctLockIDs: a repeat of a kept lock ID after the cap's worth of
+// distinct ones keeps them, and one more distinct ID is past the cap.
+func TestParseLockfileCapCountsDistinctLockIDs(t *testing.T) {
+	ids := make([]string, maxLockIDs)
+	for index := range ids {
+		ids[index] = "c" + strconv.Itoa(index)
+	}
+	sorted := slices.Sorted(slices.Values(ids))
+	content := "g:repeat:1=" + strings.Join(ids, ",") + ",c0\ng:more:1=" + strings.Join(ids, ",") + ",c256\n"
+	result := parseLockfile([]byte(content))
+	want := []string{"g:repeat:1=" + strings.Join(sorted, ","), "g:more:1=?"}
+	if got := summary(result); !slices.Equal(got, want) || result.DroppedValues != 1 {
+		t.Errorf("entries = %.80q, values dropped %d, want %.80q and 1", got, result.DroppedValues, want)
+	}
+}
+
 // TestParseLockfileTruncatesPastTheEntryCap: entries past the cap are not listed, and a malformed
 // line after them still refuses the file.
 func TestParseLockfileTruncatesPastTheEntryCap(t *testing.T) {

@@ -242,8 +242,9 @@ func splitThree(text []byte, sep byte) (first, second, third []byte, ok bool) {
 }
 
 // readLockIDs splits a line's lock IDs on , as String.split does, without building a list of
-// every part: a line can have millions. It returns the IDs that pass the grammar, up to the cap,
-// whether every ID does, with none past the cap, and whether any is not empty. An empty ID maps
+// every part: a line can have millions. It returns the distinct IDs that pass the grammar, up to
+// the cap, whether every ID does, with no distinct ID past the cap, and whether any is not empty.
+// A repeat of a kept ID is not a new one, so it does not count against the cap. An empty ID maps
 // the notation to a lock ID no configuration has, so it is skipped.
 func readLockIDs(ids []byte) (kept []string, valid, nonEmpty bool) {
 	valid = true
@@ -253,9 +254,10 @@ func readLockIDs(ids []byte) (kept []string, valid, nonEmpty bool) {
 		if len(part) > 0 {
 			nonEmpty = true
 			switch {
+			case slices.Contains(kept, string(part)):
 			case len(kept) >= maxLockIDs || !validLockID(string(part)):
 				valid = false
-			case !slices.Contains(kept, string(part)):
+			default:
 				kept = append(kept, string(part))
 			}
 		}

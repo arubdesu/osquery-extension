@@ -124,7 +124,7 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | the lock file | at most 4 MiB, UTF-8, and the line rules above | the file: `gradle_lockfile_malformed` or `source_too_large`, and nothing is listed from it |
 | `group_id`, `artifact_id` | ASCII letters, digits, `.`, `_` and `-`, not `.` or `..`, at most 256 bytes | an entry: `entries_dropped` |
 | `version` | printable ASCII without a space, `/`, `\` or `:`, at most 256 bytes | an entry: `entries_dropped` |
-| a lock ID | ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes, at most 256 for one entry | a value: `values_dropped`, and `configurations` is empty on that row |
+| a lock ID | ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes, at most 256 distinct for one entry, a repeat not counted | a value: `values_dropped`, and `configurations` is empty on that row |
 | `file_name` | the version grammar, not `.` or `..`, at most 255 bytes | an entry: `entries_dropped` |
 | a SHA-1 folder | 1 to 40 lowercase hexadecimal digits with no leading zero | its files: `entries_dropped` |
 | every value | contains no known credential format (`redact.ContainsDistinctiveToken`) | as for its grammar |
@@ -157,7 +157,7 @@ A lock file is read the way every file in this family of tables is: from the acc
 | --- | --- | --- |
 | each lock file | 4 MiB. A large project's is under 100 KB | the file is not read, and a `source_too_large` row reports it |
 | entries from one lock file | 20,000 | the rest are not listed, an `entries_truncated` row reports it, and the file's rows are incomplete. The rest of the file is still checked for lines Gradle refuses |
-| lock IDs of one entry | 256 | `configurations` is empty on the row, counted in `values_dropped` |
+| distinct lock IDs of one entry | 256 | `configurations` is empty on the row, counted in `values_dropped` |
 | cache folders | the caps in "How the cache is listed" | `entries_truncated`, and the rows of that folder are incomplete |
 | package rows in one query | 100,000 | the account being read stops, its last project or cache keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each account after it gets a `row_limit_reached_before_home` row. A cache with more files than the cap fills it: name a `group_id` to list less |
 | bytes of package rows in one query | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
