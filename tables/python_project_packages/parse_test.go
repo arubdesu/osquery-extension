@@ -2832,3 +2832,16 @@ func TestLeadingZeroPort(t *testing.T) {
 		t.Errorf("port 8080: %+v, want its host", result)
 	}
 }
+
+// TestPipenvDeepNotObjectNoLine: a Pipfile.lock whose top level is not an object and that nests
+// past Go's decoder depth limit of 10,000 is valid JSON with no syntax error line, so it is
+// malformed with no `line=`, NaN or not (Gemini).
+func TestPipenvDeepNotObjectNoLine(t *testing.T) {
+	for _, inner := range []string{"", "NaN", "1, ,"} {
+		data := strings.Repeat("[", 10001) + inner + strings.Repeat("]", 10001)
+		result := parsePipenv([]byte(data))
+		if !result.Malformed || result.ErrorLine != 0 || len(result.Entries) != 0 {
+			t.Errorf("%q: %+v, want malformed with no line", inner, result)
+		}
+	}
+}

@@ -2026,8 +2026,9 @@ func pipenvPrefetchHash(hash string) bool {
 }
 
 // malformedJSON returns a TooManyValues result for a document whose top level is an object and
-// that is nested deeper than maxJSONDepth, a
-// malformed one for a document that is not valid JSON, with the line of the first syntax error,
+// that is nested deeper than maxJSONDepth, a malformed one with no line for another document
+// nested that deep, a malformed one for a document that is not valid JSON, with the line of the
+// first syntax error,
 // or a NumberUnreadable one with the line of the first `NaN` or `Infinity` in a document that is
 // JSON with them, and reports whether it did. The checks are linear passes, so a file is refused
 // before any of it is decoded.
@@ -2037,8 +2038,15 @@ func malformedJSON(data []byte) (parseResult, bool) {
 	// malformed: when it is valid JSON, the decoder refuses its first token without reading the
 	// rest, and otherwise it has a syntax error.
 	object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
-	if object && jsonTooDeep(data) {
+	tooDeep := jsonTooDeep(data)
+	if object && tooDeep {
 		return parseResult{TooManyValues: true, ValueLimit: maxJSONDepth}, true
+	}
+	// Go's decoder stops at its own depth limit with a syntax error that Python's json does not
+	// report, and Python may stop at its recursion limit before a later syntax error, so a deep
+	// document that is not an object is malformed with no line.
+	if tooDeep {
+		return parseResult{Malformed: true}, true
 	}
 	if json.Valid(data) {
 		return parseResult{}, false
