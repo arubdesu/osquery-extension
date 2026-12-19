@@ -548,6 +548,77 @@ func TestAChannelCondaDerivesIsCounted(t *testing.T) {
 	}
 }
 
+// TestANamedSystemPathGetsOnlyTheStopThatAffectedIt: a named system environment read in full and
+// then trimmed by the output cap gets the cap finding alone, whether or not one of its rows was
+// kept, and the environment a cancellation stopped in, which the cap trimmed too, gets both.
+func TestANamedSystemPathGetsOnlyTheStopThatAffectedIt(t *testing.T) {
+	for _, keepOne := range []bool{false, true} {
+		root := t.TempDir()
+		base := filepath.Join("opt", "miniconda3")
+		systemAt(t, root, base)
+		first, second := filepath.Join(root, base, envsDir, "a"), filepath.Join(root, base, envsDir, "b")
+		writeRecord(t, first, "aaa", "1.0", "0")
+		if keepOne {
+			writeRecord(t, first, "aab", "1.0", "0")
+		}
+		testutil.WriteFile(t, filepath.Join(first, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			createdFirst+"# cmd: micromamba install aaa\n# conda version: 3.8.0\n+conda-forge/osx-arm64::aaa-1.0-0\n")
+		writeRecord(t, second, "bbb", "1.0", "0")
+		named := map[string]struct{}{first: {}, second: {}}
+		deadline := time.Now().Add(time.Minute)
+		all, _ := newQuery(named).systemRows(context.Background(), deadline,
+			projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes})
+		linked, sizes := false, 0
+		for _, r := range all {
+			if r.ProjectPath == first && r.Entry.Listed() {
+				sizes += scanner.RowBytes(r, fsscan.UserHome{})
+				linked = linked || (r.Entry.Name == "aaa" && r.Entry.LinkedBy == linkedByMamba)
+			}
+		}
+		if !linked {
+			t.Fatalf("rows = %+v, want aaa linked by mamba", all)
+		}
+		// The reads charge a row without its linked_by, and the cap keeps one with it, so a cap one
+		// byte short of a's rows lets the reads go on into b, and trims a: its only row, or the
+		// second of its two.
+		ctx, cancel := context.WithCancel(context.Background())
+		onReadClosed(t, func(name string) {
+			if name == "bbb-1.0-0.json" {
+				cancel()
+			}
+		})
+		rows, _ := newQuery(named).systemRows(ctx, deadline,
+			projectscan.Limits{Rows: maxRows, Bytes: sizes - 1})
+		cancel()
+		codes, kept := make(map[string][]warnCode), 0
+		for _, r := range rows {
+			if r.NamedPath && r.Warning.Code != "" {
+				codes[r.ProjectPath] = append(codes[r.ProjectPath], r.Warning.Code)
+			}
+			if r.ProjectPath == first && r.Entry.Listed() {
+				kept++
+			}
+		}
+		want := map[string][]warnCode{first: {warnSystemOutputSize},
+			second: {warnSystemCancelled, warnSystemOutputSize}}
+		if !reflect.DeepEqual(codes, want) || kept != countRows(all, first)-1 {
+			t.Errorf("a's rows kept %d of %d: findings at named paths = %q, want %q", kept,
+				countRows(all, first), codes, want)
+		}
+	}
+}
+
+// countRows returns how many package rows in rows have path as their project_path.
+func countRows(rows []row, path string) int {
+	count := 0
+	for _, r := range rows {
+		if r.ProjectPath == path && r.Entry.Listed() {
+			count++
+		}
+	}
+	return count
+}
+
 // TestANamedSystemPathAlwaysHasARow: a project_path constraint naming a system environment gets a
 // row carrying that path when the cap or a cancellation left it unread, when its base location
 // or the environment is a refused link, and when it is absent, never the warning that the path is

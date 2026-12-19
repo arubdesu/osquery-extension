@@ -1962,8 +1962,9 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 	// each environment that listed nothing and was not stopped.
 	checked := make(map[string]struct{})
 	// short are the environments whose rows the stop left incomplete, or the caps trimmed, keyed
-	// by absolute path, so a named one that has rows also gets the stop or cap finding at its path.
-	short := make(map[string]struct{})
+	// by absolute path, with which of the two did, so a named one that has rows also gets the
+	// finding of that stop or cap at its path, and not one that did not affect it.
+	short := make(map[string]shortBy)
 	checkBase := func(base string) {
 		checked[filepath.Join(root, base)] = struct{}{}
 		for _, path := range q.namedIn(root, filepath.Join(base, envsDir)) {
@@ -2025,7 +2026,7 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 			}
 			rows = append(rows, environment...)
 			if envStopped {
-				short[env.abs] = struct{}{}
+				short[env.abs] |= shortByStop
 			}
 			return envStopped
 		})
@@ -2055,21 +2056,34 @@ func (q *query) systemRows(ctx context.Context, deadline time.Time,
 	}
 	kept, trimmed := keepWithin(rows, remaining)
 	for path := range trimmed {
-		short[path] = struct{}{}
+		short[path] |= shortByCap
 	}
 	return q.answerNamedSystemPaths(kept, root, rels, reasons, checked, short)
 }
+
+// shortBy says what left an environment's rows incomplete in the system scan: the time budget or
+// cancellation, the output caps, or both.
+type shortBy uint8
+
+const (
+	shortByStop shortBy = 1 << iota
+	shortByCap
+)
 
 // answerNamedSystemPaths returns rows with a row for each path the constraint names at a system
 // location that no row has as its project_path, and the named paths at a system location, which
 // the system rows answer instead of the warning that a path is in no scanned home. Such a path
 // gets the findings in reasons that left it or its base location unread, or else, unless it is in
-// checked, the stop and cap findings that left it unread, or else warnSystemPathNoRows, unless an
-// account answered it with project_path_without_rows, which says the same. A named
-// path that has rows and is in short, an environment the stop or a cap left incomplete, also gets
-// the stop and cap findings, which otherwise have no project_path the constraint keeps.
+// checked, the finding that left it unread, or else warnSystemPathNoRows, unless an account
+// answered it with project_path_without_rows, which says the same. The finding that left a path
+// unread is the stop or cap that left the environment's rows incomplete when it was read and
+// none of its rows were kept, and otherwise the stop when there was one, as the reads end at the
+// stop and nothing is read after it, or else the cap. A named path that has rows and is in short, an environment the stop
+// or a cap left incomplete, also gets the finding of the stop or cap that did, which otherwise
+// has no project_path the constraint keeps.
 func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
-	reasons map[string][]row, checked, short map[string]struct{}) ([]row, map[string]struct{}) {
+	reasons map[string][]row, checked map[string]struct{},
+	short map[string]shortBy) ([]row, map[string]struct{}) {
 	answered := make(map[string]struct{})
 	if q.pathFilter == nil {
 		return rows, answered
@@ -2078,12 +2092,14 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 	for path := range q.accountPaths {
 		withRows[path] = struct{}{}
 	}
-	var stops []row
+	var stops, caps []row
 	for _, r := range rows {
 		withRows[r.ProjectPath] = struct{}{}
 		switch r.Warning.Code {
-		case warnSystemBudgetExhausted, warnSystemCancelled, warnSystemRowLimit, warnSystemOutputSize:
+		case warnSystemBudgetExhausted, warnSystemCancelled:
 			stops = append(stops, r)
+		case warnSystemRowLimit, warnSystemOutputSize:
+			caps = append(caps, r)
 		}
 	}
 	paths := make([]string, 0, len(q.pathFilter))
@@ -2104,12 +2120,17 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 			continue
 		}
 		answered[path] = struct{}{}
+		var cut []row
+		if short[path]&shortByStop != 0 {
+			cut = append(cut, stops...)
+		}
+		if short[path]&shortByCap != 0 {
+			cut = append(cut, caps...)
+		}
 		if _, has := withRows[path]; has {
-			if _, cut := short[path]; cut {
-				for _, reason := range stops {
-					reason.ProjectPath, reason.NamedPath = path, true
-					rows = append(rows, reason)
-				}
+			for _, reason := range cut {
+				reason.ProjectPath, reason.NamedPath = path, true
+				rows = append(rows, reason)
 			}
 			continue
 		}
@@ -2118,7 +2139,15 @@ func (q *query) answerNamedSystemPaths(rows []row, root string, rels []string,
 			unread = append(unread, reasons[base]...)
 		}
 		if _, done := checked[path]; len(unread) == 0 && !done {
-			unread = stops
+			switch {
+			case len(cut) > 0:
+				// Read, and every row the stop or a cap left was trimmed.
+				unread = cut
+			case len(stops) > 0:
+				unread = stops
+			default:
+				unread = caps
+			}
 		}
 		if len(unread) == 0 {
 			// An account whose home holds the path answered it with project_path_without_rows
