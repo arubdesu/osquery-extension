@@ -1129,6 +1129,31 @@ func TestTheLocationIsTheOneTheRevisionWasFetchedFrom(t *testing.T) {
 	}
 }
 
+// TestAConfigAsOldAsTheFetchGivesNoLocation: a `git remote set-url` in the second of the fetch
+// gives .git/config the fetch's time on a file system that keeps times to the second, so a
+// .git/config modified at FETCH_HEAD's time withholds the location and keeps the revision
+// (Round 25, CodeRabbit).
+func TestAConfigAsOldAsTheFetchGivesNoLocation(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	before := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n")
+	equal := writeClone(t, home, "repobbbbbbbb", shallowFetchHead, commitA+"\n")
+	testutil.WriteFile(t, filepath.Join(equal, ".git", "config"), originConfig("https://new.example/x"))
+	setModTime(t, filepath.Join(equal, ".git", "config"), fetchTime)
+	byPath := map[string][]string{}
+	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+		byPath[r["cache_path"]] = append(byPath[r["cache_path"]], r["repo_host"]+" "+r["rev"]+" "+
+			r["scan_complete"]+" "+r["warning"])
+	}
+	for clone, want := range map[string][]string{
+		before: {"github.com v1.25.1 1 "},
+		equal:  {" v1.25.1 0 ", " " + configDropped},
+	} {
+		if got := byPath[clone]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: rows = %q, want %q", filepath.Base(clone), got, want)
+		}
+	}
+}
+
 // TestOriginURL: the url of the one origin section, only in the form git remote add writes it.
 func TestOriginURL(t *testing.T) {
 	plain := originConfig("https://example.com/x")

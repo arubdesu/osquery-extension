@@ -700,15 +700,16 @@ func fetchedBeforeCheckout(home, cloneRel string, checkedAt int64,
 	return fetchTime.Before(logTime), fetchTime, false
 }
 
-// configBeforeFetch reports whether .git/config was last modified no later than fetchedAt, the
+// configBeforeFetch reports whether .git/config was last modified before fetchedAt, the
 // modification time of the FETCH_HEAD that showed the shallow clone, as fetchedBeforeCheckout
 // read it, and returns the time it read. `git remote add` writes it before pre-commit's fetch,
 // and neither the fetch nor the checkout writes it again, while `git remote set-url` or `git
 // config` run later rewrites it with a new modification time and leaves no other record, so the
 // location it gives would not be the one the commit checked out was fetched from. The time is
 // compared with the one already read rather than read again, so a fetch made after that read
-// cannot make a later configuration look older. Equal times, which writes less than a tick apart
-// can give, pass. A time that cannot be read fails. proceed is called before the time is read,
+// cannot make a later configuration look older. Equal times fail, as a `git remote set-url` in
+// the same second as the fetch gives them on a file system that keeps times to the second, and
+// so does a time that cannot be read. proceed is called before the time is read,
 // and stopped is set when it returned false.
 func configBeforeFetch(home, cloneRel string, fetchedAt time.Time,
 	proceed func() bool) (configTime time.Time, unchanged, stopped bool) {
@@ -716,7 +717,7 @@ func configBeforeFetch(home, cloneRel string, fetchedAt time.Time,
 		return time.Time{}, false, true
 	}
 	configTime, ok := modTime(home, filepath.Join(cloneRel, gitConfigFile))
-	return configTime, ok && !fetchedAt.IsZero() && !configTime.After(fetchedAt), false
+	return configTime, ok && !fetchedAt.IsZero() && configTime.Before(fetchedAt), false
 }
 
 // modTime returns the modification time of a file, relative to the home, opened without
