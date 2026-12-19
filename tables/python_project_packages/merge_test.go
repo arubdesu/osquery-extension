@@ -1951,6 +1951,7 @@ func TestPipenvLocalLineAsPipReads(t *testing.T) {
 		`"./vendor/demo#egg=demo"`:                                    withheld,
 		`"demo.whl", "extras": ["a] @ https://evil.example/d.whl #"]`: withheld,
 		`"./demo", "extras": ["socks"]`:                               kindLocal,
+		`"./demo", "extras": [".ssl"]`:                                withheld,
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
@@ -3401,6 +3402,10 @@ func TestPipenvLineRenamed(t *testing.T) {
 		`"foo": {"version": "==1.0", "index": "corp", "extras": ["a b"]}`:                                      "",
 		`"foo": {"version": "==1.0", "index": "corp", "markers": "os_name == '${X}'"}`:                         "",
 		`"foo": {"version": "==1.0", "index": "corp", "extras": ["socks", "Sock_s.2"]}`:                        "pypi.corp.example.com",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": []}`:                                           "pypi.corp.example.com",
+		// pip's requirement parser refuses an extra that is not a PEP 508 name (CodeRabbit).
+		`"foo": {"version": "==1.0", "index": "corp", "extras": [".ssl"]}`: "",
+		`"foo": {"version": "==1.0", "index": "corp", "extras": ["ssl-"]}`: "",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` + two +
 			`]}, "default": {` + entry + `}}`))

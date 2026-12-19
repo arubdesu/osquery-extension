@@ -544,7 +544,8 @@ func pipNamedLine(location string) bool {
 // the requirement and the rest are options, where `-e` gives the requirement when no word comes
 // before it (`break_args_options` in pip/_internal/req/req_file.py). `_location_with_extras`
 // writes a true `extras` after the location, or before a URL, so an extra outside the extra name
-// characters may close the brackets and add text pip reads.
+// characters may close the brackets and add text pip reads, and pip's requirement parser refuses
+// an extra that is not a PEP 508 name, such as `.ssl`.
 func pipLineKeeps(entry pipenvEntry, location string) bool {
 	trimmed := strings.Trim(location, " ")
 	if strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, " -") {
@@ -552,7 +553,7 @@ func pipLineKeeps(entry pipenvEntry, location string) bool {
 	}
 	if raw, present := entry.fields["extras"]; present && !jsonFalsy(raw) {
 		found, ok := pipenvAnyString(raw, func(extra string) bool {
-			return strings.Trim(extra, pipenvExtraCharacters) != ""
+			return !nameRe.MatchString(extra)
 		})
 		return ok && !found
 	}
@@ -743,11 +744,12 @@ func pipArchive(path string) bool {
 // pipenv/utils/dependencies.py). An `@` may also start a PEP 508 URL pip fetches, `${` starts an
 // environment variable pip expands in a requirements file (`expand_env_variables` in
 // pip/_internal/req/req_file.py), and an extra outside the extra name characters may close the
-// brackets.
+// brackets. An extra that is not a PEP 508 name, such as `.ssl`, which pip's requirement parser
+// refuses before it picks an index, is withheld too.
 func pipenvLineRenamed(entry pipenvEntry) bool {
 	if raw, present := entry.fields["extras"]; present {
 		found, ok := pipenvAnyString(raw, func(extra string) bool {
-			return strings.Trim(extra, pipenvExtraCharacters) != ""
+			return !nameRe.MatchString(extra)
 		})
 		if !ok || found {
 			return true
@@ -856,9 +858,6 @@ func pipenvLineLossy(entry pipenvEntry, keys []string) bool {
 	}
 	return false
 }
-
-// pipenvExtraCharacters are the characters of an extra's name.
-const pipenvExtraCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_."
 
 // pipenvLineTexts reports whether match is true for the entry's name, its text or a string of
 // the fields `requirement_from_lockfile` joins into a requirement line for any source, and
