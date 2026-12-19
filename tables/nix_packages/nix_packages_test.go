@@ -1490,6 +1490,32 @@ func TestSystemCapNotReportedWhenNothingIsRead(t *testing.T) {
 	}
 }
 
+// TestSystemNothingReadForOtherUsersDirectory: a query naming a user and only the per-user
+// directory of another user reads no system directory, so a cap the account scan reached, a
+// cancellation or a spent budget gives no system warning row.
+func TestSystemNothingReadForOtherUsersDirectory(t *testing.T) {
+	nixRoot(t)
+	alice := filepath.Join(nixStateDir, perUserRel, "alice")
+	if err := os.MkdirAll(alice, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, scope := range map[string]systemScope{
+		"cap reached":  {ctx: context.Background(), deadline: time.Now().Add(time.Minute), room: projectscan.Limits{Rows: 0, Bytes: maxOutputBytes}},
+		"cancelled":    {ctx: cancelled, deadline: time.Now().Add(time.Minute), room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}},
+		"budget spent": {ctx: context.Background(), deadline: time.Now().Add(-time.Minute), room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}},
+	} {
+		scope.clienter = roster(map[string]string{"alice": t.TempDir(), "bob": t.TempDir()})
+		scope.userFilter = map[string]struct{}{"bob": {}}
+		scope.wanted = map[string]struct{}{alice: {}}
+		rows := systemRows(scope)
+		if scoped := scopeDiagnostics(rows, scope.userFilter, scope.wanted); len(rows) != 0 || len(scoped) != 0 {
+			t.Errorf("%s: rows = %+v, scoped = %+v, want none", name, rows, scoped)
+		}
+	}
+}
+
 // TestPerUserSkipsUnrequestedEntries: a query naming one per-user directory does not open the
 // other entries, and when none of the entries is one the query reads, the roster client is not
 // opened, so no budget is spent on it and no stop is reported.

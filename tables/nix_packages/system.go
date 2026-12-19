@@ -51,14 +51,21 @@ func isSystemPath(path string) bool {
 }
 
 // wantsPerUser reports whether the per-user directories are read: with no project_path
-// constraint, or with one that names the per-user directory or one inside it.
-func wantsPerUser(wanted map[string]struct{}) bool {
+// constraint, or with one that names the per-user directory or one inside it whose name is a
+// requested user, when the query names users.
+func wantsPerUser(wanted, userFilter map[string]struct{}) bool {
 	if wanted == nil {
 		return true
 	}
 	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	for path := range wanted {
-		if path == perUserDir || filepath.Dir(path) == perUserDir {
+		if path == perUserDir {
+			return true
+		}
+		if filepath.Dir(path) != perUserDir {
+			continue
+		}
+		if _, asked := userFilter[filepath.Base(path)]; userFilter == nil || asked {
 			return true
 		}
 	}
@@ -69,9 +76,10 @@ func wantsPerUser(wanted map[string]struct{}) bool {
 // then reports a stop for the budget or a cancellation and the cap it reached. Each profile's rows
 // are fitted as they are read, and reading stops once a cap is reached, so the pass never holds
 // more rows than it can return. A query that names users and no per-user directory reads no
-// system directory, so it gets no rows, and no cap warning for a pass that read nothing.
+// system directory, so it gets no rows, and no cap warning for a pass that read nothing, as does
+// one whose named per-user directories belong to none of the requested users.
 func systemRows(scope systemScope) []row {
-	if scope.userFilter != nil && !wantsPerUser(scope.wanted) {
+	if scope.userFilter != nil && !wantsPerUser(scope.wanted, scope.userFilter) {
 		return nil
 	}
 	fitter := newSystemFitter(scope.room)
@@ -103,7 +111,7 @@ func systemRows(scope systemScope) []row {
 			}
 		}
 	}
-	if !stopped && wantsPerUser(scope.wanted) {
+	if !stopped && wantsPerUser(scope.wanted, scope.userFilter) {
 		rows = append(rows, perUserRows(scope, want, proceed, inBudget, fitter.admit)...)
 	}
 	if stopped {
