@@ -251,7 +251,9 @@ func publishedSystemPath(path string) string {
 // row's directory is not one a project_path constraint names, one copy for each named directory
 // inside it, such as a per-user directory under an unreadable per-user parent, or for each named
 // directory when the row has none, such as a budget stop. A row whose directory holds no named
-// directory keeps its own, so it does not describe a directory it is not about.
+// directory keeps its own, so it does not describe a directory it is not about. A copy of a row
+// with a directory, for a per-user directory whose name is a requested user, goes to that user
+// alone, so it is not reported under another account.
 func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row {
 	sorted := func(set map[string]struct{}) []string {
 		names := make([]string, 0, len(set))
@@ -278,8 +280,14 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 				rowPaths = inside
 			}
 		}
-		for _, user := range rowUsers {
-			for _, path := range rowPaths {
+		for _, path := range rowPaths {
+			pathUsers := rowUsers
+			if name := perUserChild(path); name != "" && r.ProjectPath != "" {
+				if _, asked := userFilter[name]; asked {
+					pathUsers = []string{name}
+				}
+			}
+			for _, user := range pathUsers {
 				scoped := r
 				scoped.User, scoped.ProjectPath = user, path
 				out = append(out, scoped)
@@ -287,6 +295,14 @@ func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row 
 		}
 	}
 	return out
+}
+
+// perUserChild returns the name of the per-user directory path is, or "" when it is not one.
+func perUserChild(path string) string {
+	if filepath.Dir(path) != filepath.Join(nixStateDir, perUserRel) {
+		return ""
+	}
+	return filepath.Base(path)
 }
 
 // pathsInside returns the paths that are dir or inside it, or every path when dir is "".

@@ -1226,3 +1226,34 @@ func TestPerUserBudgetStop(t *testing.T) {
 		t.Errorf("codes = %v, want %s", codes, warnSystemBudget)
 	}
 }
+
+// TestScopeDiagnosticsPerUserChild: a diagnostic about a per-user directory whose name is a
+// requested user is copied to that user alone, and one about no account's directory, such as a
+// budget stop, to every requested user.
+func TestScopeDiagnosticsPerUserChild(t *testing.T) {
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	alice, carol := filepath.Join(perUserDir, "alice"), filepath.Join(perUserDir, "carol")
+	users := map[string]struct{}{"alice": {}, "bob": {}}
+	wanted := map[string]struct{}{alice: {}, carol: {}}
+	rows := []row{
+		{ProjectPath: alice, Warning: projectscan.Warning{Code: warnProfilesUnattributed, Count: 1}},
+		{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: warnProfileDirUnreadable}},
+		{Warning: projectscan.Warning{Code: warnSystemBudget}},
+	}
+	var got []string
+	for _, scoped := range scopeDiagnostics(rows, users, wanted) {
+		got = append(got, string(scoped.Warning.Code)+"|"+scoped.User+"|"+filepath.Base(scoped.ProjectPath))
+	}
+	want := []string{
+		"nix_profiles_unattributed|alice|alice",
+		"nix_profile_dir_unreadable|alice|alice",
+		"nix_profile_dir_unreadable|alice|carol", "nix_profile_dir_unreadable|bob|carol",
+		string(warnSystemBudget) + "|alice|alice", string(warnSystemBudget) + "|alice|carol",
+		string(warnSystemBudget) + "|bob|alice", string(warnSystemBudget) + "|bob|carol",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
