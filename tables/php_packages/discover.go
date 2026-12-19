@@ -168,9 +168,9 @@ func projectRows(states homeStates,
 				scope.Project.Rel, rel, maxLockfileSize)
 			return data, finding, present, false
 		}
-		// A composer.json the scan reported as not read, and a settings file finding the lock
-		// file's rows reported, is the home's own when the project is a Composer home, so that
-		// finding is not reported again beside the home's install record.
+		// A composer.json the scan reported as not read, and the home's own config.json finding
+		// when the lock file's rows reported that finding, are not reported again beside the
+		// home's install record.
 		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
 		path := filepath.Join(scope.Home, dir.rel)
 		switch {
@@ -184,7 +184,7 @@ func projectRows(states homeStates,
 				if manifest.Noted || report.reported[manifestFile] {
 					state.markReported(&state.manifestReported, dir.rel)
 				}
-				if report.reported[homeConfigFile] {
+				if report.reportedFinding(homeConfigFile, dir.configFinding) {
 					state.markReported(&state.configReported, dir.rel)
 				}
 			}
@@ -201,7 +201,8 @@ func projectRows(states homeStates,
 			globalReport := newReporter("")
 			dir.withManifest(manifest)
 			global, allow := globalSettings(globalReport, dir, state.undecided,
-				manifest.Noted || report.reported[manifestFile], report.reported[homeConfigFile])
+				manifest.Noted || report.reported[manifestFile],
+				report.reportedFinding(homeConfigFile, dir.configFinding))
 			globalReport.installed(global, allow, read)
 			report.rows = append(report.rows, globalReport.rows...)
 		}
@@ -252,6 +253,20 @@ func (report *reporter) note(file string, finding projectscan.Warning, settings 
 	}
 	report.settingsFindings[file] = append(findings,
 		notedFinding{scopedFinding: scopedFinding{finding, settings}})
+}
+
+// reportedFinding reports whether finding, about the settings file file, was reported, so a
+// finding about one Composer home's config.json is not taken for another home's.
+func (report *reporter) reportedFinding(file string, finding *projectscan.Warning) bool {
+	if finding == nil {
+		return false
+	}
+	for _, noted := range report.settingsFindings[file] {
+		if noted.reported && noted.warning == *finding {
+			return true
+		}
+	}
+	return false
 }
 
 // blame reports the findings about the settings file that made a value of setting unknown, each

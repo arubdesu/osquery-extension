@@ -653,6 +653,34 @@ func TestAComposerHomeAsAProjectReportsEachSettingsFindingOnce(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeAsAProjectReportsItsOwnConfigFinding: when the lock file's rows of an
+// undecided Composer home that is also a project report a different finding about config.json,
+// the home's own php_settings_unusable is still reported beside its install record.
+func TestAnUndecidedHomeAsAProjectReportsItsOwnConfigFinding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	withSystemXDG(t, false)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"lock":false}}`)
+	dot := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(dot, homeConfigFile), `{"config":{"vendor-dir":123}}`)
+	testutil.WriteFile(t, filepath.Join(dot, manifestFile), `{}`)
+	testutil.WriteFile(t, filepath.Join(dot, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(dot, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, dot)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	unusable := homeConfigFile + ": " + warnSentences[warnSettingsUnusable]
+	found := false
+	for _, r := range rows {
+		found = found || r["project_path"] == dot && strings.HasPrefix(r["warning"], unusable)
+	}
+	if !found || !hasWarning(rows, homeConfigFile, warnHomeUndecided) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAComposerHomeAsAProjectReadsOneComposerJSON: a Composer home that is also a project reads
 // its composer.json with one cap for its lock file and its install record, so a composer.json the
 // project's scan reads is not too large for the install record.
