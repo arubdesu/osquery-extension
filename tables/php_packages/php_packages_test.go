@@ -419,6 +419,33 @@ func TestAnUndecidedComposerHomeIsReported(t *testing.T) {
 	}
 }
 
+// TestADecidedComposerHomeListsOnlyItself: with /etc/xdg a directory and .config/composer present,
+// Composer uses .config/composer and never loads a leftover .composer, so only the first is listed.
+func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	claudeList(t, home)
+	for _, dir := range []string{xdgComposerDir, dotComposerDir} {
+		entry := monologEntry
+		if dir == dotComposerDir {
+			entry = installersEntry
+		}
+		testutil.WriteFile(t, filepath.Join(home, dir, filepath.FromSlash(installedDefaultFile)),
+			installedWith(nil, entry))
+		testutil.WriteFile(t, filepath.Join(home, dir, manifestFile), allowInstallers)
+	}
+	withSystemXDG(t, true)
+	rows, err := generate(context.Background(), table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packages(rows); len(got) != 1 || !strings.HasPrefix(got[0], "monolog/monolog@3.9.0 ") {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestACraftedValueNeverReachesAColumn: a credential in a URL, an unmodeled source type and values
 // outside their grammar are dropped and counted, and the package is still listed.
 func TestACraftedValueNeverReachesAColumn(t *testing.T) {

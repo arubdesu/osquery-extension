@@ -63,6 +63,8 @@ type composerHome struct {
 
 // homeState is what one account's Composer homes gave, read once per query.
 type homeState struct {
+	// dirs are the Composer homes Composer can use: the one it uses when that is decided, and
+	// both when it is undecided.
 	dirs []composerHome
 	// undetermined is set on Windows when the roaming folder could not be determined or is
 	// outside the profile, and undecided when which of two directories Composer uses is not known.
@@ -121,8 +123,10 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	xdg, dot := state.dirs[0], state.dirs[1]
 	switch {
 	case systemXDGDir() && xdg.exists:
+		state.dirs = state.dirs[:1]
 		state.layer, state.findings = projectLayerOf(xdg)
 	case systemXDGDir() || !xdg.exists:
+		state.dirs = state.dirs[1:]
 		state.layer, state.findings = projectLayerOf(dot)
 	default:
 		state.undecided = true
@@ -243,8 +247,8 @@ func readBelow(home, owner string, storage fsscan.ErrClass, dirRel, file string,
 	return nil, nil, false
 }
 
-// homeRows lists the global install of each Composer home that exists, with the home directory
-// as project_path: one installed row per package its install record lists. Its vendor-dir and
+// homeRows lists the global install of each Composer home Composer can use that exists, with the
+// home directory as project_path: one installed row per package its install record lists. Its vendor-dir and
 // allow-plugins come from the home's config.json merged with its composer.json, as Composer
 // creates the global install with the home as its project (Factory::createGlobalComposer at
 // 2.11.4). Without a composer.json in the home, createComposer fails and Composer loads no global
