@@ -347,7 +347,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	// apache-maven- top directory or a maven-core jar in lib, states two tools. Neither the tool
 	// nor a version is reported. Maven's files that were found count as differing even when
 	// another could not be read, and files that could not be read leave it undecided as well.
-	if mavenFound := content.differs || content.version != "" || content.mavenTop ||
+	if mavenFound := content.differs || content.version != "" || content.mavenFiles ||
 		len(content.jars) > 0; entry.Tool == toolMvnd && (content.undecided || mavenFound) {
 		entry.ToolUnknown = true
 		entry.Version, entry.DistributionType = "", ""

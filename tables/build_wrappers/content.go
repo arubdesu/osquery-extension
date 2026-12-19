@@ -92,9 +92,9 @@ type distributionContent struct {
 	// whether or not a receipt is read.
 	inner string
 	jars  []string
-	// mavenTop is set when the top directory's name starts with apache-maven-, whatever version
-	// it states, which an mvnd distribution's does not.
-	mavenTop bool
+	// mavenFiles is set when the top directory's name starts with apache-maven- or lib has a
+	// maven-core jar, whatever version either name states, which an mvnd distribution does not.
+	mavenFiles bool
 }
 
 // validDistributionName reports whether a distribution's name, the last segment of a URL's path
@@ -213,7 +213,7 @@ func (scan *folderScan) gradleContent(distRel, inner string) distributionContent
 func (scan *folderScan) mavenContent(distRel, inner string) distributionContent {
 	var content distributionContent
 	if stated, named := strings.CutPrefix(inner, "apache-maven-"); named {
-		content.mavenTop = true
+		content.mavenFiles = true
 		if mavenVersionRe.MatchString(stated) {
 			content.inner = stated
 		}
@@ -227,6 +227,7 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 	for _, name := range names {
 		if match := mavenCoreJarRe.FindStringSubmatch(name); match != nil {
 			jars = append(jars, name)
+			content.mavenFiles = true
 			if mavenVersionRe.MatchString(match[1]) {
 				content.jars = append(content.jars, match[1])
 			}
