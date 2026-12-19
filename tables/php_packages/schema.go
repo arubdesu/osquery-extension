@@ -229,7 +229,7 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //     Composer home and its global plugins, and not an integer key; `lock` and `allow-plugins` are
 //     left to readConfig, and so are the values of an array `preferred-install`;
 //   - a scalar value of a type the schema allows that is not a string, an integral float for the
-//     members castIntegers names included;
+//     members castIntegers names included, other than a negative `cache-files-maxsize`;
 //   - a string of a type the schema allows that has no `{$`, which Config::get expands from other
 //     members, and is not a non-empty `cafile` or `capath`, which createHttpDownloader opens, or a
 //     `cache-files-maxsize`, which Config::get parses; for `bin-compat` and `gitlab-protocol`, one
@@ -303,6 +303,9 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 		}
 		return true
 	}
+	if negativeMaxSize(key, value) {
+		return true
+	}
 	allowed := configMemberTypes[key]
 	valueType := typeOf(value)
 	switch {
@@ -335,13 +338,21 @@ func configStringMayStop(key, text string) bool {
 		key == "cache-files-maxsize"
 }
 
+// negativeMaxSize reports whether value, the raw value of the `config` member key, is a negative
+// number for `cache-files-maxsize`, which the schema allows and Config::get refuses, as its size
+// grammar has no sign (Config.php:434-438 at 2.11.4), when FileDownloader's constructor collects the
+// cache. `-0`, which json_decode makes 0, is taken as negative too.
+func negativeMaxSize(key string, value []byte) bool {
+	return key == "cache-files-maxsize" && len(value) > 0 && value[0] == '-'
+}
+
 // manifestConfigMayStop reports whether Composer may stop on a composer.json `config` object it
 // does not refuse for its schema, before it loads any plugin or composer.lock, in a form the
 // schema check does not cover: a member whose key the schema does not list, such as an integer
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
-// removes before the merge unless it is null (Factory.php:330-334), a `home` of null, or a string
-// configStringMayStop finds. The last
+// removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
+// `cache-files-maxsize`, or a string configStringMayStop finds. The last
 // of a repeated key is checked, as json_decode keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
@@ -371,7 +382,8 @@ func manifestConfigMayStop(config []byte) bool {
 			}
 			continue
 		}
-		if text, isString := jsonString(value); isString && configStringMayStop(key, text) {
+		if text, isString := jsonString(value); isString && configStringMayStop(key, text) ||
+			negativeMaxSize(key, value) {
 			return true
 		}
 	}
