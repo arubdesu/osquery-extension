@@ -143,6 +143,8 @@ func TestGlobMatch(t *testing.T) {
 // TestReadSettings: the two values are read with exact keys, and a form outside the schema is
 // unknown.
 func TestReadSettings(t *testing.T) {
+	stopping := settingsLayer{vendor: vendorLayer{state: layerUnknown}, allow: allowLayer{state: layerUnknown},
+		lock: lockLayer{state: layerUnknown}, prefer: preferLayer{state: layerUnknown}, opaque: true}
 	for document, want := range map[string]settingsLayer{
 		`{}`:                                            {},
 		`{"config":{}}`:                                 {},
@@ -151,8 +153,8 @@ func TestReadSettings(t *testing.T) {
 		`{"Config":{"vendor-dir":"x"}}`:                 {},
 		`{"config":{"Vendor-Dir":"x"}}`:                 {},
 		`{"config":{"vendor-dir":"x"}}`:                 {vendor: vendorLayer{state: layerSet, value: "x"}},
-		`{"config":{"vendor-dir":5}}`:                   {vendor: vendorLayer{state: layerUnknown}},
-		`{"config":{"vendor-dir":null}}`:                {vendor: vendorLayer{state: layerUnknown}},
+		`{"config":{"vendor-dir":5}}`:                   stopping,
+		`{"config":{"vendor-dir":null}}`:                stopping,
 		`{"config":{"allow-plugins":true}}`:             {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":[]}}`:               {allow: allowLayer{state: layerSet}},
 		`{"config":{"allow-plugins":{"0":true}}}`:       {allow: allowLayer{state: layerUnknown, integerKey: true}},
@@ -196,6 +198,47 @@ func TestReadSettings(t *testing.T) {
 	} {
 		if got := readSettings([]byte(document), true); !reflect.DeepEqual(got, want) {
 			t.Errorf("readSettings(%s) as a composer.json = %+v, want %+v", document, got, want)
+		}
+	}
+}
+
+// TestAHomeConfigMemberComposerMayStopOn: a home config.json `config` member of a type the schema
+// refuses, which Config::merge or Config::get may stop on before any composer.json is merged, or
+// any `home`, makes the layer opaque. A JSON object and a list are the same PHP array there, a
+// `lock` or `allow-plugins` of another type is unknown on its own, and deeper rules are not
+// checked.
+func TestAHomeConfigMemberComposerMayStopOn(t *testing.T) {
+	for document, stops := range map[string]bool{
+		`{"config":{"github-oauth":"not-an-array"}}`:        true,
+		`{"config":{"http-basic":false}}`:                   true,
+		`{"config":{"github-domains":"github.com"}}`:        true,
+		`{"config":{"audit":false}}`:                        true,
+		`{"config":{"audit":null}}`:                         true,
+		`{"config":{"home":123}}`:                           true,
+		`{"config":{"home":"/srv/composer"}}`:               true,
+		`{"config":{"cache-dir":[]}}`:                       true,
+		`{"config":{"vendor-dir":[]}}`:                      true,
+		`{"config":{"preferred-install":123}}`:              true,
+		`{"config":{"process-timeout":"bad"}}`:              true,
+		`{"config":{"process-timeout":300.0}}`:              true,
+		`{"config":{"cafile":{}}}`:                          true,
+		`{"config":{"github-oauth":{},"github-oauth":1}}`:   true,
+		`{"config":{"github-oauth":1,"github-oauth":{}}}`:   false,
+		`{"config":{"github-oauth":[]}}`:                    false,
+		`{"config":{"github-domains":{"a":"github.com"}}}`:  false,
+		`{"config":{"audit":{"ignore":"x"}}}`:               false,
+		`{"config":{"process-timeout":300}}`:                false,
+		`{"config":{"cache-ttl":1e3}}`:                      false,
+		`{"config":{"lock":"yes"}}`:                         false,
+		`{"config":{"allow-plugins":null}}`:                 false,
+		`{"config":{"unknown-key":[]},"home":1}`:            false,
+		`{"config":{"preferred-install":{"*":"dist"}}}`:     false,
+		`{"config":{"vendor-dir":"deps","bin-compat":"x"}}`: false,
+	} {
+		if got := readSettings([]byte(document), false); got.opaque != stops ||
+			stops && (got.allow.state != layerUnknown || got.lock.state != layerUnknown ||
+				got.prefer.state != layerUnknown) {
+			t.Errorf("readSettings(%s) = %+v, want opaque %v", document, got, stops)
 		}
 	}
 }

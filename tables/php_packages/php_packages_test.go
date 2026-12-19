@@ -487,6 +487,27 @@ func TestAnUnusableSettingsFileIsReported(t *testing.T) {
 	}
 }
 
+// TestAHomeConfigComposerMayStopAtIsReported: a home config.json member Composer may stop on
+// before it merges the project's composer.json leaves plugin_allowed NULL whatever the project
+// allows, counted in the lock file's values_dropped, with php_settings_unusable about config.json,
+// and the lock file's rows incomplete.
+func TestAHomeConfigComposerMayStopAtIsReported(t *testing.T) {
+	for _, config := range []string{`{"config":{"github-oauth":"not-an-array"}}`,
+		`{"config":{"vendor-dir":[]}}`, `{"config":{"process-timeout":"bad"}}`} {
+		home, _ := projectWith(t, map[string]string{
+			manifestFile: `{"config":{"allow-plugins":{"composer/installers":true}}}`,
+			lockFile:     lockWith(installersEntry)})
+		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), config)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
+			t.Errorf("%s: packages = %v", config, got)
+		}
+		if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, lockFile, warnValuesDropped) {
+			t.Errorf("%s: warnings = %v", config, warnings(rows))
+		}
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the
@@ -1107,7 +1128,7 @@ func TestAnUndecidedHomeBlamesOnlyTheFileThatLeftAValueUnknown(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	claudeList(t, home)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
-		`{"config":{"vendor-dir":123,"allow-plugins":["bad"]}}`)
+		`{"config":{"allow-plugins":["bad"]}}`)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile),
 		`{"config":{"vendor-dir":"vendor","allow-plugins":true}}`)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),

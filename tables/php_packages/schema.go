@@ -200,3 +200,40 @@ func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]
 	}
 	return schemaPassed
 }
+
+// homeConfigTypes are the `config` members a Composer home's config.json is checked for, and the
+// JSON types each allows. Factory::createConfig only warns about a config.json outside the schema
+// and merges it with Config::merge, and then Factory::createConfig and Factory::createComposer
+// read members such as `home`, `cache-dir`, `vendor-dir` and `process-timeout` with Config::get,
+// all before any plugin or composer.lock is loaded (Factory.php:189-211,335-364 at 2.11.4). A
+// member of a type outside the schema can stop Composer there: Config::merge passes the value of
+// keys such as `github-oauth`, `http-basic` or `audit` to array_merge (Config.php:205-241),
+// Config::get casts a path such as `cache-dir` with (string), which warns on an array
+// (Config.php:391), and ProcessExecutor::setTimeout(int) refuses a `process-timeout` that is not
+// an integer under strict_types. So every schema `config` member is checked for its type, a JSON
+// object and a list taken as the same PHP array, as JsonFile::read decodes them alike. `lock` and
+// `allow-plugins` are left to readConfig, as Config::get casts `lock` and an `allow-plugins` of
+// another type is read as unknown on its own. `home`, which the schema does not list, is allowed
+// no type: Factory::createComposer ignores it only in a composer.json (Factory.php:330-334), so in
+// config.json it moves the Composer home that Factory::createGlobalComposer and its global plugins
+// come from. A rule below a member's type, such as an `audit.ignore` that is not an array or a
+// list inside `github-domains`, is not checked, as in a composer.json.
+var homeConfigTypes = func() map[string]jsonType {
+	types := map[string]jsonType{"home": 0}
+	for key, allowed := range configMemberTypes {
+		if key == "lock" || key == "allow-plugins" {
+			continue
+		}
+		if allowed&(typeArray|typeObject) != 0 {
+			allowed |= typeArray | typeObject
+		}
+		types[key] = allowed
+	}
+	return types
+}()
+
+// homeConfigMayStop reports whether a Composer home's config.json `config` object has a member
+// homeConfigTypes names with a type it does not allow, the last of a repeated key checked.
+func homeConfigMayStop(config []byte) bool {
+	return checkMemberTypes(config, homeConfigTypes, nil) != schemaPassed
+}
