@@ -164,6 +164,28 @@ func TestCacheRowsMatchNamedFoldersExactly(t *testing.T) {
 	}
 }
 
+// TestCacheRowsWithholdInProgressFiles: a file with Gradle's in-progress marker beside it, and
+// the marker, are not listed, the marker is counted, and the rows of the version folder are
+// incomplete.
+func TestCacheRowsWithholdInProgressFiles(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar"+inProgressSuffix)
+	cacheFile(t, home, "g", "m", "1", strippedSHA1, "m-1.pom")
+	cacheFile(t, home, "g", "m", "2", jarSHA1Dir, "m-2.jar")
+	rows := cacheRows(homeScope(home), nil, nil)
+	listed, findings := cacheSummary(rows)
+	want := []string{"g:m:1 m-1.pom " + restoredSHA1 + " false", "g:m:2 m-2.jar " + jarSHA1Dir + " true"}
+	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheInProgress)}) {
+		t.Errorf("rows = %q, findings %q, want %q", listed, findings, want)
+	}
+	for _, r := range rows {
+		if r.Warning.Code == warnCacheInProgress && r.Warning.Count != 1 {
+			t.Errorf("count = %d, want 1", r.Warning.Count)
+		}
+	}
+}
+
 // TestCacheRowsStopWithTheBudget: a stop part way leaves the rows read incomplete.
 func TestCacheRowsStopWithTheBudget(t *testing.T) {
 	home := t.TempDir()

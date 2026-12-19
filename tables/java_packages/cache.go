@@ -38,6 +38,12 @@ const cacheFolder = ".gradle/caches/modules-2/files-2.1"
 // pluginMarkerSuffix ends the module of a plugin marker.
 const pluginMarkerSuffix = ".gradle.plugin"
 
+// inProgressSuffix ends the name of the marker Gradle writes beside a file while it stores the
+// file, and removes after (DefaultPathKeyFileStore.IN_PROGRESS_MARKER_FILE_SUFFIX at v9.9.4).
+// Gradle's search leaves out the marker and the file it names, and a lookup deletes both, as the
+// file may be partly written.
+const inProgressSuffix = ".fslck"
+
 // The caps on what one listing reads: groups in the store, modules in a group, versions in a
 // module, SHA-1 folders in a version and files in a SHA-1 folder. Gradle stores one file per
 // SHA-1 folder, and a version has one folder per artifact file.
@@ -67,6 +73,7 @@ type cacheScan struct {
 	unreadable      map[fsscan.ErrClass]int
 	truncated       map[int64]bool
 	links, dropped  int
+	inProgress      int
 	stopped         bool
 }
 
@@ -244,6 +251,15 @@ func (scan *cacheScan) readHashes(rel string, base packageEntry) bool {
 		}
 		sha1 := strings.Repeat("0", 40-len(hash)) + hash
 		for _, name := range files {
+			if strings.HasSuffix(name, inProgressSuffix) {
+				scan.inProgress++
+				short = true
+				continue
+			}
+			if slices.Contains(files, name+inProgressSuffix) {
+				short = true
+				continue
+			}
 			if !validFileName(name) {
 				scan.dropped++
 				short = true
@@ -304,6 +320,9 @@ func (scan *cacheScan) result() []row {
 	}
 	if scan.dropped > 0 {
 		note(projectscan.Warning{Code: warnEntriesDropped, Count: scan.dropped})
+	}
+	if scan.inProgress > 0 {
+		note(projectscan.Warning{Code: warnCacheInProgress, Count: scan.inProgress})
 	}
 	return rows
 }

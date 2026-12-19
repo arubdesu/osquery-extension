@@ -73,9 +73,11 @@ The `files-2.1` folder is probed as a project's directory is. One stored with a 
 | modules in a group | the name passes the module grammar | 1,000 |
 | versions in a module | the name passes the version grammar | 1,000 |
 | SHA-1 folders in a version | the name is 1 to 40 lowercase hexadecimal digits with no leading zero | 16 |
-| files in a SHA-1 folder | a regular file whose name passes the file name grammar | 64 |
+| files in a SHA-1 folder | a regular file whose name passes the file name grammar, and is not an in-progress marker or the file one names | 64 |
 
 The cap counts every entry in the folder, files and links included. Each entry's type is the one the directory listing gives, so an entry is kept or counted even when the scan could not stat it. A folder past its cap is `entries_truncated` with the cap as `limit`. A name outside its grammar is counted in `entries_dropped`. A symbolic link, a Windows junction, and any entry that is neither a file nor a directory, is counted in `gradle_cache_links` and not followed, and a `files-2.1` folder that is itself behind a link, such as a `~/.gradle` that is a link to another volume, is one `gradle_cache_links` row and lists nothing. A folder that could not be listed is counted in `gradle_cache_unreadable` with the reason. Each of these makes the rows of the folder it is in incomplete: a link among a group's modules makes every row of that group read `scan_complete = 0`, and leaves the rows of other groups as they are, and a version folder that could not be listed makes the rows of its module's other versions incomplete. A file in a SHA-1 folder that is short makes the rows of its version folder incomplete.
+
+Gradle writes a marker named after a file with `.fslck` appended while it stores the file, and removes it after (`DefaultPathKeyFileStore.IN_PROGRESS_MARKER_FILE_SUFFIX` at `v9.9.4`). Gradle's search leaves out the marker and the file it names, and a lookup deletes both, as the file may be partly written. A marker, and the file it names, are not listed, the marker is counted in `gradle_cache_in_progress`, and the rows of its version folder are incomplete.
 
 A storage check is made on `files-2.1` only, not on each folder below it, so a network mount inside the cache is listed.
 
@@ -140,6 +142,7 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `gradle_cache_stored_elsewhere` | the cache | the cache is stored with a cloud storage provider or on a network or userspace filesystem the home is not on, with `reason=`, and is not listed |
 | `gradle_cache_unreadable` | the cache | folders that could not be listed, with `count=` and `reason=` |
 | `gradle_cache_links` | the cache | links and other entries that are neither a file nor a directory, with `count=`, not followed |
+| `gradle_cache_in_progress` | the cache | Gradle's in-progress markers, with `count=`. Neither the marker nor the file it names is listed |
 
 The read failures (`source_unreadable`, `source_too_large`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder`), the project discovery codes, the `project_path` codes and the account codes are the ones `js_packages` reports, with the same sentences in this table's words.
 

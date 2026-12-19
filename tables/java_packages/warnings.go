@@ -19,7 +19,9 @@ const (
 	warnCacheUnreadable warnCode = "gradle_cache_unreadable"
 	// warnCacheLinks is a symbolic link, or another entry that is neither a file nor a directory,
 	// in the cache, which the scan does not follow.
-	warnCacheLinks       warnCode = "gradle_cache_links"
+	warnCacheLinks warnCode = "gradle_cache_links"
+	// warnCacheInProgress is a file in the cache with Gradle's in-progress marker beside it.
+	warnCacheInProgress  warnCode = "gradle_cache_in_progress"
 	warnEntriesTruncated warnCode = "entries_truncated"
 	warnEntriesDropped   warnCode = "entries_dropped"
 	warnValuesDropped    warnCode = "values_dropped"
@@ -47,6 +49,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnCacheLinks: "this Gradle cache has symbolic links, or entries that are neither a file " +
 		"nor a directory, which this scan does not follow, so what they lead to is not listed, " +
 		"and the rows of the folders that contain them are incomplete",
+	warnCacheInProgress: "files in this Gradle cache have the marker Gradle writes beside a " +
+		"file while it stores it, so the file may be partly written and may not have the " +
+		"SHA-1 its folder names, and neither it nor the marker is listed, and the rows of its " +
+		"version folder are incomplete",
 	warnEntriesDropped: "entries in this lock file or Gradle cache have a group, module, " +
 		"version, file name or SHA-1 folder name outside the grammar this table reports, longer " +
 		"than it reports, or containing a known credential format, and are not listed",
