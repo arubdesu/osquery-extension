@@ -52,6 +52,13 @@ const (
 // URL with a build part, which only 7.2 writes, is counted in values_dropped.
 const buildMetadataVersion = 11
 
+// lastIntIdentifierVersion is the last lock file version a Bazel that parses a digits-only version
+// identifier with Integer.parseInt writes: Bazel 7.2.0 to 7.5.0 write 11, 13 and, with
+// --incompatible_use_plus_in_repo_names, 14, and 8.0.0 to 8.1.1 write 12, 16 and 18. Bazel 7.6 and
+// 8.2.0 and later parse it with Long.parseUnsignedLong (Version.java), and so does every build
+// that writes 20 or later, as the main branch moved to Long.parseUnsignedLong while it wrote 16.
+const lastIntIdentifierVersion = 18
+
 // maxEntriesPerFile bounds the module versions listed from one lock file, and maxRecordsPerFile
 // the registry file hashes read from it.
 const (
@@ -437,8 +444,8 @@ func validHost(host string) bool {
 // key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
 // no @, a version Version.parse refuses, a value that is not a string, a number or a boolean, and
 // two keys ModuleKey.fromString reads as one, such as <root> and @_. A digits-only identifier
-// past an int, which some Bazels that write each lock file version refuse, sets NotModeled. Two version 11 keys that differ
-// only in a build part, which Bazel 7.2 reads as two and 7.3 as one, set NotModeled. A key with a second @, which
+// past an int up to lastIntIdentifierVersion, which some Bazels that write each of those versions
+// refuse, sets NotModeled. Two version 11 keys that differ only in a build part, which Bazel 7.2 reads as two and 7.3 as one, set NotModeled. A key with a second @, which
 // fromString ignores past it, is counted in values_dropped and leaves yanked undecided. A number,
 // which Gson's nextString reads as its text, or a boolean, which Gson's own String adapter reads as
 // text in Bazel 8.6.0 and earlier, which register no other, sets NotModeled and reports false.
@@ -477,7 +484,7 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 			if match == nil || !parseableVersion(match[1]) {
 				return false
 			}
-			if !numericIdentifiersFit(match[1], 31) {
+			if result.Version <= lastIntIdentifierVersion && !numericIdentifiersFit(match[1], 31) {
 				// Bazel 7.2.0 to 7.5.0 and 8.0.0 to 8.1.1 parse a digits-only identifier with
 				// Integer.parseInt, and later ones with Long.parseUnsignedLong.
 				result.NotModeled = true

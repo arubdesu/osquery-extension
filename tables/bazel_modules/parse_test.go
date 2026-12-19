@@ -709,14 +709,15 @@ func TestParseLockNumbersNotModeled(t *testing.T) {
 	}
 }
 
-// TestParseLockYankedPastInt: a digits-only identifier past an int in a selectedYankedVersions key,
-// which Bazels that parse it with Integer.parseInt refuse, lists nothing, with
-// bazel_lockfile_not_modeled, and one that fits an int, or a prerelease identifier with a -, which
-// is not digits-only, is read.
+// TestParseLockYankedPastInt: up to lock file version 18, a digits-only identifier past an int in a
+// selectedYankedVersions key, which Bazels that parse it with Integer.parseInt refuse, lists
+// nothing, with bazel_lockfile_not_modeled, and one that fits an int, or a prerelease identifier
+// with a -, which is not digits-only, is read. From version 20, whose every reader parses it with
+// Long.parseUnsignedLong, it is read.
 func TestParseLockYankedPastInt(t *testing.T) {
 	source := `"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
 	for _, key := range []string{"a@2147483648", "a@1.0-2147483648", "a@1.2147483648.0"} {
-		for _, version := range []string{"11", "16", "28"} {
+		for _, version := range []string{"11", "13", "16", "18"} {
 			result := parseLock([]byte(lockWith(version, source, `"`+key+`": "bad"`)))
 			if !result.NotModeled || len(result.Entries) != 0 {
 				t.Errorf("%s in %s: %+v", key, version, result)
@@ -727,6 +728,14 @@ func TestParseLockYankedPastInt(t *testing.T) {
 		if result := parseLock([]byte(lockWith("16", source, `"`+key+`": "bad"`))); result.NotModeled ||
 			result.Malformed || len(result.Entries) != 1 {
 			t.Errorf("%s: %+v", key, result)
+		}
+	}
+	big := `"https://bcr.bazel.build/modules/foo/202604011200/source.json": "` + sumA + `"`
+	for _, version := range []string{"20", "24", "26", "28"} {
+		result := parseLock([]byte(lockWith(version, big, `"foo@202604011200": "bad"`)))
+		if got := summary(result); result.NotModeled || result.Malformed || len(got) != 1 ||
+			got[0] != "foo@202604011200 true 1 bcr.bazel.build  "+sumA {
+			t.Errorf("version %s: %+v", version, result)
 		}
 	}
 }
