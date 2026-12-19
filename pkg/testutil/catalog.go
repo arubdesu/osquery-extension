@@ -165,10 +165,8 @@ func startsBlock(line string) bool {
 	if columns >= 4 {
 		return true
 	}
-	for _, prefix := range []string{">", "```", "~~~"} {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
-		}
+	if strings.HasPrefix(trimmed, ">") || openingFence(trimmed) != "" {
+		return true
 	}
 	if hashes := len(trimmed) - len(strings.TrimLeft(trimmed, "#")); hashes >= 1 && hashes <= 6 &&
 		(hashes == len(trimmed) || trimmed[hashes] == ' ' || trimmed[hashes] == '\t') {

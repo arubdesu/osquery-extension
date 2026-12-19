@@ -36,8 +36,8 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // its cells, so one without outer pipes or with other spacing starts a checked table. A table
 // still ends at a blank line or at another block, as cmark-gfm ends it: a line indented four
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
-// end it. A row may start with an inline tag, a # that is not a heading, or ten digits and a
-// period. A fenced code block, an indented code block or an HTML comment is literal text, so a
+// end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
+// a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block, an indented code block or an HTML comment is literal text, so a
 // catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
@@ -69,6 +69,8 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"ended by an empty list item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n-\n", false},
 		{"ended by an ordered item not starting at one", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n2. `one` | a wrong sentence | none\n", false},
 		{"row starting with ten digits and a period", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n1234567890. | a wrong sentence | none\n", true},
+		{"row starting with a triple-backtick code span", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```one``` | a wrong sentence | none\n", true},
+		{"checked row starting with a triple-backtick code span", header + "| `one` | the first sentence | none |\n```two``` | the second sentence | none\n", false},
 		{"row indented three spaces", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n   `one` | a wrong sentence | none\n", true},
 		{"only a fenced copy", "```markdown\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```\n", true},
 		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + header + "| `one` | a wrong sentence | none |\n```\n", false},
