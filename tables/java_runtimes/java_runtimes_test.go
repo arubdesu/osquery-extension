@@ -605,7 +605,7 @@ func TestTheBudgetIsCheckedBeforeEachRuntimeRead(t *testing.T) {
 	for _, limit := range []int{0, 1} {
 		calls := 0
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
-		rows, _, done, stopped := rd.runtime(loc, filepath.Join(".jdks", "jdk-17"))
+		rows, _, done, stopped := rd.runtime(loc, filepath.Join(".jdks", "jdk-17"), false)
 		switch {
 		case limit == 0 && (len(rows) != 0 || done || !stopped):
 			t.Errorf("limit 0: rows %+v done %v stopped %v, want no row and a stop", rows, done, stopped)
@@ -633,5 +633,24 @@ func TestACancelledQueryIsReportedBeforeTheSystemRoot(t *testing.T) {
 	cancel()
 	if rows := systemRows(ctx, deadline); len(rows) != 1 || rows[0].Warning.Code != warnSystemCancelled {
 		t.Errorf("cancelled: rows %+v, want the cancellation", rows)
+	}
+}
+
+// TestARuntimeInADirectoryNamedHomeIsNotABundle: in a location listed one level further, an
+// entry named Contents with a runtime in its subdirectory Home is a runtime directory, not a
+// bundle, so the Info.plist in the entry is not the runtime's and is not read.
+func TestARuntimeInADirectoryNamedHomeIsNotABundle(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	loc := location{kind: locationSDKMAN, folder: filepath.Join(".sdkman", "candidates", "java"),
+		homes: toolHomes, nested: true}
+	entry := filepath.Join(home, loc.folder, "Contents")
+	testutil.WriteFile(t, filepath.Join(entry, "Home", releaseFile), zuluRelease)
+	testutil.WriteFile(t, filepath.Join(entry, plistFile),
+		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>99</string></dict></plist>`)
+	rd := reader{base: home, home: true, proceed: func() bool { return true }}
+	rows, _ := rd.read(loc)
+	if len(rows) != 1 || !rows[0].Entry.Found || !rows[0].ScanComplete ||
+		rows[0].Entry.BundleVersion != "" || rows[0].Entry.JavaHome != filepath.Join(entry, "Home") {
+		t.Errorf("rows %+v, want one complete row at Contents/Home with no bundle version", rows)
 	}
 }

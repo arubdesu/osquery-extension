@@ -453,7 +453,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 	inspected := map[string]bool{}
 	if !loc.bundles {
 		for _, home := range loc.homes {
-			rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home))
+			rows, link, done, halted := rd.runtime(loc, filepath.Join(entryRel, home), home != ".")
 			if link {
 				refusedAt = append(refusedAt, home)
 			}
@@ -519,7 +519,7 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		// the runtime behind it is not read.
 		for _, home := range loc.homes {
 			inspected[filepath.ToSlash(filepath.Join(subdir, home, releaseFile))] = true
-			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home))
+			rows, link, done, halted := rd.runtime(loc, filepath.Join(subRel, home), home != ".")
 			refused += btoi(link)
 			if done || halted {
 				found = append(found, rows...)
@@ -746,7 +746,7 @@ func (rd reader) gradle(loc location, dirRel string, dir gradleDir, further bool
 		linked > 0 {
 		return result(!later, false)
 	}
-	rows, refusedHome, done, halted := rd.runtime(loc, dirRel)
+	rows, refusedHome, done, halted := rd.runtime(loc, dirRel, false)
 	if done || halted {
 		tally.found = append(tally.found, rows...)
 	}
@@ -822,7 +822,7 @@ func (tally *gradleTally) merge(subs []gradleTally) {
 // subdirectory.
 func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTally) (exists,
 	stopped bool) {
-	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(dirRel, bundleHome))
+	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(dirRel, bundleHome), true)
 	if done || halted {
 		tally.found = append(tally.found, rows...)
 	}
@@ -862,7 +862,7 @@ func (rd reader) own(loc location, dirRel string, dir gradleDir, tally *gradleTa
 		tally.refused++
 		return true, false
 	}
-	rows, refusedHome, done, halted = rd.runtime(loc, dirRel)
+	rows, refusedHome, done, halted = rd.runtime(loc, dirRel, false)
 	if done || halted {
 		tally.found = append(tally.found, rows...)
 	}
@@ -906,7 +906,7 @@ func (rd reader) forwarded(loc location, subRel string, tally *gradleTally) (exi
 	if !rd.hasHome(subRel) {
 		return false, false
 	}
-	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(subRel, bundleHome))
+	rows, refusedHome, done, halted := rd.runtime(loc, filepath.Join(subRel, bundleHome), true)
 	if done || halted {
 		tally.found = append(tally.found, rows...)
 	}
@@ -1114,8 +1114,12 @@ func forwardsInto(entryPath, target string, dirs []string) bool {
 // reports that the budget ran out: before the release file was read, which gives no row, or
 // before the Contents/Home link was looked up or the Info.plist read, which leaves the listed row
 // incomplete. In a home, a bundle home stored elsewhere, or that could not be opened, is done with
-// one row, the probe's finding, which read counts with the runtime directories.
-func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, stopped bool) {
+// one row, the probe's finding, which read counts with the runtime directories. bundled reports
+// that homeRel is a bundle home the caller tried, a Contents/Home or Contents/jbr/Contents/Home
+// below the runtime directory, and not a directory that only happens to be named Home in one
+// named Contents.
+func (rd reader) runtime(loc location, homeRel string, bundled bool) (rows []row, link, done,
+	stopped bool) {
 	javaHome := filepath.Join(rd.base, homeRel)
 	folderPath := filepath.Join(rd.base, loc.folder)
 	about := func(file string, w projectscan.Warning) row {
@@ -1132,7 +1136,6 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 	// home does not show a mount at its Contents. One stored elsewhere, or that could not be
 	// opened, is there and not read: it is the folder's finding, and no other home of the entry is
 	// tried.
-	bundled := filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents"
 	if rd.home && bundled {
 		for _, dirRel := range []string{filepath.Dir(homeRel), homeRel} {
 			if finding, absent := rd.probe(dirRel, false); absent {
