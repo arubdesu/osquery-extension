@@ -47,16 +47,18 @@ var (
 	extensionFactorsRe = regexp.MustCompile(
 		`^(?:general|os:[A-Za-z0-9_]+|arch:[A-Za-z0-9_]+|os:[A-Za-z0-9_]+,arch:[A-Za-z0-9_]+)$`)
 	// tildeRepoNameRe is RepositoryName.VALID_REPO_NAME at Bazel 7.2.0, without the + that 7.4.1
-	// adds, as both write lock file version 11, and plusRepoNameRe is the one at 8.0.0 and later,
-	// which has no ~. Java's \w matches ASCII only.
+	// adds, as both write lock file version 11, and plusRepoNameRe is the one at 8.0.0rc1 and
+	// later, which has no ~. Java's \w matches ASCII only.
 	tildeRepoNameRe = regexp.MustCompile(`^(?:[A-Za-z0-9_.-][A-Za-z0-9_.~-]*)?$`)
 	plusRepoNameRe  = regexp.MustCompile(`^[A-Za-z0-9_.+-]*$`)
 )
 
-// The lock file versions whose Bazel's repo names allow ~, those of Bazel 7, and +, those of
-// Bazel 8.0.0 and later. A version between them is read with neither.
+// The lock file versions whose Bazel's repo names allow ~, 11 and 13, which Bazel 7 writes, and +,
+// 12, which Bazel 8.0.0rc1 and rc2 write, and 16 and later, which Bazel 8.0.0rc3 and later write.
+// A version between them is read with neither.
 const (
 	lastTildeRepoNameVersion = 13
+	plusRepoNameRcVersion    = 12
 	firstPlusRepoNameVersion = 16
 )
 
@@ -66,10 +68,10 @@ func validRepoName(name string, version int) bool {
 	switch {
 	case name == "." || name == "..":
 		return false
+	case version == plusRepoNameRcVersion || version >= firstPlusRepoNameVersion:
+		return plusRepoNameRe.MatchString(name)
 	case version <= lastTildeRepoNameVersion:
 		return tildeRepoNameRe.MatchString(name)
-	case version >= firstPlusRepoNameVersion:
-		return plusRepoNameRe.MatchString(name)
 	}
 	return !strings.ContainsAny(name, "~+") && plusRepoNameRe.MatchString(name)
 }
