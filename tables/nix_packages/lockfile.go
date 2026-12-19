@@ -100,12 +100,14 @@ func parseLock(data []byte) lockResult {
 	return walkLock(rootKey, nodes)
 }
 
-// walkLock reads the nodes the root reaches, breadth first and in input name order, so each
-// input is listed under the shortest path that reaches it.
+// walkLock reads the nodes the root reaches, breadth first and in input name order, so each node
+// is read, and its inputs followed, from the shortest path that reaches it. Node::inputs has an
+// edge for each input, and getAllInputs lists each, so an input naming a node an earlier input
+// reached is listed too, under its own name and path, from the node read the first time.
 func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	result := lockResult{}
-	rootInputs, form := nodeInputs(nodes[rootKey])
-	switch form {
+	rootInputs, rootForm := nodeInputs(nodes[rootKey])
+	switch rootForm {
 	case formMalformed:
 		return lockResult{Malformed: true}
 	case formUnmodeled:
@@ -120,9 +122,18 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		parent    int
 		pathLen   int
 		direct    bool
+		// revisit marks an edge to a node an earlier edge queued, whose inputs are not followed.
+		revisit bool
+	}
+	// readNode is what the first read of a node gave, which a later edge to it reuses.
+	type readNode struct {
+		entry         nixEntry
+		form          form
+		droppedValues int
 	}
 	var queue []pending
 	queued := map[string]bool{}
+	read := map[string]readNode{}
 	enqueue := func(refs []lockNodeRef, parent int, direct bool) bool {
 		parentLen := -1
 		if parent >= 0 {
@@ -138,13 +149,11 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			if _, exists := nodes[ref.node]; !exists {
 				return false
 			}
-			if queued[ref.node] {
-				continue
-			}
+			revisit := queued[ref.node]
 			queued[ref.node] = true
 			pathLen := min(parentLen+1+len(ref.name), maxAttrPathLen+1)
 			queue = append(queue, pending{key: ref.node, name: ref.name, parent: parent,
-				pathLen: pathLen, direct: direct})
+				pathLen: pathLen, direct: direct, revisit: revisit})
 		}
 		return true
 	}
@@ -165,18 +174,24 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			break
 		}
 		item := queue[index]
-		node, form := readLockNode(nodes[item.key])
-		switch form {
-		case formMalformed:
-			return lockResult{Malformed: true}
-		case formUnmodeled:
+		known, wasRead := read[item.key]
+		if !item.revisit || !wasRead {
+			node, form := readLockNode(nodes[item.key])
+			if form == formMalformed {
+				return lockResult{Malformed: true}
+			}
+			if !enqueue(node.inputs, index, false) {
+				return lockResult{Malformed: true}
+			}
+			if node.inputsUnmodeled {
+				return lockResult{Unmodeled: true}
+			}
+			known = readNode{entry: node.entry, form: form, droppedValues: node.droppedValues}
+			read[item.key] = known
+		}
+		form := known.form
+		if form == formUnmodeled {
 			result.Unchecked++
-		}
-		if !enqueue(node.inputs, index, false) {
-			return lockResult{Malformed: true}
-		}
-		if node.inputsUnmodeled {
-			return lockResult{Unmodeled: true}
 		}
 		if form != formModeled {
 			continue
@@ -186,7 +201,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			result.Dropped++
 			continue
 		}
-		entry := node.entry
+		entry := known.entry
 		entry.Name, entry.Source, entry.FormatVersion = name, sourceLockfile, "7"
 		entry.Relationship = relationshipIndirect
 		if item.direct {
@@ -203,7 +218,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		} else {
 			result.DroppedValues++
 		}
-		result.DroppedValues += node.droppedValues
+		result.DroppedValues += known.droppedValues
 		result.Entries = append(result.Entries, entry)
 	}
 	return result

@@ -184,8 +184,8 @@ func TestParseLockUnmodeledFiles(t *testing.T) {
 }
 
 // TestParseLockTraversal: inputs are listed breadth first under the shortest path, a node two
-// inputs name is listed once, direct only for the root's own inputs, and a follows input lists
-// nothing of its own.
+// inputs name is listed under each, direct only for the root's own inputs, and a follows input
+// lists nothing of its own.
 func TestParseLockTraversal(t *testing.T) {
 	document := lockWith(`"app":"app","nixpkgs":"nixpkgs"`,
 		`"app":`+strings.TrimSuffix(githubNode("corp", "app", "", ""), "}")+
@@ -193,7 +193,7 @@ func TestParseLockTraversal(t *testing.T) {
 		`"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", `,"ref":"nixos-26.11"`),
 		`"utils":`+githubNode("numtide", "flake-utils", "", ""))
 	result := parseLock([]byte(document))
-	want := "app|app|direct,nixpkgs|nixpkgs|direct,utils|app/utils|indirect"
+	want := "app|app|direct,nixpkgs|nixpkgs|direct,shared|app/shared|indirect,utils|app/utils|indirect"
 	if got := strings.Join(names(result.Entries), ","); got != want {
 		t.Errorf("entries = %s, want %s", got, want)
 	}
@@ -581,5 +581,29 @@ func TestParseLockArrayInputs(t *testing.T) {
 		if result := parseLock([]byte(document)); !result.Malformed {
 			t.Errorf("inputs %s: %+v, want malformed", inputs, result)
 		}
+	}
+}
+
+// TestParseLockSharedNode: Node::inputs has an edge for each input, so a node two root inputs name
+// is listed under each name, with the node's locked values, and a name outside the flake input
+// form drops only its own row. The node's own inputs are followed once, from the first edge.
+func TestParseLockSharedNode(t *testing.T) {
+	node := githubNode("NixOS", "nixpkgs", "", "")
+	shared := `"nodeB":` + node[:len(node)-1] + `,"inputs":{"utils":"utils"}}`
+	utils := `"utils":` + githubNode("numtide", "flake-utils", "", "")
+	result := parseLock([]byte(lockWith(`"aaa":"nodeB","zzz":"nodeB"`, shared, utils)))
+	want := "aaa|aaa|direct,zzz|zzz|direct,utils|aaa/utils|indirect"
+	if got := strings.Join(names(result.Entries), ","); got != want ||
+		result.Unchecked+result.Dropped+result.DroppedValues != 0 {
+		t.Errorf("entries = %s, want %s: %+v", got, want, result)
+	}
+	if len(result.Entries) == 3 && result.Entries[1].Rev != revA {
+		t.Errorf("second edge: %+v", result.Entries[1])
+	}
+	badFirst := parseLock([]byte(lockWith(`"1bad":"nodeB","zzz":"nodeB"`, shared, utils)))
+	// utils is followed from 1bad, the first edge, so its path is left out and counted.
+	if got := strings.Join(names(badFirst.Entries), ","); got != "zzz|zzz|direct,utils||indirect" ||
+		badFirst.Dropped != 1 || badFirst.DroppedValues != 1 {
+		t.Errorf("first name dropped: %s, %+v", got, badFirst)
 	}
 }
