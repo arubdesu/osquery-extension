@@ -940,7 +940,20 @@ func TestBothUserProfileLinks(t *testing.T) {
 	symlink(t, filepath.Join(dir, "profile"), filepath.Join(home, homeStateRel, xdgProfileLink))
 	symlink(t, homeProfilesRel+"/profile", filepath.Join(home, userProfileLink))
 	clienter := roster(map[string]string{"alice": home})
-	for _, r := range bySource(run(t, clienter, table.QueryContext{}), sourceGeneration) {
+	// both returns the generation rows of both profiles, so a scenario that loses one fails.
+	both := func(scenario string, rows []map[string]string) []map[string]string {
+		t.Helper()
+		generations := bySource(rows, sourceGeneration)
+		names := map[string]bool{}
+		for _, r := range generations {
+			names[r["name"]] = true
+		}
+		if len(generations) != 2 || !names["profile"] || !names["other"] {
+			t.Errorf("%s: generations = %v", scenario, generations)
+		}
+		return generations
+	}
+	for _, r := range both("same profile", run(t, clienter, table.QueryContext{})) {
 		if want := map[string]string{"profile": "1", "other": "0"}[r["name"]]; r["default_profile"] != want {
 			t.Errorf("same profile: %s default_profile = %q, want %q", r["name"], r["default_profile"], want)
 		}
@@ -950,7 +963,7 @@ func TestBothUserProfileLinks(t *testing.T) {
 	}
 	symlink(t, filepath.Join(dir, "other"), filepath.Join(home, userProfileLink))
 	rows := run(t, clienter, table.QueryContext{})
-	for _, r := range bySource(rows, sourceGeneration) {
+	for _, r := range both("different profiles", rows) {
 		want := map[string][2]string{"profile": {"1", "1"}, "other": {"", "0"}}[r["name"]]
 		if r["default_profile"] != want[0] || r["scan_complete"] != want[1] {
 			t.Errorf("different profiles: %v", r)
@@ -965,7 +978,7 @@ func TestBothUserProfileLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = run(t, clienter, table.QueryContext{})
-	for _, r := range bySource(rows, sourceGeneration) {
+	for _, r := range both("missing store path", rows) {
 		if r["default_profile"] == "1" || r["scan_complete"] != "0" {
 			t.Errorf("missing store path: %v", r)
 		}
