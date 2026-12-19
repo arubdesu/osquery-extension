@@ -253,7 +253,11 @@ func readRecord(scope projectscan.HomeScope, dirRel string) (found record, ok bo
 		return record{}, false, nil
 	}
 	found.projectRel, err = fsscan.ContainProjectPath(scope.Home, found.projectAbs, false)
-	if err != nil {
+	// ContainProjectPath folds case on macOS, but the rows report projectAbs and the files are
+	// read below the home as osquery spells it, so a path that names the home in another case is
+	// withheld: it would report a project_path outside the home, and on a case-sensitive volume
+	// name another directory.
+	if err != nil || filepath.Join(scope.Home, found.projectRel) != found.projectAbs {
 		return record{}, false, nil
 	}
 	return found, true, nil

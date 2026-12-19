@@ -209,6 +209,9 @@ func TestDerivedDataRecordForms(t *testing.T) {
 		"a path outside the home": func(home, plist string) string {
 			return strings.Replace(plist, home, "/opt/other", 1)
 		},
+		"a home in another case": func(home, plist string) string {
+			return strings.Replace(plist, home, filepath.Join(filepath.Dir(home), "ALICE"), 1)
+		},
 		"a project directory past the path bound": func(home, plist string) string {
 			return strings.Replace(plist, filepath.Join(home, "Code", "App"),
 				filepath.Join(home, strings.Repeat("d/", 520)+"App"), 1)
