@@ -451,6 +451,26 @@ func TestAComposerHomeAsAProjectReportsItsComposerJSONOnce(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeAsAProjectReadsOneComposerJSON: a Composer home that is also a project reads
+// its composer.json with one cap for its lock file and its install record, so a composer.json the
+// project's scan reads is not too large for the install record.
+func TestAComposerHomeAsAProjectReadsOneComposerJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile),
+		allowInstallers+strings.Repeat(" ", maxSettingsSize))
+	testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(installersEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, composerHome)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/1 complete=1",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAComposerHomeInAnotherCaseIsListedOnce: on Windows, where letter case does not tell two
 // directories apart, a project recorded as the Composer home in another case is the Composer home.
 func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {

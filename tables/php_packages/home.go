@@ -43,7 +43,10 @@ const (
 	manifestFile   = "composer.json"
 )
 
-// maxSettingsSize bounds the read of a composer.json or config.json.
+// maxSettingsSize bounds the read of a config.json. A composer.json in a Composer home is read
+// with maxLockfileSize, the cap the scan reads a project's composer.json with, so a Composer home
+// that is also a project reads one composer.json the same way for its lock file and its install
+// record.
 const maxSettingsSize = 1 << 20
 
 // composerHome is one Composer home directory and what was read in it.
@@ -276,7 +279,11 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 // one that could not be parsed is unknown, with php_settings_unusable.
 func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
 	file string) (settingsLayer, bool, *projectscan.Warning) {
-	data, finding, present := readBelow(home, owner, storage, dirRel, file, maxSettingsSize)
+	maxSize := int64(maxSettingsSize)
+	if file == manifestFile {
+		maxSize = maxLockfileSize
+	}
+	data, finding, present := readBelow(home, owner, storage, dirRel, file, maxSize)
 	if finding != nil {
 		return unknownLayer, true, finding
 	}

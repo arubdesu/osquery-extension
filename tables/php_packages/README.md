@@ -107,7 +107,8 @@ Every file is read through `pkg/fsscan` as a project's source file is: each comp
 | Cap | Value |
 | --- | --- |
 | `composer.lock`, `installed.json`, `composer.phar` | 16 MiB |
-| `composer.json`, `config.json` | 1 MiB for the Composer home's, 16 MiB for a project's |
+| `composer.json` | 16 MiB, in a project and in a Composer home |
+| `config.json` | 1 MiB |
 | Package entries per file | 20,000 |
 | `allow-plugins` patterns per file | 64, each up to 256 bytes |
 | Package rows per query | 100,000 and 64 MiB |
