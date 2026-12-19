@@ -2674,7 +2674,8 @@ func TestPipenvRequiredCategoryPastCap(t *testing.T) {
 // TestUVWheelPlusUnchecked: a five-part wheel name whose tags have no `.` and a `+` is read by
 // uv's readers of known tags, which this table does not port, so the file is listed and the name
 // counted as unchecked, while any other wheel name with a `+` in a tag is malformed. A tag ending
-// in `.`, which uv 0.13.14's splitter reads without an empty last part, is unchecked too.
+// in `.`, which uv 0.13.14's splitter reads without an empty last part, is unchecked too, and
+// one whose parts before that `.` uv refuses, such as `py3..`, is malformed (CodeRabbit).
 func TestUVWheelPlusUnchecked(t *testing.T) {
 	for filename, want := range map[string]string{
 		"idna-3.10-py3-none-any.whl":       "read",
@@ -2686,7 +2687,9 @@ func TestUVWheelPlusUnchecked(t *testing.T) {
 		"idna-3.10-py3-none.-any.whl":      "unchecked",
 		"idna-3.10-py3-none-any..whl":      "unchecked",
 		"idna-3.10-py3.py2.-none-any.whl":  "unchecked",
-		"idna-3.10-py3..-none-any.whl":     "unchecked",
+		"idna-3.10-py3..-none-any.whl":     "malformed",
+		"idna-3.10-py$.-none-any.whl":      "malformed",
+		"idna-3.10-py3-none-.-any.whl":     "malformed",
 		"idna-3.10-.py3-none-any.whl":      "malformed",
 	} {
 		result := parseUV([]byte(uvLock("[[package]]\nname = \"idna\"\nversion = \"3.10\"\n" +

@@ -592,11 +592,13 @@ func uvWheelFilename(name string) (string, bool, bool) {
 	// refuses unless its settings enable it (`check_preview_features`).
 	unchecked := hasVariant
 	for _, tag := range tags {
-		// uv's splitter yields no empty part after a final `.` (`MemchrSplitter`), so it reads
-		// `py3.` and refuses `py3..`. This table does not port that, so such a tag is unchecked.
+		// uv's splitter yields no empty part after a final `.` (`MemchrSplitter`), and each part
+		// it yields must be a nonempty run of tag characters (`parse_large_tag_component`), so it reads `py3.`
+		// and refuses `py3..`. Such a tag is unchecked, and its parts before the final `.` are
+		// checked as any tag's.
 		if strings.HasSuffix(tag, ".") {
 			unchecked = true
-			continue
+			tag = tag[:len(tag)-1]
 		}
 		for part := range strings.SplitSeq(tag, ".") {
 			if part != "" && small && strings.Contains(part, "+") &&
