@@ -327,6 +327,10 @@ func TestBazeliskCacheRows(t *testing.T) {
 // read of ~/.bazeliskrc, so the account that does not own it does not mark the owner's rows
 // unread, or lend them its settings.
 func TestBazeliskSharedHome(t *testing.T) {
+	if os.Getuid() == 0 {
+		// A file root owns passes the owner check for any account, so Bob would read it.
+		t.Skip("the fixture is owned by root, which passes the owner check for every account")
+	}
 	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": ""})
 	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "BAZELISK_BASE_URL=https://mirror.example.com\n")
 	uid, uuid := testutil.Account()
