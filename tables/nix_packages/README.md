@@ -159,5 +159,5 @@ Which system generation is current:
 
 ```sql
 SELECT name, generation, store_path, version FROM nix_packages
-WHERE source = 'generation' AND project_path = '/nix/var/nix/profiles';
+WHERE source = 'generation' AND project_path = '/nix/var/nix/profiles' AND name = 'system';
 ```
