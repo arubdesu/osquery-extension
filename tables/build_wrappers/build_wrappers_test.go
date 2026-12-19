@@ -916,6 +916,27 @@ func TestMvndNameWithMavenFiles(t *testing.T) {
 	}
 }
 
+// TestMvndNameWithMavenFilesUndecided: a maven-mvnd- directory with Maven's files, one of which
+// cannot be read, such as a second maven-core jar, states two tools and leaves the version
+// undecided, so it counts in both warnings.
+func TestMvndNameWithMavenFilesUndecided(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	got, warns := homeRows(t, map[string]string{
+		m + "maven-mvnd-1.0.2-bin/2b2b2b2b/maven-mvnd-1.0.2-bin.zip":            "zip",
+		m + "maven-mvnd-1.0.2-bin/2b2b2b2b/maven-corp/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		m + "maven-mvnd-1.0.2-bin/2b2b2b2b/maven-corp/lib/maven-core-3.9.7.jar": core("3.9.7"),
+	}, "distribution_hash", "tool", "version", "distribution_version", "scan_complete")
+	if want := "2b2b2b2b    0"; strings.Join(got, "\n") != want {
+		t.Errorf("rows = %q, want %q", strings.Join(got, "\n"), want)
+	}
+	for _, code := range []warnCode{warnVersionDiffers, warnInstallUndecided} {
+		if !strings.Contains(warns, warnSentences[code]+" [count=1]") {
+			t.Errorf("warnings = %q, want %s counting one distribution", warns, code)
+		}
+	}
+}
+
 // TestVersionStatementsWithoutAReceipt: a jar or top directory that states another version
 // clears both versions whether or not a receipt is read, and a top directory whose name has no
 // version, such as gradle-internal, states none.

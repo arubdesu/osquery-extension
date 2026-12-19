@@ -345,13 +345,14 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 	// The scripts run mvnd for a maven-mvnd- name and the jar runs Maven's launcher whatever the
 	// name (BootstrapMainStarter), so a directory with that name whose files are Maven's, an
 	// apache-maven- top directory or a maven-core jar in lib, states two tools. Neither the tool
-	// nor a version is reported, and files that could not be read leave it undecided as well.
-	if entry.Tool == toolMvnd && (content.undecided || content.differs || content.version != "" ||
-		content.inner != "" || len(content.jars) > 0) {
+	// nor a version is reported. Maven's files that were found count as differing even when
+	// another could not be read, and files that could not be read leave it undecided as well.
+	if mavenFound := content.differs || content.version != "" || content.inner != "" ||
+		len(content.jars) > 0; entry.Tool == toolMvnd && (content.undecided || mavenFound) {
 		entry.ToolUnknown = true
 		entry.Version, entry.DistributionType = "", ""
 		unsure = unsure || content.undecided
-		differs = differs || !content.undecided
+		differs = differs || mavenFound
 		content = distributionContent{}
 	}
 	// The only-script mvnw and mvnw.cmd name the directory after the text past the URL's last /,
