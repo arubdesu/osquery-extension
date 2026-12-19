@@ -1518,16 +1518,23 @@ func uvRequirementList(value any, unchecked *int) bool {
 // `MarkerTree::deserialize_dependency`), and a source uv reads (uvRequirementSpecifier), counting
 // one this table does not decide in unchecked.
 func uvRequirementNames(table map[string]any, unchecked *int) bool {
+	ok, _ := uvRequirementRead(table, unchecked)
+	return ok
+}
+
+// uvRequirementRead is uvRequirementNames that also reports whether uv reads the requirement in
+// its registry form, which uvRequirementSpecifier tells apart.
+func uvRequirementRead(table map[string]any, unchecked *int) (ok, registry bool) {
 	name, ok := table["name"].(string)
 	if !ok || !nameRe.MatchString(name) || !uvNames(table["extras"]) || !uvNames(table["groups"]) ||
 		!uvMarker(table["marker"], false) {
-		return false
+		return false, false
 	}
-	ok, unsure := uvRequirementSpecifier(table)
+	ok, unsure, registry := uvRequirementSpecifier(table)
 	if ok && unsure {
 		*unchecked++
 	}
-	return ok
+	return ok, registry
 }
 
 // uvRequirementSpecifier reports whether uv reads a requirement's `specifier`. A requirement's
@@ -1540,8 +1547,8 @@ func uvRequirementNames(table map[string]any, unchecked *int) bool {
 // allowlist (uvPlainGit). A url's path and a path must end in an extension
 // `DistExtension::from_path` reads (uvDirectURL, uvDistExtension). The registry form's `index` is
 // a URL, and its `conflict` a conflict item (uvConflictItem). The second result reports a source
-// this table does not decide.
-func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
+// this table does not decide, and the third whether the registry form is the one read.
+func uvRequirementSpecifier(table map[string]any) (ok, unchecked, registry bool) {
 	for _, key := range []string{"git", "url", "path", "directory", "editable", "virtual"} {
 		location, isString := table[key].(string)
 		// The url form also has an optional `subdirectory` path, and fails without a string one.
@@ -1552,9 +1559,9 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 				location = uvURLInput(location)
 				archive, unsure := uvGitArchivePath(location)
 				if !uvGitURL(location, false) || !archive {
-					return false, false
+					return false, false, false
 				}
-				return true, unsure || !uvPlainGit(location)
+				return true, unsure || !uvPlainGit(location), false
 			case "url":
 				// A url rust-url refuses fails the form, and the later forms are tried. One with
 				// no scheme rust-url refuses for certain, as it has no base to join it to.
@@ -1562,11 +1569,12 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 					continue
 				}
 				decided, archive := uvDirectURL(location)
-				return archive || !decided, !decided
+				return archive || !decided, !decided, false
 			case "path":
-				return uvDistExtension(location, backslashSeparates)
+				ok, unsure := uvDistExtension(location, backslashSeparates)
+				return ok, unsure, false
 			}
-			return true, false
+			return true, false, false
 		}
 	}
 	// The registry form also has an optional `index` URL and an optional `conflict` item, so an
@@ -1575,19 +1583,19 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked bool) {
 	specifier, ok := optionalString(table["specifier"])
 	index, indexOK := optionalString(table["index"])
 	if !ok || !indexOK || !uvSpecifiers(specifier) {
-		return false, false
+		return false, false, true
 	}
 	if conflict, present := table["conflict"]; present {
 		item, isTable := conflict.(map[string]any)
 		if _, itemOK := uvConflictItem(item); !isTable || !itemOK {
-			return false, false
+			return false, false, true
 		}
 	}
 	if table["index"] == nil {
-		return true, false
+		return true, false, true
 	}
 	decided, parsed := uvIndexURL(index)
-	return parsed || !decided, !decided
+	return parsed || !decided, !decided, true
 }
 
 // uvIndexURL reports whether this table decides whether rust-url parses a URL, and if so whether
@@ -2287,17 +2295,23 @@ func readUVDependencies(value any, requirements bool,
 		}
 		// A requirement's `extras` and `groups`, and a dependency's `extra`, are names.
 		// A dependency's `marker` is a `SimplifiedMarkerTree`, an environment selector.
-		if (requirements && !uvRequirementNames(table, unchecked)) ||
-			(!requirements && (!uvNames(table["extra"]) || !uvMarker(table["marker"], true))) {
+		registry := false
+		if requirements {
+			if ok, registry = uvRequirementRead(table, unchecked); !ok {
+				return nil, false
+			}
+		} else if !uvNames(table["extra"]) || !uvMarker(table["marker"], true) {
 			return nil, false
 		}
 		if requirements {
-			// A marker, a source or a registry's specifier, index or conflict may select some
-			// of the packages of a name. `Requirement` ignores the keys it does not know, and
+			// A marker, the source form uv reads (uvRequirementSpecifier), or in the registry
+			// form a specifier, index or conflict, may select some of the packages of a name. A
+			// source key whose form fails, such as a url with no scheme, leaves the registry
+			// form, and `Requirement` ignores the keys it does not know.
 			// `VersionSpecifiers::from_str` reads an empty specifier as the empty set, which
 			// selects nothing, as an absent one does.
-			for _, key := range []string{"marker", "git", "url", "path", "directory", "editable",
-				"virtual", "specifier", "index", "conflict"} {
+			dependency.selective = !registry
+			for _, key := range []string{"marker", "specifier", "index", "conflict"} {
 				if value, present := table[key]; present && (key != "specifier" || value != "") {
 					dependency.selective = true
 				}

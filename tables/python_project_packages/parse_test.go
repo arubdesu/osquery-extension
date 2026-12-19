@@ -1478,6 +1478,10 @@ func TestUVManifestDeclarationForks(t *testing.T) {
 		`{ name = "demo", version = "" }`: declared,
 		// An empty specifier is the empty set uv reads for an absent one (CodeRabbit).
 		`{ name = "demo", specifier = "" }`: declared,
+		// A url with no scheme fails the url form, so uv reads the registry form, which ignores the
+		// key and selects nothing, while a url uv reads selects (CodeRabbit).
+		`{ name = "demo", url = "not a url" }`:                           declared,
+		`{ name = "demo", url = "https://example.com/demo-1.0.tar.gz" }`: withheld,
 	} {
 		lock := "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[manifest]\n" +
 			"members = [\"member\"]\n\n[manifest.dependency-groups]\nlint = [" + requirement + "]\n\n" +
