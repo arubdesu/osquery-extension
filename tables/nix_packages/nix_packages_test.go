@@ -616,15 +616,16 @@ func TestUnreadableManifestNix(t *testing.T) {
 	}
 }
 
-// TestGenerationNumberForms: a profile link naming a generation number with a leading zero, or one
-// past 64 unsigned bits, which string2Int<uint64_t> refuses, is counted as unmodeled rather than
-// listed with an empty generation, and a generation link with a long number is not read as a
-// profile.
+// TestGenerationNumberForms: a profile link naming a generation number with a leading zero or a
+// leading `+`, which string2Int<uint64_t> reads and makeName never writes, or one past 64
+// unsigned bits, which it refuses, is counted as unmodeled rather than listed with an empty
+// generation, and each is counted once: a generation link with a long number or a `+` is not
+// read as a profile.
 func TestGenerationNumberForms(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
-	for profile, number := range map[string]string{"zero": "01", "long": "18446744073709551616"} {
+	for profile, number := range map[string]string{"zero": "01", "long": "18446744073709551616", "plus": "+1"} {
 		storePath := filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-"+profile)
 		if err := os.MkdirAll(storePath, 0o755); err != nil {
 			t.Fatal(err)
@@ -635,7 +636,7 @@ func TestGenerationNumberForms(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := warnings(rows)
 	if len(bySource(rows, sourceGeneration)) != 0 || len(got) != 1 ||
-		!strings.HasSuffix(got[0], "so they are not listed [count=2]") ||
+		!strings.HasSuffix(got[0], "so they are not listed [count=3]") ||
 		!strings.Contains(got[0], "does not name a generation link beside it") {
 		t.Errorf("generations %v, warnings %v", bySource(rows, sourceGeneration), got)
 	}

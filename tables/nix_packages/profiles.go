@@ -79,9 +79,10 @@ const (
 
 var (
 	// generationLinkRe is a generation link's name: parseName in profiles.cc reads the number
-	// before `-link` with string2Int<uint64_t>. A profile link is modeled only when it names a
-	// number with no leading zero that fits in 64 unsigned bits, the form makeName writes.
-	generationLinkRe = regexp.MustCompile(`^(.+)-([0-9]+)-link$`)
+	// before `-link` with string2Int<uint64_t>, whose boost::lexical_cast takes an optional
+	// leading `+`. A profile link is modeled only when it names a number with no sign and no
+	// leading zero that fits in 64 unsigned bits, the form makeName writes.
+	generationLinkRe = regexp.MustCompile(`^(.+)-(\+?[0-9]+)-link$`)
 	// profileNameRe is the form of a profile name this table reports.
 	profileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 )
