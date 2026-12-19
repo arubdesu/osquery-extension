@@ -2398,6 +2398,40 @@ func TestAnEnvironmentDeniedWhenOpenedAgainIsNotReplaced(t *testing.T) {
 	}
 }
 
+// TestAStopWithholdsEveryLinkedBy: a stop at any of the environment read's budget checks, the
+// final directory checks included, leaves no linked_by on the rows it left incomplete, as the
+// directories the history came from were not confirmed.
+func TestAStopWithholdsEveryLinkedBy(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	rel := filepath.Join(".conda", "envs", "e")
+	env := filepath.Join(home, rel)
+	writeRecord(t, env, "p0", "1.0", "0")
+	testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+		createdFirst+"# cmd: micromamba install p0\n# conda version: 3.8.0\n+conda-forge/osx-arm64::p0-1.0-0\n")
+	target := environment{rel: rel, abs: env, source: sourceHomeLocation}
+	checks := 0
+	all, stopped := environmentRows(home, "", fsscan.ClassNone, target,
+		func() bool { checks++; return true }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+	if stopped || len(all) != 1 || all[0].Entry.LinkedBy != linkedByMamba || !all[0].ScanComplete {
+		t.Fatalf("rows = %+v, want p0 complete and linked by mamba", all)
+	}
+	for stopAt := 1; stopAt <= checks; stopAt++ {
+		calls := 0
+		rows, stopped := environmentRows(home, "", fsscan.ClassNone, target,
+			func() bool { calls++; return calls < stopAt }, &identities{},
+			&budget{rows: maxRows, bytes: maxOutputBytes})
+		if !stopped {
+			t.Errorf("stop at check %d of %d: not stopped", stopAt, checks)
+		}
+		for _, r := range rows {
+			if r.Entry.LinkedBy != "" || r.ScanComplete {
+				t.Errorf("stop at check %d of %d: row %+v, want it incomplete with no linked_by",
+					stopAt, checks, r)
+			}
+		}
+	}
+}
+
 // TestAStopAfterAProbeIsAStop: the budget is checked again after a directory passed its storage
 // probe and before it is listed, and a stop there lists nothing and is reported as a stop, not as
 // an empty directory.

@@ -1848,6 +1848,14 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			withholdLinkedBy()
 		}
 	}
+	// A stop at any check above, the final directory checks included, leaves the directories the
+	// history came from unconfirmed, so each linked_by still held is withheld, with the stop as
+	// the reason.
+	if stopped {
+		for index := range listed {
+			listed[index].LinkedBy = ""
+		}
+	}
 	complete := len(findings) == 0 && !stopped && !capped
 	rows = make([]row, 0, len(listed)+len(findings))
 	for _, entry := range listed {
