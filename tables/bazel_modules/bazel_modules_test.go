@@ -66,7 +66,8 @@ func TestRealLockfile11(t *testing.T) {
 	var example []string
 	for _, r := range rows {
 		if r["warning"] != "" || r["scan_complete"] != "1" || r["project_path"] != project ||
-			r["lockfile_version"] != "11" || r["registry_host"] != "bcr.bazel.build" || r["yanked"] != "0" ||
+			r["lockfile_version"] != "11" || r["registry_host"] != "bcr.bazel.build" ||
+			(r["selected"] == "1") != (r["yanked"] == "0") || (r["selected"] == "0") != (r["yanked"] == "") ||
 			r["source_file"] != lockFile || r["module_file_sha256"] == "" {
 			t.Errorf("row = %v", r)
 		}

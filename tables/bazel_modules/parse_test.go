@@ -48,7 +48,7 @@ func TestParseLock(t *testing.T) {
     "https://corp.example.com:8443/registry/modules/zlib/1.3.1.bcr.3/source.json": "`+sumB+`"`,
 		`"zlib@1.3.1.bcr.3+build": "CVE"`)))
 	want := []string{
-		"abseil-cpp@20210324.2 false 0 bcr.bazel.build " + sumA + " ",
+		"abseil-cpp@20210324.2 false  bcr.bazel.build " + sumA + " ",
 		"abseil-cpp@20211102.0 true 0 bcr.bazel.build " + sumA + " " + sumB,
 		"zlib@1.3.1.bcr.3 true 1 corp.example.com:8443  " + sumB,
 	}
@@ -183,7 +183,7 @@ func TestParseLockModulesComponent(t *testing.T) {
     "https://bcr.bazel.buildmodules/foo/1.0/MODULE.bazel": "`+sumA+`",
     "https://r.example/notmodules/a/1.0/MODULE.bazel": "`+sumA+`",
     "https://r.example/registry/modules/b/1.0/MODULE.bazel": "`+sumA+`"`, "")))
-	want := []string{"b@1.0 false 0 r.example " + sumA + " "}
+	want := []string{"b@1.0 false  r.example " + sumA + " "}
 	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}
@@ -198,7 +198,7 @@ func TestParseLockModulesAuthority(t *testing.T) {
     "file:///modules/baz/1.0/MODULE.bazel": "`+sumA+`",
     "file:/modules/qux/1.0/MODULE.bazel": "`+sumA+`",
     "file:opaque/modules/quux/1.0/MODULE.bazel": "`+sumA+`"`, "")))
-	want := []string{"baz@1.0 false 0  " + sumA + " ", "qux@1.0 false 0  " + sumA + " "}
+	want := []string{"baz@1.0 false   " + sumA + " ", "qux@1.0 false   " + sumA + " "}
 	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 3 {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}
@@ -221,7 +221,7 @@ func TestParseLockPrereleaseHyphen(t *testing.T) {
 	result := parseLock([]byte(lockWith("28", `
     "https://bcr.bazel.build/modules/foo/1.0-rc-18446744073709551616/MODULE.bazel": "`+sumA+`"`,
 		`"foo@1.0.0-rc-99999999999999999999": "yanked"`)))
-	want := []string{"foo@1.0-rc-18446744073709551616 false 0 bcr.bazel.build " + sumA + " "}
+	want := []string{"foo@1.0-rc-18446744073709551616 false  bcr.bazel.build " + sumA + " "}
 	if got := summary(result); result.Malformed || strings.Join(got, "\n") != strings.Join(want, "\n") ||
 		result.Dropped != 0 {
 		t.Errorf("got %+v\n%s", result, strings.Join(got, "\n"))
@@ -244,7 +244,7 @@ func TestParseLockRegistryForms(t *testing.T) {
     "https://bcr.bazel.build:99999/modules/foo/1.0.0/MODULE.bazel": "`+sumA+`",
     "https://bcr.bazel.build?x=/modules/bar/1.0.0/MODULE.bazel": "`+sumA+`",
     "https://bcr.bazel.build#/modules/baz/1.0.0/MODULE.bazel": "`+sumA+`"`, "")))
-	want := []string{"foo@1.0.0 false 0  " + sumA + " "}
+	want := []string{"foo@1.0.0 false   " + sumA + " "}
 	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 3 {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
 	}

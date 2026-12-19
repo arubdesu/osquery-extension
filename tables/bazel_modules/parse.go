@@ -186,11 +186,14 @@ func parseLock(data []byte) lockResult {
 		entry := *modules[key]
 		entry.Name, entry.Version, entry.LockfileVersion = key.name, key.version, version
 		entry.SelectedUnknown = result.RecordsTruncated && !entry.Selected
+		// selectedYankedVersions lists only selected versions, so its silence about a version
+		// that is not selected says nothing.
 		entry.Yanked = ""
 		if yankedKnown {
-			entry.Yanked = "0"
 			if _, found := yanked[nameVersion{key.name, key.version}]; found {
 				entry.Yanked = "1"
+			} else if entry.Selected {
+				entry.Yanked = "0"
 			}
 		}
 		result.Entries = append(result.Entries, entry)
