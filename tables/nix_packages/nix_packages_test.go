@@ -670,3 +670,30 @@ func TestGenerationVersionWithEmptyPackageName(t *testing.T) {
 		t.Errorf("generations = %v", generations)
 	}
 }
+
+// TestPerUserProfileOfAnAccountWithNoUID: a per-user profile of an account whose roster row has
+// no uid is counted and not listed, since no link owner can be matched to the account.
+func TestPerUserProfileOfAnAccountWithNoUID(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUser := filepath.Join(nixStateDir, perUserRel, "alice")
+	generationIn(t, perUser, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	account := map[string]string{"uid": "", "uuid": "", "username": "alice", "directory": home,
+		"shell": "/bin/zsh"}
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {account}}}
+	rows := run(t, clienter, table.QueryContext{})
+	if generations := bySource(rows, sourceGeneration); len(generations) != 0 {
+		t.Errorf("generations = %v", generations)
+	}
+	found := false
+	for _, r := range rows {
+		found = found || (r["project_path"] == perUser &&
+			strings.Contains(r["warning"], "per-user Nix profiles are not listed"))
+	}
+	if !found {
+		t.Errorf("no unattributed count for the account: %v", warnings(rows))
+	}
+}

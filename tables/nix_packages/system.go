@@ -165,7 +165,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool,
 			continue
 		}
 		reader := profileReader{base: nixStateDir, rel: filepath.Join(perUserRel, name), dir: dir,
-			owner: account.OwnerID(), readManifests: true, linkOwner: account.UID,
+			owner: account.OwnerID(), readManifests: true, linkOwner: account.OwnerID(),
 			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed, admit: admit,
 			account: &account}
 		found, halted, refused := reader.read()

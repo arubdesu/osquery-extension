@@ -135,7 +135,8 @@ type profileReader struct {
 	owner         string
 	readManifests bool
 	// linkOwner, when set, is the uid every profile link must be owned by, and a profile whose
-	// link another account owns is counted and not read.
+	// link another account owns is counted and not read. An account with no uid gives
+	// fsscan.UserHome.OwnerID's value, which no link's owner matches, so its links are refused.
 	linkOwner string
 	// defaultTarget is what the account's user profile link names, so the profile it names is
 	// marked.
