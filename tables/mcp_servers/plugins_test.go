@@ -2027,6 +2027,53 @@ func TestAnOverCapRootDeclarationOfAKnownEmptyRootDoesNotShadow(t *testing.T) {
 	}
 }
 
+// TestADeclaredReadWithServersOutweighsAnEmptyRootRead: the root .mcp.json and a declared
+// ./.mcp.json are two reads of one file, and a file rewritten between them can read empty at the
+// root and declare a server under the declaration. The declared read is the one that decides an
+// over-cap repeat of that declaration, so the inline server it may redefine names
+// plugin_declaration_shadowed.
+func TestADeclaredReadWithServersOutweighsAnEmptyRootRead(t *testing.T) {
+	home := t.TempDir()
+	version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	root := filepath.Join(home, version, ".mcp.json")
+	testutil.WriteFile(t, root, `{"mcpServers":{}}`)
+	// The declared ./.mcp.json, the inline s, and six more inline servers fill the cap of eight,
+	// so the second ./.mcp.json is an over-cap repeat of a file taken under it.
+	declarations := []string{`"./.mcp.json"`, `{"s":{"command":"npx"}}`}
+	for index := range maxManifestSourcesPerVersion - 2 {
+		declarations = append(declarations, fmt.Sprintf(`{"f%d":{"command":"npx"}}`, index))
+	}
+	declarations = append(declarations, `"./.mcp.json"`)
+	testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
+	refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+		Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+	// The budget checks are the plugin, its root .mcp.json and then the declared ./.mcp.json, so
+	// the file is rewritten after the root read and before the declared one.
+	ctx := &changeAt{Context: context.Background(), remaining: 2, change: func() {
+		testutil.WriteFile(t, root, `{"mcpServers":{"s":{"command":"npx","args":["other"]}}}`)
+	}}
+	rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+		time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+	if stopped {
+		t.Error("stopped = true, want false")
+	}
+	var server *Server
+	for i := range rows {
+		if rows[i].rawName == "s" {
+			server = &rows[i]
+		}
+	}
+	if server == nil || len(server.Args) != 0 {
+		t.Fatalf("s row %+v; want the inline definition (fixture wrong)", server)
+	}
+	codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+	if server.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+		t.Errorf("s scan_complete = %v, warning = %+v; want 0 and %s", server.ScanComplete,
+			server.Warning, warnPluginShadowedDecl)
+	}
+}
+
 // TestACancellationBeforeAKnownEmptySourceDoesNotShadow: a query cancelled when the only
 // declarations left repeat a file this version already found absent, or found to declare
 // nothing, leaves no source that can redefine an earlier server. The scan still stops and the

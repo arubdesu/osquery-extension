@@ -877,20 +877,25 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// declares no server: a file it read and found absent, or read and found to hold no
 		// server and no finding. Nothing is read to decide it. An inline declaration, or an
 		// unread one with no file, may declare anything. A declared ./.mcp.json also takes the
-		// root read's evidence: that read follows a link the declared read refuses, and the
-		// client loads the same file either way, so a root found absent or declaring nothing is
-		// one the declaration cannot load a server from.
+		// root read's evidence when it has no read of its own or its read refused the path: the
+		// root read follows a link the declared read refuses, and the client loads the same file
+		// either way, so a root found absent or declaring nothing is one the declaration cannot
+		// load a server from. Any other declared read decides alone, so a file that changed
+		// between the two reads is judged by the read under the declaration's own rules.
 		cannotOverride := func(source manifestSource) bool {
 			if source.Inline != nil || source.Rel == "" {
 				return false
 			}
-			for _, declared := range []bool{source.Declared, false} {
-				memo, cached := cache[readKey{fsscan.SamePathKey(source.Rel), declared}]
-				if cached && (establishesAbsence(memo.err) || memo.empty) {
-					return true
-				}
+			key := fsscan.SamePathKey(source.Rel)
+			memo, cached := cache[readKey{key, source.Declared}]
+			if cached && (!source.Declared || fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath) {
+				return establishesAbsence(memo.err) || memo.empty
 			}
-			return false
+			if !source.Declared {
+				return false
+			}
+			root, rootCached := cache[readKey{key, false}]
+			return rootCached && (establishesAbsence(root.err) || root.empty)
 		}
 		mayOverride := func(source manifestSource) bool { return !cannotOverride(source) }
 		for at, source := range sources {
