@@ -334,6 +334,30 @@ func TestFindingsAreAboutOneFile(t *testing.T) {
 	}
 }
 
+// TestLoneRefusedLink: a recorded project whose only SwiftPM file is a symbolic link the scan
+// does not follow is a source_link_refused row, not silence.
+func TestLoneRefusedLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege on Windows")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	pkg := filepath.Join(home, "Pkg")
+	outside := filepath.Join(t.TempDir(), fileResolved)
+	copyFixture(t, outside, "real", "resolved-1", "accessibilitysnapshot", fileResolved)
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pkg, fileResolved)); err != nil {
+		t.Fatal(err)
+	}
+	claudeList(t, home, pkg)
+	got := countBy(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), pkg)
+	want := map[string]int{"warning: Package.resolved: " + warnSentences[projectscan.WarnSourceLinkRefused]: 1}
+	if !equalCounts(got, want) {
+		t.Errorf("rows %v, want %v", got, want)
+	}
+}
+
 // TestExampleOutput shows the rows the issue's example query returns, with the account and its
 // home replaced by placeholders.
 func TestExampleOutput(t *testing.T) {

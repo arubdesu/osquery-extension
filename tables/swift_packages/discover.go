@@ -99,6 +99,7 @@ var scanner = projectscan.Scanner[entry, struct{}, parseResult]{
 	MaxRows:           maxRows,
 	MaxOutputBytes:    maxOutputBytes,
 	CompletePerSource: true,
+	ReportRefusedLink: true,
 	Seams:             func() projectscan.Seams { return seams },
 	Parse:             parseFile,
 	Build:             buildRows,
