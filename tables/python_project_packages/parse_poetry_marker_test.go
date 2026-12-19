@@ -361,11 +361,11 @@ func TestPoetryMarkerExpansion(t *testing.T) {
 	}
 }
 
-// TestPoetryMarkerMembershipListWork: poetry-core 2.5.0 intersects two `in` lists of one name by
-// comparing every pair of items and looking each result up in a list, so lists of one name with
-// more than 256 items in all, past the cube bound of an `of` call, are unchecked, and short lists
-// or one long `in` list stay checked (CodeRabbit). A `not in` list, which poetry-core intersects
-// one item at a time, counts its items alone.
+// TestPoetryMarkerMembershipListWork: one rule charges every `in` or `not in` list. A class whose
+// comparisons have more than poetryListItemCap items in all, counting each list item, each other
+// comparison and each nested comparison as one, is unchecked: a list alone (Grok), nested, two
+// lists (CodeRabbit) or a list beside a dependency's platform (Gemini). A long `in` list alone
+// that Poetry reads quickly is an accepted false incomplete.
 func TestPoetryMarkerMembershipListWork(t *testing.T) {
 	list := func(from, to int) string {
 		var items []string
@@ -375,28 +375,30 @@ func TestPoetryMarkerMembershipListWork(t *testing.T) {
 		return strings.Join(items, " ")
 	}
 	for marker, want := range map[string]bool{
-		`os_name in "` + list(0, 200) + `" and os_name in "` + list(100, 300) + `"`: true,
-		`os_name in "` + list(0, 100) + `" and os_name in "` + list(50, 150) + `"`:  false,
-		`os_name in "` + list(0, 3) + `" and os_name in "` + list(1, 4) + `"`:       false,
-		`os_name in "` + list(0, 300) + `"`:                                         false,
-		`os_name not in "` + list(0, 300) + `"`:                                     true,
-		`os_name not in "` + list(0, 200) + `"`:                                     false,
-		`extra not in "` + list(0, 5000) + `"`:                                      true,
+		`os_name in "` + list(0, 200) + `" and os_name in "` + list(100, 300) + `"`:            true,
+		`os_name in "` + list(0, 100) + `" and os_name in "` + list(50, 150) + `"`:             false,
+		`os_name in "` + list(0, 3) + `" and os_name in "` + list(1, 4) + `"`:                  false,
+		`os_name in "` + list(0, 257) + `"`:                                                    true,
+		`os_name in "` + list(0, 256) + `"`:                                                    false,
+		`os_name not in "` + list(0, 257) + `"`:                                                true,
+		`os_name not in "` + list(0, 256) + `"`:                                                false,
+		`(sys_platform == "x" or os_name in "` + list(0, 257) + `") and python_version >= "3"`: true,
+		`os_name not in "` + list(0, 300) + `"`:                                                true,
+		`os_name not in "` + list(0, 200) + `"`:                                                false,
+		`extra not in "` + list(0, 5000) + `"`:                                                 true,
 	} {
 		if ok, unchecked := poetryMarker(marker); !ok || unchecked != want {
 			t.Errorf("%.60s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked, want)
 		}
 	}
-	// A dependency's `==` platform leaves at most one item of one `in` list of its class, which
-	// costs nothing more (Grok), while a `!=` platform keeps every other item, each looked up in
-	// the list of those before it, so the list counts as two would, and a `not in` list still
-	// counts alone (Gemini).
+	// A dependency's platform, `==` or `!=`, counts one item toward the cap.
 	for _, testCase := range []struct {
 		marker, platform string
 		want             bool
 	}{
-		{`sys_platform in "` + list(0, 300) + `"`, "linux", false},
-		{`sys_platform in "` + list(0, 300) + `"`, "==linux", false},
+		{`sys_platform in "` + list(0, 300) + `"`, "linux", true},
+		{`sys_platform in "` + list(0, 256) + `"`, "==linux", true},
+		{`sys_platform in "` + list(0, 255) + `"`, "==linux", false},
 		{`sys_platform in "` + list(0, 300) + `"`, "!=linux", true},
 		{`sys_platform in "` + list(0, 200) + `"`, "!=linux", false},
 		{`sys_platform not in "` + list(0, 300) + `"`, "linux", true},

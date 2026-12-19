@@ -195,11 +195,6 @@ func poetryDependencyTable(constraint map[string]any, forms map[string]uint8,
 			if text, isString := constraint[key].(string); isString &&
 				strings.TrimFunc(text, pyIsSpace) != "*" && text != "" {
 				nested = append(nested, class)
-				// poetrySimplePlatformRe allows no space before the operator, and a platform
-				// it does not match is unchecked.
-				if key == "platform" && strings.HasPrefix(text, "!=") {
-					nested = append(nested, class+poetryNestedNotEqual)
-				}
 			}
 		}
 		_, markerOK, flagged, estimate := poetryMarkerRead(marker, forms, true, nested...)

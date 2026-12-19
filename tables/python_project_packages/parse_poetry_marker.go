@@ -42,9 +42,9 @@ func poetryMarkerShared(marker string, forms map[string]uint8) (ok, unchecked bo
 // that, one with the string on the left, another operator than `<`, `<=`, `>`, `>=`, `==` and
 // `!=`, or a value that is not a release of numbers (with `.*` after `==` and `!=`), is unchecked.
 // nested are the classes of simple comparisons `create_dependency` intersects the marker with,
-// which merge with the marker's comparisons of the class as two of its own do, each followed by
-// the class and poetryNestedNotEqual when its comparison is a `!=`. estimate is the
-// marker's poetryForms, zero for a marker `parse_marker` takes without parsing.
+// which merge with the marker's comparisons of the class as two of its own do, and each count
+// as one item toward poetryListItemCap. estimate is the marker's poetryForms, zero for a marker
+// `parse_marker` takes without parsing.
 func poetryMarkerRead(marker string, forms map[string]uint8, dependency bool,
 	nested ...string) (syntax, ok, unchecked bool, estimate poetryForms) {
 	syntax, ok, unchecked, staged, estimate := poetryMarkerStage(marker, forms, dependency,
@@ -76,29 +76,27 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 	}
 	ok = !parser.invalid
 	for class, items := range parser.merges {
-		most, total, folded := poetryMergeSimple, 0, false
+		most, total := poetryMergeSimple, 0
 		for _, each := range items {
 			most, total = max(most, each.level), min(total+each.items, poetryExpansionCap+1)
-			folded = folded || each.folded
 		}
-		// `UnionConstraint.intersect` and `union` compare every item of one comparison with every
-		// item of another and look each result up in a list, so two lists of many items take
-		// time up to the cube of their total, bounded as an `of` call is. One `in` list alone
-		// compares nothing across lists. Beside a dependency's `==` platform, each item's
-		// intersection is empty but the one of that value (`Constraint.intersect`), so
-		// `add_unseen_constraint` looks at most one result up and the list costs nothing more.
-		// Beside a `!=` platform every other item is kept, and each is looked up in the list of
-		// the ones kept before it, which is quadratic, so the list counts its items as two
-		// lists would. `_parse_constraint` intersects the `!=` items of a `not in` one at a
-		// time, each copying the items before it, so a `not in` list counts its items as two
-		// lists would, alone too.
-		keeping := slices.Contains(nested, class+poetryNestedNotEqual)
-		if keeping {
-			total = min(total+1, poetryExpansionCap+1)
+		// The one list rule: each class's item count is the items of every `in` and `not in`
+		// list (poetryInItems), one for each other comparison and one for each comparison
+		// `create_dependency` intersects with the class (nested), and a count past
+		// poetryListItemCap is unchecked, for a list alone, nested or beside others, `in` or
+		// `not in`, whatever the other comparisons are. poetry-core 2.5.0 intersects a `not in`
+		// list's `!=` items one at a time (`_parse_constraint`), and `MultiConstraint.intersect`
+		// scans and copies the items before each, which is quadratic. `UnionConstraint.intersect`
+		// compares every item of one side with every item of the other and looks each result up
+		// in the list of those kept (`add_unseen_constraint`), which is cubic in the total. An
+		// `in` list alone is built in linear time, so one past the cap that Poetry reads quickly
+		// is a false incomplete this rule accepts.
+		for _, entry := range nested {
+			if entry == class {
+				total++
+			}
 		}
-		if len(items) > 1 || folded || keeping {
-			parser.unchecked = parser.unchecked || poetryWorkExpands(total, 1, 1)
-		}
+		parser.unchecked = parser.unchecked || total > poetryListItemCap
 		if len(items) < 2 && !slices.Contains(nested, class) {
 			continue
 		}
@@ -114,9 +112,9 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 	return syntax, ok, parser.unchecked, parser.staged, parser.estimate
 }
 
-// poetryNestedNotEqual follows a nested class, as an entry of its own, when that class's
-// comparison is a `!=`, which keeps every other item of an `in` list it is intersected with.
-const poetryNestedNotEqual = "\x00!="
+// poetryListItemCap is the most items one class's comparisons may have in a marker before it is
+// unchecked: 256 cubed is poetryExpansionCap squared, the work an `of` call is allowed.
+const poetryListItemCap = 256
 
 // poetryMarkerDepth is the parenthesis depth past which Python's recursion limit, reached in
 // `_compact_markers` and the simplification after it, may fail the read.
@@ -486,7 +484,7 @@ func (parser *poetryMarkerParser) item() bool {
 		if operator == "in" || operator == "not in" {
 			items = poetryInItems(value)
 		}
-		parser.merges[class][name+"\x00"+operator+"\x00"+value] = poetryMerge{level, items, operator == "not in"}
+		parser.merges[class][name+"\x00"+operator+"\x00"+value] = poetryMerge{level, items}
 		if (operator == "in" || operator == "not in") && poetryCachedVersionNames[name] {
 			parser.unchecked = true
 		}
@@ -774,11 +772,9 @@ func poetryGenericIn(operator, value string, extra bool) (ok bool, level int) {
 }
 
 // poetryMerge is a comparison's merge level, the count of items `SingleMarker` splits its value
-// into for `in` and `not in`, 1 for another operator, and whether it is a `not in`, whose items
-// poetry-core intersects one at a time.
+// into for `in` and `not in`, and 1 for another operator.
 type poetryMerge struct {
 	level, items int
-	folded       bool
 }
 
 // poetryInItems is the count of items poetryCutValues splits an `in` or `not in` value into.
