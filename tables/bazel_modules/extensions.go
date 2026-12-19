@@ -181,6 +181,59 @@ func modeledFactsVersions(raw json.RawMessage, version int) bool {
 	})
 }
 
+// firstFactsVersion is the first lock file version whose readers can have facts, Bazel's
+// development builds from 2025-10-15 that write 22 and every release that writes 24 or later, and
+// maxFactsDepth is the number of containers Facts.validateAndNormalize allows around a value, the
+// fact object included, as MAX_FACTS_DEPTH is 7 and the fact object itself starts at 7.
+const (
+	firstFactsVersion = 22
+	maxFactsDepth     = 8
+)
+
+// modeledFacts reports whether facts, which Gson reads from lock file version 22 or 24 on as an
+// ImmutableMap of extension ID to Facts (BazelLockFileValue.java at 9.3.3) and fails the whole
+// read on a key it refuses or a value FactsAdapter refuses, is missing or an object of extension
+// IDs in the modeled form, each with an object, as Facts.validateAndCreate casts the value to a
+// dict, with no value nested in more than maxFactsDepth containers. raw is valid JSON, or nil when
+// the member is missing. The scalars in a fact are not checked. Earlier versions' readers have no
+// such field and skip it.
+func modeledFacts(raw json.RawMessage, version int) bool {
+	if raw == nil || version < firstFactsVersion {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	modeledID := extensionIDChecker(version)
+	return eachMember(decoder, func(id string) bool {
+		return modeledID(id) && factWithinDepth(decoder)
+	})
+}
+
+// factWithinDepth reads one fact value from decoder and reports whether it is an object with no
+// value nested in more than maxFactsDepth containers.
+func factWithinDepth(decoder *json.Decoder) bool {
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch token {
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		default:
+			if depth >= maxFactsDepth || (depth == 0 && token != json.Delim('{')) {
+				return false
+			}
+			if token == json.Delim('{') || token == json.Delim('[') {
+				depth++
+			}
+		}
+		if depth == 0 {
+			return true
+		}
+	}
+}
+
 // modeledExtension reads one extension's record, which Gson reads into a LockFileModuleExtension
 // in every version and ImmutableMap.copyOf refuses when null, and reports whether it is an object
 // with both digests in the form Base64.getEncoder writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them
