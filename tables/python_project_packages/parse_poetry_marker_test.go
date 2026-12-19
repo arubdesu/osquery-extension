@@ -41,10 +41,13 @@ func TestPoetryCoreMarkerCases(t *testing.T) {
 	versionIn := regexp.MustCompile(`(?:^|[\s(])(?:not )?in\s*(?:python_version|python_full_version|` +
 		`platform_release|implementation_version)|(?:python_version|python_full_version|` +
 		`platform_release|implementation_version)\s*(?:not )?in[\s'"]`)
+	// Five `or`s of conjunctions give a conjunctive normal form whose `dnf` may build more than
+	// poetryExpansionCap terms before poetry-core simplifies it, so they are read and flagged.
+	expanded := map[int]bool{8: true, 190: true, 192: true, 331: true, 332: true}
 	flagged := 0
-	for _, testCase := range cases.Markers {
+	for index, testCase := range cases.Markers {
 		marker, want := testCase[0].(string), testCase[1].(bool)
-		wantUnchecked := want && (marker == merged || versionIn.MatchString(marker))
+		wantUnchecked := want && (marker == merged || versionIn.MatchString(marker) || expanded[index])
 		got, unchecked := poetryMarker(marker)
 		if got != want || (got && unchecked != wantUnchecked) {
 			t.Errorf("poetryMarker(%q) = %v, %v, want %v", marker, got, unchecked, want)
@@ -53,8 +56,8 @@ func TestPoetryCoreMarkerCases(t *testing.T) {
 			flagged++
 		}
 	}
-	if flagged != 15 {
-		t.Errorf("%d read cases flagged, want 15", flagged)
+	if flagged != 20 {
+		t.Errorf("%d read cases flagged, want 20", flagged)
 	}
 	for _, testCase := range cases.Version {
 		constraint, pep440, want := testCase[0].(string), testCase[1].(bool), testCase[2].(bool)
@@ -322,11 +325,13 @@ func TestPoetryMarkerExpansion(t *testing.T) {
 	pair := `os_name == "a%d" and sys_platform == "b%d"`
 	choice := `(os_name == "a%d" or sys_platform == "b%d")`
 	for marker, wantUnchecked := range map[string]bool{
-		join(12, pair, " or "):                                false,
-		join(13, pair, " or "):                                true,
-		join(12, choice, " and "):                             false,
-		join(13, choice, " and "):                             true,
-		"(" + join(13, pair, " or ") + `) and os_name == "x"`: true,
+		join(2, pair, " or "):  false,
+		join(3, pair, " or "):  true,
+		join(12, pair, " or "): true,
+		`(os_name == "a" or os_name == "b") and sys_platform == "c"`:              false,
+		join(12, choice, " and "):                                                 false,
+		join(13, choice, " and "):                                                 true,
+		"(" + join(13, pair, " or ") + `) and os_name == "x"`:                     true,
 		strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 5000), " and "): false,
 		strings.TrimSuffix(strings.Repeat(`os_name == "nt" or `, 5000), " or "):   false,
 	} {

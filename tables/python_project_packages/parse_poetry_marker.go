@@ -149,7 +149,7 @@ func (parser *poetryMarkerParser) skip() {
 // marker reads the whole text with a count of open parentheses rather than recursion, as the
 // grammar keeps no other state, so a deep nesting costs no stack. It also counts the clauses and
 // terms `union`, which `_compact_markers` calls on the whole marker, builds from products
-// (poetryExpansionCap).
+// (poetryExpansionCap), and the terms `dnf` can build from what `cnf` returns (cnfThenDNF).
 func (parser *poetryMarkerParser) marker() bool {
 	depth := 0
 	// One group for each open parenthesis up to poetryMarkerDepth, past which the marker is
@@ -170,7 +170,7 @@ func (parser *poetryMarkerParser) marker() bool {
 		if !parser.item() {
 			return false
 		}
-		if depth <= poetryMarkerDepth && groups[len(groups)-1].atom(poetryForms{1, 1}) {
+		if depth <= poetryMarkerDepth && groups[len(groups)-1].atom(poetryForms{1, 1, 1, 1}) {
 			parser.unchecked = true
 		}
 		// After an atom: any number of `)` closing open ones, then `and`, `or` or the end.
@@ -197,7 +197,8 @@ func (parser *poetryMarkerParser) marker() bool {
 				parser.unchecked = true
 			}
 		default:
-			if _, expanded := groups[0].end(); depth == 0 && rest == "" && expanded {
+			if forms, expanded := groups[0].end(); depth == 0 && rest == "" &&
+				(expanded || forms.clauses > 1 && forms.cnfThenDNF > poetryExpansionCap) {
 				parser.unchecked = true
 			}
 			return depth == 0 && rest == ""
@@ -213,14 +214,36 @@ func (parser *poetryMarkerParser) marker() bool {
 // `a1 and b1 or a2 and b2 or ...` or `(a1 or b1) and (a2 or b2) and ...` takes time exponential
 // in its length. A product with a count of one, such as a long conjunction beside one comparison,
 // is linear, so only a product of two counts of two or more is checked against the cap. The
-// largest marker in poetry-core 2.5.0's own tests builds 180 clauses and 864 terms. This counts
-// the forms of the marker as written, not of what `cnf` returns, which `dnf` reads after
-// `MultiMarker.of` and `MarkerUnion.of` simplify it, as this table does not port those.
+// largest marker in poetry-core 2.5.0's own tests builds 180 clauses and 864 terms. `dnf` then
+// reads what `cnf` returns, after `MultiMarker.of` and `MarkerUnion.of` simplify it, which this
+// table does not port, so that step is bounded by poetryForms.cnfThenDNF instead.
 const poetryExpansionCap = 1 << 12
 
-// poetryForms are the clause count of a marker's conjunctive normal form and the term count of
-// its disjunctive normal form, each up to poetryExpansionCap and one more.
-type poetryForms struct{ clauses, terms int }
+// poetryForms are the clause count of a marker's conjunctive normal form, the term count of its
+// disjunctive normal form, the most comparisons in one clause of the conjunctive normal form, and
+// cnfThenDNF, an upper estimate of the terms `dnf` builds from that conjunctive normal form, each
+// choice of one comparison from every clause, before `MultiMarker.of`, `MarkerUnion.of` or
+// `_unique_product` drop any. poetry-core 2.5.0's `union` runs `dnf` on what `cnf` returns, so
+// `a1 and b1 or a2 and b2 or a3 and b3` gives 8 clauses of 3 comparisons and up to 6,561 terms.
+// A conjunction multiplies its operands' estimates, and an `or` raises the sum of its branches'
+// widths to the power of its clause count. Each is up to poetryExpansionCap and one more. A
+// marker whose estimate is past poetryExpansionCap is counted in values_unchecked rather than
+// refused, as poetry-core may simplify it first.
+type poetryForms struct{ clauses, terms, width, cnfThenDNF int }
+
+// poetryPower raises base to the power of exponent, up to poetryExpansionCap and one more.
+func poetryPower(base, exponent int) int {
+	result := 1
+	for range exponent {
+		if result *= base; result > poetryExpansionCap {
+			return poetryExpansionCap + 1
+		}
+		if base < 2 {
+			break
+		}
+	}
+	return result
+}
 
 // poetryMarkerGroup is one parenthesized marker being read: the forms of the `or` branches read
 // and of the conjunction being read.
@@ -245,6 +268,8 @@ func (group *poetryMarkerGroup) atom(forms poetryForms) (expanded bool) {
 		return false
 	}
 	group.conjunction.clauses = min(group.conjunction.clauses+forms.clauses, poetryExpansionCap+1)
+	group.conjunction.width = max(group.conjunction.width, forms.width)
+	group.conjunction.cnfThenDNF, _ = poetryProduct(group.conjunction.cnfThenDNF, forms.cnfThenDNF)
 	group.conjunction.terms, expanded = poetryProduct(group.conjunction.terms, forms.terms)
 	return expanded
 }
@@ -259,8 +284,10 @@ func (group *poetryMarkerGroup) or() (expanded bool) {
 		return false
 	}
 	group.branches.terms = min(group.branches.terms+group.conjunction.terms, poetryExpansionCap+1)
+	group.branches.width = min(group.branches.width+group.conjunction.width, poetryExpansionCap+1)
 	group.branches.clauses, expanded = poetryProduct(group.branches.clauses,
 		group.conjunction.clauses)
+	group.branches.cnfThenDNF = poetryPower(group.branches.width, group.branches.clauses)
 	return expanded
 }
 
