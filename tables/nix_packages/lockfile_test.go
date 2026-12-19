@@ -1111,6 +1111,36 @@ func TestParseAllocationEachField(t *testing.T) {
 	}
 }
 
+// TestParseDeepMalformed: a document nested past maxJSONDepth that nlohmann::json refuses for its
+// syntax or for a number that overflows a double is malformed in both readers, not unmodeled. Past
+// the 10,000 levels encoding/json's scanner reads, invalid syntax is not established, so the
+// document stays unmodeled.
+func TestParseDeepMalformed(t *testing.T) {
+	deep := strings.Repeat("[", maxJSONDepth+1)
+	closed := deep + strings.Repeat("]", maxJSONDepth+1)
+	for name, test := range map[string]struct {
+		extra string
+		want  string
+	}{
+		"unclosed":                {deep, "malformed"},
+		"overflowing number":      {closed + `,"z":1e400`, "malformed"},
+		"overflow inside":         {strings.Repeat("[", maxJSONDepth+1) + "1e400" + strings.Repeat("]", maxJSONDepth+1), "malformed"},
+		"valid":                   {closed, "unmodeled"},
+		"unclosed past scanner":   {strings.Repeat("[", jsonScannerDepth+1), "unmodeled"},
+		"valid past scanner":      {strings.Repeat("[", jsonScannerDepth+1) + strings.Repeat("]", jsonScannerDepth+1), "unmodeled"},
+		"unclosed at the scanner": {strings.Repeat("[", jsonScannerDepth-1), "malformed"},
+	} {
+		lock := parseLock([]byte(`{"version":7,"root":"root","nodes":{"root":{}},"x":` + test.extra + `}`))
+		manifest := parseManifest([]byte(`{"version":2,"elements":[],"x":`+test.extra+`}`), testStore)
+		for reader, got := range map[string][2]bool{"flake.lock": {lock.Malformed, lock.Unmodeled},
+			"manifest.json": {manifest.Malformed, manifest.Unmodeled}} {
+			if (test.want == "malformed") != got[0] || (test.want == "unmodeled") != got[1] {
+				t.Errorf("%s %s: malformed %v, unmodeled %v, want %s", reader, name, got[0], got[1], test.want)
+			}
+		}
+	}
+}
+
 // TestParseDeepInvalidUTF8: a document nested past maxJSONDepth that also has invalid UTF-8 is one
 // nlohmann::json refuses whatever the depth, so both readers report it malformed, not unmodeled.
 func TestParseDeepInvalidUTF8(t *testing.T) {

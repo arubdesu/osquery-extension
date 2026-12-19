@@ -81,6 +81,9 @@ const (
 	// maxJSONDepth bounds the objects and arrays a flake.lock or manifest.json nests, checked
 	// before it is decoded. Nix writes both about four deep.
 	maxJSONDepth = 16
+	// jsonScannerDepth is the deepest nesting encoding/json's scanner reads (maxNestingDepth in
+	// encoding/json/scanner.go). json.Valid refuses a document nested deeper whatever its syntax.
+	jsonScannerDepth = 10000
 	// maxEntriesPerFile bounds the inputs one lock file, and the store paths one manifest, lists.
 	maxEntriesPerFile = 5000
 	// maxAttrPathLen bounds an attrPath and an input path.
@@ -249,8 +252,15 @@ func locate(kind, host string, clean, urlRules bool) (resolution, bool) {
 // skipping brackets inside strings. It runs before the document is decoded, so a crafted file
 // nested thousands deep is refused in one linear pass rather than handed to the decoder.
 //
-// Copied from tables/js_packages/parse.go, which has the same function.
+// Copied from tables/js_packages/parse.go, which has the same function, with the limit made a
+// parameter of jsonDeeperThan.
 func jsonTooDeep(data []byte) bool {
+	return jsonDeeperThan(data, maxJSONDepth)
+}
+
+// jsonDeeperThan reports whether a JSON document nests objects and arrays deeper than limit,
+// skipping brackets inside strings, in one linear pass that keeps nothing.
+func jsonDeeperThan(data []byte, limit int) bool {
 	depth, inString, escaped := 0, false, false
 	for _, char := range data {
 		switch {
@@ -267,7 +277,7 @@ func jsonTooDeep(data []byte) bool {
 			inString = true
 		case char == '{' || char == '[':
 			depth++
-			if depth > maxJSONDepth {
+			if depth > limit {
 				return true
 			}
 		case char == '}' || char == ']':
@@ -289,9 +299,9 @@ const (
 	// unpaired surrogate escape, or a number that overflows a double.
 	jsonMalformed
 	// jsonUnmodeled is a document whose reading by nlohmann::json this table does not model: one
-	// nested deeper than maxJSONDepth. A paired
-	// surrogate escape is modeled, since encoding/json and nlohmann::json both decode it to the
-	// code point it encodes.
+	// nested deeper than maxJSONDepth that is not established as malformed. A paired surrogate
+	// escape is modeled, since encoding/json and nlohmann::json both decode it to the code point
+	// it encodes.
 	jsonUnmodeled
 )
 
@@ -318,15 +328,21 @@ func beforeNUL(data []byte) []byte {
 }
 
 // classifyJSON reports how a document stands against nlohmann::json, once skipBOM has removed a
-// leading byte order mark and beforeNUL has ended it at a NUL. Each check is a linear pass that
-// keeps nothing. Invalid UTF-8 is checked before the depth, since nlohmann::json refuses it at
-// any depth, so a document both too deep and invalid is one Nix refuses, not one this table does
-// not model.
+// leading byte order mark and beforeNUL has ended it at a NUL. Each check is a linear pass. Every
+// refusal nlohmann::json makes at any depth is checked before the depth limit decides, so a
+// document both too deep and refused is one Nix refuses, not one this table does not model:
+// invalid UTF-8, an unpaired surrogate, a number that overflows a double, and, for a document
+// nested no deeper than encoding/json's scanner reads, 10,000 levels, invalid syntax. The
+// scanner refuses deeper nesting whatever the rest of the document, so its syntax verdict is
+// not used past that depth, and such a document stays unmodeled.
 func classifyJSON(data []byte) jsonForm {
 	if loneSurrogate(data) || !utf8.Valid(data) {
 		return jsonMalformed
 	}
 	if jsonTooDeep(data) {
+		if numberOverflows(data) || (!jsonDeeperThan(data, jsonScannerDepth) && !json.Valid(data)) {
+			return jsonMalformed
+		}
 		return jsonUnmodeled
 	}
 	if !json.Valid(data) || numberOverflows(data) {
