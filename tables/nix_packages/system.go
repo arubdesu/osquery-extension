@@ -164,10 +164,17 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 			continue
 		}
 		// The count is reported under the per-user directory, so a constraint naming that directory
-		// keeps the directories it covers.
+		// keeps the directories it covers. A constraint that names this directory and not the
+		// per-user one gets the count under this directory alone, so it is not repeated under the
+		// other requested directories, which want(dir) implies is a name publishedSystemPath
+		// accepts.
 		if !rostered || !validPerUserName(name) {
-			if want(dir) || want(perUserDir) {
+			switch {
+			case want(perUserDir):
 				unattributed++
+			case want(dir):
+				rows = append(rows, row{ProjectPath: dir, Warning: projectscan.Warning{
+					Code: warnProfilesUnattributed, Count: 1}})
 			}
 			continue
 		}

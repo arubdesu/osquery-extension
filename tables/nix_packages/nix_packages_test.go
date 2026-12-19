@@ -789,6 +789,35 @@ func TestPerUserDirectoryConstraintKeepsTheUnattributedCount(t *testing.T) {
 	}
 }
 
+// TestPerUserChildConstraintKeepsTheUnattributedCountOnItsDirectory: a project_path constraint
+// naming a rostered account's per-user directory and one that is not a rostered account, and not
+// the per-user directory, reports the count under the unattributed directory alone.
+func TestPerUserChildConstraintKeepsTheUnattributedCountOnItsDirectory(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	alice, stranger := filepath.Join(perUserDir, "alice"), filepath.Join(perUserDir, "stranger")
+	generationIn(t, alice, "profile", 1, "8c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, stranger, "profile", 1, "9c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", alice, stranger))
+	var counted []string
+	for _, r := range rows {
+		if strings.Contains(r["warning"], "per-user Nix profiles are not listed") {
+			counted = append(counted, r["project_path"]+" "+r["warning"])
+		}
+	}
+	if len(counted) != 1 || !strings.HasPrefix(counted[0], stranger+" ") || !strings.Contains(counted[0], "[count=1]") {
+		t.Errorf("unattributed rows = %v, want one for %s", counted, stranger)
+	}
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["project_path"] != alice || generations[0]["scan_complete"] != "1" {
+		t.Errorf("generations = %v", generations)
+	}
+}
+
 // TestGenerationVersionWithEmptyPackageName: a generation's store path whose name DrvName splits
 // into an empty name still gives the row its version, since the row's name is the profile's.
 func TestGenerationVersionWithEmptyPackageName(t *testing.T) {
