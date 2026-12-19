@@ -3,7 +3,6 @@ package python_project_packages
 import (
 	"cmp"
 	"iter"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -69,7 +68,7 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 	if marker == "<empty>" || marker == "" || marker == "*" {
 		return true, true, false, nil, poetryForms{}
 	}
-	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]int{}, forms: forms,
+	parser := poetryMarkerParser{text: marker, merges: map[string]map[string]poetryMerge{}, forms: forms,
 		dependency: dependency}
 	if syntax = parser.marker(); !syntax {
 		return false, false, false, nil, poetryForms{}
@@ -79,7 +78,14 @@ func poetryMarkerStage(marker string, forms map[string]uint8, dependency bool,
 		if len(items) < 2 && !slices.Contains(nested, class) {
 			continue
 		}
-		most := slices.Max(slices.Collect(maps.Values(items)))
+		most, total := poetryMergeSimple, 0
+		for _, each := range items {
+			most, total = max(most, each.level), min(total+each.items, poetryExpansionCap+1)
+		}
+		// `UnionConstraint.intersect` and `union` compare every item of one comparison with every
+		// item of another and look each result up in a list, so two `in` lists of many items
+		// take time up to the cube of their total, bounded as an `of` call is.
+		parser.unchecked = parser.unchecked || poetryWorkExpands(total, 1, 1)
 		switch class {
 		case "python", "platform_release":
 			parser.unchecked = parser.unchecked || most > poetryMergeSimple
@@ -126,15 +132,15 @@ func poetryLongNumber(text string) bool {
 // `_atom: item | "(" marker ")"`, and `item` a marker name, an operator and a quoted string, in
 // either order. lark's lexer skips spaces and tabs (WS_INLINE) between tokens, and no token needs
 // a space after it, as no terminal is a prefix of one that can follow it. merges keeps each
-// distinct comparison by the class of comparisons `parse_marker` merges it with, and its merge
-// level.
+// distinct comparison by the class of comparisons `parse_marker` merges it with, with its merge
+// level and its count of items.
 type poetryMarkerParser struct {
 	text       string
 	pos        int
 	unchecked  bool
 	invalid    bool
 	dependency bool
-	merges     map[string]map[string]int
+	merges     map[string]map[string]poetryMerge
 	// forms are the file's forms read before this text, and staged this text's, which are added
 	// to forms once the whole text parses.
 	forms  map[string]uint8
@@ -453,9 +459,13 @@ func (parser *poetryMarkerParser) item() bool {
 	if ok {
 		class := poetryMergeClass(name, !nameFirst)
 		if parser.merges[class] == nil {
-			parser.merges[class] = map[string]int{}
+			parser.merges[class] = map[string]poetryMerge{}
 		}
-		parser.merges[class][name+"\x00"+operator+"\x00"+value] = level
+		items := 1
+		if operator == "in" || operator == "not in" {
+			items = poetryInItems(value)
+		}
+		parser.merges[class][name+"\x00"+operator+"\x00"+value] = poetryMerge{level, items}
 		if (operator == "in" || operator == "not in") && poetryCachedVersionNames[name] {
 			parser.unchecked = true
 		}
@@ -740,6 +750,19 @@ func poetryGenericIn(operator, value string, extra bool) (ok bool, level int) {
 		simple = simple && poetrySimpleLeaf(leaf)
 	}
 	return true, poetryLeafLevel(count, simple)
+}
+
+// poetryMerge is a comparison's merge level and the count of items `SingleMarker` splits its value
+// into for `in` and `not in`, 1 for another operator.
+type poetryMerge struct{ level, items int }
+
+// poetryInItems is the count of items poetryCutValues splits an `in` or `not in` value into.
+func poetryInItems(value string) int {
+	count := 0
+	for rest, more := value, true; more; count++ {
+		_, rest, more = poetryCutValues(rest)
+	}
+	return count
 }
 
 // poetryLeafLevel is the merge level of a string constraint of count parts.

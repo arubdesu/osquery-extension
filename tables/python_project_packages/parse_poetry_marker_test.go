@@ -360,3 +360,27 @@ func TestPoetryMarkerExpansion(t *testing.T) {
 		}
 	}
 }
+
+// TestPoetryMarkerMembershipListWork: poetry-core 2.5.0 intersects two `in` lists of one name by
+// comparing every pair of items and looking each result up in a list, so lists of one name with
+// more than 256 items in all, past the cube bound of an `of` call, are unchecked, and short lists
+// or one long list stay checked (CodeRabbit).
+func TestPoetryMarkerMembershipListWork(t *testing.T) {
+	list := func(from, to int) string {
+		var items []string
+		for index := from; index < to; index++ {
+			items = append(items, fmt.Sprintf("n%d", index))
+		}
+		return strings.Join(items, " ")
+	}
+	for marker, want := range map[string]bool{
+		`os_name in "` + list(0, 200) + `" and os_name in "` + list(100, 300) + `"`: true,
+		`os_name in "` + list(0, 100) + `" and os_name in "` + list(50, 150) + `"`:  false,
+		`os_name in "` + list(0, 3) + `" and os_name in "` + list(1, 4) + `"`:       false,
+		`os_name in "` + list(0, 300) + `"`:                                         false,
+	} {
+		if ok, unchecked := poetryMarker(marker); !ok || unchecked != want {
+			t.Errorf("%.60s: ok %v unchecked %v, want unchecked %v", marker, ok, unchecked, want)
+		}
+	}
+}
