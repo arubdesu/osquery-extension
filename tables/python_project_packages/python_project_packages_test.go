@@ -476,6 +476,17 @@ func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
 	}
 }
 
+// TestSourceSentencesNamePyproject: the scan reads pyproject.toml as it reads a lock file, so a
+// sentence about one file the scan refused names it among the files it may be (Gemini).
+func TestSourceSentencesNamePyproject(t *testing.T) {
+	for _, code := range []warnCode{projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge,
+		projectscan.WarnSourceUnreadable} {
+		if !strings.Contains(warnSentences[code], "lock file, Pipfile or pyproject.toml") {
+			t.Errorf("%s: %q does not name pyproject.toml", code, warnSentences[code])
+		}
+	}
+}
+
 // TestEveryWarningHasASentence: every code in the catalog renders as its sentence, so none can
 // reach the warning column as the unclassified fallback, and none speaks of another table.
 func TestEveryWarningHasASentence(t *testing.T) {

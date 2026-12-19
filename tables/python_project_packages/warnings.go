@@ -34,7 +34,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Row:     "package row",
 	Rows:    "package rows",
 	Items:   "packages",
-	File:    "lock file or Pipfile",
+	File:    "lock file, Pipfile or pyproject.toml",
 	Files:   "lock files",
 	Sources: "uv.lock, poetry.lock or Pipfile.lock",
 	Unread:  "its lock files list no packages or were not read",
