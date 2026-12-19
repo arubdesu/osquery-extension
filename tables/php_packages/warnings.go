@@ -90,7 +90,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEntriesDropped: "entries in this Composer file have a name or version outside the " +
 		"forms this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",
-	warnValuesDropped: "values in this Composer file, a package's type, location, reference, " +
+	warnValuesDropped: "values in this Composer file, a package's version, type, location, reference, " +
 		"checksum, dependency type or plugin_allowed, the plugin API version or vendor-dir, are " +
 		"outside their grammar, longer than this table reports, in a form it does not model, " +
 		"such as an hg, svn, fossil or perforce source, contain a known credential format, or " +

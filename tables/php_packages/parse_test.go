@@ -505,7 +505,10 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 		"false packages":                     {`{"packages":false}`, false, true, 0},
 		"an object packages-dev":             {`{"packages":[],"packages-dev":{"x":1}}`, false, true, 0},
 		"an empty object":                    {`{"packages":{}}`, false, false, 0},
-		"a numeric version":                  {`{"packages":[{"name":"a/b","version":1}]}`, false, false, 0},
+		"a numeric version":                  {`{"packages":[{"name":"a/b","version":1}]}`, false, false, 1},
+		"a float version":                    {`{"packages":[{"name":"a/b","version":1.5}]}`, false, false, 1},
+		"a true version":                     {`{"packages":[{"name":"a/b","version":true}]}`, false, false, 1},
+		"a false version":                    {`{"packages":[{"name":"a/b","version":false}]}`, false, false, 0},
 		"a numeric source type":              {`{"packages":[{"name":"a/b","version":"1","source":{"type":1,"url":"u","reference":"r"},"dist":{"type":"zip","url":"https://h.example.com/a.zip"}}]}`, true, false, 0},
 		"a numeric source url":               {`{"packages":[{"name":"a/b","version":"1","source":{"type":"git","url":1,"reference":"r"}}]}`, true, false, 0},
 		"an array reference":                 {`{"packages":[{"name":"a/b","version":"1","source":{"type":"git","url":"u","reference":[]}}]}`, true, false, 0},
@@ -565,6 +568,25 @@ func TestParseLockRefusesWhatComposerRefuses(t *testing.T) {
 		if got.Malformed != testCase.malformed || got.Unsupported != testCase.unsupported ||
 			len(got.Entries) != testCase.entries {
 			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// TestANonStringVersionIsWithheld: ArrayLoader::createObject casts a version that is a number or
+// true to a string, which the table does not model, so the entry is listed with the version
+// withheld and counted, and a version of false, which casts to "", is dropped.
+func TestANonStringVersionIsWithheld(t *testing.T) {
+	for raw, want := range map[string]struct{ listed, dropped, droppedValues int }{
+		`1`: {1, 0, 1}, `1.0`: {1, 0, 1}, `true`: {1, 0, 1}, `false`: {0, 1, 0}, `"1.0.0"`: {1, 0, 0},
+	} {
+		got := parseLock([]byte(`{"packages":[{"name":"a/b","version":` + raw + `}],"packages-dev":[]}`))
+		if got.Malformed || len(got.Entries) != want.listed || got.Dropped != want.dropped ||
+			got.DroppedValues != want.droppedValues {
+			t.Errorf("%s: %+v", raw, got)
+			continue
+		}
+		if want.droppedValues > 0 && (got.Entries[0].Name != "a/b" || got.Entries[0].Version != "") {
+			t.Errorf("%s: entry %+v", raw, got.Entries[0])
 		}
 	}
 }
