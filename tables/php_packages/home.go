@@ -74,6 +74,9 @@ type homeState struct {
 	// rows to report about it, beside a project's rows, when it made a value unknown.
 	layer    settingsLayer
 	findings []projectscan.Warning
+	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
+	// homeRows uses, reported its composer.json was not read, so the finding is not reported twice.
+	manifestReported map[string]bool
 }
 
 // samePathKey is the key two relative paths that name the same directory share, letter case
@@ -350,7 +353,8 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
-			rows = append(rows, globalRows(scope, dir, path, state.undecided)...)
+			rows = append(rows, globalRows(scope, dir, path, state.undecided,
+				state.manifestReported[dir.rel])...)
 		}
 		return rows
 	}
@@ -358,13 +362,15 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 
 // globalSettings is the merged settings of one Composer home's global install, and the
 // allow-plugins its plugin rows are decided by, as globalRows describes. The findings about the
-// home's settings files are noted on report.
-func globalSettings(report *reporter, dir composerHome, undecided bool) (merged, allowLayer) {
+// home's settings files are noted on report, except a composer.json finding manifestReported says
+// a project's scan reported under the same project_path.
+func globalSettings(report *reporter, dir composerHome, undecided,
+	manifestReported bool) (merged, allowLayer) {
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
 	if dir.configFinding != nil {
 		report.note(homeConfigFile, *dir.configFinding)
 	}
-	if dir.manifestFinding != nil {
+	if dir.manifestFinding != nil && !manifestReported {
 		report.note(manifestFile, *dir.manifestFinding)
 	}
 	allow := settings.allow
@@ -380,9 +386,10 @@ func globalSettings(report *reporter, dir composerHome, undecided bool) (merged,
 // globalRows lists one Composer home's global install. When undecided is set, Composer may not
 // use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
 // counted, except that a home without a composer.json loads no plugin in either case.
-func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided bool) []row {
+func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided,
+	manifestReported bool) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, undecided)
+	settings, allow := globalSettings(report, dir, undecided, manifestReported)
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {
 			return nil, nil, false, true
