@@ -92,8 +92,7 @@ func (scan Scanner[E, P, F]) nearestFiles(ctx context.Context, deadline time.Tim
 		// A root read that found nothing is not reused, as the file can have appeared since, and
 		// it is read again.
 		if root := slices.Index(scan.Files, names[index]); where == project.Rel && root >= 0 &&
-			(files[root].present || len(files[root].findings) > 0 || files[root].linkRefused ||
-				files[root].cloudStored) {
+			files[root].recorded() {
 			state.files = append(state.files, files[root])
 			continue
 		}
