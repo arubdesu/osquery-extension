@@ -364,6 +364,10 @@ func TestParseConfigTruncates(t *testing.T) {
 	}{
 		"alias bomb":    {aliasBomb(), maxKeysScanned},
 		"nested merges": {nestedMerges(maxMergeDepth + 10), maxMergeDepth},
+		// Round 26: PyYAML's pure-Python composer refuses 500 levels with RecursionError and
+		// CSafeLoader loads them, so the hook is not listed as complete.
+		"nested past the composer's recursion": {deepNesting(500), maxYAMLNesting},
+		"nested past yaml.v3's depth":          {deepNesting(10001), maxYAMLNesting},
 	} {
 		if result := parseConfig([]byte(testCase.data)); !result.Truncated || result.Malformed ||
 			len(result.Entries) != 0 || result.TruncatedLimit != testCase.limit {
@@ -372,11 +376,23 @@ func TestParseConfigTruncates(t *testing.T) {
 				result.TruncatedLimit, result.Malformed, testCase.limit)
 		}
 	}
+	// A top-level mapping holds the sequence, so its innermost scalar is at the bound.
+	if result := parseConfig([]byte(deepNesting(maxYAMLNesting - 1))); result.Truncated ||
+		len(result.Entries) != 1 {
+		t.Errorf("nested to the bound: result = %+v, want its hook listed", result)
+	}
 	// Each mapping of a chain written in order is flattened when it is constructed, after the
 	// one it merges, so PyYAML never follows the chain deeper than one merge.
 	if result := parseConfig([]byte(mergeChain(maxMergeDepth + 10))); len(result.Entries) != 1 {
 		t.Errorf("chain written in order: result = %+v, want its hook listed", result)
 	}
+}
+
+// deepNesting is a configuration with one hook and a key whose value is depth nested sequences
+// around a scalar.
+func deepNesting(depth int) string {
+	return "repos: [{repo: https://example.com/x, rev: v1, hooks: [{id: h}]}]\nx: " +
+		strings.Repeat("[", depth) + "a" + strings.Repeat("]", depth) + "\n"
 }
 
 // nestedMerges is a configuration whose one hook takes its id through depth merge keys, each

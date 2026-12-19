@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
@@ -176,6 +177,9 @@ func parseConfig(data []byte) configResult {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
 	document, err := loadDocument(data)
+	if limit := limitOf(err); limit > 0 {
+		return configResult{Truncated: true, TruncatedLimit: limit}
+	}
 	if err != nil {
 		if count, line := refusedText(data); count > 0 {
 			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
@@ -183,6 +187,9 @@ func parseConfig(data []byte) configResult {
 		return refused(err)
 	}
 	err = checkAnchors(document, map[string]struct{}{}, 0)
+	if limit := limitOf(err); limit > 0 {
+		return configResult{Truncated: true, TruncatedLimit: limit}
+	}
 	first := newConstruction(data)
 	// A duplicate anchor and `\'` are refused by both of PyYAML's loaders, so they are checked
 	// before the text the loaders read differently.
@@ -259,6 +266,9 @@ func loadDocument(data []byte) (*yaml.Node, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
+		if strings.Contains(err.Error(), "exceeded max depth of") {
+			return nil, errLimit{limit: maxYAMLNesting}
+		}
 		return nil, errMalformed{line: syntaxLine(err)}
 	}
 	var second yaml.Node
@@ -292,10 +302,11 @@ var yamlLineRe = regexp.MustCompile(`^yaml: line ([0-9]{1,8}):`)
 
 // checkAnchors refuses a document that defines an anchor twice, which PyYAML's composer refuses
 // ("found duplicate anchor") and yaml.v3 accepts, an alias then naming the later node. Aliases
-// are not followed. The YAML parser limits nesting depth, and depth bounds the recursion here too.
+// are not followed. A node nested past maxYAMLNesting stops the check with errLimit, which also
+// bounds the recursion here.
 func checkAnchors(node *yaml.Node, anchors map[string]struct{}, depth int) error {
-	if depth > maxYAMLDepth {
-		return malformedAt(node)
+	if depth > maxYAMLNesting {
+		return errLimit{limit: maxYAMLNesting}
 	}
 	if node.Kind == yaml.AliasNode {
 		return nil
@@ -362,9 +373,16 @@ func (build *construction) checkEscapes(root *yaml.Node) error {
 	return nil
 }
 
-// maxYAMLDepth bounds the nesting checkAnchors follows. yaml.v3 refuses a document nested past
-// 10,000 levels, and a configuration nests about six.
-const maxYAMLDepth = 10000
+// maxYAMLNesting bounds how deep mappings and sequences nest, a top-level collection being at
+// depth 0. PyYAML's pure-Python composer, which pre-commit uses when PyYAML has no libyaml,
+// recurses through compose_node and compose_sequence_node or compose_mapping_node for each level
+// (composer.py in PyYAML 6.0.3), so with Python's default recursion limit of 1,000 it refuses a
+// document nested about 490 deep with RecursionError, which pre-commit reports as an invalid
+// configuration, while CSafeLoader composes it in C and loads it. A document nested past this
+// bound is not decided and lists nothing, and below it the composer uses at most about 520 frames.
+// yaml.v3 refuses a document nested past 10,000 levels ("exceeded max depth"), which is past this
+// bound too. A configuration nests about six.
+const maxYAMLNesting = 256
 
 // resolve follows an alias to the node it names, the same node PyYAML's composer returns for it.
 func resolve(node *yaml.Node) *yaml.Node {
