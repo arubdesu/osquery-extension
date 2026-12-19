@@ -126,11 +126,14 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		candidates = []string{xdgComposerDir, dotComposerDir}
 	}
 	for _, rel := range candidates {
-		if !continueReads() {
-			state.layer = unknownLayer
+		dir, stopped := readComposerHome(home, owner, storage, rel, continueReads)
+		if stopped {
+			// Which home Composer uses, and its settings, are not known, and the scan reports
+			// the stop, so no home is listed.
+			state.dirs, state.layer = nil, unknownLayer
 			return state
 		}
-		state.dirs = append(state.dirs, readComposerHome(home, owner, storage, rel, continueReads))
+		state.dirs = append(state.dirs, dir)
 	}
 	if runtime.GOOS == "windows" {
 		state.layer, state.findings = projectLayerOf(state.dirs[0])
@@ -207,32 +210,33 @@ func projectLayerOf(dir composerHome) (settingsLayer, []projectscan.Warning) {
 
 // readComposerHome probes one Composer home directory as a project's directory is probed, so one
 // a cloud storage provider holds, or on a network or userspace filesystem the home is not on, is
-// not read, and reads its config.json and composer.json.
+// not read, and reads its config.json and composer.json. stopped is set when continueReads
+// stopped it before a read, and the directory is then not described.
 func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
-	continueReads func() bool) composerHome {
-	dir := composerHome{rel: rel}
+	continueReads func() bool) (dir composerHome, stopped bool) {
+	dir = composerHome{rel: rel}
+	if !continueReads() {
+		return dir, true
+	}
 	if seams.UnderCloudStorage(rel) {
 		dir.exists, dir.unread = true, true
 		dir.finding = projectscan.Warning{Code: warnHomeUnread, Class: fsscan.ClassCloudPlaceholder}
-		return dir
+		return dir, false
 	}
 	probe := seams.ProbeProject(home, rel)
 	switch class := fsscan.ClassifyError(probe); {
 	case class == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
-		return dir
+		return dir, false
 	case class == fsscan.ClassNone, class == storage:
 	default:
 		dir.exists, dir.unread = true, true
 		dir.finding = projectscan.Warning{Code: warnHomeUnread, Class: class}
-		return dir
+		return dir, false
 	}
 	dir.exists = true
 	for _, file := range []string{homeConfigFile, manifestFile} {
 		if !continueReads() {
-			dir.config, dir.manifest = unknownLayer, unknownLayer
-			dir.unread = true
-			dir.finding = projectscan.Warning{Code: warnHomeUnread}
-			return dir
+			return dir, true
 		}
 		layer, present, finding := readSettingsFile(home, owner, storage, rel, file)
 		if file == homeConfigFile {
@@ -241,7 +245,7 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
 		}
 	}
-	return dir
+	return dir, false
 }
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent

@@ -565,6 +565,33 @@ func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 	}
 }
 
+// TestAStopWhileReadingAComposerHomeListsNoHome: a stop for the time budget or a cancellation
+// partway through the Composer homes is not reported as php_composer_home_unread, and no home is
+// listed, since which one Composer uses was not decided. The scan reports the stop itself.
+func TestAStopWhileReadingAComposerHomeListsNoHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	for allowed := 0; allowed < 6; allowed++ {
+		calls := 0
+		scope := projectscan.HomeScope{Home: home, Owner: wantUID,
+			Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				calls++
+				return calls <= allowed
+			}}
+		rows := homeRows(homeStates{})(scope)
+		for _, r := range rows {
+			if r.Warning.Code == warnHomeUnread || calls > allowed && r.Entry.Listed() {
+				t.Errorf("%d reads allowed: rows %+v", allowed, rows)
+			}
+		}
+	}
+}
+
 // TestADecidedComposerHomeListsOnlyItself: with /etc/xdg a directory and .config/composer present,
 // Composer uses .config/composer and never loads a leftover .composer, so only the first is listed.
 func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {
