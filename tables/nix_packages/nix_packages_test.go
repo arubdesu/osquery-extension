@@ -1457,22 +1457,50 @@ func budgetSpentDuringRoster(t *testing.T, scope systemScope, homes map[string]s
 	return nil
 }
 
-// TestPerUserBudgetStop: a budget spent while the roster is read stops the per-user pass before
-// it opens another entry, and the stop is reported.
+// TestPerUserBudgetStop: a budget spent while the roster query runs, after the client opened
+// within it, stops the per-user pass before it opens an entry, and the stop is reported. bob's
+// directory, which no rostered account has, is counted as unattributed when the pass reads it, so
+// a stop before it leaves that count out. A run whose budget ran out before the roster was asked
+// for is repeated with a longer budget.
 func TestPerUserBudgetStop(t *testing.T) {
 	nixRoot(t)
 	if err := os.MkdirAll(filepath.Join(nixStateDir, perUserRel, "bob"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rows := budgetSpentDuringRoster(t, systemScope{ctx: context.Background(),
-		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}}, map[string]string{"alice": t.TempDir()})
-	codes := make([]warnCode, 0, len(rows))
-	for _, found := range rows {
-		codes = append(codes, found.Warning.Code)
+	scope := systemScope{ctx: context.Background(), room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes},
+		clienter: roster(map[string]string{"alice": t.TempDir()})}
+	codes := func(rows []row) []warnCode {
+		found := make([]warnCode, 0, len(rows))
+		for _, each := range rows {
+			found = append(found, each.Warning.Code)
+		}
+		return found
 	}
-	if !slices.Contains(codes, warnSystemBudget) {
-		t.Errorf("codes = %v, want %s", codes, warnSystemBudget)
+	scope.deadline = time.Now().Add(time.Minute)
+	if got := codes(systemRows(scope)); !slices.Contains(got, warnProfilesUnattributed) {
+		t.Fatalf("codes within the budget = %v, want %s", got, warnProfilesUnattributed)
 	}
+	original := listUserHomes
+	t.Cleanup(func() { listUserHomes = original })
+	askedInBudget := false
+	listUserHomes = func(ctx context.Context, client utils.OsqueryClient,
+		filter map[string]struct{}) (fsscan.UserHomes, error) {
+		askedInBudget = time.Now().Before(scope.deadline)
+		time.Sleep(time.Until(scope.deadline.Add(20 * time.Millisecond)))
+		return original(ctx, client, filter)
+	}
+	for _, margin := range []time.Duration{50 * time.Millisecond, 500 * time.Millisecond, 5 * time.Second} {
+		scope.deadline = time.Now().Add(margin)
+		got := codes(systemRows(scope))
+		if !askedInBudget {
+			continue
+		}
+		if !slices.Contains(got, warnSystemBudget) || slices.Contains(got, warnProfilesUnattributed) {
+			t.Errorf("codes = %v, want %s and no %s", got, warnSystemBudget, warnProfilesUnattributed)
+		}
+		return
+	}
+	t.Fatal("the budget ran out before the roster was asked for, with every margin")
 }
 
 // failingSlowClienter fails to open a client after a time, so the budget runs out while the
