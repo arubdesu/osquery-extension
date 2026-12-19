@@ -84,12 +84,12 @@ Every value is checked against a grammar and `redact.ContainsDistinctiveToken` a
 | `php_installed_malformed` | An install record Composer 2.11.4 refuses. Nothing in it is listed. |
 | `php_lockfile_not_selected` | A `composer.lock` with no `composer.json` beside it. Its packages are listed with `scan_complete = 0`. |
 | `php_lockfile_disabled` | The merged `lock` setting is `false`, so Composer ignores this `composer.lock`. Its packages are listed with `scan_complete = 0`. |
-| `php_settings_unusable` | A `composer.json` or `config.json` that could not be parsed, or sets `vendor-dir`, `allow-plugins` or `lock` in a form this table does not model, a `composer.json` with a member of a type the schema refuses, or a home `config.json` with a `config` member of a type the schema refuses or a `home` member, reported only when that left a value unknown. |
+| `php_settings_unusable` | A `composer.json` or `config.json` that could not be parsed, or sets `vendor-dir`, `allow-plugins` or `lock` in a form this table does not model, a `composer.json` with a member of a type the schema refuses, or a home `config.json` with a `config` member of a type the schema refuses or a `home` member, reported only when that left a value unknown: a `plugin_allowed`, a `vendor-dir`, whether Composer reads `composer.lock`, or a location `preferred-install` decides. |
 | `php_vendor_dir_unread` | The `vendor-dir` is withheld or depends on an unusable file, so the install record is not read. |
 | `php_composer_home_undecided` | Which Composer home Composer uses depends on its environment. The global plugins of each home that has a `composer.json` read `plugin_allowed` NULL. |
 | `php_composer_home_unread` | A Composer home that is a symbolic link, could not be opened, or is stored elsewhere. Its global packages are not listed and its settings are unknown. |
 | `php_composer_home_undetermined` | On Windows, the roaming folder could not be determined or is not the conventional `AppData\Roaming` in the profile, including one redirected to another folder inside the profile. |
-| `entries_dropped`, `values_dropped`, `entries_truncated` | As in the other lockfile tables. |
+| `entries_dropped`, `values_dropped`, `entries_truncated` | As in the other lockfile tables. `values_dropped` also counts a value withheld because it depends on a setting this table does not know or model, such as a location when the merged `preferred-install` is not `dist`, or `plugin_allowed` in an undecided Composer home. |
 
 The project discovery, account, read failure and output cap warnings are the ones `js_packages` reports.
 

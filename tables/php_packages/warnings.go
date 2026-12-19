@@ -50,8 +50,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +
 		"vendor-dir, allow-plugins or lock in a form this table does not read, or is a " +
 		"composer.json with a member of a type Composer's schema refuses or a config.json with a " +
-		"config member of a type or name Composer may stop on, so a value that depends on it is " +
-		"not reported",
+		"config member of a type or name Composer may stop on, so a value that depends on it, a " +
+		"plugin_allowed, a vendor-dir, whether Composer reads composer.lock, or the location " +
+		"preferred-install decides, is not reported",
 	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +
 		"table reads, or depends on a Composer file that could not be read or parsed, so the " +
 		"install record is not read and none of its packages are listed",
@@ -70,10 +71,13 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"forms this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",
 	warnValuesDropped: "values in this Composer file, a package's type, location, reference, " +
-		"checksum, dependency type or plugin_allowed, the plugin API version or vendor-dir, are outside their grammar, longer than this table " +
-		"reports, in a form it does not model, such as an hg, svn, fossil or perforce source, or " +
-		"contain a known credential format, so they are not reported and the packages are listed " +
-		"without them",
+		"checksum, dependency type or plugin_allowed, the plugin API version or vendor-dir, are " +
+		"outside their grammar, longer than this table reports, in a form it does not model, " +
+		"such as an hg, svn, fossil or perforce source, contain a known credential format, or " +
+		"depend on a Composer setting this table does not know or model, such as a " +
+		"preferred-install other than dist, which may make Composer take a source over a dist, or " +
+		"an undecided Composer home, whose plugins Composer may not load, so they are not " +
+		"reported and the packages are listed without them",
 	warnEntriesTruncated: "this Composer file lists more packages than this scan reads, so " +
 		"packages past the limit are not listed",
 })
