@@ -390,6 +390,12 @@ func TestParseLockExtensions(t *testing.T) {
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "relative:r.bzl%r"}}}}}`),
 		"tilde rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@a~//:r.bzl%r"}}}}}`),
+		"version 24 relative rule label": lock("24", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "relative:r.bzl%r"}}}}}`),
+		"version 16 tilde rule label": lock("16", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@a~//:r.bzl%r"}}}}}`),
+		"version 18 no rule id": lock("18", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
 		"bad digest": lock("28", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "!", `+
 			`"usagesDigest": "", "generatedRepoSpecs": {}}}}`),
 		"version 11 bad digest": lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "", `+
@@ -411,7 +417,12 @@ func TestParseLockExtensions(t *testing.T) {
 		"version 12": lock("12", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {`+digests+`}}}`),
 		"version 13": lock("13", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
 		"version 14": lock("14", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+digests+`}}}`),
-		"empty":      lock("28", "{}"),
+		"version 24": lock("24", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@rules_foo+//:r.bzl%r"}}}}}`),
+		"version 24 no repo specs": lock("24", `{"//:e.bzl%e": {"general": {`+digests+`}}}`),
+		"version 12 rule fields": lock("12", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
+		"empty": lock("28", "{}"),
 		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository"}}}}}`),
 	} {

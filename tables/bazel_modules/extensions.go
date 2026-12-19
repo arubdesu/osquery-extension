@@ -109,8 +109,14 @@ func modeledExtensionID(id string, version int) (mainID string, ok bool) {
 	return "", true
 }
 
-// repoSpecsCheckedVersion is the lock file version whose readers check the repo specs.
-const repoSpecsCheckedVersion = 28
+// repoSpecsCheckedVersion is the lock file version whose readers ignore a file with no repo specs
+// (isValidLockfile), and firstRepoRuleIDVersion the first whose readers, Bazel 8.0.0rc3 and later,
+// read each repo spec's repoRuleId with REPO_RULE_ID_TYPE_ADAPTER, which fails the read on a label
+// it refuses. Bazel 8.0.0rc1 and rc2, which write 12, and Bazel 7 read bzlFile and ruleClassName.
+const (
+	repoSpecsCheckedVersion = 28
+	firstRepoRuleIDVersion  = 16
+)
 
 // modeledExtensions reports whether moduleExtensions is in the form this table models for the
 // lock file version. raw is valid JSON, or nil when the member is missing.
@@ -242,7 +248,7 @@ func factWithinDepth(decoder *json.Decoder) bool {
 // in every version and ImmutableMap.copyOf refuses when null, and reports whether it is an object
 // with both digests in the form Base64.getEncoder writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them
 // with Base64.getDecoder, which refuses other text, and, in version 28, a generatedRepoSpecs
-// object whose every repo spec has a repoRuleId in repoRuleIDRe.
+// object, and from version 16 one whose every repo spec has a repoRuleId in repoRuleIDRe.
 func modeledExtension(decoder *json.Decoder, version int) bool {
 	found, digests := false, 0
 	ok := eachMember(decoder, func(key string) bool {
@@ -252,7 +258,7 @@ func modeledExtension(decoder *json.Decoder, version int) bool {
 			token, err := decoder.Token()
 			text, isString := token.(string)
 			return err == nil && isString && base64DigestRe.MatchString(text)
-		case key != "generatedRepoSpecs" || version != repoSpecsCheckedVersion:
+		case key != "generatedRepoSpecs" || version < firstRepoRuleIDVersion:
 			return skipValue(decoder)
 		}
 		found = true
