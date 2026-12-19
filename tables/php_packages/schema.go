@@ -340,21 +340,32 @@ func configStringMayStop(key, text string) bool {
 // schema check does not cover: a member whose key the schema does not list, such as an integer
 // key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
-// removes before the merge (Factory.php:330-334), or a string configStringMayStop finds.
+// removes before the merge (Factory.php:330-334), or a string configStringMayStop finds. The last
+// of a repeated key is checked, as json_decode keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
+	last := map[string][]byte{}
 	jsonMembers(config, func(key string, value []byte) bool {
 		_, typed := configMemberTypes[key]
 		_, enumerated := configMemberEnums[key]
-		switch {
-		case key == "home":
-		case !typed && !enumerated:
+		if key != "home" && !typed && !enumerated {
 			stops = true
-		default:
-			text, isString := jsonString(value)
-			stops = isString && configStringMayStop(key, text)
+			return false
 		}
-		return !stops
+		// The keys are the schema's, a fixed set, so the map is bounded.
+		last[key] = value
+		return true
 	})
-	return stops
+	if stops {
+		return true
+	}
+	for key, value := range last {
+		if key == "home" {
+			continue
+		}
+		if text, isString := jsonString(value); isString && configStringMayStop(key, text) {
+			return true
+		}
+	}
+	return false
 }
