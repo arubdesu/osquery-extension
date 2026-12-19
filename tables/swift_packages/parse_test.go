@@ -272,6 +272,11 @@ func TestResolvedValuesDropped(t *testing.T) {
 			`{"version":"01.2.3"}`)), 0, 1, 0, []string{"resolved b      remote github.com"}},
 		"an identity outside the grammar": {resolvedV2("2", pin("b c", "https://github.com/a/b",
 			revision)), 1, 0, 0, nil},
+		"an identity outside the grammar with values outside theirs": {resolvedV2("2",
+			pin("b c", "https://GitHub.com/a/b", `{"revision":"short"}`)), 1, 0, 0, nil},
+		"version 1 with an identity outside the grammar": {`{"object":{"pins":[{"package":"b c",` +
+			`"repositoryURL":"https://GitHub.com/a/b%20c","state":{"revision":"short"}}]},"version":1}`,
+			1, 0, 0, nil},
 	} {
 		result := parseResolved([]byte(testCase.file))
 		if got := summary(result.Entries); !reflect.DeepEqual(got, testCase.want) ||
@@ -521,6 +526,21 @@ func TestPrebuiltsChecked(t *testing.T) {
 		if !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
 		}
+	}
+}
+
+// TestDroppedEntryValuesNotCounted: a dependency or artifact that is not listed does not count its
+// values as dropped or unchecked.
+func TestDroppedEntryValuesNotCounted(t *testing.T) {
+	root := dependency("root", "root", "/opt/root",
+		`{"checkoutState":{"revision":"short","version":"01.2.3"},"name":"checkout"}`)
+	unlisted := artifact("b c", "T T", `{"checksum":"short","type":"remote","url":"https://GitHub.com/x"}`,
+		"/x/T.xcframework", `{"typedArtifactsArchive":{"_0":["executable","staticLibrary","swiftSDK",`+
+			`"executable","staticLibrary","swiftSDK","executable","staticLibrary","swiftSDK"]}}`)
+	result := parseState([]byte(stateV7([]string{root}, []string{unlisted})))
+	if result.Malformed || len(result.Entries) != 0 || result.Dropped != 2 || result.DroppedValues != 0 ||
+		result.UncheckedValues != 0 {
+		t.Errorf("parsed %+v, want two entries dropped and no values counted", result)
 	}
 }
 

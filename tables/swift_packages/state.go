@@ -98,6 +98,7 @@ func parseState(data []byte) parseResult {
 		}
 		var dependency entry
 		var identityKey string
+		values, unchecked := result.DroppedValues, result.UncheckedValues
 		dependency, identityKey, failure = readDependency(raw, version, true, &result)
 		if failure != nil {
 			return false
@@ -108,6 +109,8 @@ func parseState(data []byte) parseResult {
 		}
 		seen[identityKey] = struct{}{}
 		if dependency.Identity == "" {
+			// A dependency not listed has no values reported, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
 			result.Dropped++
 			return true
 		}
@@ -129,6 +132,7 @@ func parseState(data []byte) parseResult {
 		}
 		var artifact entry
 		var artifactKey string
+		values, unchecked := result.DroppedValues, result.UncheckedValues
 		artifact, artifactKey, failure = readArtifact(raw, version, &result)
 		if failure != nil {
 			return false
@@ -139,6 +143,8 @@ func parseState(data []byte) parseResult {
 		}
 		seen[artifactKey] = struct{}{}
 		if artifact.Identity == "" {
+			// An artifact not listed has no values reported, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
 			result.Dropped++
 			return true
 		}

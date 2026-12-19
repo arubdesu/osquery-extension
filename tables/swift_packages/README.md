@@ -116,8 +116,8 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `swift_workspace_state_version_unsupported` | a workspace state version 1 to 4, which this table does not read, or one SwiftPM refuses |
 | `swift_json_form_unsupported` | JSON outside the narrow form |
 | `entries_dropped` | entries not listed, with `count=` |
-| `values_dropped` | values not reported, with `count=` |
-| `values_unchecked` | locations whose host was not read, with `count=` |
+| `values_dropped` | values not reported on a listed entry, with `count=`; a dropped entry's values are not counted |
+| `values_unchecked` | locations of listed entries whose host was not read, with `count=` |
 | `entries_truncated` | entries past the per-file cap, with `limit=` |
 | `source_unreadable`, `source_too_large`, `source_link_refused`, `source_cloud_placeholder`, `project_read_refused`, `source_userspace_filesystem`, `source_unusable` | the read failures every table of this family reports |
 

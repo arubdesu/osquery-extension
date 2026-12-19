@@ -76,6 +76,7 @@ func parseResolved(data []byte) parseResult {
 		}
 		var pin entry
 		var identityKey string
+		values, unchecked := result.DroppedValues, result.UncheckedValues
 		if version == 1 {
 			pin, identityKey, failure = readPinV1(raw, &result)
 		} else {
@@ -90,6 +91,8 @@ func parseResolved(data []byte) parseResult {
 		}
 		seen[identityKey] = struct{}{}
 		if pin.Identity == "" {
+			// A pin not listed has no values reported, so its values are not counted.
+			result.DroppedValues, result.UncheckedValues = values, unchecked
 			result.Dropped++
 			return true
 		}
