@@ -153,23 +153,25 @@ func uvExtractedSdist(name string) bool {
 // entry (`Package::to_source_dist`, `SourceDist::filename` and `RemoteSource for UrlString` in
 // crates/uv-distribution-types/src/lib.rs), and reports whether this table decides it. A `url`
 // with no `?`, `#` or `%`, which uvFileURL accepts, names the part after its last `/`. An index on
-// the disk also takes a `path` with no NUL byte when there is no `url`, and names its part after
-// the last `/`. A
+// the disk also takes a `path` with no NUL byte when there is no `url`, and names it as Rust's
+// `Path::file_name` does (rustFileName), so `dist/x-1.0.tar.gz/.` names `x-1.0.tar.gz`. A
 // URL index with no `url` fails (`MissingUrl`), as does a disk index with neither (`MissingPath`),
 // and so does a name uvPlainFileNameRe does not match, which this table does not decide.
 func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
-	location, isURL := sdist["url"].(string)
-	if isURL {
+	if location, isURL := sdist["url"].(string); isURL {
 		if strings.ContainsAny(location, "?#%") || !strings.Contains(location, "/") ||
 			!uvFileURL(location) {
 			return "", false
 		}
-	} else if location, isURL = sdist["path"].(string); urlIndex || !isURL ||
-		strings.ContainsRune(location, 0) {
+		name := location[strings.LastIndexByte(location, '/')+1:]
+		return name, uvPlainFileNameRe.MatchString(name)
+	}
+	location, isPath := sdist["path"].(string)
+	if urlIndex || !isPath || strings.ContainsRune(location, 0) {
 		return "", false
 	}
-	name := location[strings.LastIndexByte(location, '/')+1:]
-	return name, uvPlainFileNameRe.MatchString(name)
+	name, named, unsure := rustFileName(location, backslashSeparates)
+	return name, named && !unsure && uvPlainFileNameRe.MatchString(name)
 }
 
 // uvRegistryArtifacts returns a uv.lock registry package's artifact_kinds and reports whether it

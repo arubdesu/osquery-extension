@@ -78,11 +78,14 @@ func TestUVArtifactKinds(t *testing.T) {
 		"registry sdist slash": {registry, []string{sdist(`url = "https://files.pythonhosted.org/packages/", `)}, artifactCase{0, true}},
 		"registry sdist escape": {registry, []string{sdist(`url = "https://files.pythonhosted.org/x-1.0.tar%2Egz", `)},
 			artifactCase{0, true}},
-		"registry wheel path":     {registry, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
-		"local index sdist path":  {`{ registry = "../index" }`, []string{sdist(`path = "x-1.0.tar.gz", `)}, artifactCase{artifactSdist, false}},
-		"local index sdist hash":  {`{ registry = "../index" }`, []string{sdist("")}, artifactCase{0, true}},
-		"local index wheel path":  {`{ registry = "../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{artifactWheel, false}},
-		"local index wheel named": {`{ registry = "../index" }`, []string{wheel(`filename = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"registry wheel path":    {registry, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
+		"local index sdist path": {`{ registry = "../index" }`, []string{sdist(`path = "x-1.0.tar.gz", `)}, artifactCase{artifactSdist, false}},
+		"local index sdist hash": {`{ registry = "../index" }`, []string{sdist("")}, artifactCase{0, true}},
+		// uv names a path's file as Rust's `Path::file_name` does, skipping a final `.` (CodeRabbit).
+		"local index sdist path dot":    {`{ registry = "../index" }`, []string{sdist(`path = "dist/x-1.0.tar.gz/.", `)}, artifactCase{artifactSdist, false}},
+		"local index sdist path dotdot": {`{ registry = "../index" }`, []string{sdist(`path = "dist/x-1.0.tar.gz/..", `)}, artifactCase{0, true}},
+		"local index wheel path":        {`{ registry = "../index" }`, []string{wheel(`path = "x-1.0-py3-none-any.whl", `)}, artifactCase{artifactWheel, false}},
+		"local index wheel named":       {`{ registry = "../index" }`, []string{wheel(`filename = "x-1.0-py3-none-any.whl", `)}, artifactCase{0, true}},
 		// Only `http://` or `https://` in lowercase is a URL index, and only a value with no
 		// scheme is an index on the disk. uv reads `HTTPS` and a drive letter as paths and `file`
 		// as a URL, which this table does not model, so each is withheld and counted (Grok).
