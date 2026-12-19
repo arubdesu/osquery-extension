@@ -271,6 +271,35 @@ func TestParseLockInputTypes(t *testing.T) {
 	}
 }
 
+// TestParseLockMistypedCommonAttrs: Nix reads `type`, `ref` and `dir` as strings and `revCount`
+// and `lastModified` as integers in every input, so a reachable node with one of another JSON type,
+// in `original` or in `locked` with `info` laid over it, refuses the file, even when another input
+// is valid. A string `type` in `info` over a mistyped one in `locked` is read.
+func TestParseLockMistypedCommonAttrs(t *testing.T) {
+	good := `"good":` + githubNode("NixOS", "nixpkgs", "", "")
+	for name, node := range map[string]string{
+		"locked type a number":       `{"locked":{"type":123},"original":{"type":"indirect","id":"a"}}`,
+		"original type a boolean":    `{"locked":{"type":"svn","url":"x"},"original":{"type":true}}`,
+		"info type a number":         `{"locked":{"type":"github","owner":"o","repo":"r"},"info":{"type":123},"original":{"type":"indirect","id":"a"}}`,
+		"original ref a number":      githubNode("o", "r", "", `,"ref":1`),
+		"locked dir a boolean":       githubNode("o", "r", `,"dir":false`, ""),
+		"original lastModified text": githubNode("o", "r", "", `,"lastModified":"1"`),
+		"locked revCount a boolean":  `{"locked":{"type":"svn","url":"x","revCount":true},"original":{"type":"svn","url":"x"}}`,
+		"info lastModified a string": `{"locked":{"type":"github","owner":"o","repo":"r","rev":"` + revA + `","narHash":"` + narHashA +
+			`"},"info":{"lastModified":"1"},"original":{"type":"indirect","id":"a"}}`,
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+node, good)))
+		if !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	overridden := `{"locked":{"type":1,"url":"x"},"info":{"type":"svn"},"original":{"type":"svn","url":"x"}}`
+	result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+overridden, good)))
+	if result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 {
+		t.Errorf("string type in info: %+v, want one listed and one unchecked", result)
+	}
+}
+
 // TestParseLockUncheckedInputs: an input outside the modeled subset is counted and not listed,
 // the others are listed, and a node it names is still read.
 func TestParseLockUncheckedInputs(t *testing.T) {
@@ -287,7 +316,6 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 		"scp git url":          `{"locked":{"type":"git","url":"git@corp.example.com:r","rev":"` + revA + `"},"original":{"type":"git","url":"git@corp.example.com:r"}}`,
 		"null rev":             `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + strings.Repeat("0", 40) + `"},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
 		"float lastModified":   githubNode("o", "r", "", "") + "",
-		"type not a string":    `{"locked":{"type":1},"original":{"type":"indirect","id":"a"}}`,
 		"ref with two dots":    githubNode("o", "r", "", `,"ref":"a..b"`),
 		"tarball without hash": `{"locked":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"},"original":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"}}`,
 		// parseURL refuses a space in a URL's path and ParsedURL::Authority::parse port 0.

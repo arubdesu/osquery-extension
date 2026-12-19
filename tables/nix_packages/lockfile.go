@@ -27,7 +27,8 @@ import (
 //     `inputs` is iterated by items(), so an array gives inputs named by index, and a string one
 //     input with an empty name.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
-//     strings or booleans, `flake` when present must be a boolean, and `parent` when present and
+//     strings or booleans, with `type`, `ref` and `dir` strings and `revCount` and
+//     `lastModified` numbers when present, `flake` when present must be a boolean, and `parent` when present and
 //     not null an array of strings. An `info` object's attributes are laid over `locked` whatever the
 //     version, so a node with one is withheld and counted, and one whose attributes jsonToAttrs
 //     refuses is a file Nix refuses.
@@ -323,7 +324,8 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 		locked, lockedForm = inputAttrs(fields["locked"])
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
-		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) || forgeLacksOwnerOrRepo(effective) {
+		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) || forgeLacksOwnerOrRepo(effective) ||
+		commonAttrsMistyped(effective) {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
@@ -440,7 +442,7 @@ func lockedUnderInfo(raw, info json.RawMessage) form {
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
 // object whose values are numbers, strings or booleans, any other value refused. One that is
 // missing or not an object is refused too, by getFlakeRef or by Input::fromAttrs finding no
-// `type`. A `type` that is not a string is unmodeled.
+// `type`, as is one commonAttrsMistyped reports.
 func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
 	var attrs map[string]json.RawMessage
 	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &attrs) != nil {
@@ -452,14 +454,33 @@ func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
 			return nil, formMalformed
 		}
 	}
-	typeRaw, present := attrs["type"]
-	if !present {
+	if _, present := attrs["type"]; !present || commonAttrsMistyped(attrs) {
 		return nil, formMalformed
 	}
-	if _, isString := jsonString(typeRaw); !isString {
-		return nil, formUnmodeled
-	}
 	return attrs, formModeled
+}
+
+// commonAttrsMistyped reports whether attrs give `type`, `ref` or `dir` as a value that is not a
+// string, or `revCount` or `lastModified` as one that is not a number. FlakeRef::fromAttrs in
+// src/libflake/flakeref.cc reads `dir` with maybeGetStrAttr, and Input::fromAttrs in
+// src/libfetchers/fetchers.cc reads `type` with maybeGetStrAttr and ends, whatever the type,
+// with fixupInput, which reads `ref` with maybeGetStrAttr and `revCount` and `lastModified` with
+// maybeGetIntAttr. jsonToAttrs makes any JSON number an integer attribute, so each getter throws
+// only on a value of another JSON type, and Nix refuses the file.
+func commonAttrsMistyped(attrs map[string]json.RawMessage) bool {
+	for _, name := range []string{"type", "ref", "dir"} {
+		if raw, present := attrs[name]; present {
+			if _, isString := jsonString(raw); !isString {
+				return true
+			}
+		}
+	}
+	for _, name := range []string{"revCount", "lastModified"} {
+		if raw, present := attrs[name]; present && len(raw) > 0 && (raw[0] == '"' || raw[0] == 't' || raw[0] == 'f') {
+			return true
+		}
+	}
+	return false
 }
 
 // forgeLacksOwnerOrRepo reports whether attrs name a github, gitlab or sourcehut input with an
