@@ -813,6 +813,25 @@ func TestUserProfileLinkDotDot(t *testing.T) {
 	}
 }
 
+// TestPerUserProfileOfAccountWithoutHome: a per-user directory of a rostered account whose home is
+// missing, which the roster query skips, is counted as not attributed, and the warning names an
+// account whose home the scan reads.
+func TestPerUserProfileOfAccountWithoutHome(t *testing.T) {
+	nixRoot(t)
+	missingHome := filepath.Join(t.TempDir(), "bob")
+	perUser := filepath.Join(nixStateDir, perUserRel, "bob")
+	generationIn(t, perUser, "profile", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, roster(map[string]string{"bob": missingHome}), table.QueryContext{})
+	if generations := bySource(rows, sourceGeneration); len(generations) != 0 {
+		t.Errorf("generations = %v", generations)
+	}
+	joined := strings.Join(warnings(rows), "\n")
+	if !strings.Contains(joined, "is not an account in the roster whose home this scan reads") ||
+		!strings.Contains(joined, "[count=1]") {
+		t.Errorf("warnings = %s", joined)
+	}
+}
+
 // TestBothUserProfileLinks: Nix's profile scripts put ~/.local/state/nix/profile on PATH when it
 // exists, and ~/.nix-profile otherwise. Both naming one profile marks it. Both naming different
 // profiles marks the one ~/.local/state/nix/profile names while its store path opens, and leaves
