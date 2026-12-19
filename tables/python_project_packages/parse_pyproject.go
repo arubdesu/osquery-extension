@@ -165,13 +165,16 @@ func (legacy *poetryLegacySources) note(table map[string]any, found candidate) {
 		poetryLegacyCheck{reference: reference, url: url, valid: isText && reference != ""})
 }
 
-// countLocations records, for each key with a check, how many of the collector's entries of that
-// key already had their location counted as dropped. It runs before the collector sorts its
-// entries, while they still match its counts.
+// countLocations records, for each key with a check, how many of the collector's remote entries
+// of that key already had their location counted as dropped. It marks each entry before the
+// collector sorts its entries, while they still match its counts. Only a remote entry has a
+// `legacy` source, and withhold clears every remote entry of a key or none, so the count for a
+// key is the count of the entries it clears that were already counted.
 func (legacy *poetryLegacySources) countLocations(gathered *collector) {
 	for index, entry := range gathered.result.Entries {
 		key := poetryLegacyKey(entry.Name, entry.Version, entry.Host)
-		if _, checked := legacy.checks[key]; !checked || !gathered.counted[index][droppedLocation] {
+		if _, checked := legacy.checks[key]; !checked || entry.Kind != kindRemote ||
+			!gathered.counted[index][droppedLocation] {
 			continue
 		}
 		if legacy.counted == nil {
@@ -191,10 +194,13 @@ func (check poetryLegacyCheck) confirms(sources pyprojectSources) bool {
 		strings.TrimRight(url, "/") == strings.TrimRight(check.url, "/")
 }
 
-// withhold clears the host of each listed package with a `legacy` source unless pyproject.toml's
-// sources confirm every record of its key, and returns the entries and how many more values are
-// counted as dropped: one for each entry whose host it clears, less those whose location was
-// already counted. Each key's records are confirmed once, as many entries can share a key.
+// withhold clears the host of each listed remote package with a `legacy` source unless
+// pyproject.toml's sources confirm every record of its key, and leaves a git entry of the same
+// name, version and host alone, as Poetry reads no pyproject.toml source for it. A remote `url`
+// entry of that key is cleared too, which only withholds more. It returns the entries and how
+// many more values are counted as dropped: one for each entry whose host it clears, less those
+// whose location was already counted. Each key's records are confirmed once, as many entries can
+// share a key.
 func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojectSources) (
 	[]lockEntry, int) {
 	if len(legacy.checks) == 0 {
@@ -206,7 +212,7 @@ func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojec
 	for index, entry := range entries {
 		key := poetryLegacyKey(entry.Name, entry.Version, entry.Host)
 		checks := legacy.checks[key]
-		if entry.Host == "" || len(checks) == 0 {
+		if entry.Host == "" || entry.Kind != kindRemote || len(checks) == 0 {
 			continue
 		}
 		confirmed, decided := confirmedBy[key]

@@ -891,3 +891,43 @@ func TestPoetryLegacyConfirmedOncePerKey(t *testing.T) {
 		t.Errorf("%.0f allocations for %d records, want at most %d", allocations, count, 4*count)
 	}
 }
+
+// TestPoetryLegacyHostOnlyOnRemoteRows: a git record with the name, version and host of an
+// unconfirmed `legacy` record keeps its host, as Poetry looks up no pyproject.toml source for it,
+// and a git row whose url credential was already counted does not offset the legacy row's count
+// (Gemini, Grok).
+func TestPoetryLegacyHostOnlyOnRemoteRows(t *testing.T) {
+	record := func(source string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+			"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = []\n\n[package.source]\n" + source + "\n\n"
+	}
+	legacySource := "type = \"legacy\"\nurl = \"https://index.example.com/simple\"\nreference = \"corp\""
+	gitSource := func(user string) string {
+		return "type = \"git\"\nurl = \"https://" + user + "index.example.com/demo.git\"\nreference = \"main\"\n" +
+			"resolved_reference = \"0123456789abcdef0123456789abcdef01234567\""
+	}
+	meta := "[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	for name, testCase := range map[string]struct {
+		git, gitHost string
+		count        string
+	}{
+		"git row":                 {gitSource(""), "index.example.com", "1"},
+		"git row with a password": {gitSource("alice:secret@"), "index.example.com", "2"},
+	} {
+		home, _ := projectWith(t, map[string]string{poetryLockFile: record(legacySource) + record(testCase.git) + meta})
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := poetryLockFile + ": " + warnSentences[warnValuesDropped] + " [count=" + testCase.count + "]"
+		if got := warnings(rows); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: warnings = %v, want %q", name, got, want)
+		}
+		hosts := map[string]string{}
+		for _, r := range rows {
+			if r["package_name"] == "demo" {
+				hosts[r["resolved_kind"]] = r["resolved_host"]
+			}
+		}
+		if len(hosts) != 2 || hosts[kindRemote] != "" || hosts["git"] != testCase.gitHost {
+			t.Errorf("%s: hosts by kind = %v, want remote withheld and git %q", name, hosts, testCase.gitHost)
+		}
+	}
+}
