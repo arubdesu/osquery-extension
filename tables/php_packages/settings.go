@@ -204,13 +204,15 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 		layer.opaque = true
 	}
 	// validateSchema decodes the file with objects kept as objects, which refuses a key that starts
-	// with NUL, and then checks null against the schema, which fails. A composer.json the schema
+	// with NUL, and then checks null against the schema, which fails, as it does for a number
+	// json_decode makes infinite, which json_encode refuses in the round trip. A composer.json the schema
 	// check passes may still stop Composer before it loads any plugin: manifestConfigMayStop finds
 	// a `config` member Config::merge or Config::get may stop on, and an `allow-plugins` key
 	// json_decode stores as an integer reaches BasePackage::packageNameToRegexp(string) in
 	// PluginManager's constructor (PluginManager.php:95,761-764 at 2.11.4). Either is taken as a
 	// refusal, which leaves the lock file's rows incomplete.
 	if manifest && (checkManifestSchema(trimmed) != schemaPassed || jsonNULKey(trimmed) ||
+		jsonInfinite(trimmed) ||
 		len(config) > 0 && config[0] == '{' && manifestConfigMayStop(config) ||
 		layer.allow.integerKey) {
 		layer.allow = allowLayer{state: layerUnknown, integerKey: layer.allow.integerKey}

@@ -3,6 +3,8 @@ package php_packages
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -145,6 +147,33 @@ func jsonNULKey(data []byte) bool {
 			}
 		}
 		index = end - 1
+	}
+	return false
+}
+
+// jsonInfinite reports whether any number in the JSON document data, at any depth, is one
+// json_decode makes an infinite float, such as `1e400`, as zend_strtod rounds an overflow to
+// infinity. json_encode refuses infinity, so JsonFile::validateJsonSchema's json_encode and
+// json_decode round trip gives null, which the schema check refuses (JsonFile.php:260-268 at
+// composer/composer 2.11.4). Every number is checked, so one a later repeated key replaces counts
+// too. data must be valid JSON.
+func jsonInfinite(data []byte) bool {
+	for index := 0; index < len(data); index++ {
+		char := data[index]
+		switch {
+		case char == '"':
+			index = jsonSkip(data, index) - 1
+		case char == '-' || char >= '0' && char <= '9':
+			end := index
+			for end < len(data) && bytes.IndexByte([]byte("+-.eE0123456789"), data[end]) >= 0 {
+				end++
+			}
+			value, err := strconv.ParseFloat(string(data[index:end]), 64)
+			if err != nil && math.IsInf(value, 0) {
+				return true
+			}
+			index = end - 1
+		}
 	}
 	return false
 }

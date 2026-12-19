@@ -210,6 +210,10 @@ func TestReadSettings(t *testing.T) {
 		`{"config":{"allow-plugins":{}}}`:                                      {allow: allowLayer{state: layerSet}},
 		`{"config":{"allow-plugins":true}}`:                                    {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"\u0000x":1,"config":{"allow-plugins":true}}`:                        refused,
+		`{"extra":{"n":1e400},"config":{"allow-plugins":true}}`:                refused,
+		`{"extra":{"n":[-1E+400]},"config":{"allow-plugins":true}}`:            refused,
+		`{"extra":{"n":1e308,"m":"1e400"},"config":{"allow-plugins":true}}`:    {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+		`{"extra":{"n":1e-400},"config":{"allow-plugins":true}}`:               {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"extra":{"a":[{"\u0000" : 1}]},"config":{"allow-plugins":true}}`:     refused,
 		`{"x\u0000":1,"y":"\u0000","config":{"allow-plugins":true}}`:           {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 	} {
