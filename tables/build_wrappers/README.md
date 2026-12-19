@@ -221,7 +221,7 @@ A `project_path` constraint reads only the named directories, as in [go_modules]
 
 ## Example queries
 
-Projects whose wrapper downloads from a host other than the official ones. `archive.apache.org` is the host maven-wrapper 3.3.4 writes for mvnd (`WrapperMojo`):
+Projects whose `distributionUrl` names a host other than the official ones. This is the host the file declares: `only-mvnw` replaces the URL up to its repository path with `MVNW_REPOURL` when that variable is set (line 141 at maven-wrapper-3.3.4), so a project that declares `repo.maven.apache.org` can download from a mirror this query does not show. `archive.apache.org` is the host maven-wrapper 3.3.4 writes for mvnd (`WrapperMojo`):
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
