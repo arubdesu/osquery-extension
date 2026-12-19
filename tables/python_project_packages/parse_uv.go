@@ -549,7 +549,8 @@ func rustFileName(path string, backslashSeparates bool) (string, bool, bool) {
 // each tag is `.`-separated parts of ASCII letters, digits and `_`. With five parts and no `.` in
 // the tags, uv first tries its own readers of known tags, whose numbers Rust parses with an
 // optional leading `+`, and refuses a `+` otherwise. This table does not port those readers, so
-// such a tag with a `+` is reported as unchecked, the third result, and so is a variant label.
+// such a tag with a `+` is reported as unchecked, the third result, and so is a variant label and
+// a tag ending in `.`.
 func uvWheelFilename(name string) (string, bool, bool) {
 	stem, isWheel := strings.CutSuffix(name, ".whl")
 	// Eight parts at most are split off, so a name of many `-` is refused without a slice of them.
@@ -591,6 +592,12 @@ func uvWheelFilename(name string) (string, bool, bool) {
 	// refuses unless its settings enable it (`check_preview_features`).
 	unchecked := hasVariant
 	for _, tag := range tags {
+		// uv's splitter yields no empty part after a final `.` (`MemchrSplitter`), so it reads
+		// `py3.` and refuses `py3..`. This table does not port that, so such a tag is unchecked.
+		if strings.HasSuffix(tag, ".") {
+			unchecked = true
+			continue
+		}
 		for part := range strings.SplitSeq(tag, ".") {
 			if part != "" && small && strings.Contains(part, "+") &&
 				strings.Trim(part, uvTagCharacters+"+") == "" {

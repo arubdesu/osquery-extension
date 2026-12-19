@@ -81,7 +81,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement with " +
 		"a URL, a manifest or metadata requirement whose url or host this table does not decide, " +
 		"two dependency edges to one package with different marker text, a wheel file name with " +
-		"a + in a tag, a variant label or a version other than the package's, a git, url or " +
+		"a + in a tag, a tag ending in a dot, a variant label or a version other than the package's, a git, url or " +
 		"registry URL outside the URL " +
 		"allowlist, a " +
 		"requires-preview-features list, a resolver option or a Windows path prefix this " +
