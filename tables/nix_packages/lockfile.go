@@ -169,10 +169,13 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	if !enqueue(rootInputs, -1, true) {
 		return lockResult{Malformed: true}
 	}
+	// Past maxEntriesPerFile no row is built, but every node the root reaches is still read, as
+	// LockFile's constructor reads them, so a node Nix refuses refuses the file. Each node is read
+	// once and the queue has one item for each input, so the walk stays linear in the file.
 	for index := 0; index < len(queue); index++ {
-		if index >= maxEntriesPerFile {
+		pastCap := index >= maxEntriesPerFile
+		if pastCap {
 			result.Truncated = true
-			break
 		}
 		item := queue[index]
 		known, wasRead := read[item.key]
@@ -189,6 +192,9 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			}
 			known = readNode{entry: node.entry, form: form, droppedValues: node.droppedValues}
 			read[item.key] = known
+		}
+		if pastCap {
+			continue
 		}
 		form := known.form
 		if form == formUnmodeled {

@@ -333,6 +333,25 @@ func TestParseLockTruncated(t *testing.T) {
 	}
 }
 
+// TestParseLockMalformedPastTheCap: a node past maxEntriesPerFile that Nix refuses still refuses
+// the file, since Nix reads every node the root reaches.
+func TestParseLockMalformedPastTheCap(t *testing.T) {
+	var rootInputs, nodes []string
+	for index := range maxEntriesPerFile + 1 {
+		name := "i" + strings.Repeat("0", 5-len(itoa(index))) + itoa(index)
+		rootInputs = append(rootInputs, `"`+name+`":"`+name+`"`)
+		node := githubNode("o", "r", "", "")
+		if index == maxEntriesPerFile {
+			node = `{"locked":{"type":"github","owner":"o","repo":"r"}}`
+		}
+		nodes = append(nodes, `"`+name+`":`+node)
+	}
+	if result := parseLock([]byte(lockWith(strings.Join(rootInputs, ","), nodes...))); !result.Malformed ||
+		len(result.Entries) != 0 {
+		t.Errorf("malformed %v with %d entries", result.Malformed, len(result.Entries))
+	}
+}
+
 func itoa(number int) string {
 	if number == 0 {
 		return "0"

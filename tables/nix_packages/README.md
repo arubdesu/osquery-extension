@@ -101,7 +101,7 @@ Every rule is taken from Nix 2.36.1.
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, manifest store paths in `/nix/store` written other than as `/nix/store/<name>`, and generations whose store path contains a credential format, withheld |
 | `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `nar_hash`, `priority` or `default_profile` |
-| `entries_truncated` | more than 5,000 inputs, elements or store paths in one file |
+| `entries_truncated` | more than 5,000 inputs, elements or store paths in one file. The inputs of a `flake.lock` past the cap are not listed but are still read, so one Nix refuses makes the file `nix_lockfile_malformed` |
 | `nix_profile_dir_unreadable` | a profiles directory that could not be read or is stored on a filesystem the home is not on, so none of its profiles is listed, or a link in it that could not be read, so the profile that link belongs to is not listed |
 | `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |
 | `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, with `N` an integer of at most 18 digits and no leading zero, such as `default` naming `per-user/root/profile` |
