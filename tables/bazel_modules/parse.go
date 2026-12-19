@@ -402,7 +402,8 @@ func validHost(host string) bool {
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every
 // key was read, so that yanked is decided. It reports false for a value Bazel refuses: a key with
 // no @, a version Version.parse refuses, a value that is not a string, a number or a boolean, and
-// two keys ModuleKey.fromString reads as one, such as <root> and @_. A key with a second @, which
+// two keys ModuleKey.fromString reads as one, such as <root> and @_. Two version 11 keys that differ
+// only in a build part, which Bazel 7.2 reads as two and 7.3 as one, set NotModeled. A key with a second @, which
 // fromString ignores past it, is counted in values_dropped and leaves yanked undecided. A number,
 // which Gson's nextString reads as its text, or a boolean, which Gson's own String adapter reads as
 // text in Bazel 8.6.0 and earlier, which register no other, sets NotModeled and reports false.
@@ -411,6 +412,8 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 	if raw == nil {
 		return yanked, true, true
 	}
+	// built holds the module versions read from a version 11 key with a build part.
+	built := map[nameVersion]struct{}{}
 	known, keys := true, 0
 	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
 		if keys++; keys > maxYankedPerFile {
@@ -432,7 +435,7 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		if len(parts) < 2 {
 			return false
 		}
-		version := parts[1]
+		version, stripped := parts[1], false
 		if version != "_" && version != "" {
 			match := versionKeyRe.FindStringSubmatch(version)
 			if match == nil || !parseableVersion(match[1]) {
@@ -443,6 +446,7 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 				// write lock file version 11, so which module version the key names is not known.
 				known = false
 				result.Dropped++
+				stripped = true
 			}
 			version = match[1]
 		}
@@ -451,9 +455,17 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		}
 		entry := nameVersion{parts[0], version}
 		if _, repeated := yanked[entry]; repeated {
+			// Two keys that differ in a build part, such as a@1.0 and a@1.0+b, are two module
+			// versions to Bazel 7.2 and one to 7.3 and 7.4, which refuse the file.
+			if _, wasBuilt := built[entry]; stripped || wasBuilt {
+				result.NotModeled = true
+			}
 			return false
 		}
 		yanked[entry] = struct{}{}
+		if stripped {
+			built[entry] = struct{}{}
+		}
 		if len(parts) > 2 {
 			known = false
 			result.Dropped++

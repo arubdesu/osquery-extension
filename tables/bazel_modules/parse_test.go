@@ -61,22 +61,23 @@ func TestParseLock(t *testing.T) {
 // readers take, lists nothing.
 func TestParseLockMalformed(t *testing.T) {
 	for name, text := range map[string]string{
-		"not json":        `{"lockFileVersion": 11,`,
-		"array":           `[]`,
-		"no version":      `{"registryFileHashes": {}}`,
-		"space before :":  `{"lockFileVersion" : 11}`,
-		"string version":  `{"lockFileVersion": "11"}`,
-		"version too big": `{"lockFileVersion": 99999999999}`,
-		"nested first":    `{"x": {"lockFileVersion": 28}, "lockFileVersion": 11}`,
-		"comment":         "// c\n" + lockWith("11", "", ""),
-		"bad hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
-		"null hash":       lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
-		"repeated key":    lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "not found", "https://r/modules/a/1/MODULE.bazel": "not found"`, ""),
-		"hashes not map":  `{"lockFileVersion": 11, "registryFileHashes": null}`,
-		"yanked no @":     lockWith("11", "", `"a": "x"`),
-		"yanked bad":      lockWith("11", "", `"a@1..0": "x"`),
-		"yanked repeated": lockWith("11", "", `"a@1.0": "x", "a@1.0+b": "y"`),
-		"yanked object":   lockWith("11", "", `"a@1.0": {}`),
+		"not json":         `{"lockFileVersion": 11,`,
+		"array":            `[]`,
+		"no version":       `{"registryFileHashes": {}}`,
+		"space before :":   `{"lockFileVersion" : 11}`,
+		"string version":   `{"lockFileVersion": "11"}`,
+		"version too big":  `{"lockFileVersion": 99999999999}`,
+		"nested first":     `{"x": {"lockFileVersion": 28}, "lockFileVersion": 11}`,
+		"comment":          "// c\n" + lockWith("11", "", ""),
+		"bad hash":         lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
+		"null hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
+		"repeated key":     lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "not found", "https://r/modules/a/1/MODULE.bazel": "not found"`, ""),
+		"hashes not map":   `{"lockFileVersion": 11, "registryFileHashes": null}`,
+		"yanked no @":      lockWith("11", "", `"a": "x"`),
+		"yanked bad":       lockWith("11", "", `"a@1..0": "x"`),
+		"yanked repeated":  lockWith("11", "", `"<root>": "x", "@_": "y"`),
+		"yanked build v13": lockWith("13", "", `"a@1.0": "x", "a@1.0+b": "y"`),
+		"yanked object":    lockWith("11", "", `"a@1.0": {}`),
 	} {
 		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)
@@ -542,6 +543,14 @@ func TestParseLockVersion11BuildPart(t *testing.T) {
 	result = parseLock([]byte(lockWith("28", hashes, `"a@1.0+build": "CVE"`)))
 	if got := summary(result); len(got) != 1 || got[0] != "a@1.0 false 1 bcr.bazel.build "+sumA+" " {
 		t.Errorf("version 28: %s", strings.Join(got, "\n"))
+	}
+	// Bazel 7.2 reads keys that differ in a build part as two module versions, 7.3 as one.
+	for _, yanked := range []string{`"a@1.0": "x", "a@1.0+b": "y"`, `"a@1.0+b": "x", "a@1.0": "y"`,
+		`"a@1.0+b": "x", "a@1.0+c": "y"`} {
+		if result := parseLock([]byte(lockWith("11", hashes, yanked))); !result.NotModeled || result.Malformed ||
+			len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", yanked, result)
+		}
 	}
 }
 
