@@ -252,6 +252,8 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 			`"composer/installers":false}}}`, "0"},
 		"an unknown home decided by the project": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, "1"},
 		"an unknown home undecided":              {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
+		"a home list Composer stops on":          {`{"config":{"allow-plugins":["other/pkg"]}}`, allowInstallers, ""},
+		"a home integer key Composer stops on":   {`{"config":{"allow-plugins":{"0":true}}}`, allowInstallers, ""},
 		"package-versions-deprecated unset":      {"", `{}`, "0"},
 		"package-versions-deprecated allowed":    {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
 		"package-versions-deprecated unknown":    {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
@@ -1099,7 +1101,7 @@ func TestAnUndecidedHomeBlamesNoFileForAPatternThatDecides(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	claudeList(t, home)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
-		`{"config":{"allow-plugins":["bad"]}}`)
+		`{"config":{"allow-plugins":{"other/*":"yes"}}}`)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile), allowInstallers)
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))

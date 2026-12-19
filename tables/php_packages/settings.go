@@ -43,6 +43,13 @@ type allowLayer struct {
 	isBoolean bool
 	boolean   bool
 	rules     []allowRule
+	// integerKey is set for an unknown value that is or may be an array with a key json_decode
+	// stores as an integer: a list with elements, an object with such a key, or one past the caps.
+	// Config::merge keeps that key when it merges a later array over it, and PluginManager's
+	// constructor passes it to BasePackage::packageNameToRegexp(string), a TypeError under
+	// strict_types (PluginManager.php:95,761-764 at 2.11.4), so a later file's patterns decide
+	// nothing.
+	integerKey bool
 }
 
 // lockLayer is what one file says about lock. Composer ignores composer.lock when the merged
@@ -238,7 +245,8 @@ var phpIntegerKey = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
 // is unknown like any other form outside the schema. An empty object or an
 // empty list decodes to the same empty PHP array. A non-boolean value, a list with elements, a
 // key json_decode stores as an integer, a pattern with a byte outside printable ASCII, whose
-// case-insensitive match depends on PCRE's tables, and a file past the caps are unknown.
+// case-insensitive match depends on PCRE's tables, and a file past the caps are unknown, and
+// integerKey is set for a list, an integer key and a file past the caps.
 func readAllowPlugins(raw []byte) allowLayer {
 	switch string(raw) {
 	case "true":
@@ -249,18 +257,26 @@ func readAllowPlugins(raw []byte) allowLayer {
 	if phpEmptyArray(raw) {
 		return allowLayer{state: layerSet}
 	}
+	if raw[0] == '[' {
+		return allowLayer{state: layerUnknown, integerKey: true}
+	}
 	if raw[0] != '{' {
 		return allowLayer{state: layerUnknown}
 	}
 	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
 	if !ok || exceeded {
-		return allowLayer{state: layerUnknown}
+		return allowLayer{state: layerUnknown, integerKey: true}
 	}
 	layer := allowLayer{state: layerSet, rules: make([]allowRule, 0, len(members))}
 	for _, entry := range members {
+		if phpIntegerKey.MatchString(entry.key) {
+			return allowLayer{state: layerUnknown, integerKey: true}
+		}
+	}
+	for _, entry := range members {
 		value := string(entry.value)
 		if (value != "true" && value != "false") || !printableASCII(entry.key) ||
-			len(entry.key) > maxPatternLen || phpIntegerKey.MatchString(entry.key) {
+			len(entry.key) > maxPatternLen {
 			return allowLayer{state: layerUnknown}
 		}
 		layer.rules = append(layer.rules, allowRule{pattern: entry.key, allow: value == "true"})
@@ -309,7 +325,8 @@ type merged struct {
 // a form not modeled leaves it unknown whatever follows, except an unknown two undecided homes
 // give in modeled forms, which a later string or `*` object replaces. allow-plugins: when both are arrays, the result is
 // array_merge(project, home, project), the project's patterns in its order with its values and
-// then the home's the project does not name, in the home's order. When either is a boolean, the
+// then the home's the project does not name, in the home's order, and a home value with
+// integerKey stays unknown whatever patterns the project sets. When either is a boolean, the
 // later value replaces the earlier. homeName and projectName are the source files of each layer,
 // for the warning that names the file that made a value unknown. An opaque home layer is one
 // Composer may stop at before it merges the project's file (Factory::createConfig reads config.json
@@ -369,7 +386,8 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	case layerSet:
 		result.allow = home.allow
 	case layerUnknown:
-		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, homeName
+		result.allow, result.allowFrom = allowLayer{state: layerUnknown,
+			integerKey: home.allow.integerKey}, homeName
 		result.homeAllowUnknown = true
 	}
 	switch project.allow.state {
@@ -378,6 +396,8 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 		case project.allow.isBoolean || result.allow.isBoolean:
 			result.allow, result.allowFrom = project.allow, ""
 			result.homeAllowUnknown = false
+		case result.allow.integerKey:
+			// The merged array keeps the home's integer key, and Composer stops on it.
 		case result.allow.state == layerUnknown:
 			// The project's patterns come first and decide a plugin they match. Any other plugin
 			// depends on the unknown home patterns.

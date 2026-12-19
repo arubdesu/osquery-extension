@@ -155,7 +155,7 @@ func TestReadSettings(t *testing.T) {
 		`{"config":{"vendor-dir":null}}`:          {vendor: vendorLayer{state: layerUnknown}},
 		`{"config":{"allow-plugins":true}}`:       {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 		`{"config":{"allow-plugins":[]}}`:         {allow: allowLayer{state: layerSet}},
-		`{"config":{"allow-plugins":{"0":true}}}`: {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{"0":true}}}`: {allow: allowLayer{state: layerUnknown, integerKey: true}},
 		`{"config":{"allow-plugins":{"a/b":1}}}`:  {allow: allowLayer{state: layerUnknown}},
 		`{"config":{"allow-plugins":{"a/b":true,"c/*":false,"a/b":false}}}`: {allow: allowLayer{
 			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
@@ -181,7 +181,7 @@ func TestReadSettings(t *testing.T) {
 		`{"config":[]}`:                   refused,
 		`{"config":{"allow-plugins":[]}}`: refused,
 		`{"config":{"vendor-dir":"deps","lock":1}}`: refusedWithVendor,
-		`{"config":{"allow-plugins":{"0":true}}}`:   {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{"0":true}}}`:   {allow: allowLayer{state: layerUnknown, integerKey: true}},
 		`{"config":{"allow-plugins":{}}}`:           {allow: allowLayer{state: layerSet}},
 		`{"config":{"allow-plugins":true}}`:         {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
 	} {
@@ -240,6 +240,21 @@ func TestMergeSettings(t *testing.T) {
 		if got.allow.state != layerUnknown || got.allowFrom != homeConfigFile ||
 			got.lock.state != layerUnknown || got.lockFrom != homeConfigFile || got.vendor.value != "p" {
 			t.Errorf("over an opaque home: %+v", got)
+		}
+	}
+	// A home array with an integer key stays in the merged array, and Composer stops on it, so
+	// the project's patterns decide nothing. A string-keyed value of another type does not.
+	patterns := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":true}}}`), true)
+	for document, decides := range map[string]bool{
+		`{"config":{"allow-plugins":["other/pkg"]}}`:          false,
+		`{"config":{"allow-plugins":{"0":true}}}`:             false,
+		`{"config":{"allow-plugins":{"b/b":"yes","1":true}}}`: false,
+		`{"config":{"allow-plugins":{"b/b":"yes"}}}`:          true,
+	} {
+		got = mergeSettings(readSettings([]byte(document), false), homeConfigFile, patterns, manifestFile)
+		value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a")
+		if decides != (value == "1" && !unknown) || !decides && (value != "" || !unknown) {
+			t.Errorf("over %s: %q, unknown %v", document, value, unknown)
 		}
 	}
 }
