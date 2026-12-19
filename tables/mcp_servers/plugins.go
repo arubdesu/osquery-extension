@@ -872,7 +872,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// The read each server row's current definition came from, by row index; an inline
 		// declaration's is the zero key.
 		origin := map[int]readKey{}
+		// Each row whose current definition came from the root .mcp.json read, as that read
+		// produced it, by row index, so a declared ./.mcp.json rootListed vouches for restores it.
+		rootRows := map[int]Server{}
 		rootRel := filepath.Join(versionRel, claudePluginConfigName)
+		rootKey := readKey{rel: rootRel}
 		// shadowEarlier marks every server row taken so far as possibly replaced by the current
 		// source, which is later and so higher precedence. Used when that source failed to parse,
 		// and when it was not read and no read established that it is absent, because either way
@@ -881,10 +885,15 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// A row whose definition came from the root .mcp.json read is spared when every source
 		// that may override it is a declared ./.mcp.json that rootListed vouches for: the client
 		// loads that same file at that declaration, so the row's definition is loaded again
-		// unchanged.
+		// unchanged, after every earlier source. It is restored as the root read produced it,
+		// as a confirmed replacement is, so a qualification an earlier source added is cleared.
 		shadowEarlier := func(spareRoot bool) {
 			for i := range rows {
-				if rows[i].rawName == "" || (spareRoot && origin[i] == readKey{rel: rootRel}) {
+				if spareRoot && origin[i] == rootKey {
+					rows[i] = rootRows[i]
+					continue
+				}
+				if rows[i].rawName == "" {
 					continue
 				}
 				rows[i].ScanComplete = false
@@ -1119,14 +1128,17 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				row.SourceContext = pluginSourceContext
 				// Later replaces earlier, by original name. Keeping both would report one
 				// server twice with two definitions, and the client runs only the last.
-				if at, seenName := latest[row.rawName]; seenName {
-					rows[at] = row
-					origin[at] = key
-					continue
+				at, seenName := latest[row.rawName]
+				if !seenName {
+					at = len(rows)
+					latest[row.rawName] = at
+					rows = append(rows, row)
 				}
-				latest[row.rawName] = len(rows)
-				origin[len(rows)] = key
-				rows = append(rows, row)
+				rows[at] = row
+				origin[at] = key
+				if key == rootKey {
+					rootRows[at] = row
+				}
 			}
 		}
 		rows = finalizeBySource(home, rows)

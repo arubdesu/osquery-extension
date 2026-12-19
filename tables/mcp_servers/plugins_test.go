@@ -2269,3 +2269,41 @@ func TestRootServersThePerPassBoundSkipsAreNotShadowed(t *testing.T) {
 		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
 	}
 }
+
+// TestARootRedeclarationClearsEarlierShadowing: a declared ./.mcp.json the per-pass bound leaves
+// unread reloads the root .mcp.json's definitions after every earlier source, so a root row an
+// earlier unread source marked plugin_declaration_shadowed holds the root's definition again and
+// is not marked. An inline row the unread sources may replace is still marked.
+func TestARootRedeclarationClearsEarlierShadowing(t *testing.T) {
+	home := t.TempDir()
+	installs, enabled := usePerPassBound(t, home)
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, ".mcp.json"), `{"mcpServers":{"r":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, "other.json"), `{"mcpServers":{"r":{"command":"other"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"x":{"command":"inline"}},"./other.json","./.mcp.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+	shadowed := map[string]bool{}
+	complete := map[string]bool{}
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName == "r" || row.ServerName == "x" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.ServerName] = slices.Contains(codes, warnPluginShadowedDecl)
+			complete[row.ServerName] = row.ScanComplete
+		}
+	}
+	if len(shadowed) != 2 {
+		t.Fatalf("listed %v; want r and x (fixture wrong)", shadowed)
+	}
+	if want := map[string]bool{"r": false, "x": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
+	}
+	if complete["r"] || complete["x"] {
+		t.Errorf("scan_complete = %v, want both incomplete, since two declared sources were not read",
+			complete)
+	}
+}
