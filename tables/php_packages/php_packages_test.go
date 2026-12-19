@@ -512,6 +512,28 @@ func TestAHomeConfigComposerMayStopAtIsReported(t *testing.T) {
 	}
 }
 
+// TestAComposerJSONComposerMayStopOnIsReported: a composer.json the schema check passes that
+// Composer stops on before it loads any plugin, with a `config` key the schema does not list, such
+// as an integer key, or an `allow-plugins` key PHP stores as an integer, is taken as refused: every
+// lock file row reads scan_complete = 0, not only the plugin rows, with php_settings_unusable about
+// composer.json.
+func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
+	for _, manifest := range []string{
+		`{"config":{"0":"x","allow-plugins":{"composer/installers":true}}}`,
+		`{"config":{"allow-plugins":{"0":true}}}`,
+	} {
+		home, _ := projectWith(t, map[string]string{manifestFile: manifest,
+			lockFile: lockWith(`{"name":"monolog/monolog","version":"3.5.0","type":"library"}`)})
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.5.0 composer.lock plugin=0/ complete=0" {
+			t.Errorf("%s: packages = %v", manifest, got)
+		}
+		if !hasWarning(rows, manifestFile, warnSettingsUnusable) {
+			t.Errorf("%s: warnings = %v", manifest, warnings(rows))
+		}
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the

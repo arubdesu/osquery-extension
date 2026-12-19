@@ -49,8 +49,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
 		"home's composer.json or the Composer home's config.json, could not be parsed, sets " +
 		"vendor-dir, allow-plugins or lock in a form this table does not read, or is a " +
-		"composer.json with a member of a type Composer's schema refuses or a config.json with a " +
-		"form Composer may stop on, so a value that depends on it, a " +
+		"composer.json with a member of a type Composer's schema refuses or a config member " +
+		"Composer may stop on, or a config.json with a form Composer may stop on, so a value that depends on it, a " +
 		"plugin_allowed, a vendor-dir, whether Composer reads composer.lock, or the location " +
 		"preferred-install decides, is not reported",
 	warnVendorDirUnread: "the vendor-dir Composer uses here is outside the relative paths this " +

@@ -308,8 +308,7 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 	switch {
 	case valueType == typeString:
 		text, ok := jsonString(value)
-		return !ok || allowed&typeString == 0 || strings.Contains(text, "{$") ||
-			(key == "cafile" || key == "capath") && text != "" || key == "cache-files-maxsize"
+		return !ok || allowed&typeString == 0 || configStringMayStop(key, text)
 	case valueType == typeArray || valueType == typeObject:
 		if allowed&(typeArray|typeObject) == 0 {
 			return true
@@ -322,4 +321,40 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 		return !(castIntegers[key] && integralFloat(value))
 	}
 	return valueType&allowed == 0
+}
+
+// configStringMayStop reports whether Composer may stop on the string text as the value of the
+// `config` member key, in a config.json or a composer.json: one with `{$`, which Config::get
+// expands from other members and which can refer back to itself, a non-empty `cafile` or `capath`,
+// which createHttpDownloader opens and refuses when it is not a readable CA bundle or directory
+// (StreamContextFactory.php:230-236 at 2.11.4), or a `cache-files-maxsize`, which Config::get
+// parses and refuses outside its size grammar (Config.php:434-438) when FileDownloader's
+// constructor collects the cache.
+func configStringMayStop(key, text string) bool {
+	return strings.Contains(text, "{$") || (key == "cafile" || key == "capath") && text != "" ||
+		key == "cache-files-maxsize"
+}
+
+// manifestConfigMayStop reports whether Composer may stop on a composer.json `config` object it
+// does not refuse for its schema, before it loads any plugin or composer.lock, in a form the
+// schema check does not cover: a member whose key the schema does not list, such as an integer
+// key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
+// strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
+// removes before the merge (Factory.php:330-334), or a string configStringMayStop finds.
+func manifestConfigMayStop(config []byte) bool {
+	stops := false
+	jsonMembers(config, func(key string, value []byte) bool {
+		_, typed := configMemberTypes[key]
+		_, enumerated := configMemberEnums[key]
+		switch {
+		case key == "home":
+		case !typed && !enumerated:
+			stops = true
+		default:
+			text, isString := jsonString(value)
+			stops = isString && configStringMayStop(key, text)
+		}
+		return !stops
+	})
+	return stops
 }
