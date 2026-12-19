@@ -250,16 +250,21 @@ func TestPoetryArtifactKinds(t *testing.T) {
 	// A list Poetry fails on drops its hashes and its kinds, each counted.
 	notList := parsePoetry([]byte(poetryLock("2.1", poetryPackage("x", "1.0", `groups = ["main"]`,
 		`files = "x"`))))
-	if notList.DroppedValues != 2 {
-		t.Errorf("files not a list: %d dropped values, want 2", notList.DroppedValues)
+	// The package stays listed with no kinds (CodeRabbit).
+	if entry, listed := byName(notList)["x@1.0"]; !listed || entry.ArtifactKinds != 0 ||
+		notList.DroppedValues != 2 {
+		t.Errorf("files not a list: kinds %q (listed %v), %d dropped values, want listed, none and 2",
+			entry.ArtifactKinds, listed, notList.DroppedValues)
 	}
 	// A lock-version 1.1 file source with `..` drops its hashes, as Poetry resolves the path on
 	// the disk, counted, and has no kinds to count (Gemini).
 	parent := parsePoetry([]byte(poetryLock("1.1", poetryPackage("x", "1.0", `category = "main"`,
 		source("file", "dist/../x-1.0.tar.gz"))) + "\n[metadata.files]\n" +
 		`x = [{file = "x-1.0.tar.gz", hash = "` + sdistHash + `"}]` + "\n"))
-	if parent.DroppedValues != 1 {
-		t.Errorf("file source with ..: %d dropped values, want 1: %+v", parent.DroppedValues, parent)
+	if entry, listed := byName(parent)["x@1.0"]; !listed || entry.ArtifactKinds != 0 ||
+		parent.DroppedValues != 1 {
+		t.Errorf("file source with ..: listed %v, %d dropped values, want listed, no kinds and 1: %+v",
+			listed, parent.DroppedValues, parent)
 	}
 }
 
