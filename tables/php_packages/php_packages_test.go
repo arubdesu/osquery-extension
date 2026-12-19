@@ -346,7 +346,11 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 						t.Errorf("installed: %v", r)
 					}
 				case r["package_name"] == "monolog/monolog":
-					if withheld := r["resolved_kind"] == "" && r["resolved_host"] == ""; withheld != testCase.withheld ||
+					wantKind, wantHost := "remote", "api.github.com"
+					if testCase.withheld {
+						wantKind, wantHost = "", ""
+					}
+					if r["resolved_kind"] != wantKind || r["resolved_host"] != wantHost ||
 						(r["scan_complete"] == "1") == testCase.withheld {
 						t.Errorf("lock: %v", r)
 					}
@@ -964,17 +968,19 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 		home, project, recordAt string
 		wantFile                string
 		wantUnread              bool
+		// wantComplete is the scan_complete of the record's row, when it is read.
+		wantComplete string
 	}{
-		"the default":        {"", `{}`, "vendor", installedDefaultFile, false},
-		"the project's":      {"", `{"config":{"vendor-dir":"lib/deps/"}}`, "lib/deps", installedOtherFile, false},
-		"the home's":         {`{"config":{"vendor-dir":"deps"}}`, `{}`, "deps", installedOtherFile, false},
-		"the project wins":   {`{"config":{"vendor-dir":"deps"}}`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
-		"an absolute path":   {"", `{"config":{"vendor-dir":"/opt/vendor"}}`, "vendor", "", true},
-		"a parent":           {"", `{"config":{"vendor-dir":"../vendor"}}`, "vendor", "", true},
-		"a reference":        {"", `{"config":{"vendor-dir":"{$home}/v"}}`, "vendor", "", true},
-		"an unparsable home": {`{"config":`, `{}`, "vendor", "", true},
+		"the default":        {"", `{}`, "vendor", installedDefaultFile, false, "1"},
+		"the project's":      {"", `{"config":{"vendor-dir":"lib/deps/"}}`, "lib/deps", installedOtherFile, false, "1"},
+		"the home's":         {`{"config":{"vendor-dir":"deps"}}`, `{}`, "deps", installedOtherFile, false, "1"},
+		"the project wins":   {`{"config":{"vendor-dir":"deps"}}`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false, "1"},
+		"an absolute path":   {"", `{"config":{"vendor-dir":"/opt/vendor"}}`, "vendor", "", true, ""},
+		"a parent":           {"", `{"config":{"vendor-dir":"../vendor"}}`, "vendor", "", true, ""},
+		"a reference":        {"", `{"config":{"vendor-dir":"{$home}/v"}}`, "vendor", "", true, ""},
+		"an unparsable home": {`{"config":`, `{}`, "vendor", "", true, ""},
 		// An unparsable home is unsure, so the record's rows are incomplete.
-		"a home overridden": {`{"config":`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
+		"a home overridden": {`{"config":`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false, "0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
@@ -990,9 +996,9 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 					t.Errorf("packages %v, warnings %v, want the record unread", got, warnings(rows))
 				}
 			case len(got) != 1 || !strings.Contains(got[0], " "+testCase.wantFile+" ") ||
-				!strings.HasSuffix(got[0], "complete=1") && testCase.home != `{"config":`:
-				t.Errorf("packages = %v, warnings %v, want one complete row from %s", got,
-					warnings(rows), testCase.wantFile)
+				!strings.HasSuffix(got[0], "complete="+testCase.wantComplete):
+				t.Errorf("packages = %v, warnings %v, want one row from %s with complete=%s", got,
+					warnings(rows), testCase.wantFile, testCase.wantComplete)
 			}
 		})
 	}
