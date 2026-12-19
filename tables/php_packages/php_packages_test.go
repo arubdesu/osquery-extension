@@ -196,9 +196,9 @@ func TestListsAProjectsLockAndInstallRecord(t *testing.T) {
 		if len(r) != len(PHPPackagesColumns()) {
 			t.Errorf("a row has %d columns, the schema %d", len(r), len(PHPPackagesColumns()))
 		}
-		if r["package_name"] == "composer/installers" && r["source"] == sourceLockfile {
+		if r["package_name"] == "composer/installers" && r["source_file"] == lockFile {
 			for column, value := range map[string]string{
-				"package_type": "composer-plugin", "relationship": "", "dependency_type": "prod",
+				"source": sourceLockfile, "package_type": "composer-plugin", "relationship": "", "dependency_type": "prod",
 				"plugin_api_version": "2.6.0", "resolved_kind": "remote",
 				"resolved_host": "api.github.com", "reference": refA, "checksum_recorded": "0",
 				"checksum": "", "phar_sha256": "", "project_path": project, "user": "alice",
@@ -209,8 +209,8 @@ func TestListsAProjectsLockAndInstallRecord(t *testing.T) {
 				}
 			}
 		}
-		if r["package_name"] == "monolog/monolog" && r["source"] == sourceInstalled {
-			if r["dependency_type"] != "dev" || r["checksum_recorded"] != "1" ||
+		if r["package_name"] == "monolog/monolog" && r["source_file"] == installedDefaultFile {
+			if r["source"] != sourceInstalled || r["dependency_type"] != "dev" || r["checksum_recorded"] != "1" ||
 				r["checksum"] != "0123456789abcdef0123456789abcdef01234567" {
 				t.Errorf("installed monolog = %v", r)
 			}
