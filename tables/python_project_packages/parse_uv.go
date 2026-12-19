@@ -2293,10 +2293,12 @@ func readUVDependencies(value any, requirements bool,
 		}
 		if requirements {
 			// A marker, a source or a registry's specifier, index or conflict may select some
-			// of the packages of a name. `Requirement` ignores the keys it does not know.
+			// of the packages of a name. `Requirement` ignores the keys it does not know, and
+			// `VersionSpecifiers::from_str` reads an empty specifier as the empty set, which
+			// selects nothing, as an absent one does.
 			for _, key := range []string{"marker", "git", "url", "path", "directory", "editable",
 				"virtual", "specifier", "index", "conflict"} {
-				if _, present := table[key]; present {
+				if value, present := table[key]; present && (key != "specifier" || value != "") {
 					dependency.selective = true
 				}
 			}

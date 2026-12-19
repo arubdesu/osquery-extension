@@ -1461,7 +1461,7 @@ func TestUVGitArchivePath(t *testing.T) {
 // TestUVManifestDeclarationForks: a virtual workspace's requirement that selects by a marker, a
 // specifier or a source, of a name two packages have, may declare only one of them, so neither
 // takes the declaration's relationship, type or group, and each counts a dropped value. One that
-// selects nothing declares both.
+// selects nothing, an empty specifier included, declares both.
 func TestUVManifestDeclarationForks(t *testing.T) {
 	member := "[[package]]\nname = \"member\"\nversion = \"0.1.0\"\nsource = { editable = \"member\" }\n" +
 		"dependencies = [{ name = \"demo\", version = \"2.0\", source = { registry = \"https://pypi.org/simple\" } }]\n\n"
@@ -1476,6 +1476,8 @@ func TestUVManifestDeclarationForks(t *testing.T) {
 		`{ name = "demo" }`: declared,
 		// uv's Requirement ignores a key it does not know, so it selects nothing.
 		`{ name = "demo", version = "" }`: declared,
+		// An empty specifier is the empty set uv reads for an absent one (CodeRabbit).
+		`{ name = "demo", specifier = "" }`: declared,
 	} {
 		lock := "version = 1\nrevision = 3\nrequires-python = \">=3.11\"\n\n[manifest]\n" +
 			"members = [\"member\"]\n\n[manifest.dependency-groups]\nlint = [" + requirement + "]\n\n" +
