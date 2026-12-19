@@ -122,10 +122,17 @@ func onPath(t *testing.T, home, dir, profile string) {
 
 // profileManifest is a version 3 manifest listing ripgrep from nixpkgs.
 func profileManifest() string {
-	return `{"version":3,"elements":{"ripgrep":{"active":true,"priority":5,"storePaths":["` +
-		filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0") + `"],` +
+	return `{"version":3,"elements":{"ripgrep":{"active":true,"priority":5,"storePaths":[` +
+		jsonText(filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0")) + `],` +
 		`"attrPath":"legacyPackages.aarch64-darwin.ripgrep","originalUrl":"flake:nixpkgs","url":"` +
 		lockedRipgrep + `","outputs":null}}}`
+}
+
+// jsonText is value written as a JSON string, so a fixture stays valid JSON whatever characters
+// the temporary directory's path has.
+func jsonText(value string) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
 }
 
 func bySource(rows []map[string]string, source string) []map[string]string {
@@ -292,8 +299,8 @@ func TestManifestNameUnchecked(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
-	manifest := `{"version":2,"elements":[{"active":true,"storePaths":["` +
-		filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0") + `"],` +
+	manifest := `{"version":2,"elements":[{"active":true,"storePaths":[` +
+		jsonText(filepath.Join(storeDir, "0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-ripgrep-15.1.0")) + `],` +
 		`"attrPath":"legacyPackages.x86_64-linux.rip?grep","originalUrl":"flake:nixpkgs","url":"` +
 		lockedRipgrep + `","outputs":["out"]}]}`
 	generationIn(t, dir, "profile", 1, "5c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", manifest)
@@ -873,7 +880,7 @@ func fullProfiles(t *testing.T, dir string, count int) {
 		for position, digit := 0, index; position < 4; position, digit = position+1, digit/len(nix32Alphabet) {
 			hash[position] = nix32Alphabet[digit%len(nix32Alphabet)]
 		}
-		paths = append(paths, strconv.Quote(filepath.Join(storeDir, string(hash)+"-p-1")))
+		paths = append(paths, jsonText(filepath.Join(storeDir, string(hash)+"-p-1")))
 	}
 	manifest := `{"version":3,"elements":{"p":{"active":true,"storePaths":[` + strings.Join(paths, ",") + `]}}}`
 	for profile := range count {
