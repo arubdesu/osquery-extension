@@ -99,7 +99,10 @@ func buildRows(_ devclients.Project, files []lockResult) []row {
 
 // homeRows lists the profiles in an account's ~/.local/state/nix/profiles: a generation row for
 // each, and a row for each store path its manifest.json lists. A directory stored on a network or
-// userspace filesystem the home is not on is reported and not read.
+// userspace filesystem the home is not on is reported and not read. The shared scanner fits the
+// rows to the output caps only after this returns, so reading stops once the listed rows read
+// pass either cap on their own, which leaves rows past it for the scanner to cut, report and mark
+// incomplete.
 func homeRows(scope projectscan.HomeScope) []row {
 	dir := filepath.Join(scope.Home, homeProfilesRel)
 	if !scope.Wanted(dir) {
@@ -114,8 +117,22 @@ func homeRows(scope projectscan.HomeScope) []row {
 		return []row{{ProjectPath: dir, Warning: projectscan.Warning{Code: warnProfileDirUnreadable,
 			Class: class}}}
 	}
+	// sizer measures a row as scanner does. scanner holds homeRows, so it cannot be used here.
+	sizer := projectscan.Scanner[nixEntry, struct{}, lockResult]{Publish: publish}
+	var listed, size int
+	overCap := func() bool { return listed > maxRows || size > maxOutputBytes }
+	admit := func(found []row) []row {
+		for _, r := range found {
+			if r.Entry.Listed() {
+				listed++
+				size += sizer.RowBytes(r, fsscan.UserHome{})
+			}
+		}
+		return found
+	}
 	reader := profileReader{base: scope.Home, rel: homeProfilesRel, dir: dir, owner: scope.Owner,
-		readManifests: true, defaultTarget: defaultProfileTarget(scope.Home), proceed: scope.Continue}
+		readManifests: true, defaultTarget: defaultProfileTarget(scope.Home), admit: admit,
+		proceed: func() bool { return !overCap() && scope.Continue() }}
 	rows, _, _ := reader.read()
 	return rows
 }

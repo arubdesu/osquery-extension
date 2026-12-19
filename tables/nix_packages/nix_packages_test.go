@@ -735,12 +735,10 @@ func TestPerUserRosterFailure(t *testing.T) {
 	}
 }
 
-// TestSystemPassStopsAtTheCaps: once the accounts fill the row cap, the system pass reads nothing,
-// opens no osquery client for the per-user roster, and reports the cap.
-func TestSystemPassStopsAtTheCaps(t *testing.T) {
-	nixRoot(t)
-	home := filepath.Join(t.TempDir(), "alice")
-	dir := filepath.Join(home, homeProfilesRel)
+// fullProfiles makes count profiles in dir, each with a manifest listing maxEntriesPerFile store
+// paths.
+func fullProfiles(t *testing.T, dir string, count int) {
+	t.Helper()
 	paths := make([]string, 0, maxEntriesPerFile)
 	for index := range maxEntriesPerFile {
 		hash := []byte("0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f")
@@ -750,10 +748,41 @@ func TestSystemPassStopsAtTheCaps(t *testing.T) {
 		paths = append(paths, strconv.Quote(filepath.Join(storeDir, string(hash)+"-p-1")))
 	}
 	manifest := `{"version":3,"elements":{"p":{"active":true,"storePaths":[` + strings.Join(paths, ",") + `]}}}`
-	for profile := range maxRows/maxEntriesPerFile + 1 {
+	for profile := range count {
 		generationIn(t, dir, "p"+strconv.Itoa(profile), 1,
 			"1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2"+string(nix32Alphabet[profile])+"-profile", manifest)
 	}
+}
+
+// TestHomeProfilesStopPastTheCaps: a home's profiles stop being read once their listed rows pass
+// the row cap on their own, so the profiles after that are not read, and the rows read are
+// incomplete. The shared scanner then cuts them to the cap.
+func TestHomeProfilesStopPastTheCaps(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	fullProfiles(t, filepath.Join(home, homeProfilesRel), maxRows/maxEntriesPerFile+3)
+	rows := homeRows(projectscan.HomeScope{Home: home, Owner: strconv.Itoa(os.Getuid()),
+		Wanted: func(string) bool { return true }, Continue: func() bool { return true }})
+	listed := 0
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed++
+			if r.ScanComplete {
+				t.Fatalf("row %+v complete, want every row incomplete", r)
+			}
+		}
+	}
+	if listed <= maxRows || listed > maxRows+maxEntriesPerFile+1 {
+		t.Errorf("%d listed rows, want past %d by at most one profile", listed, maxRows)
+	}
+}
+
+// TestSystemPassStopsAtTheCaps: once the accounts fill the row cap, the system pass reads nothing,
+// opens no osquery client for the per-user roster, and reports the cap.
+func TestSystemPassStopsAtTheCaps(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	fullProfiles(t, filepath.Join(home, homeProfilesRel), maxRows/maxEntriesPerFile+1)
 	generationIn(t, filepath.Join(nixStateDir, perUserRel, "alice"), "profile", 1,
 		"6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
 	counting := &countingClienter{inner: roster(map[string]string{"alice": home})}
