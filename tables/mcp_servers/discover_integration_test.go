@@ -811,6 +811,48 @@ func TestOneCancellationIsOneRow(t *testing.T) {
 	}
 }
 
+// checkEveryStopAfter runs the scan of account once uncancelled, as a control, and then cancelled
+// at each of the uncancelled scan's budget checks in turn. gate reports whether a run's rows show
+// the file the test is about was read, which selects the stop points without looking at the
+// output under test. The control must pass gate. Once a stop point passes gate, every later one
+// must too, since a later stop reads at least as much. check runs on the control and on every
+// stop point that passes gate, each of which must also report the stop, and at least one stop
+// point must pass gate.
+func checkEveryStopAfter(t *testing.T, account fsscan.UserHome, gate func([]Server) bool,
+	check func(label string, rows []Server)) {
+	t.Helper()
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	control := discoverForHome(counter, account, deadline)
+	if !gate(control) {
+		t.Fatal("the uncancelled scan does not pass the gate (fixture wrong)")
+	}
+	check("uncancelled", control)
+	tested := 0
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		label := fmt.Sprintf("cancelled at budget check %d of %d", point, counter.calls)
+		if !gate(rows) {
+			if tested > 0 {
+				t.Errorf("%s: the gate failed after an earlier stop point passed it", label)
+			}
+			continue
+		}
+		tested++
+		stopped := slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnCancelledInHome
+		})
+		if !stopped {
+			t.Errorf("%s: no cancelled_during_home row", label)
+		}
+		check(label, rows)
+	}
+	if tested == 0 {
+		t.Fatal("no cancellation point came after the gate (fixture wrong)")
+	}
+}
+
 // TestARejectedProjectListSurvivesCancellation: an oversized ~/.claude.json costs the account its
 // recorded projects, and a query cancelled at any budget check after that file was read still
 // reports project_list_unreadable beside the file's own source_too_large row.
@@ -819,36 +861,20 @@ func TestARejectedProjectListSurvivesCancellation(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
 		`{"projects":{}}`+strings.Repeat(" ", devclients.ClaudeListMaxSize+1))
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
-	deadline := time.Now().Add(time.Hour)
-	counter := &errCounter{Context: context.Background()}
-	discoverForHome(counter, account, deadline)
-	tested := 0
-	for point := range counter.calls + 1 {
-		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
-			deadline)
-		tooLarge, listed := false, false
-		for _, row := range rows {
-			if row.Warning.Code == warnSourceTooLarge && filepath.Base(row.SourcePath) == ".claude.json" {
-				tooLarge = true
-			}
-			if row.Warning.Code == warnProjectListUnreadable &&
-				row.Warning.Source == devclients.OriginClaudeJSON &&
-				row.Warning.Class == fsscan.ClassTooLarge {
-				listed = true
-			}
-		}
-		if !tooLarge {
-			continue
-		}
-		tested++
+	tooLarge := func(rows []Server) bool {
+		return slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnSourceTooLarge && filepath.Base(row.SourcePath) == ".claude.json"
+		})
+	}
+	checkEveryStopAfter(t, account, tooLarge, func(label string, rows []Server) {
+		listed := slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnProjectListUnreadable &&
+				row.Warning.Source == devclients.OriginClaudeJSON && row.Warning.Class == fsscan.ClassTooLarge
+		})
 		if !listed {
-			t.Errorf("cancelled at budget check %d of %d: no project_list_unreadable row for claude_json",
-				point, counter.calls)
+			t.Errorf("%s: no project_list_unreadable row for claude_json", label)
 		}
-	}
-	if tested == 0 {
-		t.Fatal("no cancellation point came after ~/.claude.json was read (fixture wrong)")
-	}
+	})
 }
 
 // TestAnUnparseableProjectListSurvivesCancellation: a project list that was read and does not
@@ -868,36 +894,20 @@ func TestAnUnparseableProjectListSurvivesCancellation(t *testing.T) {
 			home := t.TempDir()
 			testutil.WriteFile(t, filepath.Join(home, tc.rel), tc.body)
 			account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
-			deadline := time.Now().Add(time.Hour)
-			counter := &errCounter{Context: context.Background()}
-			discoverForHome(counter, account, deadline)
-			tested := 0
-			for point := range counter.calls + 1 {
-				rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point},
-					account, deadline)
-				parseFailed, listed := false, false
-				for _, row := range rows {
-					if row.Warning.Code == warnParseFailed && filepath.Base(row.SourcePath) ==
-						filepath.Base(tc.rel) {
-						parseFailed = true
-					}
-					if row.Warning.Code == warnProjectListUnreadable &&
-						row.Warning.Source == tc.source {
-						listed = true
-					}
-				}
-				if !parseFailed {
-					continue
-				}
-				tested++
+			parseFailed := func(rows []Server) bool {
+				return slices.ContainsFunc(rows, func(row Server) bool {
+					return row.Warning.Code == warnParseFailed &&
+						filepath.Base(row.SourcePath) == filepath.Base(tc.rel)
+				})
+			}
+			checkEveryStopAfter(t, account, parseFailed, func(label string, rows []Server) {
+				listed := slices.ContainsFunc(rows, func(row Server) bool {
+					return row.Warning.Code == warnProjectListUnreadable && row.Warning.Source == tc.source
+				})
 				if !listed {
-					t.Errorf("cancelled at budget check %d of %d: no project_list_unreadable row for %s",
-						point, counter.calls, tc.source)
+					t.Errorf("%s: no project_list_unreadable row for %s", label, tc.source)
 				}
-			}
-			if tested == 0 {
-				t.Fatalf("no cancellation point came after %s was read (fixture wrong)", tc.rel)
-			}
+			})
 		})
 	}
 }
@@ -915,38 +925,24 @@ func TestParsedListFindingsSurviveCancellation(t *testing.T) {
 		"[mcp_servers.b]\ncommand = \"npx\"\n\n[projects."+strconv.Quote(outside+"2")+
 			"]\ntrust_level = \"trusted\"\n")
 	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
-	deadline := time.Now().Add(time.Hour)
-	counter := &errCounter{Context: context.Background()}
-	discoverForHome(counter, account, deadline)
-	tested := 0
-	for point := range counter.calls + 1 {
-		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
-			deadline)
-		servers, stopped := map[string]bool{}, false
+	bothRead := func(rows []Server) bool {
+		servers := map[string]bool{}
+		for _, row := range rows {
+			servers[row.rawName] = true
+		}
+		return servers["a"] && servers["b"]
+	}
+	checkEveryStopAfter(t, account, bothRead, func(label string, rows []Server) {
 		var outsideRows []warning
 		for _, row := range rows {
-			if row.rawName != "" {
-				servers[row.rawName] = true
-			}
-			switch row.Warning.Code {
-			case warnProjectOutsideHome:
+			if row.Warning.Code == warnProjectOutsideHome {
 				outsideRows = append(outsideRows, row.Warning)
-			case warnCancelledInHome:
-				stopped = true
 			}
 		}
-		if !servers["a"] || !servers["b"] {
-			continue
-		}
-		tested++
 		if len(outsideRows) != 1 || outsideRows[0].Count != 2 {
-			t.Errorf("cancelled at budget check %d of %d (stopped=%v): project_outside_home rows %+v, want one with count 2",
-				point, counter.calls, stopped, outsideRows)
+			t.Errorf("%s: project_outside_home rows %+v, want one with count 2", label, outsideRows)
 		}
-	}
-	if tested == 0 {
-		t.Fatal("no cancellation point came after both lists were read (fixture wrong)")
-	}
+	})
 }
 
 // changeAt runs change once, at the budget check numbered remaining, and never cancels.
