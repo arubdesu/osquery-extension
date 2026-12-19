@@ -1421,6 +1421,33 @@ func TestPerUserRosterAsksForNamedAccounts(t *testing.T) {
 	}
 }
 
+// TestDefaultProfileThroughAnotherLink: a ~/.nix-profile naming an entry whose link is not a
+// generation link, such as one to another profile, reaches a profile the reader does not
+// establish, so default_profile is left out and counted on every generation row, and the rows are
+// incomplete.
+func TestDefaultProfileThroughAnotherLink(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, dir, "other", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	symlink(t, "profile", filepath.Join(dir, "alias"))
+	symlink(t, filepath.Join(dir, "alias"), filepath.Join(home, userProfileLink))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 2 {
+		t.Fatalf("generations = %v", generations)
+	}
+	for _, generation := range generations {
+		if generation["default_profile"] != "" || generation["scan_complete"] != "0" {
+			t.Errorf("generation %s = %v, want default_profile left out and incomplete", generation["name"], generation)
+		}
+	}
+	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=2]") {
+		t.Errorf("warnings = %s", joined)
+	}
+}
+
 // TestDefaultProfileOtherCase: a ~/.nix-profile naming a profile with other case reaches it on a
 // volume that ignores case and not on one that does not, so default_profile is left out and
 // counted, and the row is incomplete.

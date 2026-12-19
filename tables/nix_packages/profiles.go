@@ -202,6 +202,10 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 	}
 	profiles := 0
+	// defaultUnmodeled is set when a user profile link names an entry whose link is not a
+	// generation link, such as a link to another profile, so the profile on PATH is not
+	// established.
+	defaultUnmodeled := false
 	for _, name := range names {
 		if generationLinkRe.MatchString(name) && !hasGenerations[name] {
 			continue
@@ -228,7 +232,11 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			break
 		}
 		profiles++
+		unmodeledBefore := tally.unmodeledLinks
 		found, halted := reader.profile(name, target, &tally)
+		if tally.unmodeledLinks > unmodeledBefore && reader.namesDefault(name) {
+			defaultUnmodeled = true
+		}
 		found = reader.stamp(found)
 		if reader.admit != nil {
 			found = reader.admit(found)
@@ -237,6 +245,15 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		if halted {
 			stopped = true
 			break
+		}
+	}
+	if defaultUnmodeled {
+		for index := range rows {
+			if rows[index].Entry.Source == sourceGeneration && rows[index].Entry.DefaultProfile != "" {
+				rows[index].Entry.DefaultProfile = ""
+				rows[index].ScanComplete = false
+				tally.droppedValues++
+			}
 		}
 	}
 	for _, finding := range []struct {
@@ -267,6 +284,17 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 	}
 	return rows, stopped, tally.unattributed
+}
+
+// namesDefault reports whether a user profile link names the entry name in this directory, in
+// any case, since a volume that ignores case reaches it either way.
+func (reader profileReader) namesDefault(name string) bool {
+	if reader.accountless {
+		return false
+	}
+	entry := filepath.Join(reader.dir, name)
+	return reader.defaultTarget.target != "" && strings.EqualFold(reader.defaultTarget.target, entry) ||
+		reader.defaultTarget.fallback != "" && strings.EqualFold(reader.defaultTarget.fallback, entry)
 }
 
 // linkStatHook runs in readOwnedLink between the first stat of a link and the read of its
