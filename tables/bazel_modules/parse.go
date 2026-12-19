@@ -3,7 +3,9 @@ package bazel_modules
 import (
 	"bytes"
 	"encoding/json"
+	"hash/maphash"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,7 +102,7 @@ type lockResult struct {
 
 // parseLock reads a MODULE.bazel.lock.
 func parseLock(data []byte) lockResult {
-	if !json.Valid(data) {
+	if !json.Valid(data) || !uniqueKeys(data) {
 		return lockResult{Malformed: true}
 	}
 	var top map[string]json.RawMessage
@@ -394,27 +396,109 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 }
 
 // forEachMember calls visit with each member of a JSON object in order, and reports false when
-// raw is not an object, a key repeats, or visit returns false. raw is valid JSON.
+// raw is not an object or visit returns false. raw is valid JSON that uniqueKeys accepted.
 func forEachMember(raw json.RawMessage, visit func(key string, value json.RawMessage) bool) bool {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
 		return false
 	}
-	seen := map[string]struct{}{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		key, isKey := token.(string)
 		if err != nil || !isKey {
 			return false
 		}
-		if _, repeated := seen[key]; repeated {
-			return false
-		}
-		seen[key] = struct{}{}
 		var value json.RawMessage
 		if decoder.Decode(&value) != nil || !visit(key, value) {
 			return false
+		}
+	}
+	return true
+}
+
+// maxSmallObject is the number of keys an object's keys are compared with one by one before they
+// go into a map.
+const maxSmallObject = 32
+
+// keyLevel is one open object or array in uniqueKeys: the hashes of an object's keys so far.
+type keyLevel struct {
+	object bool
+	small  []uint64
+	large  map[uint64]struct{}
+}
+
+// uniqueKeys reports whether no JSON object in data has a key twice, compared after unescaping.
+// Gson refuses a map key twice and reads a member twice into a record, where the first value can
+// fail, and Bazel never writes one, so a file with one is malformed. data is valid JSON. Keys are
+// compared by a 64-bit hash, so the memory is a few words per key.
+func uniqueKeys(data []byte) bool {
+	seed := maphash.MakeSeed()
+	var stack []keyLevel
+	expectKey := false
+	for index := 0; index < len(data); index++ {
+		switch data[index] {
+		case '{', '[':
+			object := data[index] == '{'
+			if len(stack) < cap(stack) {
+				stack = stack[:len(stack)+1]
+				top := &stack[len(stack)-1]
+				top.object, top.small, top.large = object, top.small[:0], nil
+			} else {
+				stack = append(stack, keyLevel{object: object})
+			}
+			expectKey = object
+		case '}', ']':
+			stack = stack[:len(stack)-1]
+			expectKey = false
+		case ',':
+			expectKey = len(stack) > 0 && stack[len(stack)-1].object
+		case '"':
+			end, escaped := index+1, false
+			for data[end] != '"' {
+				if data[end] == '\\' {
+					escaped = true
+					end++
+				}
+				end++
+			}
+			if expectKey {
+				key := data[index+1 : end]
+				if escaped {
+					var text string
+					if json.Unmarshal(data[index:end+1], &text) != nil {
+						return false
+					}
+					key = []byte(text)
+				}
+				if !stack[len(stack)-1].add(maphash.Bytes(seed, key)) {
+					return false
+				}
+				expectKey = false
+			}
+			index = end
+		}
+	}
+	return true
+}
+
+// add records a key's hash in the object, and reports false when it is there already.
+func (level *keyLevel) add(hash uint64) bool {
+	if level.large != nil {
+		if _, repeated := level.large[hash]; repeated {
+			return false
+		}
+		level.large[hash] = struct{}{}
+		return true
+	}
+	if slices.Contains(level.small, hash) {
+		return false
+	}
+	level.small = append(level.small, hash)
+	if len(level.small) > maxSmallObject {
+		level.large = make(map[uint64]struct{}, 2*len(level.small))
+		for _, seen := range level.small {
+			level.large[seen] = struct{}{}
 		}
 	}
 	return true

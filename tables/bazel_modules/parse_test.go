@@ -225,3 +225,61 @@ func TestParseLockRootKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestParseLockDuplicateKeys: a key twice in any object, after unescaping, makes the file
+// malformed, as Gson reads the first value too and Bazel never writes one.
+func TestParseLockDuplicateKeys(t *testing.T) {
+	for name, data := range map[string]string{
+		"top level": `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/a/1.0/MODULE.bazel": "bad-hash"}, ` +
+			`"registryFileHashes": {"https://bcr.bazel.build/modules/b/1.0/MODULE.bazel": "` + sumA + `"}, ` +
+			`"selectedYankedVersions": {}, "moduleExtensions": {}}`,
+		"escaped": `{"lockFileVersion": 28, "registryFileHashes": {}, "selectedYankedVersions": {}, ` +
+			`"moduleExtensions": {"//:e.bzl%e": {"general": {"generatedRepoSpecs": {}, "generatedRepoSpecs": {}}}}}`,
+	} {
+		if result := parseLock([]byte(data)); !result.Malformed {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	same := `{"lockFileVersion": 28, "registryFileHashes": {}, "selectedYankedVersions": {}, ` +
+		`"moduleExtensions": {"//:e.bzl%e": {"general": {"a": {"x": 1}, "b": {"x": [{"x": "\"x\""}, {"x": 2}]}}}}}`
+	if result := parseLock([]byte(same)); result.Malformed {
+		t.Errorf("one key in several objects: %+v", result)
+	}
+}
+
+// TestParseLockKeyCheckAllocations: a file at the size cap of small objects, or of one object
+// with many keys, allocates a bounded multiple of its size while its keys are compared.
+func TestParseLockKeyCheckAllocations(t *testing.T) {
+	if raceEnabled || testing.Short() {
+		t.Skip("allocation bound does not apply under -race or -short")
+	}
+	for name, member := range map[string]func(int) string{
+		"small objects": func(int) string { return `{"a":0}` },
+		"many keys":     func(index int) string { return fmt.Sprintf(`"%x":0`, index) },
+	} {
+		var builder strings.Builder
+		builder.WriteString(`{"x":[`)
+		if name == "many keys" {
+			builder.WriteString(`{`)
+		}
+		for index := 0; builder.Len() < maxLockFileSize-200; index++ {
+			if index > 0 {
+				builder.WriteString(",")
+			}
+			builder.WriteString(member(index))
+		}
+		if name == "many keys" {
+			builder.WriteString(`}`)
+		}
+		builder.WriteString("]}")
+		data := []byte(builder.String())
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		parseLock(data)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 12*uint64(len(data)) {
+			t.Errorf("%s: allocated %d bytes for %d", name, allocated, len(data))
+		}
+	}
+}
