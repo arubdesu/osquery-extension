@@ -83,15 +83,15 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"tilde-fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n~~~~\n" + header + "~~~\n| `one` | a wrong sentence | none |\n~~~~\n", false},
 		{"only a pre copy", "<pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n</pre>\n", true},
 		{"pre example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<PRE class=\"x\">\n" + header + "| `one` | a wrong sentence | none |\n</Pre>\n", false},
-		{"catalog after a pre block", "<pre>\ncode\n</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"catalog after a pre block", "<pre>\ncode\n</pre>\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		// cmark-gfm ends a <script>, <pre>, <style> or <textarea> block at any of the four closing
 		// tags, and its spacechar includes a vertical tab and a form feed after the name.
 		{"catalog after a pre block closed by another closing tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre>\ncode\n</SCRIPT>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"pre example opened with a form feed", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre\f>\n\n" + header + "| `one` | a wrong sentence | none |\n</pre>\n", false},
 		{"pre example opened with a vertical tab", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<pre\v>\n\n" + header + "| `one` | a wrong sentence | none |\n</pre>\n", false},
-		{"catalog after a one-line pre block", "<pre>code</pre>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"catalog after a one-line pre block", "<pre>code</pre>\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"only a copy in a declaration", "<!DOCTYPE html\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n>\n", true},
-		{"catalog after a lowercase declaration line", "<!doctype html\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
+		{"catalog after a lowercase declaration line", "<!doctype html\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"only a copy in a source block", "<source src=\"a\"> text\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"only a copy in a div block", "<div>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"catalog after a div block and a blank line", "<div>\n" + header + "| `one` | a wrong sentence | none |\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
@@ -138,6 +138,12 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"fence in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> ```\n> code\n> ```\n", true},
 		{"unclosed fence in a list item before the catalog", "- item\n\n  ```\n  code\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"unclosed fence in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n\n  ```\n  code\n\n" + header + "| `one` | a wrong sentence | none |\n\n```\ncode\n```\n", true},
+		// A catalog header must follow a blank line: after a table it renders as a body row, and
+		// after a Setext underline a whole-tag line starts an HTML block that holds it.
+		{"catalog header after another table", "| Example | Value | Notes |\n| --- | --- | --- |\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"catalog header after a body row without pipes", "| Example | Value | Notes |\n| --- | --- | --- |\nrow\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"only a copy after a Setext heading and a whole tag", "Title\n===\n<x>\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"catalog header after a heading", "## Codes\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},

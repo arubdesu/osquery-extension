@@ -70,8 +70,14 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	// whole tag cannot interrupt. It errs toward open, which makes such a line paragraph text and
 	// checks a catalog after it, rather than skipping a rendered one.
 	paragraph := false
+	// previous is the line before this one. A catalog header must follow a blank line or start
+	// the file, as markdownlint's MD058 asks, because after another line it can be a body row of
+	// a table above or text in an HTML block whose start the scanner misjudged.
+	previous := ""
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
+		afterBlank := strings.Trim(previous, " \t") == ""
+		previous = line
 		if fence != "" {
 			if closesFence(line, fence) {
 				fence = ""
@@ -149,6 +155,9 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// or with other spacing still starts a checked table. A line indented four columns or
 		// more is code, not a header.
 		wantDelimiter = columns < 4 && strings.Contains(line, "|") && catalogHeaderCells(line)
+		if wantDelimiter && !afterBlank {
+			t.Errorf("%s: catalog header does not follow a blank line: %s", readme, line)
+		}
 		// A table in a block quote or a list item renders, but this scanner does not follow
 		// container blocks, so a header in one fails rather than leaving the table unchecked. A
 		// header indented four columns or more fails too: it is an indented code line at the
