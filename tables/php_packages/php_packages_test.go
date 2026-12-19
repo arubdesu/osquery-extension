@@ -709,6 +709,52 @@ func TestAHomeAuthJSONDoesNotWidenAConfigFinding(t *testing.T) {
 	}
 }
 
+// TestAProjectAuthJSONLeavesTheLockIncomplete: Composer stops on a project auth.json it cannot
+// read or decode before it reads composer.lock, so a present one, which the table never opens,
+// lists the lock file's rows incomplete and withholds plugin_allowed, beside
+// php_project_auth_unread. So does a composer.json that is a symbolic link, as Composer reads the
+// auth.json beside its target.
+func TestAProjectAuthJSONLeavesTheLockIncomplete(t *testing.T) {
+	home, project := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+		lockFile: lockWith(installersEntry, monologEntry), installedDefaultFile: installedWith(nil, installersEntry)})
+	auth := filepath.Join(project, authFile)
+	testutil.WriteFile(t, auth, `{`)
+	if runtime.GOOS != "windows" {
+		// The table looks at auth.json without opening it.
+		if err := os.Chmod(auth, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, authFile, warnProjectAuthUnread) || hasWarning(rows, authFile, warnHomeAuthUnread) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.Remove(auth); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "shared", manifestFile)
+	testutil.WriteFile(t, target, `{"config":{"allow-plugins":true}}`)
+	if err := os.Remove(filepath.Join(project, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(project, manifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("linked composer.json: packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAVendorDirIsFollowedOrWithheld: a relative vendor-dir in composer.json or the home's
 // config.json moves the install record, an absolute or `..` one is withheld with
 // php_vendor_dir_unread, and an unreadable config.json leaves the record unread unless the

@@ -22,6 +22,7 @@ const (
 	warnHomeUnread          warnCode = "php_composer_home_unread"
 	warnHomeUndetermined    warnCode = "php_composer_home_undetermined"
 	warnHomeAuthUnread      warnCode = "php_composer_auth_unread"
+	warnProjectAuthUnread   warnCode = "php_project_auth_unread"
 	warnEntriesDropped      warnCode = "entries_dropped"
 	warnValuesDropped       warnCode = "values_dropped"
 	warnEntriesTruncated    warnCode = "entries_truncated"
@@ -76,6 +77,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"settings and which can set vendor-dir, allow-plugins, lock and preferred-install or stop " +
 		"Composer, and this table never reads it because it contains credentials, so a value " +
 		"that depends on the home's settings is not reported",
+	warnProjectAuthUnread: "this project has an auth.json beside its composer.json, or may have " +
+		"one, which Composer reads before composer.lock and any plugin and stops on when it " +
+		"cannot read or decode it, and this table never reads it because it contains " +
+		"credentials, so the lock file's packages are listed as incomplete and a plugin_allowed " +
+		"is not reported",
 	warnEntriesDropped: "entries in this Composer file have a name or version outside the " +
 		"forms this table reports, longer than it reports, or containing a known credential " +
 		"format, and are not listed",

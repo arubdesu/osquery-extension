@@ -159,6 +159,16 @@ func projectRows(states homeStates,
 			settings.allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
 			settings.allowFrom, settings.homeAllowUnknown = "", false
 		}
+		// Composer stops on a project auth.json it cannot read or decode before it reads the lock
+		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
+		// are incomplete and plugin_allowed is withheld.
+		projectAuth := !notSelected && projectAuthPresent(scope.Home, scope.Project.Rel)
+		if projectAuth {
+			report.note(authFile, projectscan.Warning{Code: warnProjectAuthUnread},
+				settingAllow|settingLock)
+			settings.allow, settings.allowFrom = allowLayer{state: layerUnknown}, authFile
+			settings.homeAllowUnknown = false
+		}
 		if lock.Present {
 			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
 			lockUnknown := !notSelected && settings.lock.state == layerUnknown
@@ -166,7 +176,7 @@ func projectRows(states homeStates,
 			// reads composer.lock for any command, so every row is incomplete.
 			allowStops := !notSelected && settings.allow.mayStop()
 			report.entries(lock, lockFile, settings,
-				notSelected || disabled || lockUnknown || allowStops || lock.NoDevList)
+				notSelected || disabled || lockUnknown || allowStops || lock.NoDevList || projectAuth)
 			if lock.NoDevList {
 				// A default install reads the lock file with its dev requirements and refuses
 				// one without them (InstallCommand.php:137, Installer.php:787 at 2.11.4), and
@@ -186,6 +196,9 @@ func projectRows(states homeStates,
 			}
 			if allowStops {
 				report.blame(settings.allowFrom, settingAllow)
+			}
+			if projectAuth {
+				report.blame(authFile, settingLock)
 			}
 		}
 		read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
@@ -312,17 +325,24 @@ func (report *reporter) reportedFinding(file string, finding *projectscan.Warnin
 // once. A file with no such finding, such as a composer.json the scan already reported, adds no
 // row.
 func (report *reporter) blame(file string, setting settingMask) {
+	report.blameFrom(file, setting, false)
+}
+
+// blameFrom is blame, with viaHome set when the home's config.json is blamed, which blames the
+// home's composer.json and auth.json and not the project's auth.json.
+func (report *reporter) blameFrom(file string, setting settingMask, viaHome bool) {
 	if file == "" {
 		return
 	}
 	if file == homeConfigFile {
 		for _, also := range report.homeAlso {
-			report.blame(also, setting)
+			report.blameFrom(also, setting, true)
 		}
 	}
 	findings := report.settingsFindings[file]
 	for index := range findings {
-		if findings[index].reported || findings[index].settings&setting == 0 {
+		if findings[index].reported || findings[index].settings&setting == 0 ||
+			viaHome && findings[index].warning.Code == warnProjectAuthUnread {
 			continue
 		}
 		findings[index].reported, report.reported[file] = true, true

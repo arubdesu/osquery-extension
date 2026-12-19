@@ -474,6 +474,21 @@ func authPresent(home, rel string) bool {
 	return err == nil || fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
 }
 
+// projectAuthPresent reports whether a project whose composer.json is there has an auth.json, or
+// may have one, beside it. Factory::createComposer reads the auth.json beside the composer.json's
+// realpath, and JsonFile::validateSchema and JsonFile::read throw on one it cannot read or decode,
+// before it reads composer.lock or loads any plugin (Factory.php:341-346 and JsonFile.php:99-106,
+// 205-215 at 2.11.4). auth.json is looked at as authPresent looks at a Composer home's, never
+// opened, and a composer.json that is a symbolic link, whose target's directory is not looked
+// at, counts as one that may have an auth.json beside it.
+func projectAuthPresent(home, rel string) bool {
+	if info, err := lstatBelow(home, filepath.Join(rel, manifestFile)); err == nil &&
+		info.Mode()&os.ModeSymlink != 0 {
+		return true
+	}
+	return authPresent(home, rel)
+}
+
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent
 // file is the unset layer. One that could not be read is unknown, with the read's finding, and
 // one that could not be parsed is unknown, with php_settings_unusable.
