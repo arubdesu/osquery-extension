@@ -548,7 +548,7 @@ func TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete(t *testing.T) {
 		{`{"config":{"allow-plugins":null}}`, "", `{}`, homeConfigFile, false},
 		{`{"config":{"allow-plugins":[true]}}`, "", `{"config":{"allow-plugins":{"acme/*":true}}}`, homeConfigFile, false},
 		{"", `{"config":{"allow-plugins":{"0":true}}}`, `{"config":{"allow-plugins":true}}`, manifestFile, false},
-		{`{"config":{"allow-plugins":"x"}}`, `{}`, `{"config":{"allow-plugins":true}}`, manifestFile, false},
+		{`{"config":{"allow-plugins":"x"}}`, `{}`, `{"config":{"allow-plugins":true}}`, homeConfigFile, false},
 		{`{"config":{"allow-plugins":null}}`, "", `{"config":{"allow-plugins":true}}`, "", true},
 		{`{"config":{"allow-plugins":"x"}}`, `{"config":{"allow-plugins":true}}`, `{"config":{"allow-plugins":true}}`, "", true},
 	} {
