@@ -334,6 +334,24 @@ func TestALockWithoutComposerJSONIsNotSelected(t *testing.T) {
 	}
 }
 
+// TestAProjectWithoutComposerJSONRunsNoPlugin: Composer refuses to run in a directory without a
+// composer.json, so a plugin in its lock file or install record reads plugin_allowed = 0 even when
+// the home's config.json allows every plugin.
+func TestAProjectWithoutComposerJSONRunsNoPlugin(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{lockFile: lockWith(installersEntry),
+		installedDefaultFile: installedWith(nil, installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile),
+		`{"config":{"allow-plugins":true}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		"composer/installers@v2.3.0 composer.lock plugin=1/0 complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/0 complete=1",
+	}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, want %v; warnings %v", got, want, warnings(rows))
+	}
+}
+
 // TestALockFileTheSettingsDisableIsIncomplete: Composer ignores composer.lock when the merged
 // lock setting is false, so its packages are listed incomplete with php_lockfile_disabled, and a
 // lock setting this table does not read leaves them incomplete beside php_settings_unusable.

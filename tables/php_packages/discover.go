@@ -109,7 +109,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // the composer.phar. The project's composer.json is merged over the Composer home's config.json
 // for vendor-dir, allow-plugins and lock. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
-// php_lockfile_not_selected, and ignores it when the merged lock is false (Factory::createComposer
+// php_lockfile_not_selected, and every plugin of a project without one reads plugin_allowed = 0,
+// as Composer does not run there, and Composer ignores the lock file when the merged lock is false (Factory::createComposer
 // at 2.11.4), so a lock file is listed incomplete then, with php_lockfile_disabled, and when the
 // lock a settings file gives is not known, beside that file's finding. A project that is a Composer home, recorded or named by
 // project_path, has its install record listed with the global install's rules: by homeRows alone
@@ -137,8 +138,14 @@ func projectRows(states homeStates,
 			project = unknownLayer
 		}
 		settings := mergeSettings(state.layer, homeConfigFile, project, manifestFile)
+		notSelected := !manifest.Present && !manifest.Noted
+		if notSelected {
+			// Without a composer.json, createComposer throws before it loads the install record
+			// or any plugin (Factory.php:303-311 at 2.11.4), so no plugin here runs.
+			settings.allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
+			settings.allowFrom, settings.homeAllowUnknown = "", false
+		}
 		if lock.Present {
-			notSelected := !manifest.Present && !manifest.Noted
 			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
 			lockUnknown := !notSelected && settings.lock.state == layerUnknown
 			report.entries(lock, lockFile, settings, notSelected || disabled || lockUnknown)
