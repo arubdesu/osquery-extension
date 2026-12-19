@@ -683,3 +683,24 @@ func TestBazeliskLegacyTruncated(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelFormatURLVersionExpanded: %v expands to the fixed version Bazelisk passes, so a URL
+// that looks like a credential only with it counts as one, and with a relative version, which
+// Bazelisk resolves from a release list, the column is NULL and counted.
+func TestBazelFormatURLVersionExpanded(t *testing.T) {
+	for _, test := range []struct{ version, format, credential, complete string }{
+		{"7.4.1-token", "https://mirror.example.com/%v=opaque", "1", "1"},
+		{"latest", "https://mirror.example.com/%v=opaque", "", "0"},
+		{"latest", "https://mirror.example.com/bazel-%o", "0", "1"},
+		{"7.4.1", "https://mirror.example.com/%v=opaque", "0", "1"},
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: test.version, "MODULE.bazel": "",
+			bazeliskrcFile: "BAZELISK_FORMAT_URL=" + test.format})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_url_credential"] != test.credential ||
+			rows[0]["scan_complete"] != test.complete || rows[0]["distribution_host"] != "mirror.example.com" ||
+			(test.complete == "0") != strings.Contains(warned, ".bazeliskrc: ") {
+			t.Errorf("%s %s: rows = %v, warnings = %s", test.version, test.format, rows, warned)
+		}
+	}
+}
