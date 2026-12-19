@@ -252,8 +252,11 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		return content
 	}
 	// The jar's name must state the version, as a name outside the version grammar is not in
-	// content.jars. The top directory's name and the jar's are compared with it by inspect.
-	if strings.TrimSuffix(strings.TrimPrefix(jars[0], "maven-core-"), ".jar") != version {
+	// content.jars, or the same snapshot as versionsAgree reads it, so a jar named by its
+	// timestamped build agrees with a -SNAPSHOT receipt. The top directory's name and the jar's
+	// are compared with it by inspect.
+	if named := strings.TrimSuffix(strings.TrimPrefix(jars[0], "maven-core-"), ".jar"); named != version &&
+		(!mavenVersionRe.MatchString(named) || !versionsAgree(toolMaven, []string{named, version}, nil)) {
 		content.differs = true
 		return content
 	}

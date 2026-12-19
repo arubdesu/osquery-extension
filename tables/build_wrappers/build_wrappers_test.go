@@ -1193,6 +1193,26 @@ func TestMavenTimestampedSnapshotHome(t *testing.T) {
 	}
 }
 
+// TestMavenTimestampedSnapshotJarName: a maven-core jar named by its timestamped build agrees
+// with its 4.1.0-SNAPSHOT receipt, and a jar named by another build still differs from the
+// directory's name.
+func TestMavenTimestampedSnapshotJarName(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	snapshot := "apache-maven-4.1.0-20250710.120440-1"
+	core := jarWith(t, mavenBuildEntry, "version=4.1.0-SNAPSHOT\n")
+	got, found := homeRows(t, map[string]string{
+		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                               "zip",
+		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250710.120440-1.jar": core,
+		m + snapshot + "-bin/3c3c3c3c/" + snapshot + "-bin.zip":                                               "zip",
+		m + snapshot + "-bin/3c3c3c3c/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250711.000000-2.jar": core,
+	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	want := []string{"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c   1 0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
 // TestMavenTimestampedSnapshotsDiffer: a timestamped snapshot equals only itself or the same base
 // with -SNAPSHOT, so a directory named for one build whose jar states another is not complete.
 func TestMavenTimestampedSnapshotsDiffer(t *testing.T) {
