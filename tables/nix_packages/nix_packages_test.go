@@ -1658,6 +1658,28 @@ func TestPerUserTruncatedWithParentNamed(t *testing.T) {
 	if want := []string{perUserDir, zoe}; !slices.Equal(truncatedUnder, want) {
 		t.Errorf("%s under %q, want %q", warnProfilesTruncated, truncatedUnder, want)
 	}
+	// Without per-user named, the cap goes only under the named directories the listing did not
+	// reach, so a directory it read gets no copy, and naming only that one gets no row.
+	for _, test := range []struct {
+		wanted map[string]struct{}
+		want   []string
+	}{
+		{map[string]struct{}{zoe: {}, read: {}}, []string{zoe}},
+		{map[string]struct{}{read: {}}, nil},
+	} {
+		rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+			clienter: roster(map[string]string{"alice": t.TempDir()}), wanted: test.wanted,
+			room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+		var under []string
+		for _, scoped := range scopeDiagnostics(rows, nil, test.wanted) {
+			if scoped.Warning.Code == warnProfilesTruncated {
+				under = append(under, scoped.ProjectPath)
+			}
+		}
+		if !slices.Equal(under, test.want) {
+			t.Errorf("wanted %v: %s under %q, want %q", test.wanted, warnProfilesTruncated, under, test.want)
+		}
+	}
 }
 
 // TestPerUserRosterNotAskedPastBudget: a budget that runs out while the roster client opens
