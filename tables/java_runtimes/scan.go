@@ -939,8 +939,17 @@ func forwardedHome(dir gradleDir, dirPath, home string) (sub string, ok bool) {
 
 // hasHome reports whether a directory's Contents/Home may be there: it opens with links refused,
 // as a directory or a file, which Gradle's File.exists() takes as there too, or the open fails
-// for a reason other than its absence, such as a link on the way, which Gradle would follow.
+// for a reason other than its absence, such as a link on the way, which Gradle would follow. In
+// a home, the directory's Contents is probed first, so nothing is opened in one stored elsewhere:
+// such a Contents may have a Contents/Home, and the read that follows reports where it is stored.
 func (rd reader) hasHome(dirRel string) bool {
+	if rd.home {
+		if finding, absent := rd.probe(filepath.Join(dirRel, "Contents"), false); absent {
+			return false
+		} else if finding != nil {
+			return true
+		}
+	}
 	file, err := fsscan.OpenBeneath(rd.base, filepath.Join(dirRel, bundleHome))
 	if err == nil {
 		_ = file.Close()
@@ -1116,16 +1125,21 @@ func (rd reader) runtime(loc location, homeRel string) (rows []row, link, done, 
 	if !rd.proceed() {
 		return nil, false, false, true
 	}
-	// A bundle home is below the runtime directory that was probed, and can be a mount point too,
-	// so in a home it is probed before its release file is read. One stored elsewhere, or that
-	// could not be opened, is there and not read: it is the folder's finding, and no other home of
-	// the entry is tried. A probe of the home reaches a mount at its Contents too.
+	// A bundle home and its Contents are below the runtime directory that was probed, and each can
+	// be a mount point too, so in a home each is probed before anything in it is read: the
+	// Contents, which has the Info.plist and the Home link, and then the home, which has the
+	// release file. A probe sees only the filesystem of the directory it opens, so a mount at the
+	// home does not show a mount at its Contents. One stored elsewhere, or that could not be
+	// opened, is there and not read: it is the folder's finding, and no other home of the entry is
+	// tried.
 	bundled := filepath.Base(homeRel) == "Home" && filepath.Base(filepath.Dir(homeRel)) == "Contents"
 	if rd.home && bundled {
-		if finding, absent := rd.probe(homeRel, false); absent {
-			return nil, false, false, false
-		} else if finding != nil {
-			return []row{about("", *finding)}, false, true, false
+		for _, dirRel := range []string{filepath.Dir(homeRel), homeRel} {
+			if finding, absent := rd.probe(dirRel, false); absent {
+				return nil, false, false, false
+			} else if finding != nil {
+				return []row{about("", *finding)}, false, true, false
+			}
 		}
 	}
 	data, err := fsscan.ReadProjectFile(rd.base, homeRel, releaseFile,

@@ -3,6 +3,7 @@
 package java_runtimes
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"os"
@@ -1640,18 +1641,30 @@ func TestAContentsThatCannotBeOpenedLeavesTheInfoPlistUndecided(t *testing.T) {
 	}
 }
 
-// TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead: in a home, a bundle's Contents/Home, and
-// the Contents of a directory that may be its own home, can be mount points below the runtime
-// directory that was probed, so each is probed before it is read. One on a network filesystem the
-// home is not on is counted in java_folder_stored_elsewhere and nothing in it is read, while one
-// on the home's own storage, and a system folder's, is read wherever it is stored.
+// TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead: in a home, a bundle's Contents/Home and
+// its Contents, and the Contents of a directory that may be its own home, can be mount points
+// below the runtime directory that was probed. A probe sees only the filesystem of the directory
+// it opens, so each is probed before anything in it is read or looked up. One on a network
+// filesystem the home is not on is counted in java_folder_stored_elsewhere and nothing in it is
+// read, while one on the home's own storage, and a system folder's, is read wherever it is stored.
 func TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead(t *testing.T) {
 	elsewhere := projectscan.Warning{Code: warnFolderElsewhere, Class: fsscan.ClassNetworkFilesystem,
 		Count: 1}
-	gradle, mise := homeLocations("darwin")[1], homeLocations("darwin")[4]
+	darwin := homeLocations("darwin")
+	gradle, sdkman, asdf, mise, jabba, apps := darwin[1], darwin[2], darwin[3], darwin[4], darwin[5],
+		darwin[6]
+	jbr := filepath.Join("Contents", "jbr", bundleHome)
+	toBundle := filepath.Join("..", "zulu-17.jdk", bundleHome)
 	for name, testCase := range map[string]struct {
 		loc location
-		// mounted is the path probed as a network mount, relative to the entry.
+		// entry is the runtime directory's name, jdk-21 when empty.
+		entry string
+		// release is the directory with the release file, relative to the entry, Contents/Home
+		// when empty.
+		release string
+		// homeLink makes the entry's Contents/Home a link with this text.
+		homeLink string
+		// mounted is the only path probed as a network mount, relative to the entry.
 		mounted string
 		// selfHome makes the entry its own home, as mise writes it, with an Info.plist in Contents.
 		selfHome      bool
@@ -1664,17 +1677,40 @@ func TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead(t *testing.T) {
 			wantElsewhere: true},
 		"a Gradle directory's own Contents/Home": {loc: gradle, mounted: bundleHome, home: true,
 			wantElsewhere: true},
-		"a Contents mount under a Contents/Home": {loc: intellij, mounted: "Contents", home: true,
+		"an IntelliJ bundle's Contents": {loc: intellij, mounted: "Contents", home: true,
 			wantElsewhere: true},
+		"a jabba bundle's Contents": {loc: jabba, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"an SDKMAN bundle's Contents": {loc: sdkman, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"an asdf bundle's Contents": {loc: asdf, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"a mise bundle's Contents": {loc: mise, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"a Gradle directory's own Contents": {loc: gradle, mounted: "Contents", home: true,
+			wantElsewhere: true},
+		"an app's runtime Contents": {loc: apps, entry: "IDE.app", release: jbr,
+			mounted: filepath.Dir(jbr), home: true, wantElsewhere: true},
+		"a Gradle Contents with a Home link into a bundle": {loc: gradle,
+			release: filepath.Join("zulu-17.jdk", bundleHome), homeLink: toBundle, mounted: "Contents",
+			home: true, wantElsewhere: true},
+		"the Contents of a bundle a Gradle Home link leads to": {loc: gradle,
+			release: filepath.Join("zulu-17.jdk", bundleHome), homeLink: toBundle,
+			mounted: filepath.Join("zulu-17.jdk", "Contents"), home: true, wantElsewhere: true},
 		"the Contents of a directory that is its own home": {loc: mise, mounted: "Contents",
 			selfHome: true, home: true, wantRuntime: true, wantElsewhere: true},
 		"a bundle home on the home's own storage": {loc: intellij, mounted: bundleHome, home: true,
 			storage: fsscan.ClassNetworkFilesystem, wantRuntime: true},
+		"a bundle's Contents on the home's own storage": {loc: intellij, mounted: "Contents",
+			home: true, storage: fsscan.ClassNetworkFilesystem, wantRuntime: true},
 		"a bundle home in a system folder": {loc: intellij, mounted: bundleHome, wantRuntime: true},
+		"a bundle's Contents in a system folder": {loc: intellij, mounted: "Contents",
+			wantRuntime: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base := filepath.Join(t.TempDir(), "alice")
-			top := filepath.Join(base, testCase.loc.folder, "jdk-21")
+			entry := cmp.Or(testCase.entry, "jdk-21")
+			top := filepath.Join(base, testCase.loc.folder, entry)
 			if testCase.selfHome {
 				testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
 				testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile),
@@ -1683,7 +1719,16 @@ func TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead(t *testing.T) {
 					t.Skipf("symlinks unavailable here: %v", err)
 				}
 			} else {
-				testutil.WriteFile(t, filepath.Join(top, bundleHome, releaseFile), zuluRelease)
+				testutil.WriteFile(t, filepath.Join(top, cmp.Or(testCase.release, bundleHome),
+					releaseFile), zuluRelease)
+			}
+			if testCase.homeLink != "" {
+				if err := os.MkdirAll(filepath.Join(top, "Contents"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(testCase.homeLink, filepath.Join(top, bundleHome)); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
 			}
 			mountRel, err := filepath.Rel(base, filepath.Join(top, testCase.mounted))
 			if err != nil {
@@ -1691,9 +1736,11 @@ func TestABundleHomeOrContentsOnAnotherFilesystemIsNotRead(t *testing.T) {
 			}
 			saved := seams
 			t.Cleanup(func() { seams = saved })
-			// A probe of the mount point, or of a path in it, reports the mount's filesystem.
+			// Only a probe of the mount point itself reports the mount's filesystem, as for a
+			// directory below it that is a mount of the home's own storage, such as a local
+			// Contents/Home in a network Contents.
 			seams.ProbeProject = func(probeBase, rel string) error {
-				if rel == mountRel || strings.HasPrefix(rel, mountRel+string(filepath.Separator)) {
+				if rel == mountRel {
 					return fsscan.ErrNetworkFilesystem
 				}
 				return saved.ProbeProject(probeBase, rel)
