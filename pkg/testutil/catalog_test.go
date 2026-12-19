@@ -86,6 +86,12 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"catalog after a div block and a blank line", "<div>\n" + header + "| `one` | a wrong sentence | none |\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"only a copy in a block after a table-ending tag", header + "| `one` | the first sentence | none |\n<details>\n" + header + "| `two` | the second sentence | none |\n", true},
 		{"commented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<!--\n" + header + "| `one` | a wrong sentence | none |\n-->\n", false},
+		// A line holding one whole tag in cmark-gfm's attribute grammar starts a block a blank line
+		// ends; a tag outside that grammar, such as an attribute value starting with =, is paragraph
+		// text, and a table after it renders.
+		{"example after a whole custom tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x-a b=c d='e' f=\"g\" h />\n" + header + "| `one` | a wrong sentence | none |\n", false},
+		{"catalog after a malformed tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x a==b>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"catalog after a closing tag with an attribute", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n</x a>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},
 		{"catalog after a closed fence", "```\ncode\n```\n\n" + header + "| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},

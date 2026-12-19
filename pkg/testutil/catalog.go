@@ -237,7 +237,7 @@ var thematicBreak = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:
 
 // htmlBlock matches the start of a GitHub-flavored Markdown HTML block: a comment, a processing
 // instruction, a declaration, CDATA, one of the block-level tag names, or a line holding one
-// whole tag and nothing else. Any other tag is inline and is part of the row it begins. Names
+// whole open or closing tag in cmark-gfm's grammar (tagAttribute) and nothing else. Any other tag is inline and is part of the row it begins. Names
 // match in any case, as cmark-gfm's scanners.re matches them, except that a declaration starts
 // with <! and an uppercase letter only, as its [A-Z] requires.
 var htmlBlock = regexp.MustCompile(`(?i)^(?:<(?:script|pre|style|textarea)(?:[\s>]|$)|<!--|<\?|(?-i:<![A-Z])|<!\[CDATA\[|</?(?:` +
@@ -245,7 +245,12 @@ var htmlBlock = regexp.MustCompile(`(?i)^(?:<(?:script|pre|style|textarea)(?:[\s
 	`dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|` +
 	`header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|` +
 	`param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s>]|/>|$)|` +
-	`</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>\s*$)`)
+	`<[a-z][a-z0-9-]*` + tagAttribute + `*[ \t\v\f\r\n]*/?>[\t\f ]*$|</[a-z][a-z0-9-]*[ \t\v\f\r\n]*>[\t\f ]*$)`)
+
+// tagAttribute is cmark-gfm's attribute: spaces, a name, and optionally = and an unquoted,
+// single-quoted or double-quoted value.
+const tagAttribute = `(?:[ \t\v\f\r\n]+[a-z_:][a-z0-9:._-]*(?:[ \t\v\f\r\n]*=[ \t\v\f\r\n]*` +
+	`(?:[^ \t\r\n\v\f"'=<>` + "`" + `\x00]+|'[^'\x00]*'|"[^"\x00]*"))?)`
 
 // endAtBlankLine is the end condition of an HTML block that a blank line ends.
 const endAtBlankLine = "\n"
