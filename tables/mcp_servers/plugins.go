@@ -958,17 +958,21 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			return rootCached && root.err == nil
 		}
 		// shadowFor marks the rows taken so far when any of the given unread or failed sources
-		// may override them, sparing root rows when only sources rootListed vouches for may.
+		// may override them. The client loads them in declaration order, so the last one that
+		// may override a root row decides it: a declaration rootListed vouches for restores root
+		// rows, unless a later source that may override them follows it.
 		shadowFor := func(pending []manifestSource) {
-			spareRoot, some := true, false
-			for _, source := range pending {
-				if mayOverride(source) {
-					some = true
-					spareRoot = spareRoot && rootListed(source)
+			lastRoot := -1
+			for index, source := range pending {
+				if mayOverride(source) && rootListed(source) {
+					lastRoot = index
 				}
 			}
-			if some {
-				shadowEarlier(spareRoot)
+			if lastRoot >= 0 {
+				shadowEarlier(true)
+			}
+			if slices.ContainsFunc(pending[lastRoot+1:], mayOverride) {
+				shadowEarlier(false)
 			}
 		}
 		for at, source := range sources {

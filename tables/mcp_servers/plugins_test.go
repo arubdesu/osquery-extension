@@ -1814,6 +1814,54 @@ func TestACancellationBetweenSourcesShadowsEarlierServers(t *testing.T) {
 	}
 }
 
+// TestACancellationKeepsDeclarationOrder: a cancellation before a bundle and a declared
+// ./.mcp.json leaves both unread, and the client loads them in order. When ./.mcp.json comes
+// last it loads the root's definition after the bundle, so the root row is not marked
+// plugin_declaration_shadowed; when the bundle comes last it may replace it, so the row is.
+// Either way the row reads scan_complete = 0.
+func TestACancellationKeepsDeclarationOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, declarations string
+		shadowed           bool
+	}{
+		{"root last", `["./bundle.mcpb","./.mcp.json"]`, false},
+		{"bundle last", `["./.mcp.json","./bundle.mcpb"]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"),
+				`{"mcpServers":{"r":{"command":"npx"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":`+tc.declarations+`}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Two checks pass: the plugin and its root .mcp.json, so the cancellation lands before
+			// the manifest's first declaration.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 2}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "r" {
+					server = &rows[i]
+				}
+			}
+			if server == nil {
+				t.Fatal("no r row (fixture wrong)")
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) != tc.shadowed {
+				t.Errorf("r scan_complete = %v, warning = %+v; want 0 and %s marked %v",
+					server.ScanComplete, server.Warning, warnPluginShadowedDecl, tc.shadowed)
+			}
+		})
+	}
+}
+
 // TestAnEmptyServerNameIsSkipped: a declaration keyed by an empty name was published as a row
 // with no server name and scan_complete = 1, which the plugin merge then took for a diagnostic,
 // so a later definition did not replace it and an unread bundle after it did not shadow it. An
