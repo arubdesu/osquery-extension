@@ -534,3 +534,20 @@ func TestBazelFormatURLUnusedChecksum(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazelFormatURLExpansionBound: a format URL that %h makes longer than the bound has no host,
+// counts as a credential, and is not built.
+func TestBazelFormatURLExpansionBound(t *testing.T) {
+	format := rcValue{text: "https://mirror.example.com/" + strings.Repeat("%h", 1000)}
+	checksum := rcValue{text: strings.Repeat("a", maxSettingLen)}
+	host, credential, ok := formatURLHost(format, checksum)
+	if ok || host != "" || !credential {
+		t.Errorf("host = %q, credential = %v, ok = %v", host, credential, ok)
+	}
+	if raceEnabled || testing.Short() {
+		return
+	}
+	if allocated := testingAllocatedBytes(func() { formatURLHost(format, checksum) }); allocated > 64<<10 {
+		t.Errorf("allocated %d bytes", allocated)
+	}
+}

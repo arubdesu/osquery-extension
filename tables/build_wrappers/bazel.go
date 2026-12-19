@@ -558,10 +558,11 @@ func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 		return "", true, false
 	}
 	text := value.text
-	expanded, usesChecksum, expandedOK := expandFormatURL(text, checksum.text)
-	credential = urlCredential(text) || (usesChecksum && checksum.oversized) ||
+	expanded, usesChecksum, oversized, expandedOK := expandFormatURL(text, checksum.text)
+	credential = urlCredential(text) || (usesChecksum && checksum.oversized) || oversized ||
 		(expandedOK && urlCredential(expanded))
-	if !expandedOK || (usesChecksum && checksum.oversized) || strings.Contains(urlAuthority(text), "%") {
+	if !expandedOK || oversized || (usesChecksum && checksum.oversized) ||
+		strings.Contains(urlAuthority(text), "%") {
 		return "", credential, false
 	}
 	host, ok = urlAuthorityHost(text)
@@ -572,8 +573,31 @@ func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
 }
 
 // expandFormatURL is BuildURLFromFormat with checksum for %h and fixed text for the other
-// placeholders, whether %h is in it, and whether every placeholder is one it accepts.
-func expandFormatURL(text, checksum string) (expanded string, usesChecksum, ok bool) {
+// placeholders, whether %h is in it, whether the URL would be longer than maxExpandedURLLen, in
+// which case it is not made, and whether every placeholder is one it accepts.
+func expandFormatURL(text, checksum string) (expanded string, usesChecksum, oversized, ok bool) {
+	length, valid := 0, true
+	for index := 0; index < len(text); index++ {
+		if text[index] != '%' || index+1 == len(text) {
+			length++
+			continue
+		}
+		index++
+		switch text[index] {
+		case 'h':
+			usesChecksum = true
+			length += len(checksum)
+		case 'e', 'm', 'o', 'v':
+			length += len("x86_64")
+		case '%':
+			length++
+		default:
+			valid = false
+		}
+	}
+	if length > maxExpandedURLLen {
+		return "", usesChecksum, true, valid
+	}
 	var builder strings.Builder
 	for index := 0; index < len(text); index++ {
 		if text[index] != '%' {
@@ -582,12 +606,11 @@ func expandFormatURL(text, checksum string) (expanded string, usesChecksum, ok b
 		}
 		index++
 		if index == len(text) {
-			return "", usesChecksum, false
+			return "", usesChecksum, false, false
 		}
 		switch text[index] {
 		case 'e':
 		case 'h':
-			usesChecksum = true
 			builder.WriteString(checksum)
 		case 'm':
 			builder.WriteString("x86_64")
@@ -598,11 +621,15 @@ func expandFormatURL(text, checksum string) (expanded string, usesChecksum, ok b
 		case '%':
 			builder.WriteByte('%')
 		default:
-			return "", usesChecksum, false
+			return "", usesChecksum, false, false
 		}
 	}
-	return builder.String(), usesChecksum, true
+	return builder.String(), usesChecksum, false, true
 }
+
+// maxExpandedURLLen bounds the format URL the table expands, which %h can make longer than the
+// setting. A longer one has no host and counts as a credential, as an oversized setting does.
+const maxExpandedURLLen = 2 * maxURLLen
 
 // parsesWithHost reports whether net/url parses text, as DownloadBinary does before it requests
 // it, with host as its host.
