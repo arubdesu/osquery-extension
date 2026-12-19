@@ -65,8 +65,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"Bundler 4.1.2 reads, which it skips with the lines below them up to the next section, " +
 		"and a later Bundler may read them, so gems they list are not listed",
 	warnLockfileRemoteUndecided: "this lockfile has gem server or git remotes outside the remote " +
-		"forms this table reads, which Bundler's URI parser may refuse, failing the whole lockfile, " +
-		"or read as another host, so the gems of those sources are listed without a host",
+		"forms this table reads, which it does not check against Bundler's URI parser, which " +
+		"refuses some such remotes, failing the whole lockfile, reads some as another host and " +
+		"reads others as written, so the gems of those sources are listed without a host",
 	warnLockfileNotSelected: "Bundler run at this project's root reads gems.locked when the " +
 		"root has a gems.rb, and Gemfile.lock when it has a Gemfile and no gems.rb, so it does " +
 		"not read this lockfile unless BUNDLE_GEMFILE or BUNDLE_LOCKFILE names it, and its gems " +

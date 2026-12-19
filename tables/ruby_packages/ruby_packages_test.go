@@ -359,3 +359,15 @@ func TestReadmeWarningSentencesMatchTheCatalog(t *testing.T) {
 		t.Fatal("no warning sentences found in README.md")
 	}
 }
+
+// TestRemoteUndecidedSentenceClaimsNoRefusal: Bundler 4.1.2 reads many remotes outside the read
+// forms, such as `git+ssh://git@github.com/rack/rack.git`, which `Gem::URI` parses as
+// `Gem::URI::Generic` with its host, so the sentence says the table does not check them rather
+// than that Bundler may refuse each one.
+func TestRemoteUndecidedSentenceClaimsNoRefusal(t *testing.T) {
+	sentence := warnSentences[warnLockfileRemoteUndecided]
+	if strings.Contains(sentence, "may refuse") || !strings.Contains(sentence, "does not check") ||
+		!strings.Contains(sentence, "reads others as written") {
+		t.Errorf("ruby_lockfile_remote_undecided sentence: %s", sentence)
+	}
+}

@@ -409,7 +409,7 @@ func optionLine(line string) bool {
 // any GEM section, makes the whole file malformed, as does one gemRemoteRefused reports. Any
 // other GEM remote outside the forms gemRemoteModeled reads, in any GEM section, and a GIT remote
 // outside the forms gitRemoteModeled reads, may make Gem::URI raise, which fails the whole file,
-// or read as another host, so the source is kept with its host withheld and the remote counted in
+// read as another host or read as written, which is not checked, so the source is kept with its host withheld and the remote counted in
 // UndecidedRemotes, which leaves the file incomplete. GIT and
 // PATH read one remote as a string, which Bundler always writes, and any other number, or `true` or
 // `false`, is not read. A
