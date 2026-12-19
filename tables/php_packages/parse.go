@@ -233,10 +233,13 @@ func readMembers(raw []byte) (packageMembers, bool) {
 // and Package.php declare strict_types, so a `source` or `dist` `type` or `url`, a non-null dist
 // `shasum` or `installation-source` that is not a string is a TypeError from its ?string setter,
 // and an array `reference`, which configureObject casts with (string), is a warning Composer's
-// ErrorHandler throws as an ErrorException. Both are refused too. It drops, with
+// ErrorHandler throws as an ErrorException. Both are refused too. installed is set for an install
+// record's entry, whose `installation-source` says whether Composer installed the dist or the
+// source, which then decides the location. It drops, with
 // listed false, an entry whose name or version is not a string or fails its grammar, and counts
 // each value it does not report in result.DroppedValues.
-func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malformed bool) {
+func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry, listed,
+	malformed bool) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return phpEntry{}, false, true
 	}
@@ -288,7 +291,7 @@ func readEntry(raw []byte, result *parseResult) (entry phpEntry, listed, malform
 			result.DroppedValues++
 		}
 	}
-	if !locate(&entry, source, dist) {
+	if !locateInstalled(&entry, source, dist, installed, members.installationSource) {
 		result.DroppedValues++
 	}
 	// The source reference is the commit Composer checks out, and the dist reference the one its
@@ -383,6 +386,26 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	if !hasScheme && !strings.Contains(location, ":") {
 		entry.Kind = kindGit
 		return credentialFree(location)
+	}
+	return false
+}
+
+// locateInstalled sets the location as locate does, except for an install record's entry with an
+// `installation-source`, which Composer writes for each package it installed and reads back as
+// the source it used (ArrayLoader::configureObject and DownloadManager at 2.11.4): `source` makes
+// the source the location and `dist` the dist. Any other value, or `source` or `dist` naming a
+// location the entry does not have, is not modeled and reports false with no kind.
+func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
+	installationSource []byte) bool {
+	if !installed || jsonNull(installationSource) {
+		return locate(entry, source, dist)
+	}
+	from, _ := jsonString(installationSource)
+	switch {
+	case from == "source" && source[0] != nil:
+		return locate(entry, source, [3][]byte{})
+	case from == "dist" && dist[0] != nil:
+		return locate(entry, [3][]byte{}, dist)
 	}
 	return false
 }
@@ -501,7 +524,7 @@ func parseLock(data []byte) parseResult {
 				result.Truncated = true
 				return false
 			}
-			entry, listed, refused := readEntry(element, &result)
+			entry, listed, refused := readEntry(element, false, &result)
 			if refused {
 				malformed = true
 				return false
@@ -575,7 +598,7 @@ func parseInstalled(data []byte, sourceFile string) parseResult {
 			result.Truncated = true
 			return false
 		}
-		entry, listed, refused := readEntry(element, &result)
+		entry, listed, refused := readEntry(element, true, &result)
 		if refused {
 			malformed = true
 			return false

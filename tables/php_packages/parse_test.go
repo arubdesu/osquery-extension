@@ -81,6 +81,33 @@ func TestAnEmptyDistIsNoDist(t *testing.T) {
 	}
 }
 
+// TestAnInstallFromSourceReportsTheSource: an install record's installation-source decides the
+// location, and a lock file's entry keeps the dist.
+func TestAnInstallFromSourceReportsTheSource(t *testing.T) {
+	location := `"source":{"type":"git","url":"https://git.corp.example.com/a/b.git","reference":"` + refA + `"},` +
+		`"dist":{"type":"zip","url":"https://dist.example.com/a.zip"}`
+	for name, testCase := range map[string]struct {
+		from, kind, host string
+		dropped          int
+	}{
+		"source": {`"source"`, kindGit, "git.corp.example.com", 0},
+		"dist":   {`"dist"`, kindRemote, "dist.example.com", 0},
+		"absent": {`null`, kindRemote, "dist.example.com", 0},
+		"other":  {`"path"`, "", "", 1},
+	} {
+		entry := `{"name":"a/b","version":"1.0.0","installation-source":` + testCase.from + `,` + location + `}`
+		got := parseInstalled([]byte(`{"packages":[`+entry+`]}`), installedDefaultFile)
+		if len(got.Entries) != 1 || got.Entries[0].Kind != testCase.kind ||
+			got.Entries[0].Host != testCase.host || got.DroppedValues != testCase.dropped {
+			t.Errorf("%s: %+v", name, got)
+		}
+		locked := parseLock([]byte(`{"packages":[` + entry + `]}`))
+		if len(locked.Entries) != 1 || locked.Entries[0].Host != "dist.example.com" {
+			t.Errorf("%s in a lock file: %+v", name, locked)
+		}
+	}
+}
+
 // TestGlobMatch: a pattern matches the whole name, ASCII case ignored, with `*` as any run.
 func TestGlobMatch(t *testing.T) {
 	for _, testCase := range []struct {
@@ -287,7 +314,7 @@ func TestLocate(t *testing.T) {
 		"a short IP":    {`"dist":{"type":"zip","url":"http://10.1/x.zip"}`, "remote", "", false},
 	} {
 		var result parseResult
-		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+testCase.entry+`}`), &result)
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+testCase.entry+`}`), false, &result)
 		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != testCase.host ||
 			(result.DroppedValues == 0) != testCase.clean {
 			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
