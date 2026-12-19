@@ -566,12 +566,21 @@ var locationSchemes = map[string]map[string][2]bool{
 }
 
 // parseLocation reads an input's URL, and reports whether it is in a form this table models: only
-// the characters urlChars allows, and a port, when there is one, from 1 to 65535, since
-// ParsedURL::Authority::parse in src/libutil/url.cc refuses port 0 and one too large.
+// the characters urlChars allows, at most one `@` in the authority, since RFC 3986, which
+// boost::urls follows in parseURL in src/libutil/url.cc, allows `@` in neither the user
+// information nor the host, and a port, when there is one, from 1 to 65535, since
+// ParsedURL::Authority::parse refuses port 0 and one too large.
 func parseLocation(raw, kind string) (location, bool) {
 	scheme, rest, found := strings.Cut(raw, "://")
 	kinds, known := locationSchemes[kind][scheme]
 	if !found || !known || rest == "" || !urlChars(raw) {
+		return location{}, false
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?"); end >= 0 {
+		authority = rest[:end]
+	}
+	if strings.Count(authority, "@") > 1 {
 		return location{}, false
 	}
 	parsed, err := url.Parse(raw)

@@ -454,3 +454,25 @@ func TestParseLockNullParent(t *testing.T) {
 		t.Errorf("%+v, want one listed input", result)
 	}
 }
+
+// TestParseLocationTwoAts: a URL whose authority has more than one `@`, which boost::urls refuses,
+// is outside the modeled forms, in a lock file and in a manifest's git reference.
+func TestParseLocationTwoAts(t *testing.T) {
+	good := githubNode("NixOS", "nixpkgs", "", "")
+	for name, node := range map[string]string{
+		"git https": `{"locked":{"type":"git","url":"https://a@b@corp.example.com/r","rev":"` + revA + `"},"original":{"type":"git","url":"https://a@b@corp.example.com/r"}}`,
+		"git ssh":   `{"locked":{"type":"git","url":"ssh://a@b@corp.example.com/r","rev":"` + revA + `"},"original":{"type":"git","url":"ssh://a@b@corp.example.com/r"}}`,
+		"hg file":   `{"locked":{"type":"hg","url":"file://a@b@/srv/r","rev":"` + revA + `"},"original":{"type":"hg","url":"file://a@b@/srv/r"}}`,
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","b":"b"`, `"a":`+node, `"b":`+good)))
+		if result.Unchecked != 1 || strings.Join(names(result.Entries), ",") != "b|b|direct" {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	if _, ok := parseFlakeURL("git+https://a@b@corp.example.com/r?rev="+revA, true); ok {
+		t.Error("manifest git reference with two @ is modeled")
+	}
+	if location, ok := parseLocation("https://a@corp.example.com/r@x", typeGit); !ok || location.host != "corp.example.com" {
+		t.Errorf("one @ in the authority: %+v %v", location, ok)
+	}
+}
