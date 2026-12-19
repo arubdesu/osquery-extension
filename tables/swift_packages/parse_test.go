@@ -474,6 +474,21 @@ func TestRootArtifact(t *testing.T) {
 	}
 }
 
+// TestArtifactKeysDistinct: two artifacts whose identity and target name differ only around a NUL
+// are different entries to ManagedArtifacts, so the file is read: the artifact whose identity is
+// in the grammar is listed, and the other is dropped.
+func TestArtifactKeysDistinct(t *testing.T) {
+	local := func(identity, target string) string {
+		return artifact(identity, target, `{"type":"local"}`, "/opt/a/T.xcframework", `{"xcframework":{}}`)
+	}
+	good := dependency("b", "remoteSourceControl", "https://h/b",
+		`{"checkoutState":{"revision":"`+revisionA+`"},"name":"checkout"}`)
+	result := parseState([]byte(stateV7([]string{good}, []string{local(`a\u0000b`, "c"), local("a", `b\u0000c`)})))
+	if result.Malformed || len(result.Entries) != 2 || result.Dropped != 1 {
+		t.Errorf("parsed %+v, want the dependency and one artifact listed and one dropped", result)
+	}
+}
+
 // TestArtifactPackageLocationUnread: an artifact's package location, which its row does not
 // report, is not read, so a form whose host this table does not read leaves the file complete.
 func TestArtifactPackageLocationUnread(t *testing.T) {
@@ -516,6 +531,11 @@ func TestPrebuiltsChecked(t *testing.T) {
 			parseResult{Malformed: true}},
 		"a non-ASCII identity": {strings.Replace(prebuilt, `"swift-syntax"`, `"swift-sýntax"`, 1),
 			parseResult{FormUnsupported: true}},
+		"two whose identity and library differ around a NUL": {
+			strings.Replace(strings.Replace(prebuilt, `"swift-syntax"`, `"a\u0000b"`, 1), `"SwiftSyntax",`, `"c",`, 1) +
+				`,` + strings.Replace(strings.Replace(prebuilt, `"swift-syntax"`, `"a"`, 1), `"SwiftSyntax",`,
+				`"b\u0000c",`, 1),
+			parseResult{Dropped: 2}},
 	} {
 		file := `{"object":{"artifacts":[],"dependencies":[` + good + `],"prebuilts":[` +
 			testCase.prebuilts + `]},"version":7}`

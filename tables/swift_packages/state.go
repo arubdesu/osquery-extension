@@ -66,10 +66,10 @@ func parseState(data []byte) parseResult {
 	if version == 7 {
 		// Prebuilt swift-syntax libraries for macros, which this table does not list. SwiftPM
 		// decodes each, so each is checked, and counted as dropped.
-		prebuilts := make(map[string]struct{})
+		prebuilts := make(map[pairKey]struct{})
 		var failure error
 		isArray := elements(container["prebuilts"], func(raw []byte) bool {
-			var key string
+			var key pairKey
 			if key, failure = readPrebuilt(raw); failure != nil {
 				return false
 			}
@@ -123,24 +123,24 @@ func parseState(data []byte) parseResult {
 	if failure != nil {
 		return refusal(failure)
 	}
-	seen = make(map[string]struct{})
+	pairs := make(map[pairKey]struct{})
 	isArray = elements(container["artifacts"], func(raw []byte) bool {
 		if len(result.Entries) >= maxEntriesPerFile {
 			result.Truncated = true
 			return false
 		}
 		var artifact entry
-		var artifactKey string
+		var artifactKey pairKey
 		values, unchecked := result.DroppedValues, result.UncheckedValues
 		artifact, artifactKey, failure = readArtifact(raw, version, &result)
 		if failure != nil {
 			return false
 		}
-		if _, duplicate := seen[artifactKey]; duplicate {
+		if _, duplicate := pairs[artifactKey]; duplicate {
 			failure = errMalformed
 			return false
 		}
-		seen[artifactKey] = struct{}{}
+		pairs[artifactKey] = struct{}{}
 		if artifact.Identity == "" {
 			// An artifact not listed has no values reported, so its values are not counted.
 			result.DroppedValues, result.UncheckedValues = values, unchecked
@@ -243,48 +243,53 @@ func checkRelativePath(path string) error {
 	return nil
 }
 
+// pairKey is an identity lowercased and a name within it, a target's or a library's, the two map
+// keys ManagedArtifacts and ManagedPrebuilts nest (ManagedArtifact.swift and ManagedPrebuilt.swift
+// in Sources/Workspace), which no value in either field can make collide.
+type pairKey struct{ identity, name string }
+
 // readPrebuilt checks one version 7 prebuilt as the synthesized decoder of V7.Prebuilt in
 // Workspace+State.swift reads it: an identity, a version Version reads, a libraryName, an
 // absolute path, an optional absolute checkoutPath, products and cModules arrays of strings, and
 // an optional includePath array of relative paths. key is its identity lowercased and its library
 // name, which ManagedPrebuilts refuses two prebuilts sharing (ManagedPrebuilt.swift).
-func readPrebuilt(raw []byte) (key string, err error) {
+func readPrebuilt(raw []byte) (key pairKey, err error) {
 	members, ok := objectOf(raw)
 	if !ok {
-		return "", errMalformed
+		return pairKey{}, errMalformed
 	}
 	identity, err := requiredString(members, "identity")
 	if err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	if !asciiOnly(identity) {
-		return "", errUnsupported
+		return pairKey{}, errUnsupported
 	}
 	version, err := requiredString(members, "version")
 	if err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	if checkVersion(version) == versionRefused {
-		return "", errMalformed
+		return pairKey{}, errMalformed
 	}
 	library, err := requiredString(members, "libraryName")
 	if err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	path, err := requiredString(members, "path")
 	if err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	if err := checkAbsolutePath(path); err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	checkout, hasCheckout, err := optionalString(members, "checkoutPath")
 	if err != nil {
-		return "", err
+		return pairKey{}, err
 	}
 	if hasCheckout {
 		if err := checkAbsolutePath(checkout); err != nil {
-			return "", err
+			return pairKey{}, err
 		}
 	}
 	for _, list := range []string{"products", "cModules", "includePath"} {
@@ -304,13 +309,13 @@ func readPrebuilt(raw []byte) (key string, err error) {
 			return failure == nil
 		})
 		if !isArray {
-			return "", errMalformed
+			return pairKey{}, errMalformed
 		}
 		if failure != nil {
-			return "", failure
+			return pairKey{}, failure
 		}
 	}
-	return strings.ToLower(identity) + "\x00" + library, nil
+	return pairKey{strings.ToLower(identity), library}, nil
 }
 
 // readDependency reads one dependency of a file of the given version. outer is false for an
@@ -459,40 +464,40 @@ func readCheckout(state object, target *entry, result *parseResult) error {
 
 // readArtifact reads one artifact. artifactKey is its identity lowercased and its target name,
 // which SwiftPM refuses two artifacts sharing.
-func readArtifact(raw []byte, version int, result *parseResult) (artifact entry, artifactKey string,
+func readArtifact(raw []byte, version int, result *parseResult) (artifact entry, artifactKey pairKey,
 	err error) {
 	members, ok := objectOf(raw)
 	if !ok {
-		return entry{}, "", errMalformed
+		return entry{}, pairKey{}, errMalformed
 	}
 	identityKey, err := readPackageRef(members, &artifact, true, result)
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	target, err := requiredString(members, "targetName")
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	source, err := requiredObject(members, "source")
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	path, err := requiredString(members, "path")
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	if err := checkAbsolutePath(path); err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	sourceType, err := requiredString(source, "type")
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, pairKey{}, err
 	}
 	checksum, hasChecksum := "", false
 	switch sourceType {
 	case "local":
 		if checksum, hasChecksum, err = optionalString(source, "checksum"); err != nil {
-			return entry{}, "", err
+			return entry{}, pairKey{}, err
 		}
 		if artifact.Identity != "" {
 			artifact.Kind = kindLocal
@@ -500,10 +505,10 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	case "remote":
 		url, err := requiredString(source, "url")
 		if err != nil {
-			return entry{}, "", err
+			return entry{}, pairKey{}, err
 		}
 		if checksum, err = requiredString(source, "checksum"); err != nil {
-			return entry{}, "", err
+			return entry{}, pairKey{}, err
 		}
 		hasChecksum = true
 		if artifact.Identity != "" {
@@ -511,7 +516,7 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 			readHost(url, &artifact, result)
 		}
 	default:
-		return entry{}, "", errMalformed
+		return entry{}, pairKey{}, errMalformed
 	}
 	switch version {
 	case 5:
@@ -524,7 +529,7 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 	case 6:
 		kind, err := requiredString(members, "kind")
 		if err != nil {
-			return entry{}, "", err
+			return entry{}, pairKey{}, err
 		}
 		switch kind {
 		case "xcframework":
@@ -534,14 +539,14 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 		case "unknown":
 			artifact.ArtifactKind = artifactUnknown
 		default:
-			return entry{}, "", errMalformed
+			return entry{}, pairKey{}, errMalformed
 		}
 	default:
 		if err := readKindV7(members, &artifact, result); err != nil {
-			return entry{}, "", err
+			return entry{}, pairKey{}, err
 		}
 	}
-	artifactKey = identityKey + "\x00" + target
+	artifactKey = pairKey{identityKey, target}
 	if artifact.Identity == "" {
 		return entry{}, artifactKey, nil
 	}
