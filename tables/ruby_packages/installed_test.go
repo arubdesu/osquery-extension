@@ -1563,6 +1563,46 @@ func TestAGemDirectoryNamedTwiceIsReadOnce(t *testing.T) {
 	}
 }
 
+// TestAGemDirectoryReplacedDuringItsReadIsReadOnce: a gem directory put in the place of
+// vendor/bundle between the look at it and its read is the one read, and a BUNDLE_PATH naming it
+// in another case, on a volume that ignores case, does not read it again.
+func TestAGemDirectoryReplacedDuringItsReadIsReadOnce(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: "",
+		bundleConfigFile: "---\nBUNDLE_PATH: Vendor/Bundle\n"})
+	bundle := filepath.Join(project, "vendor", "bundle")
+	if err := os.MkdirAll(bundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, "Vendor", "Bundle")); err != nil {
+		t.Skip("this volume tells names apart by case")
+	}
+	next := filepath.Join(project, "vendor", "next")
+	installGem(t, next, "rack", "3.0.0", "ruby", false, false)
+	projectRel, err := filepath.Rel(home, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	swapped := false
+	seams.ProbeProject = func(base, rel string) error {
+		if !swapped && rel == filepath.Join(projectRel, "vendor", "bundle", specDir) {
+			swapped = true
+			if err := os.Rename(bundle, filepath.Join(project, "vendor", "old")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(next, bundle); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := installedRows(rows); !swapped || len(got) != 1 {
+		t.Errorf("swapped %v, installed = %v, want rack once", swapped, got)
+	}
+}
+
 // TestAStopBeforeTheBundleProbeProbesNothing: the budget is checked before .bundle is probed for
 // where it is stored, so a project stopped before ProjectRows' first read probes nothing.
 func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {

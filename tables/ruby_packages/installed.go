@@ -1064,13 +1064,22 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 			if !read {
 				continue
 			}
+			sameAs := func(info os.FileInfo) func(os.FileInfo) bool {
+				return func(other os.FileInfo) bool { return os.SameFile(info, other) }
+			}
 			if info, err := dirIdentity(scope.Home, dir); err == nil {
-				if slices.ContainsFunc(opened, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+				if slices.ContainsFunc(opened, sameAs(info)) {
 					continue
 				}
 				opened = append(opened, info)
 			}
 			items, halted := readGemDir(reader, dir)
+			// readGemDir opens the directory by name, so a directory put in its place between the
+			// look above and the read is the one read, and it is kept too, so another spelling of
+			// it is not read again.
+			if info, err := dirIdentity(scope.Home, dir); err == nil && !slices.ContainsFunc(opened, sameAs(info)) {
+				opened = append(opened, info)
+			}
 			gems := gemRows(items, "", abs)
 			count.add(gems)
 			rows = append(rows, gems...)
