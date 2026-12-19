@@ -756,3 +756,15 @@ func TestBothUserProfileLinks(t *testing.T) {
 		t.Errorf("warnings = %s", joined)
 	}
 }
+
+// TestSystemProfileHasNoDefaultProfile: a system profile's generation row belongs to no account,
+// so default_profile, which is about one account's links, is empty rather than 0.
+func TestSystemProfileHasNoDefaultProfile(t *testing.T) {
+	nixRoot(t)
+	generationIn(t, filepath.Join(nixStateDir, systemProfilesRel), "default", 1,
+		"2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generations := bySource(run(t, roster(map[string]string{}), table.QueryContext{}), sourceGeneration)
+	if len(generations) != 1 || generations[0]["default_profile"] != "" || generations[0]["scan_complete"] != "1" {
+		t.Errorf("generations = %v", generations)
+	}
+}

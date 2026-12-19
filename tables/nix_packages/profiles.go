@@ -139,8 +139,10 @@ type profileReader struct {
 	// fsscan.UserHome.OwnerID's value, which no link's owner matches, so its links are refused.
 	linkOwner string
 	// defaultTarget is what the account's user profile links establish, so the profile on its
-	// PATH is marked.
+	// PATH is marked. accountless is set for the system profiles, whose rows belong to no
+	// account, so default_profile, which is about one account's links, is empty on them.
 	defaultTarget defaultProfile
+	accountless   bool
 	proceed       func() bool
 	// admit, when set, takes each profile's rows as they are read and returns those that fit the
 	// output caps. account, when set, is the account every row belongs to.
@@ -321,6 +323,8 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	// the credential check above.
 	_, generation.Entry.Version = drvName(storeBase[storeHashLen+1:])
 	switch {
+	case reader.accountless:
+		generation.Entry.DefaultProfile = ""
 	case reader.defaultTarget.undetermined:
 		// Left out and counted, and the row is incomplete, since which profile is on PATH is
 		// not established.

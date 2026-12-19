@@ -90,7 +90,7 @@ func systemRows(scope systemScope) []row {
 				continue
 			}
 			reader := profileReader{base: nixStateDir, rel: rel, dir: dir, proceed: proceed,
-				admit: fitter.admit}
+				admit: fitter.admit, accountless: true}
 			found, halted, _ := reader.read()
 			rows = append(rows, found...)
 			if halted {
