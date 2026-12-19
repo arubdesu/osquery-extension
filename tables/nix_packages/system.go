@@ -185,7 +185,9 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 				UserID: account.ID, Warning: projectscan.Warning{Code: warnProfilesUnattributed,
 					Count: refused}})
 		}
-		if halted {
+		// A full output cap halts the account's read but not the pass, so the directories after it
+		// are still counted. A spent budget or a cancellation stops it.
+		if halted && !inBudget() {
 			break
 		}
 	}

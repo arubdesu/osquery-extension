@@ -907,6 +907,35 @@ func TestXDGProfileWithMissingStorePath(t *testing.T) {
 	}
 }
 
+// TestPerUserOutputCapKeepsCounting: an output cap reached in one account's per-user profiles
+// stops listing, but the per-user directories after it are still counted.
+func TestPerUserOutputCapKeepsCounting(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	generationIn(t, filepath.Join(perUserDir, "alice"), "a", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, filepath.Join(perUserDir, "alice"), "b", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, filepath.Join(perUserDir, "alice"), "c", 1, "8c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	if err := os.MkdirAll(filepath.Join(perUserDir, "zed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(map[string]string{"alice": home}), room: projectscan.Limits{Rows: 1, Bytes: maxOutputBytes}})
+	codes := make([]warnCode, 0, len(rows))
+	counted := false
+	for _, found := range rows {
+		codes = append(codes, found.Warning.Code)
+		counted = counted || (found.Warning.Code == warnProfilesUnattributed && found.ProjectPath == perUserDir &&
+			found.Warning.Count == 1)
+	}
+	if !counted || !slices.Contains(codes, warnSystemRowLimit) {
+		t.Errorf("codes = %v, want %s for %s and %s", codes, warnProfilesUnattributed, perUserDir, warnSystemRowLimit)
+	}
+}
+
 // slowClienter waits until a time before it answers, so a budget runs out while the roster is read.
 type slowClienter struct {
 	utils.OsqueryClienter
