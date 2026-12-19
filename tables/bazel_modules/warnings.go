@@ -40,8 +40,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesDropped: "registry file hashes or yanked versions in this lock file have a URL, " +
 		"module name, version or hash outside the form this table reads, so those entries or " +
 		"values are not reported",
-	warnEntriesTruncated: "this lock file lists more module versions than this scan reads, so " +
-		"module versions past the limit are not listed",
+	warnEntriesTruncated: "this lock file lists more module versions or registry file hashes " +
+		"than this scan reads, so those past the limit are not listed",
 	warnYankedTruncated: "this lock file lists more yanked versions than this scan reads, so " +
 		"none of its modules are listed",
 })

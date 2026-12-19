@@ -111,7 +111,10 @@ type lockResult struct {
 	YankedTruncated bool
 	Version         int
 	Dropped         int
-	Truncated       bool
+	// Truncated is set when more module versions than maxEntriesPerFile were found, and
+	// RecordsTruncated when registryFileHashes has more members than maxRecordsPerFile.
+	Truncated        bool
+	RecordsTruncated bool
 }
 
 // parseLock reads a MODULE.bazel.lock.
@@ -226,7 +229,7 @@ func readRegistryHashes(raw json.RawMessage, result *lockResult) (map[moduleKey]
 		}
 		records++
 		if records > maxRecordsPerFile {
-			result.Truncated = true
+			result.RecordsTruncated = true
 			return true
 		}
 		readRegistryFile(key, hash, modules, result)

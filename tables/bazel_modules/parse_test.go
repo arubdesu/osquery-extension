@@ -127,6 +127,20 @@ func TestParseLockTruncated(t *testing.T) {
 	}
 }
 
+// TestParseFileRecordsTruncated: past the registry file hash cap, with fewer module versions than
+// the entry cap, the finding names the hash cap.
+func TestParseFileRecordsTruncated(t *testing.T) {
+	members := []string{`"https://r/modules/m/1.0/MODULE.bazel": "not found"`}
+	for index := range maxRecordsPerFile {
+		members = append(members, fmt.Sprintf(`"https://r%d.example/bazel_registry.json": "not found"`, index))
+	}
+	parsed := parseFile(lockFile, []byte(lockWith("28", strings.Join(members, ","), "")))
+	if len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnEntriesTruncated ||
+		parsed.Findings[0].Limit != maxRecordsPerFile || len(parsed.Value.Entries) != 1 {
+		t.Errorf("%+v, %d entries", parsed.Findings, len(parsed.Value.Entries))
+	}
+}
+
 // TestParseLockAllocations: a lock file at the size cap made of registry file hashes allocates a
 // bounded multiple of its size.
 func TestParseLockAllocations(t *testing.T) {

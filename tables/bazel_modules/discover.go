@@ -63,6 +63,9 @@ func parseFile(_ string, data []byte) projectscan.Parsed[lockResult] {
 			Findings: []projectscan.Warning{{Code: warnYankedTruncated, Limit: maxYankedPerFile}}}
 	}
 	var findings []projectscan.Warning
+	if result.RecordsTruncated {
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxRecordsPerFile})
+	}
 	if result.Truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntriesPerFile})
 	}
