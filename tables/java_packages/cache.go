@@ -1,0 +1,323 @@
+package java_packages
+
+import (
+	"errors"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+)
+
+// Gradle downloads every module file a build resolves, the plugins and build script classpath
+// included, into one store in the Gradle user home, at
+// caches/modules-2/files-2.1/<group>/<module>/<version>/<sha1>/<file> (v9.9.4):
+//
+//   - caches is DefaultCacheScopeMapping.GLOBAL_CACHE_DIR_NAME, and modules-2 the cross-version
+//     cache DefaultArtifactCacheMetadata names with CacheLayout.MODULES.getKey(). files-2.1 is
+//     CacheLayout.FILE_STORE, whose version is MODULES' with .1 appended.
+//   - DefaultArtifactIdentifierFileStore groups a file by group, module and version, and names it
+//     with the artifact's file name. GroupedAndNamedUniqueFileStore puts the folder named by the
+//     file content's SHA-1 between them: HashCode.toString's lowercase hexadecimal, two digits
+//     per byte, with the leading zeros removed.
+//   - A plugin the plugins {} block requests resolves through a marker module whose group is the
+//     plugin ID and whose module is the ID with ".gradle.plugin" appended
+//     (ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX).
+//
+// The Gradle user home is GradleUserHomeLookup's: the gradle.user.home system property, then
+// GRADLE_USER_HOME, then ~/.gradle. The first two, and the read-only cache GRADLE_RO_DEP_CACHE
+// names (ArtifactCachesProvider.READONLY_CACHE_ENV_VAR), exist only in the environment of the
+// process that ran Gradle, so only ~/.gradle is read, as build_wrappers reads its distributions.
+// The metadata-2.107 folder beside files-2.1 is Kryo-encoded and is not read, and no file is
+// opened or hashed.
+const cacheFolder = ".gradle/caches/modules-2/files-2.1"
+
+// pluginMarkerSuffix ends the module of a plugin marker.
+const pluginMarkerSuffix = ".gradle.plugin"
+
+// The caps on what one listing reads: groups in the store, modules in a group, versions in a
+// module, SHA-1 folders in a version and files in a SHA-1 folder. Gradle stores one file per
+// SHA-1 folder, and a version has one folder per artifact file.
+const (
+	maxGroups   = 10000
+	maxModules  = 1000
+	maxVersions = 1000
+	maxHashDirs = 16
+	maxFiles    = 64
+)
+
+// listSubdirNames and listFiles list a directory. Tests replace them to see when the scan lists
+// one.
+var (
+	listSubdirNames = fsscan.ListSubdirNames
+	listFiles       = listRegularFiles
+)
+
+// cacheScan is what reading one home's cache gathered: the rows, the findings, and whether the
+// time budget or the row cap stopped it.
+type cacheScan struct {
+	scope projectscan.HomeScope
+	path  string
+	// groups and modules are the names a group_id or artifact_id constraint gives, or nil.
+	groups, modules []string
+	rows            []row
+	unreadable      map[fsscan.ErrClass]int
+	truncated       map[int64]bool
+	links, dropped  int
+	stopped         bool
+}
+
+// cacheRows lists one row per file in the home's Gradle cache, with the files-2.1 folder as
+// project_path and its path in the home as source_file. groups and modules, when set, are the
+// only group and module folders read. A folder this scan cannot list, a link in one, an entry
+// outside the grammar and a listing past its cap are each a finding, and make the rows of the
+// folders that contain it incomplete. The folder is probed as a project's directory is, and one
+// stored elsewhere is one row and is not read. The budget is checked before the probe and each
+// listing, and a stop leaves every row incomplete.
+func cacheRows(scope projectscan.HomeScope, groups, modules []string) []row {
+	path := filepath.Join(scope.Home, filepath.FromSlash(cacheFolder))
+	if !scope.Wanted(path) || !scope.Continue() {
+		return nil
+	}
+	rel := filepath.FromSlash(cacheFolder)
+	note := func(warning projectscan.Warning) []row {
+		return []row{{ProjectPath: path, SourceFile: cacheFolder, Warning: warning}}
+	}
+	cloud := seams.UnderCloudStorage(rel)
+	var probe error
+	if !cloud {
+		probe = seams.ProbeProject(scope.Home, rel)
+	}
+	switch storage := fsscan.ClassifyError(probe); {
+	case cloud, storage == fsscan.ClassCloudPlaceholder:
+		return note(projectscan.Warning{Code: warnCacheElsewhere, Class: fsscan.ClassCloudPlaceholder})
+	case storage == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe):
+		return nil
+	case storage == fsscan.ClassRefusedPath:
+		return note(projectscan.Warning{Code: warnCacheLinks, Count: 1})
+	case storage == fsscan.ClassNone, storage == scope.Storage:
+	case storage == fsscan.ClassNetworkFilesystem, storage == fsscan.ClassUserspaceFilesystem:
+		return note(projectscan.Warning{Code: warnCacheElsewhere, Class: storage})
+	default:
+		return note(projectscan.Warning{Code: warnCacheUnreadable, Count: 1, Class: storage})
+	}
+	scan := &cacheScan{scope: scope, path: path, groups: groups, modules: modules,
+		unreadable: map[fsscan.ErrClass]int{}, truncated: map[int64]bool{}}
+	scan.readGroups(rel)
+	return scan.result()
+}
+
+// level lists the directories in rel, or returns the names a constraint gives, and reports
+// whether the listing is short: refused, cut at its cap, or with a link left out. A named
+// directory that is absent lists nothing and is not short.
+func (scan *cacheScan) level(rel string, named []string, limit int) ([]string, bool) {
+	if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
+		return nil, true
+	}
+	if named != nil {
+		return named, false
+	}
+	names, links, truncated, err := listSubdirNames(scan.scope.Home, rel, limit)
+	return names, scan.listed(err, links, truncated, limit)
+}
+
+// listed notes what a listing left out and reports whether it is short.
+func (scan *cacheScan) listed(err error, links int, truncated bool, limit int) bool {
+	if err != nil {
+		if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+			scan.links++
+		} else {
+			scan.unreadable[fsscan.ClassifyError(err)]++
+		}
+		return true
+	}
+	scan.links += links
+	if truncated {
+		scan.truncated[int64(limit)] = true
+	}
+	return links > 0 || truncated
+}
+
+// readGroups reads every group in the store, or the named ones.
+func (scan *cacheScan) readGroups(rel string) {
+	groups, short := scan.level(rel, scan.groups, maxGroups)
+	start := len(scan.rows)
+	for _, group := range groups {
+		if scan.stopped {
+			break
+		}
+		if !validCoordinate(group) {
+			scan.dropped++
+			short = true
+			continue
+		}
+		scan.readModules(filepath.Join(rel, group), group)
+	}
+	scan.finish(start, short)
+}
+
+// readModules reads the modules of one group. A short listing marks only the rows below it
+// incomplete, as each level's own does.
+func (scan *cacheScan) readModules(rel, group string) {
+	modules, short := scan.level(rel, scan.modules, maxModules)
+	start := len(scan.rows)
+	for _, module := range modules {
+		if scan.stopped {
+			break
+		}
+		if !validCoordinate(module) {
+			scan.dropped++
+			short = true
+			continue
+		}
+		scan.readVersions(filepath.Join(rel, module), group, module)
+	}
+	scan.finish(start, short)
+}
+
+// readVersions reads the versions of one module.
+func (scan *cacheScan) readVersions(rel, group, module string) {
+	versions, short := scan.level(rel, nil, maxVersions)
+	start := len(scan.rows)
+	for _, version := range versions {
+		if scan.stopped {
+			break
+		}
+		if !validVersion(version) {
+			scan.dropped++
+			short = true
+			continue
+		}
+		scan.readHashes(filepath.Join(rel, version), packageEntry{Group: group, Artifact: module,
+			Version: version, Cache: true, SourceFile: cacheFolder})
+	}
+	scan.finish(start, short)
+}
+
+// readHashes reads the SHA-1 folders of one version and the files in each.
+func (scan *cacheScan) readHashes(rel string, base packageEntry) {
+	hashes, short := scan.level(rel, nil, maxHashDirs)
+	start := len(scan.rows)
+	for _, hash := range hashes {
+		if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
+			break
+		}
+		if !sha1DirRe.MatchString(hash) {
+			scan.dropped++
+			short = true
+			continue
+		}
+		files, links, truncated, err := listFiles(scan.scope.Home, filepath.Join(rel, hash), maxFiles)
+		if scan.listed(err, links, truncated, maxFiles) {
+			short = true
+		}
+		sha1 := strings.Repeat("0", 40-len(hash)) + hash
+		for _, name := range files {
+			if !validFileName(name) {
+				scan.dropped++
+				short = true
+				continue
+			}
+			entry := base
+			entry.FileName, entry.SHA1 = name, sha1
+			scan.rows = append(scan.rows, row{Entry: entry, ProjectPath: scan.path,
+				SourceFile: cacheFolder, ScanComplete: true})
+			// One row past the cap is enough for the scan to report it.
+			if len(scan.rows) > maxRows {
+				scan.stopped = true
+				break
+			}
+		}
+	}
+	scan.finish(start, short)
+}
+
+// finish marks the rows a short listing contains incomplete.
+func (scan *cacheScan) finish(start int, short bool) {
+	if !short {
+		return
+	}
+	for index := start; index < len(scan.rows); index++ {
+		scan.rows[index].ScanComplete = false
+	}
+}
+
+// result returns the rows and one finding of each kind. A stop leaves every row incomplete.
+func (scan *cacheScan) result() []row {
+	if scan.stopped {
+		scan.finish(0, true)
+	}
+	rows := scan.rows
+	note := func(warning projectscan.Warning) {
+		rows = append(rows, row{ProjectPath: scan.path, SourceFile: cacheFolder, Warning: warning})
+	}
+	if scan.links > 0 {
+		note(projectscan.Warning{Code: warnCacheLinks, Count: scan.links})
+	}
+	classes := make([]fsscan.ErrClass, 0, len(scan.unreadable))
+	for class := range scan.unreadable {
+		classes = append(classes, class)
+	}
+	slices.Sort(classes)
+	for _, class := range classes {
+		note(projectscan.Warning{Code: warnCacheUnreadable, Count: scan.unreadable[class], Class: class})
+	}
+	limits := make([]int64, 0, len(scan.truncated))
+	for limit := range scan.truncated {
+		limits = append(limits, limit)
+	}
+	slices.Sort(limits)
+	for _, limit := range limits {
+		note(projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
+	}
+	if scan.dropped > 0 {
+		note(projectscan.Warning{Code: warnEntriesDropped, Count: scan.dropped})
+	}
+	return rows
+}
+
+// listRegularFiles lists the regular files directly inside rel, which is relative to base,
+// sorted. At most readLimit entries are read, and truncated reports that the directory held
+// more. Each entry's type is read relative to the open directory without following a link.
+// links counts the symbolic links and the entries that are neither a file nor a directory, such
+// as a Windows junction, which the caller reports. A directory is skipped, as Gradle stores
+// none there. An absent directory, or one with a regular file partway down its path, returns
+// nothing and no error, and a refusal, such as a link on the path, is an error.
+func listRegularFiles(base, rel string, readLimit int) (names []string, links int, truncated bool,
+	err error) {
+	dir, err := fsscan.OpenBeneath(base, rel)
+	if err != nil {
+		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+			return nil, 0, false, nil
+		}
+		return nil, 0, false, err
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if !info.IsDir() {
+		return nil, 0, false, fsscan.ErrNotRegular
+	}
+	entries, err := dir.ReadDir(readLimit + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, 0, false, err
+	}
+	if len(entries) > readLimit {
+		entries, truncated = entries[:readLimit], true
+	}
+	for _, entry := range entries {
+		switch kind := entry.Type(); {
+		case kind.IsRegular():
+			names = append(names, entry.Name())
+		case kind.IsDir():
+		default:
+			links++
+		}
+	}
+	slices.Sort(names)
+	return names, links, truncated, nil
+}

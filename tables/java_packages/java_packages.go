@@ -1,0 +1,220 @@
+// Package java_packages implements the java_packages table: one row per module a project on this
+// host locks in a Gradle lock file at its root, and one per file Gradle downloaded into a home's
+// Gradle cache, with the SHA-1 Gradle names its folder after.
+//
+// It is an inventory of the files Gradle writes. It never runs Gradle, Java or a build script,
+// never contacts a repository and never opens or hashes a cached file, so a cache row's SHA-1 is
+// what Gradle computed when it downloaded the file, not a verification. Core osquery has no table
+// for Java dependencies. The name says java rather than gradle because the rows are Maven
+// coordinates, as js_packages and rust_packages name the language, and Maven's local repository
+// can be a later source.
+//
+// A lock file row establishes what a lock file states, not what a build resolved: Gradle uses a
+// lock file only for configurations the build locks, and a lock file can lag the build scripts. A
+// cache row establishes that Gradle downloaded the file for this account, not that any build on
+// this computer still uses it.
+//
+// Credential handling. Every column has a value from a closed set, a value checked against the
+// group, module, version, lock ID, file name or SHA-1 grammar, the account's name and identifiers
+// as osquery's users table reports them, or the project path. A value containing a known
+// credential format is dropped and counted. The project path is the one value with no grammar,
+// because a user names their directories. It is redacted for known token formats and
+// credential-named assignments and must be absolute, clean and inside the home it was found in,
+// or it is emptied. The warning rows about a path a project_path constraint names contain that
+// path as the query wrote it, and those under a group_id or artifact_id constraint contain the
+// group and module it names: the query writer's text, not a byte a scanned account chose.
+package java_packages
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// JavaPackagesColumns returns the table schema. The columns run in the order rust_packages uses:
+// the package, how the lock file records the project's dependence on it, the kind of record and
+// the file it comes from, whether it runs at build, what identifies the downloaded file, the
+// project and user it was found for, and whether the listing is complete.
+func JavaPackagesColumns() []table.ColumnDefinition {
+	return []table.ColumnDefinition{
+		// The module's group and name, as the lock file or the cache folders write them. A
+		// group_id or artifact_id constraint narrows the cache listing to the folders it names.
+		// OptimizedColumn keeps osquery from scanning once per value of a joined column.
+		table.TextColumn("group_id", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("artifact_id", table.IndexColumn(), table.OptimizedColumn()),
+		// The exact version the lock file pins or the cache folder names.
+		table.TextColumn("version"),
+		// On a lock file row: the lock IDs the entry is locked for, which are configuration
+		// names, sorted and joined by commas, such as compileClasspath,runtimeClasspath. Empty
+		// when one is outside the lock ID grammar, and on a cache row.
+		table.TextColumn("configurations"),
+		// What the row comes from: lockfile for a project's lock file, cache for a file in the
+		// home's Gradle cache, empty on a diagnostic row.
+		table.TextColumn("source"),
+		// The lock file the row came from, relative to the project, or
+		// .gradle/caches/modules-2/files-2.1, relative to the home.
+		table.TextColumn("source_file"),
+		// 1 on a row of a buildscript- or settings- lock file, which lock the classpath Gradle
+		// loads build logic from, and on a cache row of a plugin marker module, <id>:<id>.gradle.plugin,
+		// which the plugins {} block resolves. NULL on every other row, as the table does not
+		// establish whether the module runs at build.
+		table.IntegerColumn("runs_at_build"),
+		// On a cache row: the file's name, such as log4j-core-2.17.1.jar, and the SHA-1 of its
+		// content as its folder's name states it, 40 lowercase hexadecimal digits with the
+		// leading zeros Gradle removes restored. Empty on a lock file row.
+		table.TextColumn("file_name"),
+		table.TextColumn("file_sha1"),
+		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
+		// Windows osquery fills it with the last part of the SID, which two accounts can share,
+		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
+		// --extensions_default_index does a column with no options: the scan does not narrow by
+		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
+		// SQLite otherwise matches uid after one scan.
+		table.BigIntColumn("uid", table.OptimizedColumn()),
+		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
+		table.TextColumn("user_id"),
+		// 1 when the lock file the row comes from was read in full with nothing left out, or,
+		// on a cache row, when every folder that contains the file was listed in full, and the
+		// scan was not stopped partway. 0 on every diagnostic row.
+		table.IntegerColumn("scan_complete"),
+		table.TextColumn("warning"),
+	}
+}
+
+// JavaPackagesGenerate generates the table's rows.
+func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
+	socketPath string) ([]map[string]string, error) {
+	return generate(ctx, queryContext, utils.SocketClienter(socketPath))
+}
+
+// generate is JavaPackagesGenerate with the osquery client injected, so tests drive it through a
+// mock. main.go registers the table through utils.RecoverPanics, so a panic here becomes an error
+// for the query rather than ending the extension process.
+//
+// A group_id or artifact_id constraint narrows the cache listing to the folders it names. SQLite
+// applies the constraint to every row the generator returns, so a diagnostic row, whose group_id
+// and artifact_id are empty, is returned once for each group and module the query names, with
+// them set, and the query still shows why its answer may be short.
+func generate(ctx context.Context, queryContext table.QueryContext,
+	clienter utils.OsqueryClienter) ([]map[string]string, error) {
+	userFilter, pathFilter := projectscan.Filters(queryContext)
+	groups := namedCoordinates(queryContext, "group_id")
+	modules := namedCoordinates(queryContext, "artifact_id")
+	scan := scanner
+	scan.HomeRows = func(scope projectscan.HomeScope) []row { return cacheRows(scope, groups, modules) }
+	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	rows := make([]map[string]string, 0, len(found))
+	for _, r := range found {
+		published := publish(r)
+		if published["warning"] == "" || (groups == nil && modules == nil) {
+			rows = append(rows, published)
+			continue
+		}
+		for _, group := range orAny(groups) {
+			for _, module := range orAny(modules) {
+				labeled := maps.Clone(published)
+				labeled["group_id"], labeled["artifact_id"] = group, module
+				rows = append(rows, labeled)
+			}
+		}
+	}
+	return rows, nil
+}
+
+// namedCoordinates returns the values an equality constraint on column names that a row can
+// have, sorted, or nil when the query does not constrain the column to equality or asks for an
+// empty value, which only diagnostic rows have. A value outside the grammar matches no row, so a
+// constraint that names only such values gives an empty list, and the cache is not listed.
+func namedCoordinates(queryContext table.QueryContext, column string) []string {
+	values := utils.EqualityConstraints(queryContext, column)
+	if values == nil {
+		return nil
+	}
+	if _, empty := values[""]; empty {
+		return nil
+	}
+	named := []string{}
+	for value := range values {
+		if validCoordinate(value) {
+			named = append(named, value)
+		}
+	}
+	sort.Strings(named)
+	return named
+}
+
+// orAny returns names, or one empty name when the column is not constrained.
+func orAny(names []string) []string {
+	if names == nil {
+		return []string{""}
+	}
+	return names
+}
+
+// allowedSourceFiles is the closed set of the files a warning or a row is about. Every value comes
+// from a constant in this package, and the check makes that a fact rather than a claim.
+var allowedSourceFiles = setOf(append(slices.Clone(projectFiles), cacheFolder)...)
+
+// The source column's values on a lock file row and a cache row.
+const (
+	sourceLockfile = "lockfile"
+	sourceCache    = "cache"
+)
+
+// setOf returns a set with the given members.
+func setOf(members ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(members))
+	for _, member := range members {
+		set[member] = struct{}{}
+	}
+	return set
+}
+
+// publish converts a row to the strings osquery receives, applying each column's rule.
+func publish(r row) map[string]string {
+	// Each package column is checked again against its grammar, which the parser already
+	// applied, so its form is a fact at the point the row is reported. The columns every table of
+	// this kind shares follow the rules in projectscan.PublishBase.
+	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
+	entry := r.Entry
+	for _, column := range []string{"group_id", "artifact_id", "version", "configurations",
+		"source", "runs_at_build", "file_name", "file_sha1"} {
+		published[column] = ""
+	}
+	published["source_file"] = projectscan.ClosedValue(entry.SourceFile, allowedSourceFiles)
+	if !entry.Listed() || published["source_file"] == "" || !validCoordinate(entry.Group) ||
+		!validCoordinate(entry.Artifact) || !validVersion(entry.Version) {
+		return published
+	}
+	published["group_id"], published["artifact_id"], published["version"] =
+		entry.Group, entry.Artifact, entry.Version
+	switch {
+	case entry.Cache && published["source_file"] == cacheFolder:
+		published["source"] = sourceCache
+		if entry.Artifact == entry.Group+pluginMarkerSuffix {
+			published["runs_at_build"] = "1"
+		}
+		if validFileName(entry.FileName) && sha1Re.MatchString(entry.SHA1) {
+			published["file_name"], published["file_sha1"] = entry.FileName, entry.SHA1
+		}
+	case !entry.Cache && published["source_file"] != cacheFolder:
+		published["source"] = sourceLockfile
+		if published["source_file"] != projectLockfile {
+			published["runs_at_build"] = "1"
+		}
+		if entry.ConfigurationsKnown && len(entry.Configurations) <= maxLockIDs &&
+			!slices.ContainsFunc(entry.Configurations, func(id string) bool { return !validLockID(id) }) {
+			published["configurations"] = strings.Join(entry.Configurations, ",")
+		}
+	}
+	return published
+}

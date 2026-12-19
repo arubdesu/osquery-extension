@@ -1,0 +1,263 @@
+package java_packages
+
+import (
+	"bytes"
+	"regexp"
+	"slices"
+	"unicode/utf8"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// Gradle writes one lock file per project for each kind of classpath it locks
+// (LockFileReaderWriter at v9.9.4): gradle.lockfile for the project's own configurations, and the
+// same name with the prefix DefaultDependencyLockingProvider is created with for a detached
+// classpath. ProjectScopeServices passes "buildscript-" for the build script's classpath, and
+// DefaultScriptHandlerFactory passes "settings-" for the settings script's, which SettingsFactory
+// creates it for. Both classpaths are code Gradle loads into the build.
+const (
+	projectLockfile     = "gradle.lockfile"
+	buildscriptLockfile = "buildscript-gradle.lockfile"
+	settingsLockfile    = "settings-gradle.lockfile"
+)
+
+// The caps on one lock file. A Gradle lock file of a large project has a few hundred entries.
+const (
+	maxEntriesPerFile = 20000
+	maxLockIDs        = 256
+	maxCoordinateLen  = 256
+	maxLockIDLen      = 128
+	maxFileNameLen    = 255
+)
+
+// The grammars of the values reported. Gradle restricts almost nothing in a group, module or
+// version, so these are narrower than what it accepts, and a value outside one is dropped and
+// counted.
+var (
+	// A group or module: ASCII letters, digits, `.`, `_` and `-`, as Maven Central's coordinates
+	// use. Neither is `.` or `..`, which as a directory name is no module's.
+	coordinateRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	// A version or file name: printable ASCII without a space, `/`, `\` or `:`.
+	versionRe = regexp.MustCompile(`^[!-.0-9;-\[\]-~]+$`)
+	// A lock ID, which is a configuration's name, such as compileClasspath.
+	lockIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// The SHA-1 a cache row reports, with its leading zeros restored.
+	sha1Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// The name of a SHA-1 folder in the cache: the digest's lowercase hexadecimal digits with the
+	// leading zeros removed (GroupedAndNamedUniqueFileStore.stripLeadingZeros and
+	// HashCode.toString at v9.9.4).
+	sha1DirRe = regexp.MustCompile(`^[1-9a-f][0-9a-f]{0,39}$`)
+)
+
+// validCoordinate, validVersion, validLockID and validFileName report whether a value can be
+// reported. The length check runs first.
+func validCoordinate(value string) bool {
+	return len(value) <= maxCoordinateLen && value != "." && value != ".." &&
+		coordinateRe.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+func validVersion(value string) bool {
+	return len(value) <= maxCoordinateLen && versionRe.MatchString(value) &&
+		!redact.ContainsDistinctiveToken(value)
+}
+
+func validLockID(value string) bool {
+	return len(value) <= maxLockIDLen && lockIDRe.MatchString(value) &&
+		!redact.ContainsDistinctiveToken(value)
+}
+
+func validFileName(value string) bool {
+	return len(value) <= maxFileNameLen && value != "." && value != ".." &&
+		versionRe.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+// packageEntry is one listed row's package: a lock file entry or a file in the cache. The zero
+// value is the entry of a diagnostic row.
+type packageEntry struct {
+	Group, Artifact, Version string
+	// Configurations are a lock file entry's lock IDs, sorted, when ConfigurationsKnown.
+	Configurations      []string
+	ConfigurationsKnown bool
+	// Cache is set on a row from the Gradle cache, with the file's name and its SHA-1 as the
+	// folder above it states it, leading zeros restored.
+	Cache          bool
+	FileName, SHA1 string
+	SourceFile     string
+}
+
+// Listed reports whether the entry describes a package.
+func (entry packageEntry) Listed() bool { return entry.Group != "" }
+
+// lockResult is what a lock file parse kept, and the reasons its listing is short.
+type lockResult struct {
+	Entries   []packageEntry
+	Malformed bool
+	ErrorLine int
+	Truncated bool
+	// Dropped counts entries outside the grammar, and DroppedValues entries listed without
+	// their lock IDs.
+	Dropped, DroppedValues int
+}
+
+// parseLockfile reads a lock file as LockFileReaderWriter.readUniqueLockFile and
+// DependencyLockingNotationConverter read it at v9.9.4. Files.lines decodes UTF-8 and refuses a
+// malformed byte, and splits lines at \n, \r and \r\n. A line that is empty or starts with # is
+// skipped, with no trimming, and so is one that starts with `empty=`, which lists lock IDs with
+// no entries. Every other line is split on = with String.split, which drops trailing empty
+// parts, and Gradle refuses the file unless that gives two parts. The second part's lock IDs are
+// split on , the same way, and each is mapped to the first part, the module notation. When Gradle
+// resolves a configuration it splits each notation its lock ID maps to on : and refuses one that
+// does not give three parts, group, module and version. A notation no lock ID maps to, such as
+// one whose lock IDs are all empty, is never split, so it is neither checked nor listed. The same
+// notation on several lines is one entry with every lock ID.
+func parseLockfile(data []byte) lockResult {
+	var result lockResult
+	if !utf8.Valid(data) {
+		result.Malformed = true
+		result.ErrorLine = invalidLine(data)
+		return result
+	}
+	index := map[string]int{}
+	var lockIDs [][]string
+	var unclean []bool
+	line := 0
+	for rest := data; len(rest) > 0; {
+		end := bytes.IndexAny(rest, "\r\n")
+		text := rest
+		if end < 0 {
+			rest = nil
+		} else {
+			text = rest[:end]
+			next := end + 1
+			if rest[end] == '\r' && next < len(rest) && rest[next] == '\n' {
+				next++
+			}
+			rest = rest[next:]
+		}
+		line++
+		if len(text) == 0 || text[0] == '#' || bytes.HasPrefix(text, []byte("empty=")) {
+			continue
+		}
+		notation, ids, ok := splitTwo(text, '=')
+		if !ok {
+			return lockResult{Malformed: true, ErrorLine: line}
+		}
+		kept, valid, nonEmpty := readLockIDs(ids)
+		if !nonEmpty {
+			continue
+		}
+		group, module, version, ok := splitThree(notation, ':')
+		if !ok {
+			return lockResult{Malformed: true, ErrorLine: line}
+		}
+		key := string(notation)
+		position, seen := index[key]
+		if !seen {
+			if len(result.Entries) >= maxEntriesPerFile {
+				result.Truncated = true
+				continue
+			}
+			position = len(result.Entries)
+			index[key] = position
+			result.Entries = append(result.Entries, packageEntry{Group: string(group),
+				Artifact: string(module), Version: string(version)})
+			lockIDs = append(lockIDs, nil)
+			unclean = append(unclean, false)
+		}
+		unclean[position] = unclean[position] || !valid
+		if !unclean[position] {
+			for _, id := range kept {
+				if !slices.Contains(lockIDs[position], id) {
+					lockIDs[position] = append(lockIDs[position], id)
+				}
+			}
+			unclean[position] = len(lockIDs[position]) > maxLockIDs
+		}
+	}
+	listed := result.Entries[:0]
+	for position, entry := range result.Entries {
+		if !validCoordinate(entry.Group) || !validCoordinate(entry.Artifact) ||
+			!validVersion(entry.Version) {
+			result.Dropped++
+			continue
+		}
+		if unclean[position] {
+			result.DroppedValues++
+		} else {
+			entry.Configurations = slices.Sorted(slices.Values(lockIDs[position]))
+			entry.ConfigurationsKnown = true
+		}
+		listed = append(listed, entry)
+	}
+	result.Entries = listed
+	return result
+}
+
+// invalidLine returns the number of the line, counted as Gradle counts lines, that has the
+// first byte that is not UTF-8.
+func invalidLine(data []byte) int {
+	line := 1
+	for offset := 0; offset < len(data); {
+		char, size := utf8.DecodeRune(data[offset:])
+		if char == utf8.RuneError && size <= 1 {
+			return line
+		}
+		switch {
+		case char == '\n':
+			line++
+		case char == '\r' && (offset+1 >= len(data) || data[offset+1] != '\n'):
+			line++
+		}
+		offset += size
+	}
+	return line
+}
+
+// splitTwo splits text on sep as Java's String.split does when it gives two parts, and reports
+// whether it does. split drops trailing empty parts, so it is a split of text without its
+// trailing separators, except that text of separators alone gives none.
+func splitTwo(text []byte, sep byte) (first, second []byte, ok bool) {
+	trimmed := bytes.TrimRight(text, string(sep))
+	if len(trimmed) == 0 || bytes.Count(trimmed, []byte{sep}) != 1 {
+		return nil, nil, false
+	}
+	at := bytes.IndexByte(trimmed, sep)
+	return trimmed[:at], trimmed[at+1:], true
+}
+
+// splitThree splits text on sep as Java's String.split does when it gives three parts, and
+// reports whether it does. An empty text gives one part, which is not three.
+func splitThree(text []byte, sep byte) (first, second, third []byte, ok bool) {
+	trimmed := bytes.TrimRight(text, string(sep))
+	if len(trimmed) == 0 || bytes.Count(trimmed, []byte{sep}) != 2 {
+		return nil, nil, nil, false
+	}
+	first, rest, _ := bytes.Cut(trimmed, []byte{sep})
+	second, third, _ = bytes.Cut(rest, []byte{sep})
+	return first, second, third, true
+}
+
+// readLockIDs splits a line's lock IDs on , as String.split does, without building a list of
+// every part: a line can have millions. It returns the IDs that pass the grammar, up to the cap,
+// whether every ID does, with none past the cap, and whether any is not empty. An empty ID maps
+// the notation to a lock ID no configuration has, so it is skipped.
+func readLockIDs(ids []byte) (kept []string, valid, nonEmpty bool) {
+	valid = true
+	rest := bytes.TrimRight(ids, ",")
+	for {
+		part, after, found := bytes.Cut(rest, []byte{','})
+		if len(part) > 0 {
+			nonEmpty = true
+			switch {
+			case len(kept) >= maxLockIDs || !validLockID(string(part)):
+				valid = false
+			case !slices.Contains(kept, string(part)):
+				kept = append(kept, string(part))
+			}
+		}
+		if !found {
+			return kept, valid, nonEmpty
+		}
+		rest = after
+	}
+}

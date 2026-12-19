@@ -1,0 +1,213 @@
+# `java_packages`
+
+One row per module that a project on this host locks in a Gradle lock file at its root, and one per file Gradle downloaded into an account's Gradle cache, with the SHA-1 Gradle names the file's folder after. It is an inventory of the files Gradle writes: which module, at which version, locked for which configurations, and which file Gradle downloaded at which SHA-1. It never runs Gradle, Java or a build script, never contacts a repository, and never opens or hashes a cached file. Security uses it to find which computers downloaded a module an advisory names, such as a compromised plugin release or a vulnerable library version, and which projects lock it. Plugins and build script modules run inside the build with the developer's credentials, and `runs_at_build` marks the rows that establish one.
+
+Core osquery has no table for Java dependencies. The name says java rather than gradle because the rows are Maven coordinates, as `js_packages` and `rust_packages` name the language, and Maven's local repository can be a later `source` value.
+
+## What a row establishes
+
+- A lock file row records what the lock file states, not what a build resolved. Gradle uses a lock file only for the configurations the build locks, and a lock file can lag the build scripts. Confirm a match with `./gradlew dependencies` in that project.
+- A cache row records that Gradle downloaded the file for this account, not that a build still uses it. The cache also contains modules of projects the account no longer builds, until Gradle's cache cleanup removes them.
+- `file_sha1` is the name of the file's folder, which Gradle computed from the file's content when it stored it. The table does not hash the file, so the row is what Gradle recorded, not a verification of the bytes on disk.
+
+## Sources
+
+The table reads the projects that clients record, then the lock files at each project root, and then each account's Gradle cache. It never walks a directory tree: the cache is listed one fixed level at a time.
+
+| Client | Where it records projects |
+| --- | --- |
+| VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
+| IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
+| Claude Code | the keys of `projects` in `~/.claude.json` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+
+The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full. A project without a lock file is silent.
+
+### How a lock file is read
+
+Gradle writes one lock file per project for each kind of classpath it locks (`LockFileReaderWriter` in gradle/gradle at `v9.9.4`):
+
+| File | What it locks | `runs_at_build` |
+| --- | --- | --- |
+| `gradle.lockfile` | the project's own configurations, such as `compileClasspath` and `runtimeClasspath` | NULL |
+| `buildscript-gradle.lockfile` | the build script's classpath, with the prefix `ProjectScopeServices` passes | `1` |
+| `settings-gradle.lockfile` | the settings script's classpath, with the prefix `DefaultScriptHandlerFactory` passes for the script handler `SettingsFactory` creates | `1` |
+
+Each is read as `LockFileReaderWriter.readUniqueLockFile` and `DependencyLockingNotationConverter` read it at `v9.9.4`:
+
+- The file is decoded as UTF-8, and a byte that is not UTF-8 makes Gradle refuse it. Lines end at `\n`, `\r` and `\r\n`.
+- A line that is empty or starts with `#` is skipped, and so is a line that starts with `empty=`, which lists lock IDs with no entries. Nothing is trimmed, so a line of spaces and an indented comment are entry lines.
+- Every other line is split on `=` with Java's `String.split`, which drops trailing empty parts. Gradle refuses the file unless that gives two parts: the module notation and the lock IDs.
+- The lock IDs are split on `,` the same way, and each lock ID maps to the notation. An empty lock ID maps it to a lock ID that no configuration has.
+- When Gradle resolves a locked configuration, it splits each notation its lock ID maps to on `:`, again dropping trailing empty parts, and refuses one that does not give three parts: group, module and version. A notation that only empty lock IDs map to is never split, so it is neither checked nor listed.
+- The same notation on several lines is one row with every lock ID.
+
+A file Gradle refuses is `gradle_lockfile_malformed`, with the number of the line Gradle refuses, and lists nothing. A notation that does not split into three parts makes Gradle refuse the file only when it resolves a configuration whose lock ID maps to it, and the table refuses the file whatever the build locks.
+
+The per-configuration files under `gradle/dependency-locks/` that Gradle 6.3 and earlier wrote (`readLegacyLockFile`), which Gradle 9.9.4 still reads for a lock ID that `gradle.lockfile` does not list, are not read. Neither is a lock file a build script moves with `dependencyLocking { lockFile = ... }`.
+
+### What the project lists do not cover
+
+- A project that the user never opened in one of the clients above, unless a query names it with `project_path`.
+- A subproject's lock files: Gradle writes them in each subproject's directory, so they are read only when a client records the subproject itself.
+- The modules a build declares in `build.gradle`, `build.gradle.kts`, `settings.gradle` or `settings.gradle.kts`, which are code and are not evaluated, and the version catalog in `gradle/libs.versions.toml`.
+- A recorded project outside the account's home, on another host, or recorded as an unusable path, and a project stored with a cloud storage provider or on a network or userspace filesystem the home is not on. Each is counted in a `warning` row and not read.
+
+## The Gradle cache
+
+Gradle downloads every module file a build resolves, its plugins and build script classpath included, into one store in the Gradle user home, at `caches/modules-2/files-2.1/<group>/<module>/<version>/<sha1>/<file>` (gradle/gradle at `v9.9.4`):
+
+- `caches` is `DefaultCacheScopeMapping.GLOBAL_CACHE_DIR_NAME`, and `modules-2` is the cross-version cache that `DefaultArtifactCacheMetadata` names with `CacheLayout.MODULES`. `files-2.1` is `CacheLayout.FILE_STORE`, whose version is the version of `MODULES` with `.1` appended.
+- `DefaultArtifactIdentifierFileStore` groups a file by group, module and version, and names it with the artifact's file name. `GroupedAndNamedUniqueFileStore` puts a folder between them named by the SHA-1 of the file's content: `HashCode.toString`'s lowercase hexadecimal, two digits for each byte, with the leading zeros removed (`stripLeadingZeros`). `file_sha1` restores them to 40 digits.
+- A plugin that the `plugins {}` block requests resolves through a marker module whose group is the plugin ID and whose module is the ID with `.gradle.plugin` appended (`ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX`). A cache row of a marker module reads `runs_at_build = 1`. The plugin's implementation module, which the marker module depends on, is a separate row that reads NULL, as the table does not read the marker's POM.
+
+The Gradle user home is the one `GradleUserHomeLookup` returns: the `gradle.user.home` system property, then `GRADLE_USER_HOME`, then `~/.gradle`. The first two, and the read-only cache that `GRADLE_RO_DEP_CACHE` names (`ArtifactCachesProvider`), exist only in the environment of the process that ran Gradle, so only `~/.gradle` in each home is read, as `build_wrappers` reads only the default distribution folders. The `metadata-2.107` folder beside `files-2.1` is Kryo-encoded and is not read.
+
+### How the cache is listed
+
+The `files-2.1` folder is probed as a project's directory is. One stored with a cloud storage provider, or on a network or userspace filesystem the home is not on, is one `gradle_cache_stored_elsewhere` row and is not listed. A missing folder is silent. Then each level is listed once, with links refused at every component, and only directories are kept at the first four levels:
+
+| Level | Kept when | Cap |
+| --- | --- | --- |
+| groups | the name passes the group grammar | 10,000 |
+| modules in a group | the name passes the module grammar | 1,000 |
+| versions in a module | the name passes the version grammar | 1,000 |
+| SHA-1 folders in a version | the name is 1 to 40 lowercase hexadecimal digits with no leading zero | 16 |
+| files in a SHA-1 folder | a regular file whose name passes the file name grammar | 64 |
+
+The cap counts every entry in the folder, files and links included. A folder past its cap is `entries_truncated` with the cap as `limit`. A name outside its grammar is counted in `entries_dropped`. A symbolic link, a Windows junction, and any entry that is neither a file nor a directory, is counted in `gradle_cache_links` and not followed, and a `files-2.1` folder that is itself behind a link, such as a `~/.gradle` that is a link to another volume, is one `gradle_cache_links` row and lists nothing. A folder that could not be listed is counted in `gradle_cache_unreadable` with the reason. Each of these makes the rows of the folder it is in incomplete: a link among a group's modules makes every row of that group read `scan_complete = 0`, and leaves the rows of other groups as they are. A file in a SHA-1 folder that is short makes the rows of its version folder incomplete.
+
+A storage check is made on `files-2.1` only, not on each folder below it, so a network mount inside the cache is listed.
+
+### What the cache does not cover
+
+- A cache in another Gradle user home, the read-only cache, and Maven's `~/.m2/repository`.
+- Which repository a module came from: no file the table reads records it, so there is no host column.
+- Which project downloaded a file.
+
+## Columns
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `group_id` | TEXT | the module's group, as the lock file or the cache folder writes it. Indexed |
+| `artifact_id` | TEXT | the module's name. Indexed |
+| `version` | TEXT | the exact version the lock file pins or the cache folder names |
+| `configurations` | TEXT | on a lock file row, the lock IDs, which are configuration names, sorted and joined by commas, such as `compileClasspath,runtimeClasspath`. Empty when a lock ID is outside the lock ID grammar or past the cap, and on a cache row |
+| `source` | TEXT | `lockfile` or `cache`, empty on a diagnostic row |
+| `source_file` | TEXT | the lock file the row comes from, relative to the project, or `.gradle/caches/modules-2/files-2.1`, relative to the home |
+| `runs_at_build` | INTEGER | `1` on a `buildscript-gradle.lockfile` or `settings-gradle.lockfile` row and on a cache row of a plugin marker module, NULL otherwise, as the table does not establish whether the module runs at build. A `gradle.lockfile` row for `annotationProcessor`, `kapt` or `kotlinCompilerClasspath` also runs at build and reads NULL |
+| `file_name` | TEXT | on a cache row, the file's name, such as `log4j-core-2.17.1.jar` |
+| `file_sha1` | TEXT | on a cache row, the SHA-1 of the file's content as its folder's name states it, 40 lowercase hexadecimal digits |
+| `project_path` | TEXT | the project's directory, or on a cache row the home's `files-2.1` folder. Indexed |
+| `user` | TEXT | the account the row was found for. Indexed |
+| `uid` | BIGINT | the account's uid, as osquery's per-user tables report it |
+| `user_id` | TEXT | the whole SID on Windows, the uid on macOS and Linux |
+| `scan_complete` | INTEGER | see below |
+| `warning` | TEXT | on a diagnostic row, a fixed sentence and its details |
+
+### Column order
+
+The columns run in the order `rust_packages` uses: the module a hunt filters on, its version, how the project depends on it, the kind of record and the file it comes from, whether it runs at build, what identifies the downloaded file, the project and user it was found for, and whether the listing is complete.
+
+### What `scan_complete` means
+
+On a lock file row, `scan_complete = 1` means the table read the row's lock file to the end and left nothing in it out, and the scan of the project was not stopped partway. On a cache row, it means every folder that contains the file was listed in full, with nothing dropped, cut at a cap or left behind a link, and the cache listing was not stopped. Every diagnostic row reads `0`.
+
+A finding about a lock file is a warning row that names the project and starts with the file's name and a colon, such as `gradle.lockfile:`. A finding about the cache names the `files-2.1` folder as `project_path` and starts with `.gradle/caches/modules-2/files-2.1:`. A cap, the time budget or a cancelled query is a warning row for the user.
+
+### How a value is checked
+
+Every value passes these checks before it reaches a column, and nothing that fails is reported altered. Gradle restricts almost nothing in a group, module or version, so the grammars are narrower than what it accepts, and a value outside one is dropped and counted.
+
+| Checked | Rule | Failing is |
+| --- | --- | --- |
+| the lock file | at most 4 MiB, UTF-8, and the line rules above | the file: `gradle_lockfile_malformed` or `source_too_large`, and nothing is listed from it |
+| `group_id`, `artifact_id` | ASCII letters, digits, `.`, `_` and `-`, not `.` or `..`, at most 256 bytes | an entry: `entries_dropped` |
+| `version` | printable ASCII without a space, `/`, `\` or `:`, at most 256 bytes | an entry: `entries_dropped` |
+| a lock ID | ASCII letters, digits, `.`, `_` and `-`, at most 128 bytes, at most 256 for one entry | a value: `values_dropped`, and `configurations` is empty on that row |
+| `file_name` | the version grammar, not `.` or `..`, at most 255 bytes | an entry: `entries_dropped` |
+| a SHA-1 folder | 1 to 40 lowercase hexadecimal digits with no leading zero | its files: `entries_dropped` |
+| every value | contains no known credential format (`redact.ContainsDistinctiveToken`) | as for its grammar |
+
+### Warning codes
+
+| Code | About | Meaning |
+| --- | --- | --- |
+| `gradle_lockfile_malformed` | a lock file | Gradle refuses the file, with `line=`. Nothing is listed from it |
+| `entries_dropped` | a lock file or the cache | entries outside the grammar, with `count=` |
+| `values_dropped` | a lock file | entries listed without their lock IDs, with `count=` |
+| `entries_truncated` | a lock file or the cache | more than 20,000 entries in a lock file, or a cache folder past its cap, with `limit=` |
+| `gradle_cache_stored_elsewhere` | the cache | the cache is stored with a cloud storage provider or on a network or userspace filesystem the home is not on, with `reason=`, and is not listed |
+| `gradle_cache_unreadable` | the cache | folders that could not be listed, with `count=` and `reason=` |
+| `gradle_cache_links` | the cache | links and other entries that are neither a file nor a directory, with `count=`, not followed |
+
+The read failures (`source_unreadable`, `source_too_large`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder`), the project discovery codes, the `project_path` codes and the account codes are the ones `js_packages` reports, with the same sentences in this table's words.
+
+## What reaches a column
+
+Every column has a value from a closed set, a value checked against the grammars above, the account's name and identifiers as osquery's `users` table reports them, or the project path. The project path is the one value with no grammar, because a user names their directories. It is redacted for known token formats and credential-named assignments and emptied unless it is absolute, clean and inside the home it was found in. The warning column contains a fixed sentence for each code, integers, values from closed sets and the file-name prefix. The warning rows about a path a `project_path` constraint names contain that path as the query wrote it, and the warning rows under a `group_id` or `artifact_id` constraint contain the group and module it names (see "Narrowing by group and module").
+
+## Containment and reads
+
+A lock file is read the way every file in this family of tables is: from the account's home down, one component at a time with symbolic links refused, with hard links and another account's files refused, with its size bounded, and without opening a file a cloud provider stores. [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads) describes each rule. A lock file that is a symbolic link the scan does not follow is a `source_link_refused` row, so the project does not read as one with no packages. No file in the cache is opened: each folder is opened only to list its entries.
+
+## Size caps
+
+| What | Cap | When it is reached |
+| --- | --- | --- |
+| each lock file | 4 MiB. A large project's is under 100 KB | the file is not read, and a `source_too_large` row reports it |
+| entries from one lock file | 20,000 | the rest are not listed, an `entries_truncated` row reports it, and the file's rows are incomplete. The rest of the file is still checked for lines Gradle refuses |
+| lock IDs of one entry | 256 | `configurations` is empty on the row, counted in `values_dropped` |
+| cache folders | the caps in "How the cache is listed" | `entries_truncated`, and the rows of that folder are incomplete |
+| package rows in one query | 100,000 | the account being read stops, its last project or cache keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each account after it gets a `row_limit_reached_before_home` row. A cache with more files than the cap fills it: name a `group_id` to list less |
+| bytes of package rows in one query | 64 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
+
+## Query budget
+
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. It is checked before each list read, directory probe, file read and cache listing. A stop during the cache listing is a `budget_exhausted_during_home` row, and every cache row of that account reads `scan_complete = 0`.
+
+## Narrowing by user
+
+`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read, as in `js_packages`.
+
+## Narrowing by project
+
+`WHERE project_path = '/Users/alice/code/service'` reads only the named directory, as in `js_packages`. Naming a home's `files-2.1` folder reads only that cache, and no project.
+
+## Narrowing by group and module
+
+`WHERE group_id = 'org.apache.logging.log4j'` lists only `files-2.1/org.apache.logging.log4j` in each home, and adding `artifact_id = 'log4j-core'` lists only `files-2.1/org.apache.logging.log4j/log4j-core`. `artifact_id` alone lists every group and only that module in each. The lock files are read in full either way, as they are small, and SQLite filters their rows. Equality only, and all of it or none, as for `user`. `group_id = ''` selects the diagnostic rows, so it lists the whole cache.
+
+SQLite applies the constraint to every row the table returns, and a diagnostic row has an empty `group_id`, so it would drop every warning and leave an empty answer that reads as "not downloaded". So under a `group_id` or `artifact_id` constraint each diagnostic row is returned once for each group and module the query names, with them set, and the warning still reaches the query. A named value outside the grammar matches no row, so it gets no copy.
+
+## Joining with `users`
+
+Put this table first and join with `LEFT JOIN`, so the table is scanned once and the diagnostic rows with no `uid` are kept:
+
+```sql
+SELECT u.username, u.description, t.*
+FROM java_packages t LEFT JOIN users u USING (uid);
+```
+
+## Example queries
+
+Every computer and project with a module an advisory names, from the cache and the lock files, with the completeness of each row:
+
+```sql
+SELECT user, source, project_path, version, configurations, runs_at_build, file_name, file_sha1, scan_complete, warning
+FROM java_packages WHERE group_id = 'org.apache.logging.log4j' AND artifact_id = 'log4j-core';
+```
+
+The plugins each account's builds resolved through the `plugins {}` block:
+
+```sql
+SELECT DISTINCT user, group_id AS plugin_id, version FROM java_packages
+WHERE source = 'cache' AND runs_at_build = 1;
+```
+
+The modules projects lock for build logic:
+
+```sql
+SELECT project_path, group_id, artifact_id, version, source_file FROM java_packages
+WHERE source = 'lockfile' AND runs_at_build = 1;
+```

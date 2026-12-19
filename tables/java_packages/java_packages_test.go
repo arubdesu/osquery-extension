@@ -1,0 +1,261 @@
+package java_packages
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
+)
+
+// wantUID is the uid column the test account reports.
+var wantUID, _ = testutil.Account()
+
+// ownerID is the owner the test account's files have, in the form the scan's reads take: the
+// whole SID on Windows and the uid on POSIX.
+func ownerID() string {
+	uid, uuid := testutil.Account()
+	if uuid != "" {
+		return uuid
+	}
+	return uid
+}
+
+// roster answers the users query with one login account per home, each the account running the
+// test, because the files under its home belong to that account.
+func roster(homes map[string]string) utils.OsqueryClienter {
+	names := make([]string, 0, len(homes))
+	for name := range homes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var rows []map[string]string
+	uid, uuid := testutil.Account()
+	for _, name := range names {
+		rows = append(rows, map[string]string{"uid": uid, "uuid": uuid, "username": name,
+			"directory": homes[name], "shell": "/bin/zsh"})
+	}
+	return &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: rows}}
+}
+
+type unreachable struct{}
+
+func (unreachable) NewOsqueryClient() (utils.OsqueryClient, error) {
+	return nil, errors.New("no socket")
+}
+
+func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []map[string]string {
+	t.Helper()
+	rows, err := generate(context.Background(), qc, clienter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// equals is a query context with an equality constraint on each column to each value.
+func equals(columns map[string][]string) table.QueryContext {
+	qc := table.QueryContext{Constraints: map[string]table.ConstraintList{}}
+	for column, values := range columns {
+		var constraints []table.Constraint
+		for _, value := range values {
+			constraints = append(constraints, table.Constraint{Operator: table.OperatorEquals, Expression: value})
+		}
+		qc.Constraints[column] = table.ConstraintList{Constraints: constraints}
+	}
+	return qc
+}
+
+// claudeList writes a ~/.claude.json recording the given project directories.
+func claudeList(t testing.TB, home string, projects ...string) {
+	t.Helper()
+	var entries []string
+	for _, project := range projects {
+		entries = append(entries, strconv.Quote(project)+`:{"lastSessionFirstPrompt":"never read"}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strings.Join(entries, ",")+`}}`)
+}
+
+// projectWith writes a project containing the given files and records it in Claude Code's list.
+func projectWith(t *testing.T, files map[string]string) (home, project string) {
+	t.Helper()
+	home = filepath.Join(t.TempDir(), "alice")
+	project = filepath.Join(home, "service")
+	for name, content := range files {
+		testutil.WriteFile(t, filepath.Join(project, name), content)
+	}
+	claudeList(t, home, project)
+	return home, project
+}
+
+// packages returns "<group>:<artifact>:<version> <source_file> <runs_at_build>" for each package row.
+func packages(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["group_id"] != "" && r["warning"] == "" {
+			out = append(out, r["group_id"]+":"+r["artifact_id"]+":"+r["version"]+" "+r["source_file"]+
+				" "+r["runs_at_build"])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func warnings(rows []map[string]string) []string {
+	var out []string
+	for _, r := range rows {
+		if r["warning"] != "" {
+			out = append(out, r["warning"])
+		}
+	}
+	return out
+}
+
+// TestListsLockfilesAndCache: a recorded project's three lock files and the home's cache are
+// listed under the account, with every column the table reports.
+func TestListsLockfilesAndCache(t *testing.T) {
+	home, project := projectWith(t, map[string]string{
+		projectLockfile:     header + log4jGroup + ":log4j-core:2.17.1=compileClasspath,runtimeClasspath\nempty=\n",
+		buildscriptLockfile: header + pluginID + ":" + pluginID + pluginMarkerSuffix + ":" + pluginVersion + "=classpath\n",
+		settingsLockfile:    header + "org.example:settings-plugin:1.0=classpath\n",
+	})
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	cacheFile(t, home, pluginID, pluginID+pluginMarkerSuffix, pluginVersion, strippedSHA1,
+		pluginID+pluginMarkerSuffix+"-"+pluginVersion+".pom")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{
+		pluginID + ":" + pluginID + pluginMarkerSuffix + ":" + pluginVersion + " " + cacheFolder + " 1",
+		pluginID + ":" + pluginID + pluginMarkerSuffix + ":" + pluginVersion + " " + buildscriptLockfile + " 1",
+		log4jGroup + ":log4j-core:2.17.1 " + cacheFolder + " ",
+		log4jGroup + ":log4j-core:2.17.1 " + projectLockfile + " ",
+		"org.example:settings-plugin:1.0 " + settingsLockfile + " 1",
+	}
+	if got := packages(rows); !slices.Equal(got, want) || len(warnings(rows)) != 0 {
+		t.Fatalf("rows = %q, warnings %q, want %q", got, warnings(rows), want)
+	}
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	for _, testCase := range []struct {
+		source string
+		want   map[string]string
+	}{
+		{projectLockfile, map[string]string{"group_id": log4jGroup, "artifact_id": "log4j-core",
+			"version": "2.17.1", "configurations": "compileClasspath,runtimeClasspath",
+			"source": sourceLockfile, "runs_at_build": "", "file_name": "", "file_sha1": "",
+			"project_path": project}},
+		{cacheFolder, map[string]string{"group_id": log4jGroup, "artifact_id": "log4j-core",
+			"version": "2.17.1", "configurations": "", "source": sourceCache, "runs_at_build": "",
+			"file_name": "log4j-core-2.17.1.jar", "file_sha1": jarSHA1Dir, "project_path": cachePath}},
+	} {
+		for _, r := range rows {
+			if r["source_file"] != testCase.source || r["group_id"] != log4jGroup {
+				continue
+			}
+			testCase.want["user"], testCase.want["uid"], testCase.want["user_id"] = "alice", wantUID, ownerID()
+			testCase.want["scan_complete"], testCase.want["warning"] = "1", ""
+			for column, value := range testCase.want {
+				if r[column] != value {
+					t.Errorf("%s row: %s = %q, want %q", testCase.source, column, r[column], value)
+				}
+			}
+			if len(r) != len(JavaPackagesColumns()) {
+				t.Errorf("a row has %d columns, the schema %d", len(r), len(JavaPackagesColumns()))
+			}
+		}
+	}
+}
+
+// TestFindingsReachTheTable: a malformed lock file is one warning row and lists nothing, while
+// the project's other lock files stay listed and complete.
+func TestFindingsReachTheTable(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{
+		projectLockfile:     "g:m:1=a\nbroken\n",
+		buildscriptLockfile: "g:m:1=classpath\nbad/group:m:1=classpath\n",
+	})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	want := []string{
+		projectLockfile + ": " + warnSentences[warnLockfileMalformed] + " [line=2]",
+		buildscriptLockfile + ": " + warnSentences[warnEntriesDropped] + " [count=1]",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+	for _, r := range rows {
+		if r["warning"] == "" && (r["source_file"] != buildscriptLockfile || r["scan_complete"] != "0") {
+			t.Errorf("row %v", r)
+		}
+	}
+}
+
+// TestCoordinateConstraintKeepsWarnings: under a group_id and artifact_id constraint a diagnostic
+// row is returned with the named group and module, so SQLite keeps it, and a listed row is
+// returned as it is.
+func TestCoordinateConstraintKeepsWarnings(t *testing.T) {
+	rows := run(t, unreachable{}, equals(map[string][]string{"group_id": {log4jGroup, "bad/group"},
+		"artifact_id": {"log4j-core", "log4j-api"}}))
+	var got []string
+	for _, r := range rows {
+		got = append(got, r["group_id"]+":"+r["artifact_id"])
+	}
+	want := []string{log4jGroup + ":log4j-api", log4jGroup + ":log4j-core"}
+	if !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+	if rows := run(t, unreachable{}, equals(map[string][]string{"group_id": {""}})); len(rows) != 1 ||
+		rows[0]["group_id"] != "" {
+		t.Errorf("group_id = '' rows = %v", rows)
+	}
+}
+
+// TestCacheElsewhereIsOneRow: a cache whose folder is stored by a cloud provider is one warning
+// row and is not listed.
+func TestCacheElsewhereIsOneRow(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	original := seams
+	t.Cleanup(func() { seams = original })
+	seams.UnderCloudStorage = func(rel string) bool { return strings.HasPrefix(filepath.ToSlash(rel), ".gradle") }
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 1 || !strings.HasPrefix(got[0], cacheFolder+": "+warnSentences[warnCacheElsewhere]) {
+		t.Errorf("warnings = %q", got)
+	}
+	if len(packages(rows)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
+// TestExampleOutput shows the rows the README's example query returns, with placeholders for the
+// account and paths, when JAVA_PACKAGES_EXAMPLE is set.
+func TestExampleOutput(t *testing.T) {
+	if os.Getenv("JAVA_PACKAGES_EXAMPLE") == "" {
+		t.Skip("set JAVA_PACKAGES_EXAMPLE to print the example output")
+	}
+	home, _ := projectWith(t, map[string]string{
+		projectLockfile: header + log4jGroup + ":log4j-core:2.17.1=compileClasspath,runtimeClasspath\nempty=\n",
+	})
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+		"group_id": {log4jGroup}, "artifact_id": {"log4j-core"}}))
+	for _, r := range rows {
+		for column, value := range r {
+			r[column] = strings.ReplaceAll(value, home, "/Users/alice")
+		}
+		r["uid"], r["user_id"] = "501", "501"
+	}
+	out, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(string(out))
+}

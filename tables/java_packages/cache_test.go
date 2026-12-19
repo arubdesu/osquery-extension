@@ -1,0 +1,161 @@
+package java_packages
+
+import (
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
+)
+
+// The SHA-1 folder names the cache tests use: a digest with no leading zero, and one Gradle wrote
+// with its two leading zeros removed.
+const (
+	jarSHA1Dir    = "3b1d4f0a7c2e9b8d6f5a4c3e2d1b0a9f8e7d6c5b"
+	strippedSHA1  = "1d4f0a7c2e9b8d6f5a4c3e2d1b0a9f8e7d6c5b"
+	restoredSHA1  = "001d4f0a7c2e9b8d6f5a4c3e2d1b0a9f8e7d6c5b"
+	log4jGroup    = "org.apache.logging.log4j"
+	pluginID      = "com.diffplug.spotless"
+	pluginVersion = "8.12.0"
+)
+
+// cacheFile writes one file into a home's Gradle cache at the path Gradle 9.9.4 stores it.
+func cacheFile(t testing.TB, home, group, module, version, sha1Dir, name string) {
+	t.Helper()
+	testutil.WriteFile(t, filepath.Join(home, filepath.FromSlash(cacheFolder), group, module, version,
+		sha1Dir, name), "content is never read")
+}
+
+// homeScope is a HomeScope for a home on this disk that every query asks about, with no budget.
+func homeScope(home string) projectscan.HomeScope {
+	return projectscan.HomeScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+		Wanted: func(string) bool { return true }, Continue: func() bool { return true }}
+}
+
+// cacheSummary renders the listed rows as "group:module:version file sha1 complete" and the
+// findings as their codes.
+func cacheSummary(rows []row) (listed, findings []string) {
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed = append(listed, r.Entry.Group+":"+r.Entry.Artifact+":"+r.Entry.Version+" "+
+				r.Entry.FileName+" "+r.Entry.SHA1+" "+strconv.FormatBool(r.ScanComplete))
+		} else {
+			findings = append(findings, string(r.Warning.Code))
+		}
+	}
+	return listed, findings
+}
+
+// TestCacheRowsListEachFile: each file in the store is one row with its SHA-1 restored to 40
+// digits, a plugin marker is listed like any module, and files Gradle never stores there are left
+// out.
+func TestCacheRowsListEachFile(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", strippedSHA1, "log4j-core-2.17.1.pom")
+	cacheFile(t, home, pluginID, pluginID+pluginMarkerSuffix, pluginVersion, jarSHA1Dir,
+		pluginID+pluginMarkerSuffix+"-"+pluginVersion+".pom")
+	// A file beside the groups, as Finder can leave, is not a group.
+	testutil.WriteFile(t, filepath.Join(home, filepath.FromSlash(cacheFolder), ".DS_Store"), "")
+	rows := cacheRows(homeScope(home), nil, nil)
+	listed, findings := cacheSummary(rows)
+	want := []string{
+		pluginID + ":" + pluginID + pluginMarkerSuffix + ":" + pluginVersion + " " + pluginID +
+			pluginMarkerSuffix + "-" + pluginVersion + ".pom " + jarSHA1Dir + " true",
+		log4jGroup + ":log4j-core:2.17.1 log4j-core-2.17.1.pom " + restoredSHA1 + " true",
+		log4jGroup + ":log4j-core:2.17.1 log4j-core-2.17.1.jar " + jarSHA1Dir + " true",
+	}
+	if !slices.Equal(listed, want) || findings != nil {
+		t.Errorf("rows = %q with findings %q, want %q", listed, findings, want)
+	}
+	for _, r := range rows {
+		if r.ProjectPath != filepath.Join(home, filepath.FromSlash(cacheFolder)) || r.SourceFile != cacheFolder {
+			t.Errorf("row in %q from %q", r.ProjectPath, r.SourceFile)
+		}
+	}
+}
+
+// TestCacheRowsAbsentIsSilent: a home with no cache, or with .gradle and no store, gives nothing.
+func TestCacheRowsAbsentIsSilent(t *testing.T) {
+	home := t.TempDir()
+	if rows := cacheRows(homeScope(home), nil, nil); rows != nil {
+		t.Errorf("rows = %v", rows)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".gradle", "caches", "modules-2", "metadata-2.107", "x"), "")
+	if rows := cacheRows(homeScope(home), nil, nil); rows != nil {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
+// TestCacheRowsMarkShortFoldersIncomplete: a name outside the grammar and a listing past its cap
+// are each a finding, and only the rows of the folders that contain them are incomplete.
+func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "good", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "other", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "other", "lib", "1.0", "not-a-sha1", "lib-1.0.pom")
+	cacheFile(t, home, "other", "lib", "2 0", jarSHA1Dir, "lib-2 0.jar")
+	for index := range maxFiles + 1 {
+		cacheFile(t, home, "wide", "lib", "1.0", jarSHA1Dir, "f"+strconv.Itoa(index))
+	}
+	listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+	completeByGroup := map[string][]bool{}
+	for _, line := range listed {
+		group, _, _ := strings.Cut(line, ":")
+		completeByGroup[group] = append(completeByGroup[group], strings.HasSuffix(line, " true"))
+	}
+	if !slices.Equal(completeByGroup["good"], []bool{true}) ||
+		!slices.Equal(completeByGroup["other"], []bool{false}) || len(completeByGroup["wide"]) != maxFiles ||
+		slices.Contains(completeByGroup["wide"], true) {
+		t.Errorf("completeness by group = %v", completeByGroup)
+	}
+	if want := []string{string(warnEntriesTruncated), string(warnEntriesDropped)}; !slices.Equal(findings, want) {
+		t.Errorf("findings = %q, want %q", findings, want)
+	}
+}
+
+// TestCacheRowsNarrowToNamedFolders: with groups and modules named, only their folders are
+// listed, and a named folder that is absent lists nothing and is not a finding.
+func TestCacheRowsNarrowToNamedFolders(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
+	cacheFile(t, home, log4jGroup, "log4j-api", "2.17.1", jarSHA1Dir, "log4j-api-2.17.1.jar")
+	cacheFile(t, home, "other", "log4j-core", "1.0", jarSHA1Dir, "x.jar")
+	var listedDirs []string
+	original := listSubdirNames
+	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		listedDirs = append(listedDirs, filepath.ToSlash(rel))
+		return original(base, rel, limit)
+	}
+	t.Cleanup(func() { listSubdirNames = original })
+	listed, findings := cacheSummary(cacheRows(homeScope(home), []string{log4jGroup, "absent"},
+		[]string{"log4j-core"}))
+	if len(listed) != 1 || !strings.HasPrefix(listed[0], log4jGroup+":log4j-core:") || findings != nil {
+		t.Errorf("rows = %q, findings %q", listed, findings)
+	}
+	for _, dir := range listedDirs {
+		if dir == cacheFolder || dir == cacheFolder+"/"+log4jGroup {
+			t.Errorf("listed %s, which the constraint names below", dir)
+		}
+	}
+}
+
+// TestCacheRowsStopWithTheBudget: a stop part way leaves the rows read incomplete.
+func TestCacheRowsStopWithTheBudget(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "a", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "b", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	scope := homeScope(home)
+	calls := 0
+	// The first check, the group listing, the first group's four reads and the second group's
+	// module listing, then a stop.
+	scope.Continue = func() bool { calls++; return calls <= 7 }
+	listed, _ := cacheSummary(cacheRows(scope, nil, nil))
+	if len(listed) != 1 || !strings.HasSuffix(listed[0], " false") {
+		t.Errorf("rows = %q, want the first group's file, incomplete", listed)
+	}
+}

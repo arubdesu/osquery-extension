@@ -1,0 +1,41 @@
+//go:build !windows
+
+package java_packages
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// TestCacheLinksAreNotFollowed: a symbolic link for a module or a file is a finding and is not
+// followed, and the rows of the folder it is in are incomplete. A cache folder that is itself a
+// link is one finding and lists nothing.
+func TestCacheLinksAreNotFollowed(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "g", "real", "1", jarSHA1Dir, "real-1.jar")
+	cacheFile(t, home, "g", "files", "1", jarSHA1Dir, "files-1.jar")
+	group := filepath.Join(home, filepath.FromSlash(cacheFolder), "g")
+	if err := os.Symlink(filepath.Join(group, "real"), filepath.Join(group, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	hashDir := filepath.Join(group, "files", "1", jarSHA1Dir)
+	if err := os.Symlink(filepath.Join(hashDir, "files-1.jar"), filepath.Join(hashDir, "files-1.pom")); err != nil {
+		t.Fatal(err)
+	}
+	listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+	want := []string{"g:files:1 files-1.jar " + jarSHA1Dir + " false", "g:real:1 real-1.jar " + jarSHA1Dir + " false"}
+	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheLinks)}) {
+		t.Errorf("rows = %q, findings %q, want %q", listed, findings, want)
+	}
+
+	linkedHome := t.TempDir()
+	if err := os.Symlink(filepath.Join(home, ".gradle"), filepath.Join(linkedHome, ".gradle")); err != nil {
+		t.Fatal(err)
+	}
+	listed, findings = cacheSummary(cacheRows(homeScope(linkedHome), nil, nil))
+	if listed != nil || !slices.Equal(findings, []string{string(warnCacheLinks)}) {
+		t.Errorf("linked .gradle: rows = %q, findings %q", listed, findings)
+	}
+}
