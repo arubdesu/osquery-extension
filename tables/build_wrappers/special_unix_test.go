@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -135,5 +136,34 @@ func TestANonRegularGradleLockIsUndecided(t *testing.T) {
 	if strings.Join(got, ",") != "aaa111  0,bbb222  0" ||
 		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") {
 		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
+// TestBazelWrapperSpecialNames: an executable FIFO at a name Bazelisk tries before tools/bazel is
+// a wrapper it runs, and a workspace marker that is a dangling link or a link to a directory is
+// not one ws.FindWorkspaceRoot stops at, so in each case tools/bazel's hash is not reported.
+func TestBazelWrapperSpecialNames(t *testing.T) {
+	files := map[string]string{bazelVersionFile: "7.4.1", bazelWrapperFile: wrapperScript}
+	for name, prepare := range map[string]func(project string) error{
+		"fifo wrapper": func(project string) error {
+			testutil.WriteFile(t, filepath.Join(project, "MODULE.bazel"), "")
+			return syscall.Mkfifo(filepath.Join(project, filepath.FromSlash(bazelWrapperCandidates(runtime.GOOS)[0])), 0o755)
+		},
+		"dangling marker": func(project string) error {
+			return os.Symlink(filepath.Join(project, "missing"), filepath.Join(project, "MODULE.bazel"))
+		},
+		"directory marker": func(project string) error {
+			return os.Symlink(filepath.Join(project, "tools"), filepath.Join(project, "MODULE.bazel"))
+		},
+	} {
+		home, project := projectWith(t, files)
+		if err := prepare(project); err != nil {
+			t.Fatal(err)
+		}
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
+			!strings.Contains(warned, "tools/bazel: which tools/bazel wrapper") {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
 	}
 }

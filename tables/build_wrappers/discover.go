@@ -5,6 +5,7 @@ import (
 	"runtime"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
@@ -30,7 +31,7 @@ const (
 
 // sourceFiles are the files read in each project, in order: the Gradle and Maven files, then
 // .bazelversion and tools/bazel for Bazelisk. The nearest .bazeliskrc follows them in Build's
-// values, then one value for each of bazelStats.
+// values.
 var sourceFiles = []string{gradlePropertiesFile, gradleJarFile, mavenPropertiesFile, mavenJarFile,
 	bazelVersionFile, bazelWrapperFile}
 
@@ -39,13 +40,7 @@ const (
 	bazelVersionIndex = 4
 	bazelWrapperIndex = 5
 	bazeliskrcIndex   = 6
-	bazelStatsIndex   = 7
 )
-
-// bazelStats are the names at each project root that are only looked for: the workspace root
-// markers, then the wrappers Bazelisk tries before tools/bazel on this operating system.
-var bazelStats = append(append([]string(nil), bazelWorkspaceFiles...),
-	bazelWrapperCandidates(runtime.GOOS)...)
 
 // maxFileSize bounds the read of each file. A properties file is under 1 KiB and a wrapper jar
 // under 100 KiB (gradle-wrapper.jar is about 45 KiB at Gradle 8 and 9, maven-wrapper.jar about
@@ -74,6 +69,7 @@ type row = projectscan.Row[wrapperEntry, struct{}]
 // which generate needs to settle the Bazelisk project rows: the home rows are read after the
 // projects, and Build cannot read a file outside the project.
 func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, struct{}, parsed] {
+	probe := &wrapperProbe{}
 	return projectscan.Scanner[wrapperEntry, struct{}, parsed]{
 		Files:          sourceFiles,
 		MaxFileSize:    maxFileSize,
@@ -86,11 +82,18 @@ func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, s
 		// that file, and buildRows marks it incomplete when its jar was not read.
 		CompletePerSource: true,
 		// Bazelisk reads the nearest .bazeliskrc at or above the directory it runs in.
-		Nearest:  &projectscan.Nearest{File: bazeliskrcFile},
-		Stat:     bazelStats,
-		Seams:    func() projectscan.Seams { return seams },
-		Parse:    parseFile,
-		Build:    buildRows,
+		Nearest: &projectscan.Nearest{File: bazeliskrcFile},
+		// The scan calls Observe for a project just before Build, unless it stopped first, so
+		// probe hands Build what the names Bazelisk stats at the project root are.
+		Observe: func(home string, _ fsscan.ErrClass, projectRel string) bool {
+			probe.observe(home, projectRel)
+			return false
+		},
+		Seams: func() projectscan.Seams { return seams },
+		Parse: parseFile,
+		Build: func(project devclients.Project, values []parsed) []row {
+			return buildRows(values, probe.take(project.Rel))
+		},
 		Noted:    func(value parsed) parsed { value.noted = true; return value },
 		Publish:  measured,
 		HomeRows: func(scope projectscan.HomeScope) []row { return scanHome(scope, homes) },
@@ -115,7 +118,7 @@ func homeKey(owner, home string) string {
 // buildRows lists one row for each wrapper properties file in the project, with the SHA-256 of
 // the jar beside it. A jar that exists and was not read, such as one over maxFileSize or a
 // symbolic link the scan did not follow, leaves the row's jar column empty and the row incomplete.
-func buildRows(_ devclients.Project, values []parsed) []row {
+func buildRows(values []parsed, stats *wrapperStats) []row {
 	var rows []row
 	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
 		properties, jar := values[pair[0]], values[pair[1]]
@@ -127,29 +130,21 @@ func buildRows(_ devclients.Project, values []parsed) []row {
 		rows = append(rows, row{Entry: entry, SourceFile: sourceFiles[pair[0]], Incomplete: jar.noted})
 	}
 	if version := values[bazelVersionIndex]; version.present {
-		rows = append(rows, bazelRow(version, values[bazelWrapperIndex], values[bazeliskrcIndex],
-			values[bazelStatsIndex:]))
+		rows = append(rows, bazelRow(version, values[bazelWrapperIndex], values[bazeliskrcIndex], stats))
 	}
 	return rows
 }
 
 // bazelRow is the Bazelisk project row of a project with .bazelversion, to be settled once
 // ~/.bazeliskrc is known. Its wrapper is decided only when the project root is a workspace root,
-// so that Bazelisk looks for it there, and no wrapper it tries first is there: then it is
-// tools/bazel when that was read, and none when it is absent.
-func bazelRow(version, wrapper, rc parsed, stats []parsed) row {
+// so that Bazelisk looks for it there, and no wrapper it tries first can be there: then it is
+// tools/bazel when that was read, and none when it is absent. stats is nil when the names were
+// not looked at.
+func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	project := &bazelProject{version: version.bazelVersion, readersDiffer: version.bazelReadersDiffer,
 		nearest: rc.bazeliskrc, nearestUnread: rc.noted}
-	root, earlier := false, false
-	for index, stat := range stats {
-		if index < len(bazelWorkspaceFiles) {
-			root = root || stat.noted
-		} else {
-			earlier = earlier || stat.noted
-		}
-	}
 	switch {
-	case !root || earlier || wrapper.noted:
+	case stats == nil || !stats.root || stats.earlier || wrapper.noted:
 		project.wrapperUndecided = true
 	case wrapper.present:
 		project.wrapperSHA256 = wrapper.jarSHA256
@@ -157,4 +152,69 @@ func bazelRow(version, wrapper, rc parsed, stats []parsed) row {
 	entry := wrapperEntry{Tool: toolBazel, Source: sourceProject, SourceFile: bazelVersionFile,
 		Bazel: project}
 	return row{Entry: entry, SourceFile: bazelVersionFile}
+}
+
+// wrapperStats is what the names Bazelisk stats at a project root are: root when one of the
+// workspace markers is there and not a directory, as ws.FindWorkspaceRoot's os.Stat finds it, and
+// earlier when a wrapper Bazelisk tries before tools/bazel can be there.
+type wrapperStats struct {
+	root, earlier bool
+}
+
+// wrapperProbe keeps what Observe found at one project root until Build takes it.
+type wrapperProbe struct {
+	rel   string
+	stats *wrapperStats
+}
+
+// observe looks at the names Bazelisk stats at the project root, opened as a source file is,
+// symbolic links refused at every component, and never read. A marker counts only once opened
+// and found not to be a directory, and an earlier wrapper counts unless it is absent or a
+// directory, so a link, a FIFO, a device, or a name that cannot be opened decides neither way
+// toward a hash.
+func (probe *wrapperProbe) observe(home, projectRel string) {
+	stats := &wrapperStats{}
+	for _, name := range bazelWorkspaceFiles {
+		if there, known := statBeneath(home, filepath.Join(projectRel, name)); there && known {
+			stats.root = true
+			break
+		}
+	}
+	for _, name := range bazelWrapperCandidates(runtime.GOOS) {
+		if there, known := statBeneath(home, filepath.Join(projectRel, name)); there || !known {
+			stats.earlier = true
+			break
+		}
+	}
+	probe.rel, probe.stats = projectRel, stats
+}
+
+// take returns what observe found at projectRel, or nil when it did not look there last, and
+// forgets it.
+func (probe *wrapperProbe) take(projectRel string) *wrapperStats {
+	stats := probe.stats
+	if probe.rel != projectRel {
+		stats = nil
+	}
+	probe.rel, probe.stats = "", nil
+	return stats
+}
+
+// statBeneath reports whether rel, beneath home, is something other than an absent name or a
+// directory, and whether that is known: a symbolic link, which Bazelisk's os.Stat follows, and a
+// name that cannot be opened or inspected are not known.
+func statBeneath(home, rel string) (there, known bool) {
+	file, err := fsscan.OpenBeneath(home, rel)
+	if err != nil {
+		if fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+			return false, true
+		}
+		return false, false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return false, false
+	}
+	return !info.IsDir(), true
 }
