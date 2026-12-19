@@ -106,6 +106,25 @@ func TestBazelVersionReadersDiffer(t *testing.T) {
 	}
 }
 
+// TestBazelVersionReadersDifferRepoOnly: at a project root with only REPO.bazel, which Bazel's
+// launcher does not look for, the launcher does not read this .bazelversion, so its first line is
+// not compared, and the version Bazelisk reads is reported.
+func TestBazelVersionReadersDifferRepoOnly(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\r\n", "REPO.bazel": ""})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "7.4.1" || rows[0]["scan_complete"] != "1" ||
+		strings.Contains(warned, ".bazelversion: Bazelisk and Bazel's") {
+		t.Fatalf("rows = %v, warnings = %s", rows, warned)
+	}
+	// A WORKSPACE directory is a marker to the launcher's -e, though not to Bazelisk.
+	home, _ = projectWith(t, map[string]string{bazelVersionFile: "7.4.1\r\n", "REPO.bazel": "",
+		"WORKSPACE/BUILD": ""})
+	rows, warned = bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || !strings.Contains(warned, ".bazelversion: Bazelisk and Bazel's") {
+		t.Fatalf("WORKSPACE directory: rows = %v, warnings = %s", rows, warned)
+	}
+}
+
 // TestBazelVersionForms: each form versions.Parse reads goes to its repository, a relative one or
 // a commit has no version, and a form Bazelisk fails on, or a local binary, is counted.
 func TestBazelVersionForms(t *testing.T) {

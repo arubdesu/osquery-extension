@@ -143,7 +143,10 @@ func buildRows(values []parsed, stats *wrapperStats) []row {
 // tools/bazel when that was read, and none when it is absent or a directory. stats is nil when
 // the names were not looked at.
 func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
-	project := &bazelProject{version: version.bazelVersion, readersDiffer: version.bazelReadersDiffer,
+	// Bazel's launcher reads this .bazelversion only at a root with one of its markers, and
+	// another file or none elsewhere, so the first lines are compared only where it reads this one.
+	readersDiffer := version.bazelReadersDiffer && (stats == nil || !stats.launcherElsewhere)
+	project := &bazelProject{version: version.bazelVersion, readersDiffer: readersDiffer,
 		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile)}
 	switch {
 	case stats == nil || !stats.root || stats.earlier || (wrapper.noted && !stats.noWrapper):
@@ -173,6 +176,9 @@ type wrapperStats struct {
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
 	// such as a FIFO, which projectscan's upward search walks past.
 	rcNotFile bool
+	// launcherElsewhere is set when the project root has none of bazelLauncherMarkers, in any
+	// form, so Bazel's launcher reads the .bazelversion of a workspace above it, or none.
+	launcherElsewhere bool
 	// noWrapper is set when tools/bazel opened as a directory, is absent or, except on Windows,
 	// has no execute bit, which Bazelisk skips, so a directory's not_regular finding does not
 	// leave the wrapper undecided, and no hash is reported for a file Bazelisk does not run.
@@ -197,6 +203,13 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 	for _, name := range bazelWorkspaceFiles {
 		if there, _, known := statBeneath(home, filepath.Join(projectRel, name)); there && known {
 			stats.root = true
+			break
+		}
+	}
+	stats.launcherElsewhere = true
+	for _, name := range bazelLauncherMarkers {
+		if !absentBeneath(home, filepath.Join(projectRel, name)) {
+			stats.launcherElsewhere = false
 			break
 		}
 	}
@@ -336,6 +349,22 @@ func (probe *wrapperProbe) take(projectRel string) *wrapperStats {
 	}
 	probe.rel, probe.stats = "", nil
 	return stats
+}
+
+// bazelLauncherMarkers are the names get_workspace_root in Bazel's packaged launcher,
+// scripts/packages/bazel.sh at Bazel 9.3.3, tests with -e to find the directory whose
+// .bazelversion it reads. It has no REPO.bazel, which ws.FindWorkspaceRoot has.
+var bazelLauncherMarkers = []string{"WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"}
+
+// absentBeneath reports whether rel, beneath home, is known to be absent. A symbolic link, which
+// -e follows, and a name that cannot be opened are not known to be absent.
+func absentBeneath(home, rel string) bool {
+	file, err := fsscan.OpenBeneath(home, rel)
+	if err != nil {
+		return fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	}
+	_ = file.Close()
+	return false
 }
 
 // statBeneath reports whether rel, beneath home, is something other than an absent name or a
