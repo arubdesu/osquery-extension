@@ -2016,6 +2016,11 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 		`"markers": "'a -b' in dependency_groups"`:                      "listed",
 		`"markers": "'x' in extras and 'dev' in dependency_groups"`:     "unchecked",
 		`"markers": "'x' in extras or 'dev' in dependency_groups"`:      "listed",
+		// simplify drops a parenthesized group that is true for the group, so its `extras`
+		// condition is never evaluated, while one inside a kept group is (CodeRabbit).
+		`"markers": "os_name == 'posix' and ('dev' in extras or 'dev' in dependency_groups)"`:  "listed",
+		`"markers": "os_name == 'posix' and ('dev' in extras and 'dev' in dependency_groups)"`: "unchecked",
+		`"markers": "os_name == 'posix' and ('a\\b' in extras or 'dev' in dependency_groups)"`: "unchecked",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +

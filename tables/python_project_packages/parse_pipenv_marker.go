@@ -71,9 +71,12 @@ func (parser *pipMarkerParser) match(token *regexp.Regexp) (string, bool) {
 }
 
 // marker reads `marker_atom (BOOLOP marker_atom)*` and reports whether `_pip_marker`'s simplify
-// returns True for it, as one `or` branch keeps no term, and whether it parsed.
+// returns True for it, as one `or` branch keeps no term, and whether it parsed. simplify then
+// removes the whole marker, so pip evaluates none of its conditions, and what they set in
+// unevaluated is undone, while quotedUndecided stays, as packaging parses the whole marker first.
 func (parser *pipMarkerParser) marker() (onlyGroups, ok bool) {
 	branchEmpty := true
+	unevaluated := parser.unevaluated
 	for {
 		atomGroups, atomOK := parser.atom()
 		if !atomOK {
@@ -82,6 +85,9 @@ func (parser *pipMarkerParser) marker() (onlyGroups, ok bool) {
 		branchEmpty = branchEmpty && atomGroups
 		operator, more := parser.match(pipMarkerBoolean)
 		if !more {
+			if onlyGroups || branchEmpty {
+				parser.unevaluated = unevaluated
+			}
 			return onlyGroups || branchEmpty, true
 		}
 		if operator == "or" {
