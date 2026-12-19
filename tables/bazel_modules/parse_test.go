@@ -3,6 +3,7 @@ package bazel_modules
 import (
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -350,8 +351,17 @@ func TestParseLockKeyCheckAllocations(t *testing.T) {
 const digests = `"bzlTransitiveDigest": "PjIds3feoYE8SGbbIq2SFTZy3zmxeO2tQevJZNDo7iY=", ` +
 	`"usagesDigest": "+hz7IHWN6A1oVJJWNDB6yZRG+RYhF76wAYItpAeIUIg="`
 
+// fields are the digests and the recorded inputs a module extension record of the lock file
+// version has, as Bazel writes them, without generatedRepoSpecs.
+func fields(version string) string {
+	if number, _ := strconv.Atoi(version); number >= 26 {
+		return digests + `, "recordedInputs": []`
+	}
+	return digests + `, "recordedFileInputs": {}, "recordedDirentsInputs": {}, "envVariables": {}`
+}
+
 // TestParseLockExtensions: moduleExtensions outside the modeled form, or missing, lists nothing,
-// and the repo specs are checked only in lock file version 28.
+// and so does a record without a member its LockFileModuleExtension or RepoSpec requires.
 func TestParseLockExtensions(t *testing.T) {
 	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`
 	lock := func(version, extensions string) []byte {
@@ -362,53 +372,81 @@ func TestParseLockExtensions(t *testing.T) {
 		return []byte(text + "}")
 	}
 	spec := `{"repoRuleId": "@@rules_go+//go/private:sdk.bzl%go_download_sdk_rule", "attributes": {"x": [1, {"y": null}]}}`
-	modeled := `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {` + digests + `, ` +
-		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {` + digests + `, "generatedRepoSpecs": {}}}, ` +
-		`"//:ext.bzl%root_ext": {"os:linux": {` + digests + `, "generatedRepoSpecs": {}}}}`
+	modeled := `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {` + fields("28") + `, ` +
+		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {` + fields("28") + `, "generatedRepoSpecs": {}}}, ` +
+		`"//:ext.bzl%root_ext": {"os:linux": {` + fields("28") + `, "generatedRepoSpecs": {}}}}`
 	for name, data := range map[string][]byte{
 		"missing":              lock("28", ""),
 		"null":                 lock("28", "null"),
 		"array":                lock("28", "[]"),
-		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": null}}}`),
-		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {`+digests+`}}}`),
+		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": null}}}`),
+		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`}}}`),
 		"null extension":       lock("28", `{"//:e.bzl%e": {"general": null}}`),
-		"no rule id":           lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
-		"null rule id":         lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {"r": {"repoRuleId": null}}}}}`),
+		"no rule id":           lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
+		"null rule id":         lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {"r": {"repoRuleId": null}}}}}`),
 		"not a label":          lock("28", `{"e.bzl%e": {}}`),
 		"isolation key":        lock("28", `{"//:e.bzl%e%k": {}}`),
 		"no name":              lock("28", `{"//:e.bzl": {}}`),
-		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {`+digests+`, "generatedRepoSpecs": {}}}}`),
-		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {`+digests+`, "generatedRepoSpecs": {}}}}`),
+		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
+		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
 		"version 11 label":     lock("11", `{"not a label": {}}`),
-		"repo named dot":       lock("28", `{"@@.//a:b.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
-		"repo named dot dot":   lock("11", `{"@@..//a:b.bzl%e": {"general": {`+digests+`}}}`),
-		"tilde in version 28":  lock("28", `{"@@foo~//a:b.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
-		"leading tilde":        lock("11", `{"@@~foo//a:b.bzl%e": {"general": {`+digests+`}}}`),
-		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {`+digests+`}}}`),
-		"tilde in version 12":  lock("12", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
-		"tilde in version 14":  lock("14", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
-		"plus in version 15":   lock("15", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+digests+`}}}`),
-		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}, `+
-			`"@@//:e.bzl%e": {"general": {`+digests+`, "generatedRepoSpecs": {}}}}`),
-		"relative rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+		"repo named dot":       lock("28", `{"@@.//a:b.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
+		"repo named dot dot":   lock("11", `{"@@..//a:b.bzl%e": {"general": {`+fields("11")+`, "generatedRepoSpecs": {}}}}`),
+		"tilde in version 28":  lock("28", `{"@@foo~//a:b.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
+		"leading tilde":        lock("11", `{"@@~foo//a:b.bzl%e": {"general": {`+fields("11")+`, "generatedRepoSpecs": {}}}}`),
+		"plus in version 11":   lock("11", `{"@@foo+//a:b.bzl%e": {"general": {`+fields("11")+`, "generatedRepoSpecs": {}}}}`),
+		"tilde in version 12":  lock("12", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+fields("12")+`, "generatedRepoSpecs": {}}}}`),
+		"tilde in version 14":  lock("14", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+fields("14")+`, "generatedRepoSpecs": {}}}}`),
+		"plus in version 15":   lock("15", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+fields("15")+`, "generatedRepoSpecs": {}}}}`),
+		"main repo twice": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}, `+
+			`"@@//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
+		"relative rule label": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "relative:r.bzl%r"}}}}}`),
-		"tilde rule label": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+		"tilde rule label": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@a~//:r.bzl%r"}}}}}`),
-		"version 24 relative rule label": lock("24", `{"//:e.bzl%e": {"general": {`+digests+
+		"version 24 relative rule label": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "relative:r.bzl%r"}}}}}`),
-		"version 16 tilde rule label": lock("16", `{"//:e.bzl%e": {"general": {`+digests+
+		"version 16 tilde rule label": lock("16", `{"//:e.bzl%e": {"general": {`+fields("16")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@a~//:r.bzl%r"}}}}}`),
-		"version 18 no rule id": lock("18", `{"//:e.bzl%e": {"general": {`+digests+
+		"version 18 no rule id": lock("18", `{"//:e.bzl%e": {"general": {`+fields("18")+
 			`, "generatedRepoSpecs": {"r": {"attributes": {}}}}}}`),
 		"bad digest": lock("28", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "!", `+
 			`"usagesDigest": "", "generatedRepoSpecs": {}}}}`),
 		"version 11 bad digest": lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": "", `+
 			`"usagesDigest": "abc"}}}`),
-		"number digest":     lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": 1, "usagesDigest": ""}}}`),
-		"no digest":         lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": ""}}}`),
-		"version 11 null":   lock("11", `{"//:e.bzl%e": {"general": null}}`),
-		"version 11 number": lock("11", `{"//:e.bzl%e": {"general": 123}}`),
-		"version 11 array":  lock("11", `{"//:e.bzl%e": {"general": []}}`),
+		"number digest":            lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": 1, "usagesDigest": ""}}}`),
+		"no digest":                lock("11", `{"//:e.bzl%e": {"general": {"bzlTransitiveDigest": ""}}}`),
+		"version 11 null":          lock("11", `{"//:e.bzl%e": {"general": null}}`),
+		"version 11 number":        lock("11", `{"//:e.bzl%e": {"general": 123}}`),
+		"version 11 array":         lock("11", `{"//:e.bzl%e": {"general": []}}`),
+		"version 16 no repo specs": lock("16", `{"//:e.bzl%e": {"general": {`+fields("16")+`}}}`),
+		"version 24 no repo specs": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+`}}}`),
+		"version 11 no repo specs": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+`}}}`),
+		"version 11 null repo specs": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": null}}}`),
+		"version 11 text repo specs": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": "bad"}}}`),
+		"version 11 null repo spec": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": {"r": null}}}}`),
+		"version 11 no rule class": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "attributes": {}}}}}}`),
+		"version 11 no attributes": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "generatedRepoSpecs": {"r": {"ruleClassName": "z"}}}}}`),
+		"version 28 null attributes": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": null}}}}}`),
+		"version 11 no recorded inputs": lock("11", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {}}}}`),
+		"version 11 null env variables": lock("11", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "recordedFileInputs": {}, "recordedDirentsInputs": {}, "envVariables": null, "generatedRepoSpecs": {}}}}`),
+		"version 11 inputs of version 28": lock("11", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {}}}}`),
+		"version 11 repo mapping object": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "recordedRepoMappingEntries": {}, "generatedRepoSpecs": {}}}}`),
+		"version 28 no recorded inputs": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "generatedRepoSpecs": {}}}}`),
+		"version 28 recorded inputs object": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
+			`, "recordedInputs": {}, "generatedRepoSpecs": {}}}}`),
+		"version 25 record": lock("25", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}}`),
 	} {
 		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)
@@ -417,18 +455,21 @@ func TestParseLockExtensions(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"version 28": lock("28", modeled),
 		"version 11": lock("11", `{"@@apple_support~//crosstool:setup.bzl%apple_cc_configure_extension": `+
-			`{"general": {`+digests+`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
-		"version 12": lock("12", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {`+digests+`}}}`),
-		"version 13": lock("13", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+digests+`}}}`),
-		"version 14": lock("14", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+digests+`}}}`),
-		"version 24": lock("24", `{"//:e.bzl%e": {"general": {`+digests+
-			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@rules_foo+//:r.bzl%r"}}}}}`),
-		"version 24 no repo specs": lock("24", `{"//:e.bzl%e": {"general": {`+digests+`}}}`),
-		"version 12 rule fields": lock("12", `{"//:e.bzl%e": {"general": {`+digests+
-			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z"}}}}}`),
-		"empty": lock("28", "{}"),
-		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+digests+
-			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository"}}}}}`),
+			`{"general": {`+fields("11")+`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z", "attributes": {}}}}}}`),
+		"version 12": lock("12", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"general": {`+fields("12")+`, "generatedRepoSpecs": {}}}}`),
+		"version 13": lock("13", `{"@@apple_support~//crosstool:setup.bzl%e": {"general": {`+fields("13")+`, "generatedRepoSpecs": {}}}}`),
+		"version 14": lock("14", `{"@@rules_foo+//:ext.bzl%ext": {"general": {`+fields("14")+`, "generatedRepoSpecs": {}}}}`),
+		"version 24": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "@@rules_foo+//:r.bzl%r", "attributes": {}}}}}}`),
+		"version 12 rule fields": lock("12", `{"//:e.bzl%e": {"general": {`+fields("12")+
+			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z", "attributes": {}}}}}}`),
+		"empty":                 lock("28", "{}"),
+		"version 25 no records": lock("25", "{}"),
+		"version 11 optional fields": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
+			`, "recordedRepoMappingEntries": [["a~", "b", "b"]], "moduleExtensionMetadata": {"x": 1}, `+
+			`"generatedRepoSpecs": {"r": {"bzlFile": null, "ruleClassName": "z", "attributes": {"a": 1}}}}}}`),
+		"built-in rule": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {}}}}}}`),
 	} {
 		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
 			t.Errorf("%s: %+v", name, result)
@@ -522,7 +563,7 @@ func TestParseLockExtensionAllocations(t *testing.T) {
 		t.Skip("allocation bound does not apply under -race or -short")
 	}
 	var builder strings.Builder
-	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {"//:e.bzl%e": {"general": {` + digests + `, "generatedRepoSpecs": {`)
+	builder.WriteString(`{"lockFileVersion": 28, "moduleExtensions": {"//:e.bzl%e": {"general": {` + fields("28") + `, "generatedRepoSpecs": {`)
 	for index := 0; builder.Len() < maxLockFileSize-200; index++ {
 		if index > 0 {
 			builder.WriteString(",")

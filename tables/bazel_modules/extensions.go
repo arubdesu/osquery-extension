@@ -24,10 +24,12 @@ import (
 // label of letters, digits and _.+- path segments, whose repo name RepositoryName.validate
 // accepts in every Bazel that writes the version, with no isolation key and no main repo ID
 // written both with and without @@, factors written as
-// ModuleExtensionEvalFactors.toString writes them, each with an object that has bzlTransitiveDigest
-// and usagesDigest in the Base64 form Bazel writes, and, for lockFileVersion 28, a
-// generatedRepoSpecs object in every extension and, in every repo spec, a repoRuleId that is a
-// rule's name, after a label in the same form and % for a rule a .bzl file defines.
+// ModuleExtensionEvalFactors.toString writes them, each with an object that has every member the
+// version's LockFileModuleExtension requires: bzlTransitiveDigest and usagesDigest in the Base64
+// form Bazel writes, a generatedRepoSpecs object whose every repo spec has the members its
+// RepoSpec requires, from version 16 a repoRuleId that is a rule's name, after a label in the same
+// form and % for a rule a .bzl file defines, and the recorded inputs as the containers Gson reads.
+// The contents of the recorded inputs, attributes and moduleExtensionMetadata are not checked.
 
 // canonicalLabelPattern is a canonical label of letters, digits and _.+- path segments, with the
 // repo name, which can be empty, as its group when there is one.
@@ -109,14 +111,37 @@ func modeledExtensionID(id string, version int) (mainID string, ok bool) {
 	return "", true
 }
 
-// repoSpecsCheckedVersion is the lock file version whose readers ignore a file with no repo specs
-// (isValidLockfile), and firstRepoRuleIDVersion the first whose readers, Bazel 8.0.0rc3 and later,
-// read each repo spec's repoRuleId with REPO_RULE_ID_TYPE_ADAPTER, which fails the read on a label
-// it refuses. Bazel 8.0.0rc1 and rc2, which write 12, and Bazel 7 read bzlFile and ruleClassName.
+// firstRepoRuleIDVersion is the first lock file version whose readers, Bazel 8.0.0rc3 and later,
+// read a repo spec as a RepoSpec record of repoRuleId and attributes, and read repoRuleId with
+// REPO_RULE_ID_TYPE_ADAPTER, which fails the read on a label it refuses. Bazel 8.0.0rc1 and rc2,
+// which write 12, and Bazel 7 read an AutoValue RepoSpec of bzlFile, which can be null,
+// ruleClassName and attributes, and fail the read on a missing or null ruleClassName or attributes.
+const firstRepoRuleIDVersion = 16
+
+// recordedInputsVersions are the lock file versions whose LockFileModuleExtension has
+// recordedInputs, Bazel 8.8.0 and later and 9.0.0 and later, and inputMapsVersion the last whose
+// one has recordedFileInputs, recordedDirentsInputs and envVariables, Bazel 8.7 and earlier.
+// No release writes 25 or 27, so whose fields a record in those has is not known.
 const (
-	repoSpecsCheckedVersion = 28
-	firstRepoRuleIDVersion  = 16
+	inputMapsVersion           = 24
+	firstRecordedInputsVersion = 26
+	lastRecordedInputsVersion  = 28
 )
+
+// recordFields are the members LockFileModuleExtension requires in a lock file version besides
+// the digests and generatedRepoSpecs, each with the JSON delimiter its value starts with, and
+// optional is the one with a builder default that is checked when present. Their contents are not
+// checked. ok is false for a version whose fields are not known.
+func recordFields(version int) (required map[string]json.Delim, optional map[string]json.Delim, ok bool) {
+	switch {
+	case version <= inputMapsVersion:
+		return map[string]json.Delim{"recordedFileInputs": '{', "recordedDirentsInputs": '{', "envVariables": '{'},
+			map[string]json.Delim{"recordedRepoMappingEntries": '['}, true
+	case version == firstRecordedInputsVersion || version == lastRecordedInputsVersion:
+		return map[string]json.Delim{"recordedInputs": '['}, nil, true
+	}
+	return nil, nil, false
+}
 
 // modeledExtensions reports whether moduleExtensions is in the form this table models for the
 // lock file version. raw is valid JSON, or nil when the member is missing.
@@ -246,43 +271,93 @@ func factWithinDepth(decoder *json.Decoder) bool {
 
 // modeledExtension reads one extension's record, which Gson reads into a LockFileModuleExtension
 // in every version and ImmutableMap.copyOf refuses when null, and reports whether it is an object
-// with both digests in the form Base64.getEncoder writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them
-// with Base64.getDecoder, which refuses other text, and, in version 28, a generatedRepoSpecs
-// object, and from version 16 one whose every repo spec has a repoRuleId in repoRuleIDRe.
+// with every member the version's LockFileModuleExtension requires, as its builder fails the read
+// on a missing one and its setters on a null one: both digests in the form Base64.getEncoder
+// writes, as BYTE_ARRAY_TYPE_ADAPTER decodes them with Base64.getDecoder, which refuses other
+// text, a generatedRepoSpecs object of repo specs in the modeled form (modeledRepoSpec), and the
+// recordFields members as the containers Gson reads them from.
 func modeledExtension(decoder *json.Decoder, version int) bool {
-	found, digests := false, 0
+	required, optional, known := recordFields(version)
+	if !known {
+		return false
+	}
+	found, digests, fields := false, 0, 0
 	ok := eachMember(decoder, func(key string) bool {
-		switch {
-		case key == "bzlTransitiveDigest" || key == "usagesDigest":
+		if delim, isRequired := required[key]; isRequired {
+			fields++
+			return containerValue(decoder, delim)
+		}
+		if delim, isOptional := optional[key]; isOptional {
+			return containerValue(decoder, delim)
+		}
+		switch key {
+		case "bzlTransitiveDigest", "usagesDigest":
 			digests++
 			token, err := decoder.Token()
 			text, isString := token.(string)
 			return err == nil && isString && base64DigestRe.MatchString(text)
-		case key != "generatedRepoSpecs" || version < firstRepoRuleIDVersion:
-			return skipValue(decoder)
+		case "generatedRepoSpecs":
+			found = true
+			return eachMember(decoder, func(string) bool { return modeledRepoSpec(decoder, version) })
 		}
-		found = true
-		return eachMember(decoder, func(string) bool {
-			ruleID := false
-			ok := eachMember(decoder, func(key string) bool {
-				if key != "repoRuleId" {
-					return skipValue(decoder)
-				}
-				// REPO_RULE_ID_TYPE_ADAPTER reads the text before the first % with
-				// Label.parseCanonicalUnchecked, which throws on a label it refuses.
-				token, err := decoder.Token()
-				text, isString := token.(string)
-				if err != nil || !isString {
-					return false
-				}
-				_, ruleID = labelRepo(repoRuleIDRe, text, version)
-				return ruleID
-			})
-			return ok && ruleID
-		})
+		return skipValue(decoder)
 	})
 	// A key twice makes the file malformed, so two digests are one of each.
-	return ok && digests == 2 && (found || version != repoSpecsCheckedVersion)
+	return ok && digests == 2 && found && fields == len(required)
+}
+
+// modeledRepoSpec reads one repo spec and reports whether it is an object with attributes that is
+// not null and, from firstRepoRuleIDVersion, a repoRuleId in repoRuleIDRe, and before it a
+// ruleClassName string and a bzlFile that is a string or null when there is one. The attributes'
+// contents are not checked.
+func modeledRepoSpec(decoder *json.Decoder, version int) bool {
+	ruleID, attributes := false, false
+	ok := eachMember(decoder, func(key string) bool {
+		switch {
+		case key == "attributes":
+			attributes = true
+			return nonNullValue(decoder)
+		case key == "repoRuleId" && version >= firstRepoRuleIDVersion:
+			// REPO_RULE_ID_TYPE_ADAPTER reads the text before the first % with
+			// Label.parseCanonicalUnchecked, which throws on a label it refuses.
+			token, err := decoder.Token()
+			text, isString := token.(string)
+			if err != nil || !isString {
+				return false
+			}
+			_, ruleID = labelRepo(repoRuleIDRe, text, version)
+			return ruleID
+		case key == "ruleClassName" && version < firstRepoRuleIDVersion:
+			token, err := decoder.Token()
+			_, ruleID = token.(string)
+			return err == nil && ruleID
+		case key == "bzlFile" && version < firstRepoRuleIDVersion:
+			token, err := decoder.Token()
+			_, isString := token.(string)
+			return err == nil && (isString || token == nil)
+		}
+		return skipValue(decoder)
+	})
+	return ok && ruleID && attributes
+}
+
+// containerValue reads one value from decoder and reports whether it is an object or array that
+// starts with delim.
+func containerValue(decoder *json.Decoder, delim json.Delim) bool {
+	token, err := decoder.Token()
+	return err == nil && token == delim && skipNested(decoder, 1)
+}
+
+// nonNullValue reads one value from decoder and reports whether it is not null.
+func nonNullValue(decoder *json.Decoder) bool {
+	token, err := decoder.Token()
+	switch {
+	case err != nil || token == nil:
+		return false
+	case token == json.Delim('{') || token == json.Delim('['):
+		return skipNested(decoder, 1)
+	}
+	return true
 }
 
 // eachMember reads an object from decoder, calling visit with each key while the decoder is at
@@ -305,7 +380,12 @@ func eachMember(decoder *json.Decoder, visit func(key string) bool) bool {
 
 // skipValue reads one value from decoder.
 func skipValue(decoder *json.Decoder) bool {
-	depth := 0
+	return skipNested(decoder, 0)
+}
+
+// skipNested reads tokens from decoder until depth open objects and arrays, and then one whole
+// value when depth is 0, are closed.
+func skipNested(decoder *json.Decoder, depth int) bool {
 	for {
 		token, err := decoder.Token()
 		if err != nil {
