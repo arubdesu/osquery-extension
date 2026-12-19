@@ -586,8 +586,12 @@ func TestParseLockInfo(t *testing.T) {
 			t.Errorf("info %s: %+v", info, result)
 		}
 	}
-	if result := parseLock(withInfo(`[]`)); result.Malformed || result.Unchecked != 1 {
-		t.Errorf("info array: %+v", result)
+	// jsonToAttrs iterates items(), which gives nothing for null, an empty object or an empty
+	// array, so such an `info` lays nothing over `locked`, and both inputs are listed.
+	for _, info := range []string{`null`, `{}`, `[]`, ` [ ] `, `{ }`} {
+		if result := parseLock(withInfo(info)); result.Malformed || result.Unchecked != 0 || len(result.Entries) != 2 {
+			t.Errorf("info %s: %+v", info, result)
+		}
 	}
 }
 

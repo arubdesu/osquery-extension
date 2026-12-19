@@ -30,10 +30,11 @@ import (
 //     input with an empty name.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
 //     strings or booleans, with `type`, `ref` and `dir` strings and `revCount` and
-//     `lastModified` numbers when present, `flake` when present must be a boolean, and `parent` when present,
-//     null included, an array of strings. An `info` object's attributes are laid over `locked` whatever the
-//     version, so a node with one is withheld and counted, and one whose attributes jsonToAttrs
-//     refuses is a file Nix refuses.
+//     `lastModified` numbers when present, `flake` when present must be a boolean, and `parent`
+//     when present, null included, an array of strings. An `info` with attributes has them laid
+//     over `locked` whatever the version, so a node with one is withheld and counted, and one
+//     whose attributes jsonToAttrs refuses is a file Nix refuses. An `info` that is null, {} or
+//     [] lays nothing, and the node is read as one without it.
 //
 // What each input's attributes must be is decided by the fetcher its `type` names, in
 // src/libfetchers. This table models a subset of each fetcher's attributes and values, checked
@@ -335,7 +336,9 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	var locked map[string]json.RawMessage
 	lockedForm, infoForm := formModeled, formModeled
 	effective := map[string]json.RawMessage(nil)
-	if raw, present := fields["info"]; present {
+	// jsonToAttrs iterates items(), which gives nothing for null, an empty object or an empty
+	// array, so such an `info` lays nothing over `locked` and the node is read as one without it.
+	if raw, present := fields["info"]; present && jsonItemCount(raw) > 0 && !isNull(raw) {
 		lockedForm, infoForm, effective = lockedWithInfo(fields["locked"], raw)
 	} else {
 		locked, lockedForm = inputAttrs(fields["locked"])
