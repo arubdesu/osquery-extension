@@ -23,7 +23,8 @@ import (
 //     each input's node is read, and its own inputs followed, the first time a string reference
 //     reaches it. A node only `follows` arrays name, or that no input reaches, is never read.
 //   - An input that is a string names a node, which must exist and must not be the root. One that
-//     is an array is a follows path, whose elements must be strings. Anything else is refused.
+//     is an array is a follows path, whose elements must be strings. Anything else is refused. An
+//     `inputs` array is iterated by items() as inputs named by index.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
 //     strings or booleans, `flake` when present must be a boolean, and `parent` when present and
 //     not null an array of strings. An `info` object's attributes are laid over `locked` whatever the
@@ -233,7 +234,7 @@ const (
 
 // nodeInputs reads a node's `inputs`. A node that is absent or not an object has none, as
 // json.find returns end() on a value that is not an object. An `inputs` that is null has none
-// either, and one that is neither null nor an object is unmodeled.
+// either, and one that is neither null, an object nor an array is unmodeled.
 func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, formModeled
@@ -245,17 +246,30 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	return parseInputs(node["inputs"])
 }
 
-// parseInputs reads an `inputs` object, sorted by name as nlohmann::json orders an object.
+// parseInputs reads an `inputs` object, sorted by name as nlohmann::json orders an object. An
+// array is read as items() reads it, each member named by its index, and sorted by that name as
+// Node::inputs, a std::map, orders it.
 func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	if len(raw) == 0 || isNull(raw) {
 		return nil, formModeled
 	}
-	if raw[0] != '{' {
-		return nil, formUnmodeled
-	}
 	var inputs map[string]json.RawMessage
-	if json.Unmarshal(raw, &inputs) != nil {
-		return nil, formMalformed
+	switch raw[0] {
+	case '{':
+		if json.Unmarshal(raw, &inputs) != nil {
+			return nil, formMalformed
+		}
+	case '[':
+		var members []json.RawMessage
+		if json.Unmarshal(raw, &members) != nil {
+			return nil, formMalformed
+		}
+		inputs = make(map[string]json.RawMessage, len(members))
+		for index, member := range members {
+			inputs[strconv.Itoa(index)] = member
+		}
+	default:
+		return nil, formUnmodeled
 	}
 	names := make([]string, 0, len(inputs))
 	for name := range inputs {

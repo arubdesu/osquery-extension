@@ -169,13 +169,13 @@ func TestParseLockEmptyForms(t *testing.T) {
 }
 
 // TestParseLockUnmodeledFiles: a byte order mark, a surrogate escape, deep nesting and inputs that
-// are not an object leave the whole file unread.
+// are neither an object nor an array leave the whole file unread.
 func TestParseLockUnmodeledFiles(t *testing.T) {
 	for name, document := range map[string]string{
 		"byte order mark": "\xef\xbb\xbf" + lockWith(""),
 		"surrogate":       "{\"version\":7,\"root\":\"\\ud83d\\ude00\",\"nodes\":{}}",
 		"deep":            `{"version":7,"root":"root","nodes":{},"x":` + strings.Repeat("[", maxJSONDepth) + strings.Repeat("]", maxJSONDepth) + `}`,
-		"inputs a list":   `{"version":7,"root":"root","nodes":{"root":{"inputs":["a"]}}}`,
+		"inputs a string": `{"version":7,"root":"root","nodes":{"root":{"inputs":"a"}}}`,
 	} {
 		if result := parseLock([]byte(document)); !result.Unmodeled || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want unmodeled", name, result)
@@ -557,5 +557,29 @@ func TestParseLockLoneSurrogate(t *testing.T) {
 	}
 	if result := parseLock([]byte(`{"extra":"\ud83d\ude00",` + lock[1:])); result.Malformed || !result.Unmodeled {
 		t.Errorf("paired: %+v, want unmodeled", result)
+	}
+}
+
+// TestParseLockArrayInputs: Nix reads an `inputs` array as inputs named by index, so a node whose
+// `inputs` is an array of follows paths is listed, a member naming a node gives an input named
+// `0`, which is counted, and a member that is neither a string nor an array of strings is refused.
+func TestParseLockArrayInputs(t *testing.T) {
+	node := githubNode("NixOS", "nixpkgs", "", "")
+	follows := lockWith(`"nixpkgs":"nixpkgs"`, `"nixpkgs":`+node[:len(node)-1]+`,"inputs":[["other"]]}`)
+	result := parseLock([]byte(follows))
+	if result.Unmodeled || result.Malformed || strings.Join(names(result.Entries), ",") != "nixpkgs|nixpkgs|direct" ||
+		result.Unchecked+result.Dropped+result.DroppedValues != 0 {
+		t.Errorf("follows array: %+v", result)
+	}
+	indexed := `{"nodes":{"root":{"inputs":["nixpkgs"]},"nixpkgs":` + node + `},"root":"root","version":7}`
+	if result := parseLock([]byte(indexed)); result.Unmodeled || result.Malformed || len(result.Entries) != 0 ||
+		result.Dropped != 1 {
+		t.Errorf("node named by index: %+v", result)
+	}
+	for _, inputs := range []string{`[1]`, `[[1]]`, `["missing"]`} {
+		document := `{"nodes":{"root":{"inputs":` + inputs + `}},"root":"root","version":7}`
+		if result := parseLock([]byte(document)); !result.Malformed {
+			t.Errorf("inputs %s: %+v, want malformed", inputs, result)
+		}
 	}
 }
