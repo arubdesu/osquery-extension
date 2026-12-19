@@ -171,16 +171,15 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 			return state
 		}
 		state.dirs = append(state.dirs, dir)
-	}
-	if runtime.GOOS == "windows" {
-		state.layer, state.findings = projectLayerOf(state.dirs[0])
-		return state
+		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && systemXDGDir() {
+			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
+			// 2.11.4), so a stop while reading it cannot discard this one.
+			state.layer, state.findings = projectLayerOf(dir)
+			return state
+		}
 	}
 	xdg, dot := state.dirs[0], state.dirs[1]
 	switch {
-	case systemXDGDir() && xdg.exists:
-		state.dirs = state.dirs[:1]
-		state.layer, state.findings = projectLayerOf(xdg)
 	case systemXDGDir() || !xdg.exists:
 		state.dirs = state.dirs[1:]
 		state.layer, state.findings = projectLayerOf(dot)

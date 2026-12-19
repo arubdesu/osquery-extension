@@ -853,6 +853,42 @@ func TestAStopWhileReadingAComposerHomeListsNoHome(t *testing.T) {
 	}
 }
 
+// TestADecidedComposerHomeIgnoresALeftoverDotComposer: with /etc/xdg a directory and
+// .config/composer present, a leftover .composer is never read, so a budget that covers reading
+// .config/composer alone still lists its global install.
+func TestADecidedComposerHomeIgnoresALeftoverDotComposer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, true)
+	scan := func(allowed int) (rows []row, calls int) {
+		scope := projectscan.HomeScope{Home: home, Owner: wantUID,
+			Wanted: func(string) bool { return true },
+			Continue: func() bool {
+				calls++
+				return allowed < 0 || calls <= allowed
+			}}
+		return homeRows(homeStates{})(scope), calls
+	}
+	_, needed := scan(-1)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, manifestFile), `{}`)
+	rows, _ := scan(needed)
+	listed := 0
+	for _, r := range rows {
+		if r.Entry.Listed() {
+			listed++
+		}
+	}
+	if listed != 1 {
+		t.Errorf("%d reads allowed: rows %+v", needed, rows)
+	}
+}
+
 // TestADecidedComposerHomeListsOnlyItself: with /etc/xdg a directory and .config/composer present,
 // Composer uses .config/composer and never loads a leftover .composer, so only the first is listed.
 func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {
