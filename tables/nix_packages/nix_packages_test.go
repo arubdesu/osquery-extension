@@ -5,6 +5,7 @@ package nix_packages
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -110,6 +111,13 @@ func generationIn(t *testing.T, dir, profile string, number int, storeName, mani
 	symlink(t, storePath, filepath.Join(dir, linkName))
 	symlink(t, linkName, filepath.Join(dir, profile))
 	return storePath
+}
+
+// onPath links home's ~/.nix-profile to profile in dir, which puts it on the account's PATH, so
+// its generation rows have default_profile.
+func onPath(t *testing.T, home, dir, profile string) {
+	t.Helper()
+	symlink(t, filepath.Join(dir, profile), filepath.Join(home, userProfileLink))
 }
 
 // profileManifest is a version 3 manifest listing ripgrep from nixpkgs.
@@ -455,6 +463,7 @@ func TestNixEnvManifestLink(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
 	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	onPath(t, home, dir, "profile")
 	manifestNix := filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix")
 	testutil.WriteFile(t, manifestNix, "[ ]")
 	symlink(t, manifestNix, filepath.Join(envPath, manifestNixFile))
@@ -474,6 +483,7 @@ func TestNixEnvManifestLinkDangling(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
 	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	onPath(t, home, dir, "profile")
 	symlink(t, filepath.Join(storeDir, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"),
 		filepath.Join(envPath, manifestNixFile))
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -499,6 +509,7 @@ func TestNixEnvManifestLinkDanglingForms(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
 	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	onPath(t, home, dir, "profile")
 	absent := "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"
 	present := "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"
 	testutil.WriteFile(t, filepath.Join(storeDir, present), "[ ]")
@@ -537,6 +548,7 @@ func TestUnreadableManifestNix(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	dir := filepath.Join(home, homeProfilesRel)
 	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	onPath(t, home, dir, "profile")
 	manifestNix := filepath.Join(envPath, manifestNixFile)
 	testutil.WriteFile(t, manifestNix, "[ ]")
 	if err := os.Chmod(manifestNix, 0); err != nil {
@@ -843,6 +855,7 @@ func TestPerUserChildConstraintKeepsTheUnattributedCountOnItsDirectory(t *testin
 	perUserDir := filepath.Join(nixStateDir, perUserRel)
 	alice, stranger := filepath.Join(perUserDir, "alice"), filepath.Join(perUserDir, "stranger")
 	generationIn(t, alice, "profile", 1, "8c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	onPath(t, home, alice, "profile")
 	generationIn(t, stranger, "profile", 1, "9c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
 	rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", alice, stranger))
 	var counted []string
@@ -866,6 +879,7 @@ func TestGenerationVersionWithEmptyPackageName(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f--1.0", "")
+	onPath(t, home, filepath.Join(home, homeProfilesRel), "profile")
 	generations := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceGeneration)
 	if len(generations) != 1 || generations[0]["name"] != "profile" || generations[0]["version"] != "1.0" ||
 		generations[0]["scan_complete"] != "1" {
@@ -906,6 +920,7 @@ func TestProfileNamedLikeAGenerationLink(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	generationIn(t, filepath.Join(home, homeProfilesRel), "work-1-link", 2, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	onPath(t, home, filepath.Join(home, homeProfilesRel), "work-1-link")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	generations := bySource(rows, sourceGeneration)
 	if len(generations) != 1 || generations[0]["name"] != "work-1-link" || generations[0]["generation"] != "2" ||
@@ -914,23 +929,33 @@ func TestProfileNamedLikeAGenerationLink(t *testing.T) {
 	}
 }
 
-// TestRelativeUserProfileLink: a ~/.nix-profile written as a relative link, as Nix's installer
-// test and Docker image write it, marks the profile it names once resolved against the home.
+// TestRelativeUserProfileLink: a ~/.nix-profile written as a clean relative link marks the profile
+// it names once resolved against the home. The same target written with a `.` component is left
+// out and counted.
 func TestRelativeUserProfileLink(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	generationIn(t, filepath.Join(home, homeProfilesRel), "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
-	symlink(t, homeProfilesRel+"/./profile", filepath.Join(home, userProfileLink))
-	generations := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceGeneration)
-	if len(generations) != 1 || generations[0]["default_profile"] != "1" {
-		t.Errorf("generations = %v", generations)
+	link := filepath.Join(home, userProfileLink)
+	for target, want := range map[string]string{
+		homeProfilesRel + "/profile":   "1",
+		homeProfilesRel + "/./profile": "",
+	} {
+		symlink(t, target, link)
+		generations := bySource(run(t, roster(map[string]string{"alice": home}), table.QueryContext{}), sourceGeneration)
+		if len(generations) != 1 || generations[0]["default_profile"] != want {
+			t.Errorf("%s: generations = %v", target, generations)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-// TestUserProfileLinkDotDot: a link target with `..` after a named component, such as
-// `missing/../profiles/profile`, reaches the profile only when `missing` is a directory, which
-// cleaning the path does not establish, so default_profile is left out and counted. A leading
-// `..` is resolved.
+// TestUserProfileLinkDotDot: a link target with a `..` component, such as
+// `missing/../profiles/profile`, which reaches the profile only when `missing` is a directory, or
+// a leading `..`, is not the one-hop form the reader confirms, so default_profile is left out and
+// counted.
 func TestUserProfileLinkDotDot(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -940,7 +965,7 @@ func TestUserProfileLinkDotDot(t *testing.T) {
 	for target, want := range map[string][2]string{
 		"missing/../profiles/profile": {"", "0"},
 		dir + "/../profiles/profile":  {"", "0"},
-		"../nix/profiles/profile":     {"1", "1"},
+		"../nix/profiles/profile":     {"", "0"},
 	} {
 		link := filepath.Join(home, homeStateRel, xdgProfileLink)
 		symlink(t, target, link)
@@ -999,9 +1024,10 @@ func TestPerUserProfileOfAccountWithoutHome(t *testing.T) {
 }
 
 // TestBothUserProfileLinks: Nix's profile scripts put ~/.local/state/nix/profile on PATH when it
-// exists, and ~/.nix-profile otherwise. Both naming one profile marks it. Both naming different
-// profiles marks the one ~/.local/state/nix/profile names while its store path opens, and leaves
-// default_profile out of the other's row and counts it.
+// exists, and ~/.nix-profile otherwise. Both naming one profile marks it, and both naming different
+// profiles marks the one ~/.local/state/nix/profile names, while its store path opens. With that
+// store path missing, default_profile is left out of both rows and counted, whether or not
+// ~/.nix-profile names the same profile.
 func TestBothUserProfileLinks(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -1035,23 +1061,33 @@ func TestBothUserProfileLinks(t *testing.T) {
 	symlink(t, filepath.Join(dir, "other"), filepath.Join(home, userProfileLink))
 	rows := run(t, clienter, table.QueryContext{})
 	for _, r := range both("different profiles", rows) {
-		want := map[string][2]string{"profile": {"1", "1"}, "other": {"", "0"}}[r["name"]]
-		if r["default_profile"] != want[0] || r["scan_complete"] != want[1] {
+		want := map[string]string{"profile": "1", "other": "0"}[r["name"]]
+		if r["default_profile"] != want || r["scan_complete"] != "1" {
 			t.Errorf("different profiles: %v", r)
 		}
 	}
-	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
-		t.Errorf("warnings = %s", joined)
+	if found := warnings(rows); len(found) != 0 {
+		t.Errorf("warnings = %v", found)
 	}
-	// With the store path of the profile ~/.local/state/nix/profile names missing, the scripts
-	// fall back to ~/.nix-profile, so neither row is marked.
+	// With the store path of the profile ~/.local/state/nix/profile names missing, the scripts'
+	// `[ -e ]` fails, so neither row is marked, for either ~/.nix-profile.
 	if err := os.Remove(filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile")); err != nil {
 		t.Fatal(err)
 	}
-	rows = run(t, clienter, table.QueryContext{})
-	for _, r := range both("missing store path", rows) {
-		if r["default_profile"] == "1" || r["scan_complete"] != "0" {
-			t.Errorf("missing store path: %v", r)
+	for _, legacy := range []string{"other", "profile"} {
+		if err := os.Remove(filepath.Join(home, userProfileLink)); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, filepath.Join(dir, legacy), filepath.Join(home, userProfileLink))
+		rows = run(t, clienter, table.QueryContext{})
+		scenario := "missing store path, ~/.nix-profile naming " + legacy
+		for _, r := range both(scenario, rows) {
+			if r["default_profile"] != "" || r["scan_complete"] != "0" {
+				t.Errorf("%s: %v", scenario, r)
+			}
+		}
+		if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=2]") {
+			t.Errorf("%s: warnings = %s", scenario, joined)
 		}
 	}
 }
@@ -1102,6 +1138,7 @@ func TestGenerationThatIsAStoreFile(t *testing.T) {
 	testutil.WriteFile(t, storePath, "data")
 	symlink(t, storePath, filepath.Join(dir, "profile-1-link"))
 	symlink(t, "profile-1-link", filepath.Join(dir, "profile"))
+	onPath(t, home, dir, "profile")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	generations := bySource(rows, sourceGeneration)
 	if len(generations) != 1 || generations[0]["scan_complete"] != "1" || len(warnings(rows)) != 0 {
@@ -1464,5 +1501,94 @@ func TestDefaultProfileOtherCase(t *testing.T) {
 	}
 	if joined := strings.Join(warnings(rows), "\n"); !strings.Contains(joined, "[count=1]") {
 		t.Errorf("warnings = %s", joined)
+	}
+}
+
+// TestDefaultProfileOneHop: default_profile is reported only when the user profile link on PATH
+// names, in one hop, a profile in the directory read whose link is a generation link whose store
+// path opens. Every other way the links can reach a profile leaves it out of every generation row
+// of the account and counts it: an alias whose name the table drops, an alias named like a
+// generation link, an alias through a generation-shaped link, an alias past the profile cap, a
+// link through another link in the home, a link to an alias in another profiles directory, and no
+// link at all. A valid ~/.local/state/nix/profile decides alone, whatever ~/.nix-profile names.
+func TestDefaultProfileOneHop(t *testing.T) {
+	type scenario struct {
+		setup func(t *testing.T, home, dir, perUser string)
+		// want is default_profile by profile directory and name. A profile missing from want has
+		// it left out and its row incomplete.
+		want map[string]string
+	}
+	legacyTo := func(target string) func(*testing.T, string) {
+		return func(t *testing.T, home string) { symlink(t, target, filepath.Join(home, userProfileLink)) }
+	}
+	for name, test := range map[string]scenario{
+		"dropped alias name": {setup: func(t *testing.T, home, dir, _ string) {
+			symlink(t, "profile", filepath.Join(dir, "_alias"))
+			legacyTo(filepath.Join(dir, "_alias"))(t, home)
+		}},
+		"alias named like a generation link": {setup: func(t *testing.T, home, dir, _ string) {
+			symlink(t, "profile", filepath.Join(dir, "alias-1-link"))
+			legacyTo(filepath.Join(dir, "alias-1-link"))(t, home)
+		}},
+		"alias through a generation-shaped link": {setup: func(t *testing.T, home, dir, _ string) {
+			symlink(t, "profile", filepath.Join(dir, "alias-1-link"))
+			symlink(t, "alias-1-link", filepath.Join(dir, "alias"))
+			legacyTo(filepath.Join(dir, "alias"))(t, home)
+		}},
+		"alias past the profile cap": {setup: func(t *testing.T, home, dir, _ string) {
+			for index := range maxProfiles {
+				symlink(t, "profile", filepath.Join(dir, fmt.Sprintf("q%02d", index)))
+			}
+			symlink(t, "profile", filepath.Join(dir, "zalias"))
+			legacyTo(filepath.Join(dir, "zalias"))(t, home)
+		}},
+		"link through another link in the home": {setup: func(t *testing.T, home, dir, _ string) {
+			symlink(t, filepath.Join(dir, "profile"), filepath.Join(home, "my-nix-profile"))
+			legacyTo("my-nix-profile")(t, home)
+		}},
+		"alias to another profiles directory": {setup: func(t *testing.T, home, dir, perUser string) {
+			symlink(t, filepath.Join(perUser, "work"), filepath.Join(dir, "alias"))
+			legacyTo(filepath.Join(dir, "alias"))(t, home)
+		}},
+		"no user profile link": {setup: func(*testing.T, string, string, string) {}},
+		"xdg decides alone": {setup: func(t *testing.T, home, dir, _ string) {
+			symlink(t, "other", filepath.Join(dir, "alias"))
+			symlink(t, filepath.Join(dir, "profile"), filepath.Join(home, homeStateRel, xdgProfileLink))
+			legacyTo(filepath.Join(dir, "alias"))(t, home)
+		}, want: map[string]string{"home profile": "1", "home other": "0"}},
+		"one hop to the per-user directory": {setup: func(t *testing.T, home, _, perUser string) {
+			legacyTo(filepath.Join(perUser, "work"))(t, home)
+		}, want: map[string]string{"per-user work": "1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nixRoot(t)
+			home := filepath.Join(t.TempDir(), "alice")
+			dir := filepath.Join(home, homeProfilesRel)
+			perUser := filepath.Join(nixStateDir, perUserRel, "alice")
+			generationIn(t, dir, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+			generationIn(t, dir, "other", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+			generationIn(t, perUser, "work", 1, "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+			test.setup(t, home, dir, perUser)
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			generations := 0
+			for _, r := range bySource(rows, sourceGeneration) {
+				where := "home "
+				if r["project_path"] == perUser {
+					where = "per-user "
+				}
+				if r["name"] != "profile" && r["name"] != "other" && r["name"] != "work" {
+					continue
+				}
+				generations++
+				want, reported := test.want[where+r["name"]]
+				if reported && (r["default_profile"] != want || r["scan_complete"] != "1") ||
+					!reported && (r["default_profile"] != "" || r["scan_complete"] != "0") {
+					t.Errorf("%s%s = %v, want default_profile %q", where, r["name"], r, want)
+				}
+			}
+			if generations != 3 {
+				t.Errorf("generations = %v", bySource(rows, sourceGeneration))
+			}
+		})
 	}
 }

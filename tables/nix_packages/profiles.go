@@ -202,10 +202,14 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 	}
 	profiles := 0
-	// defaultUnmodeled is set when a user profile link names an entry whose link is not a
-	// generation link, such as a link to another profile, so the profile on PATH is not
-	// established.
-	defaultUnmodeled := false
+	// onPath is the entry the user profile link on PATH names, when it is in this directory, and
+	// confirmed is set once that entry's own link is read as a generation link whose store path
+	// opens, which is what the scripts' `[ -e ]` and PATH lookups follow.
+	onPath := ""
+	if !reader.accountless && reader.defaultTarget.dir == reader.dir {
+		onPath = reader.defaultTarget.name
+	}
+	confirmed := false
 	for _, name := range names {
 		if generationLinkRe.MatchString(name) && !hasGenerations[name] {
 			continue
@@ -232,10 +236,10 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			break
 		}
 		profiles++
-		unmodeledBefore := tally.unmodeledLinks
 		found, halted := reader.profile(name, target, &tally)
-		if tally.unmodeledLinks > unmodeledBefore && reader.namesDefault(name) {
-			defaultUnmodeled = true
+		if onPath != "" && name == onPath && len(found) > 0 && found[0].Entry.Source == sourceGeneration &&
+			storePathExists(filepath.Base(found[0].Entry.StorePath)) {
+			confirmed = true
 		}
 		found = reader.stamp(found)
 		if reader.admit != nil {
@@ -247,9 +251,22 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 			break
 		}
 	}
-	if defaultUnmodeled {
+	// default_profile is reported only when the entry the user profile link names is confirmed in
+	// this directory: 1 on that profile and 0 on the others. In every other case, such as a link
+	// to an entry in another directory, an entry whose link names another profile, an entry not
+	// read, or a store path that does not open, it is left out and counted, and the row is
+	// incomplete.
+	if !reader.accountless {
 		for index := range rows {
-			if rows[index].Entry.Source == sourceGeneration && rows[index].Entry.DefaultProfile != "" {
+			if rows[index].Entry.Source != sourceGeneration {
+				continue
+			}
+			switch {
+			case confirmed && rows[index].Entry.Profile == onPath:
+				rows[index].Entry.DefaultProfile = "1"
+			case confirmed:
+				rows[index].Entry.DefaultProfile = "0"
+			default:
 				rows[index].Entry.DefaultProfile = ""
 				rows[index].ScanComplete = false
 				tally.droppedValues++
@@ -284,17 +301,6 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		}
 	}
 	return rows, stopped, tally.unattributed
-}
-
-// namesDefault reports whether a user profile link names the entry name in this directory, in
-// any case, since a volume that ignores case reaches it either way.
-func (reader profileReader) namesDefault(name string) bool {
-	if reader.accountless {
-		return false
-	}
-	entry := filepath.Join(reader.dir, name)
-	return reader.defaultTarget.target != "" && strings.EqualFold(reader.defaultTarget.target, entry) ||
-		reader.defaultTarget.fallback != "" && strings.EqualFold(reader.defaultTarget.fallback, entry)
 }
 
 // linkStatHook runs in readOwnedLink between the first stat of a link and the read of its
@@ -366,38 +372,10 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	// name is empty, as DrvName splits `-1.0` into an empty name and version 1.0. storeBase passed
 	// the credential check above.
 	_, generation.Entry.Version = drvName(storeBase[storeHashLen+1:])
-	switch {
-	case reader.accountless:
+	// read sets default_profile once the directory's entries are read, so a system profile's row,
+	// which belongs to no account, keeps it empty.
+	if reader.accountless {
 		generation.Entry.DefaultProfile = ""
-	case reader.defaultTarget.undetermined:
-		// Left out and counted, and the row is incomplete, since which profile is on PATH is
-		// not established.
-		generation.Entry.DefaultProfile = ""
-		generation.ScanComplete = false
-		tally.droppedValues++
-	case reader.defaultTarget.target == filepath.Join(reader.dir, name) &&
-		reader.defaultTarget.tested && !storePathExists(storeBase):
-		// The scripts' `[ -e ]` on ~/.local/state/nix/profile follows the links to this store
-		// path, so whether the profile is on PATH is not established when it cannot be opened.
-		generation.Entry.DefaultProfile = ""
-		generation.ScanComplete = false
-		tally.droppedValues++
-	case reader.defaultTarget.target == filepath.Join(reader.dir, name):
-		generation.Entry.DefaultProfile = "1"
-	case reader.defaultTarget.fallback == filepath.Join(reader.dir, name):
-		// ~/.nix-profile names this profile and ~/.local/state/nix/profile another, so this one
-		// is on PATH only when the other's store path is missing, which is not established here.
-		generation.Entry.DefaultProfile = ""
-		generation.ScanComplete = false
-		tally.droppedValues++
-	case strings.EqualFold(reader.defaultTarget.target, filepath.Join(reader.dir, name)),
-		strings.EqualFold(reader.defaultTarget.fallback, filepath.Join(reader.dir, name)):
-		// A link naming this profile with other case reaches it on a volume that ignores case, as
-		// APFS does by default, and another profile or nothing on one that does not, so whether
-		// it is on PATH is not established.
-		generation.Entry.DefaultProfile = ""
-		generation.ScanComplete = false
-		tally.droppedValues++
 	}
 	rows := []row{generation}
 	if !reader.readManifests {
@@ -492,20 +470,10 @@ func (reader profileReader) manifestRows(profile, storeBase string) []row {
 	return rows
 }
 
-// defaultProfile is what an account's user profile links establish about the profile on its PATH.
+// defaultProfile is the entry the user profile link on an account's PATH names: name in the
+// profiles directory dir, or both empty when the links do not establish one.
 type defaultProfile struct {
-	// target is the absolute path of the profile the links name, or "" for none.
-	target string
-	// undetermined is set when the links do not establish which profile is on PATH: one could not
-	// be read.
-	undetermined bool
-	// tested is set when target comes from ~/.local/state/nix/profile and ~/.nix-profile is absent
-	// or names another profile, so the scripts put target on PATH only when `[ -e ]` finds the
-	// generation's store path.
-	tested bool
-	// fallback is the absolute path of the other profile ~/.nix-profile names when both links are
-	// present, which the scripts put on PATH only when `[ -e ]` does not find target's store path.
-	fallback string
+	dir, name string
 }
 
 // storePathExists reports whether a generation's store path opens, as a directory or a file,
@@ -518,10 +486,6 @@ func storePathExists(storeBase string) bool {
 	_ = file.Close()
 	return true
 }
-
-// errLinkUnresolved marks a user profile link whose target the table does not resolve as the
-// kernel does.
-var errLinkUnresolved = errors.New("profile link target is resolved through a component the table does not open")
 
 // linkTargetUnresolved reports whether the kernel resolves a link target with a check on a
 // component that cleaning the path drops, so the cleaned path may name an entry the kernel does
@@ -590,48 +554,36 @@ func manifestNixAbsent(storeBase, target string) bool {
 	return fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)
 }
 
-// defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which
-// scripts/nix-profile.sh.in and nix-profile-daemon.sh.in put on PATH when it exists, and
-// ~/.nix-profile, which they put there otherwise. The links are read, not followed. The scripts
-// test whether ~/.local/state/nix/profile's target exists, so the profile reader checks the
-// generation's store path before marking it, unless ~/.nix-profile names the same profile. When
-// both are present and name different profiles, the one ~/.nix-profile names is on PATH only when
-// that test fails, which the reader does not establish. A relative target is resolved against the
-// link's directory and the path cleaned, as getDefaultProfile in profiles.cc does with absPath,
-// which canonPath cleans without reading links. A target the scripts' `[ -e ]` and PATH lookups
-// resolve through a component the reader has not opened or with a check cleaning drops, a `..`
-// after a named component, a trailing `/` or `/.`, or a leading `..` that climbs above the home,
-// leaves the profile undetermined.
+// defaultProfileTarget reads an account's user profile links, which scripts/nix-profile.sh.in and
+// nix-profile-daemon.sh.in at Nix 2.36.1 choose between: ~/.local/state/nix/profile when `[ -e ]`
+// finds it, and ~/.nix-profile otherwise. The links are read, not followed. When
+// ~/.local/state/nix/profile is a link, it is the one taken, and the profile reader confirms that
+// `[ -e ]` finds it by reading the profile and generation links and opening the store path, and
+// leaves default_profile out when it cannot. ~/.nix-profile is taken only when
+// ~/.local/state/nix/profile is absent, including when a directory on its path, such as ~/.local,
+// is a file. A relative target is resolved against the link's directory. A target written in any
+// form other than a clean absolute path or a clean relative path with no `.` or `..` component,
+// an entry that is not a link, a link that cannot be read, and no link at all establish no entry.
 func defaultProfileTarget(home string) defaultProfile {
-	read := func(linkDir, rel, name string) (string, bool, error) {
+	read := func(linkDir, rel, name string) (string, bool) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
 		switch {
-		// A directory on the way that is a file, such as a regular file ~/.local, means the link
-		// does not exist, which is what the scripts' `[ -e ]` finds.
 		case fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
-			return "", false, nil
-		case err != nil:
-			return "", false, err
-		case linkTargetUnresolved(target, componentDepth(rel)):
-			// The kernel resolves `..` against the component before it, which may be missing or
-			// a link, requires a directory before a trailing `/`, and climbs above the home
-			// through its real parents, while cleaning drops all three, so the profile the
-			// cleaned path names is not established as the one the link reaches.
-			return "", false, errLinkUnresolved
+			return "", false
+		case err != nil, filepath.Clean(target) != target, target == ".", target == "..",
+			strings.HasPrefix(target, "../"):
+			return "", true
 		case !filepath.IsAbs(target):
-			return filepath.Join(linkDir, target), true, nil
+			return filepath.Join(linkDir, target), true
 		}
-		return filepath.Clean(target), true, nil
+		return target, true
 	}
-	xdg, xdgPresent, xdgErr := read(filepath.Join(home, homeStateRel), homeStateRel, xdgProfileLink)
-	legacy, legacyPresent, legacyErr := read(home, ".", userProfileLink)
-	switch {
-	case xdgErr != nil || legacyErr != nil:
-		return defaultProfile{undetermined: true}
-	case xdgPresent && legacyPresent && xdg != legacy:
-		return defaultProfile{target: xdg, tested: true, fallback: legacy}
-	case xdgPresent:
-		return defaultProfile{target: xdg, tested: !legacyPresent}
+	resolved, present := read(filepath.Join(home, homeStateRel), homeStateRel, xdgProfileLink)
+	if !present {
+		resolved, present = read(home, ".", userProfileLink)
 	}
-	return defaultProfile{target: legacy}
+	if !present || resolved == "" {
+		return defaultProfile{}
+	}
+	return defaultProfile{dir: filepath.Dir(resolved), name: filepath.Base(resolved)}
 }
