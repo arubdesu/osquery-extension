@@ -173,9 +173,19 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		return rows, false, 0
 	}
 	tally := profileTally{entriesTruncated: truncated}
+	// makeName in profiles.cc appends `-<N>-link` to whatever the profile is named, so a profile
+	// named like a generation link, such as `work-1-link`, has generations `work-1-link-2-link`.
+	// A name in the generation link form is a generation unless another entry is a generation of
+	// it.
+	hasGenerations := map[string]bool{}
+	for _, name := range names {
+		if match := generationLinkRe.FindStringSubmatch(name); match != nil {
+			hasGenerations[match[1]] = true
+		}
+	}
 	profiles := 0
 	for _, name := range names {
-		if generationLinkRe.MatchString(name) {
+		if generationLinkRe.MatchString(name) && !hasGenerations[name] {
 			continue
 		}
 		if !reader.proceed() {

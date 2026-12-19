@@ -697,3 +697,17 @@ func TestPerUserProfileOfAnAccountWithNoUID(t *testing.T) {
 		t.Errorf("no unattributed count for the account: %v", warnings(rows))
 	}
 }
+
+// TestProfileNamedLikeAGenerationLink: a profile named `work-1-link`, whose generations Nix names
+// `work-1-link-<N>-link`, is listed, and its generation links are not read as profiles.
+func TestProfileNamedLikeAGenerationLink(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	generationIn(t, filepath.Join(home, homeProfilesRel), "work-1-link", 2, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["name"] != "work-1-link" || generations[0]["generation"] != "2" ||
+		generations[0]["scan_complete"] != "1" || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %v", rows)
+	}
+}
