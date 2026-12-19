@@ -307,13 +307,14 @@ func modeledOutputs(raw json.RawMessage) bool {
 }
 
 // flakeURLQuery are the query parameters modeled in each form of flake reference: those
-// inputFromURL in each fetcher reads, plus `dir`, which parseFlakeRef reads.
+// inputFromURL in each fetcher reads as attributes, plus `dir`, which parseFlakeRef reads.
+// GitInputScheme::inputFromURL keeps every other parameter, `narHash` included, on the remote
+// URL, so a git reference with one is unmodeled.
 var flakeURLQuery = map[string]map[string]attrRule{
 	typeGitHub: {"rev": attrString, "ref": attrString, "host": attrString, "narHash": attrString,
 		"dir": attrString},
 	typeGit: {"ref": attrString, "rev": attrString, "shallow": attrBool, "submodules": attrBool,
-		"lfs": attrBool, "allRefs": attrBool, "exportIgnore": attrBool, "narHash": attrString,
-		"lastModified": attrInteger, "revCount": attrInteger, "dir": attrString},
+		"lfs": attrBool, "allRefs": attrBool, "exportIgnore": attrBool, "dir": attrString},
 	typePath: {"lastModified": attrInteger, "narHash": attrString, "rev": attrString,
 		"revCount": attrInteger, "dir": attrString},
 }

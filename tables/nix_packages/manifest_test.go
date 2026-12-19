@@ -146,6 +146,10 @@ func TestParseFlakeURLForms(t *testing.T) {
 		"relative path":    {"path:./x?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "path:./x", "", "", true},
 		"locked indirect":  {"flake:nixpkgs", "nixpkgs", "", "", true},
 		"git bool unknown": {gitLocked + "&lfs=true", "nixpkgs", "", "", true},
+		// GitInputScheme::inputFromURL leaves these on the remote URL, not in the attributes.
+		"git narHash query":      {gitLocked + "&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "nixpkgs", "", "", true},
+		"git lastModified query": {gitLocked + "&lastModified=1", "nixpkgs", "", "", true},
+		"git revCount query":     {gitLocked + "&revCount=1", "nixpkgs", "", "", true},
 	} {
 		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(test.locked, test.original)) + `}}`
 		result := parseManifest([]byte(data), testStore)
