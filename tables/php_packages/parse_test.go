@@ -341,7 +341,7 @@ func TestCheckManifestSchema(t *testing.T) {
 		`{"config":{"cache-ttl":1e14}}`:                                                           schemaPassed,
 		`{"config":{"cache-ttl":-9.9e16}}`:                                                        schemaPassed,
 		`{"config":{"cache-ttl":1e17}}`:                                                           schemaRefused,
-		`{"config":{"cache-ttl":-0.0}}`:                                                           schemaRefused,
+		`{"config":{"cache-ttl":-0.0,"cache-files-ttl":-0e0}}`:                                    schemaPassed,
 		`{"config":{"cache-ttl":1e400}}`:                                                          schemaRefused,
 		`{"cache-ttl":1}`:                                                                         schemaPassed,
 		`{"config":{"cache-ttl":9223372036854775808}}`:                                            schemaRefused,

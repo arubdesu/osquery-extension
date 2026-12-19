@@ -102,14 +102,14 @@ func usedIntegralFloat(key string, value []byte) bool {
 // JsonFile::validateJsonSchema's json_encode round trip (JsonFile.php:260 at 2.11.4) turns into
 // an integer: finite and integral, written without an exponent by json_encode, which with
 // serialize_precision -1 uses one only from 1e17 up (zend_gcvt in Zend/zend_strtod.c), so below
-// 1e17, and not negative zero.
+// 1e17. Negative zero is one too: zend_gcvt writes it as `-0`, which json_decode makes the
+// integer 0 (zend_strtod.c and ext/json/json_scanner.re at PHP 8.4).
 func integralFloat(raw []byte) bool {
 	if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') {
 		return false
 	}
 	value, err := strconv.ParseFloat(string(raw), 64)
-	return err == nil && math.Trunc(value) == value && math.Abs(value) < 1e17 &&
-		!(value == 0 && math.Signbit(value))
+	return err == nil && math.Trunc(value) == value && math.Abs(value) < 1e17
 }
 
 // configMemberEnums are the members of the schema's `config` object at 2.11.4 with an `enum` and
