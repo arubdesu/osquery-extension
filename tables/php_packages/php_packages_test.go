@@ -137,9 +137,14 @@ func warnings(rows []map[string]string) []string {
 	return out
 }
 
-// hasWarning reports whether a row's warning starts with prefix, a file name and a sentence.
+// hasWarning reports whether a row's warning starts with prefix, a file name and a sentence. A
+// code with no sentence panics, failing the calling test, so a prefix of only the file name
+// cannot match another warning, nor a negated check pass without checking anything.
 func hasWarning(rows []map[string]string, file string, code warnCode) bool {
 	want := warnSentences[code]
+	if want == "" {
+		panic("hasWarning: " + string(code) + " has no sentence")
+	}
 	if file != "" {
 		want = file + ": " + want
 	}
@@ -1860,6 +1865,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		warnInstalledMalformed, warnLockfileNotSelected, warnSettingsUnusable, warnVendorDirUnread,
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
 		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread, warnLockfileNoDevList,
+		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread,
 		projectscan.WarnSourceLinkRefused} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
