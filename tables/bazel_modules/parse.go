@@ -276,9 +276,11 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "/modules/")
 	// A ? or # before modules puts the module path in a query or fragment, which constructUrl
 	// never does, and modules right after :// is the URL's authority, which only a registry of
-	// <scheme>:// with no authority gives, a URI Bazel refuses.
+	// <scheme>:// with no authority gives, a URI Bazel refuses. A file: registry with no / after
+	// the scheme is an opaque URI, whose getPath is null, which RegistryFactoryImpl refuses.
 	if !isModules || registry == "" || strings.ContainsAny(registry, "?#") ||
-		strings.HasSuffix(rest[:nameStart+1], "://modules/") || !validModuleName(name) || !validVersion(version) {
+		strings.HasSuffix(rest[:nameStart+1], "://modules/") || opaqueFileRegistry(registry) ||
+		!validModuleName(name) || !validVersion(version) {
 		result.Dropped++
 		return
 	}
@@ -342,6 +344,13 @@ func parseableVersion(version string) bool {
 		}
 	}
 	return true
+}
+
+// opaqueFileRegistry reports whether registry is a file: URI with neither nothing nor / after
+// file:, which java.net.URI reads as opaque, with no path.
+func opaqueFileRegistry(registry string) bool {
+	rest, isFile := strings.CutPrefix(registry, "file:")
+	return isFile && rest != "" && !strings.HasPrefix(rest, "/")
 }
 
 // registryHost is the host of a registry URL, the authority after https:// or http:// up to the
