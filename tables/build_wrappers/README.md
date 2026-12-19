@@ -217,7 +217,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 
 ## Narrowing by project and user
 
-A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming `~/.gradle/wrapper/dists` or `~/.m2/wrapper/dists` reads that folder's home rows. A `user` constraint reads only the named accounts.
+A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming a home's `.gradle/wrapper/dists` or `.m2/wrapper/dists` folder by its absolute path, as `project_path` reports it, such as `WHERE project_path = '/Users/alice/.m2/wrapper/dists'`, reads that folder's home rows. A path starting with `~` matches no row. A `user` constraint reads only the named accounts.
 
 ## Example queries
 
