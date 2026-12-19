@@ -902,6 +902,10 @@ func (rd reader) forwarded(loc location, subRel string, tally *gradleTally) (exi
 			tally.findings = append(tally.findings, *finding)
 			return true, false
 		}
+		// A probe can end past the deadline, so the budget is checked again before the lookup.
+		if !rd.proceed() {
+			return false, true
+		}
 	}
 	if !rd.hasHome(subRel) {
 		return false, false
@@ -1144,6 +1148,10 @@ func (rd reader) runtime(loc location, homeRel string, bundled bool) (rows []row
 				return []row{about("", *finding)}, false, true, false
 			}
 		}
+		// A probe can end past the deadline, so the budget is checked again before the read.
+		if !rd.proceed() {
+			return nil, false, false, true
+		}
 	}
 	data, err := fsscan.ReadProjectFile(rd.base, homeRel, releaseFile,
 		seams.ReadOpts(maxReleaseSize, rd.owner))
@@ -1199,6 +1207,12 @@ func (rd reader) runtime(loc location, homeRel string, bundled bool) (rows []row
 		case finding != nil && finding.Code == warnFolderElsewhere:
 			findings = append(findings, about("", *finding))
 		case !absent:
+			// A probe can end past the deadline, so the budget is checked again before the lookup.
+			if rd.home {
+				if stopped = !rd.proceed(); stopped {
+					break
+				}
+			}
 			if itself, err := rd.homeIsItself(homeRel); err != nil {
 				findings = append(findings, about(plistFile, fileFailure(err, maxPlistSize)))
 			} else if itself {

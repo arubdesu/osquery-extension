@@ -315,19 +315,20 @@ func TestTheBudgetIsCheckedBeforeLinksAndInfoPlist(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(folder, "zulu", "Contents", plistFile),
 		`<plist version="1.0"><dict><key>CFBundleVersion</key><string>1</string></dict></plist>`)
 	// The calls: the folder, its listing, then one before each entry: 17, 17.0.2, with one before
-	// its release file and one before its Contents/Home lookup, and zulu, with one before each of
-	// its two release files and one before its Info.plist. The links are read after them.
-	for _, limit := range []int{9, 10} {
+	// its release file and one before the probe of its Contents, which is not there, and zulu,
+	// with one before each of its two release files, one after the probes of its Contents and
+	// Contents/Home and one before its Info.plist. The links are read after them.
+	for _, limit := range []int{10, 11} {
 		calls := 0
 		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
 		rows, stopped := rd.read(intellij)
 		if !stopped || len(rows) != 2 || rows[0].ScanComplete || rows[1].ScanComplete ||
 			!rows[0].Entry.Found || rows[0].Entry.JavaHome != filepath.Join(folder, "17.0.2") ||
 			!rows[1].Entry.Found || rows[1].Entry.JavaHome != filepath.Join(folder, "zulu", bundleHome) ||
-			(limit == 9 && rows[1].Entry.BundleVersion != "") ||
-			(limit == 10 && rows[1].Entry.BundleVersion != "1") {
+			(limit == 10 && rows[1].Entry.BundleVersion != "") ||
+			(limit == 11 && rows[1].Entry.BundleVersion != "1") {
 			t.Errorf("limit %d: stopped %v rows %+v, want a stop, both runtimes incomplete and the "+
-				"Info.plist value read only at limit 10", limit, stopped, rows)
+				"Info.plist value read only at limit 11", limit, stopped, rows)
 		}
 	}
 }
@@ -361,6 +362,79 @@ func TestTheBudgetIsCheckedBeforeAForwardedHomeIsProbed(t *testing.T) {
 		t.Errorf("probed %v, stopped %v, rows %+v, want a stop with no probe of archive and no rows",
 			probed, stopped, rows)
 	}
+}
+
+// TestTheBudgetIsCheckedAfterEachStorageProbe: a probe can end past the deadline, so in a home the
+// budget is checked again after one, before the release file of a bundle home is read, before the
+// Contents/Home link of a directory that may be its own home is looked up, and before a forwarded
+// subdirectory's Contents/Home is looked for.
+func TestTheBudgetIsCheckedAfterEachStorageProbe(t *testing.T) {
+	t.Run("a bundle home's release file", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "alice")
+		testutil.WriteFile(t, filepath.Join(home, ".jdks", "jdk-17", bundleHome, releaseFile),
+			zuluRelease)
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= 1 }}
+		rows, _, done, stopped := rd.runtime(intellij, filepath.Join(".jdks", "jdk-17", bundleHome),
+			true)
+		if len(rows) != 0 || done || !stopped {
+			t.Errorf("rows %+v done %v stopped %v, want no row and a stop", rows, done, stopped)
+		}
+	})
+	t.Run("a Contents/Home link lookup", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("a privileged account opens a directory with no permissions")
+		}
+		mise := homeLocations("darwin")[4]
+		home := filepath.Join(t.TempDir(), "alice")
+		top := filepath.Join(home, mise.folder, "temurin-21")
+		testutil.WriteFile(t, filepath.Join(top, releaseFile), zuluRelease)
+		testutil.WriteFile(t, filepath.Join(top, "Contents", plistFile),
+			`<plist version="1.0"><dict><key>CFBundleVersion</key><string>13</string></dict></plist>`)
+		if err := os.Symlink(top, filepath.Join(top, bundleHome)); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
+		// A Contents that cannot be opened makes the lookup report a finding, so a lookup after the
+		// stop shows.
+		if err := os.Chmod(filepath.Join(top, "Contents"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(top, "Contents"), 0o755) })
+		// The calls: one before the release file and one before the probe of the Contents.
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= 2 }}
+		rows, _, done, stopped := rd.runtime(mise, filepath.Join(mise.folder, "temurin-21"), false)
+		if len(rows) != 1 || !rows[0].Entry.Found || rows[0].ScanComplete || !done || !stopped {
+			t.Errorf("rows %+v done %v stopped %v, want the runtime incomplete with no lookup", rows,
+				done, stopped)
+		}
+	})
+	t.Run("a forwarded Contents/Home", func(t *testing.T) {
+		gradle := homeLocations("darwin")[1]
+		home := filepath.Join(t.TempDir(), "alice")
+		top := filepath.Join(home, gradle.folder, "jdk-21")
+		testutil.WriteFile(t, filepath.Join(top, "archive", bundleHome, releaseFile), zuluRelease)
+		if err := os.Symlink(filepath.Join("archive", "Contents"), filepath.Join(top, "Contents")); err != nil {
+			t.Skipf("symlinks unavailable here: %v", err)
+		}
+		contents := filepath.Join(gradle.folder, "jdk-21", "archive", "Contents")
+		saved := seams
+		t.Cleanup(func() { seams = saved })
+		probed := false
+		seams.ProbeProject = func(base, rel string) error {
+			probed = probed || rel == contents
+			return saved.ProbeProject(base, rel)
+		}
+		// The eighth call is the one before archive is probed, so the next one is the stop.
+		const limit = 8
+		calls := 0
+		rd := reader{base: home, home: true, proceed: func() bool { calls++; return calls <= limit }}
+		rows, stopped := rd.read(gradle)
+		if probed || !stopped || len(rows) != 0 {
+			t.Errorf("probed %v, stopped %v, rows %+v, want a stop before archive's Contents is "+
+				"opened and no rows", probed, stopped, rows)
+		}
+	})
 }
 
 // TestASocketIsNotADirectory: a socket in a folder cannot be opened, and is passed over as a
