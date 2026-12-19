@@ -528,7 +528,20 @@ func TestArtifactTargetsCanonicallyEquivalent(t *testing.T) {
 	}
 }
 
-// TestArtifactPackageLocationUnread: an artifact's package location, which its row does not
+// TestArtifactTypesCanonicallyEquivalent: ArtifactType(rawValue:) compares as Swift strings, so
+// swiftSD followed by the Kelvin sign, canonically equivalent to K, is swiftSDK to SwiftPM. A
+// non-ASCII type leaves artifact_types empty and is counted.
+func TestArtifactTypesCanonicallyEquivalent(t *testing.T) {
+	kelvin := artifact("a", "T", `{"type":"local"}`, "/opt/a/T.artifactbundle",
+		`{"typedArtifactsArchive":{"_0":["executable","swiftSDK"]}}`)
+	result := parseState([]byte(stateV7(nil, []string{kelvin})))
+	if result.Malformed || result.FormUnsupported || len(result.Entries) != 1 ||
+		result.Entries[0].ArtifactTypes != "" || result.DroppedValues != 1 {
+		t.Errorf("parsed %+v, want the artifact listed with no types and one value dropped", result)
+	}
+}
+
+// TestArtifactPackageLocationUnread:an artifact's package location, which its row does not
 // report, is not read, so a form whose host this table does not read leaves the file complete.
 func TestArtifactPackageLocationUnread(t *testing.T) {
 	local := strings.Replace(artifact("sdk", "SDK", `{"type":"local"}`, "/opt/a/SDK.xcframework",

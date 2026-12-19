@@ -610,7 +610,8 @@ func kindForPath(path string) (string, bool) {
 // object with one key naming the case: {"xcframework":{}}, {"artifactsArchive":{}},
 // {"unknown":{}}, or {"typedArtifactsArchive":{"_0":[types]}}. The decoder refuses an object with
 // no key naming a case, or more than one, and ignores a key naming none. This table reads the
-// object with exactly one key, which names a case.
+// object with exactly one key, which names a case. Types are not reported, and are counted, when
+// there are more than maxArtifactTypes or one is not ASCII.
 func readKindV7(members object, target *entry, result *parseResult) error {
 	kind, err := requiredObject(members, "kind")
 	if err != nil {
@@ -635,12 +636,16 @@ func readKindV7(members object, target *entry, result *parseResult) error {
 			target.ArtifactKind = artifactArchive
 			var types []string
 			var failure error
+			nonASCII := false
 			isArray := elements(payload["_0"], func(element []byte) bool {
 				value, err := requiredString(object{"type": element}, "type")
 				if err != nil {
 					failure = err
 					return false
 				}
+				// ArtifactType(rawValue:) compares as Swift strings, by canonical equivalence, so
+				// a non-ASCII value such as swiftSD followed by the Kelvin sign is swiftSDK.
+				nonASCII = nonASCII || !asciiOnly(value)
 				if artifactTypes[value] && len(types) <= maxArtifactTypes {
 					types = append(types, value)
 				}
@@ -649,7 +654,7 @@ func readKindV7(members object, target *entry, result *parseResult) error {
 			if !isArray || failure != nil {
 				return errMalformed
 			}
-			if len(types) > maxArtifactTypes {
+			if nonASCII || len(types) > maxArtifactTypes {
 				result.DroppedValues++
 				break
 			}

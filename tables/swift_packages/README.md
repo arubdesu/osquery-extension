@@ -57,7 +57,7 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 | `resolved_host` | the host of a remote location, with a port when it has one; never the URL, and empty for a registry package, because `Package.resolved` records no registry location |
 | `artifact_target` | on an artifact row, the binary target's name |
 | `artifact_kind` | on an artifact row: `xcframework`, `artifacts_archive` or `unknown`; empty when a version 5 path is outside the form read |
-| `artifact_types` | on an artifact row, the artifact bundle's types SwiftPM keeps, such as `executable`, joined by commas |
+| `artifact_types` | on an artifact row, the artifact bundle's types SwiftPM keeps, such as `executable`, joined by commas; empty, and counted in `values_dropped`, when more than 8 of the types are ones SwiftPM keeps, or a type is not ASCII, since SwiftPM matches types as Swift strings, which treat canonically equivalent Unicode forms as equal |
 | `artifact_checksum` | on an artifact row, the SHA-256 checksum the workspace state records, 64 lowercase hex digits |
 | `source_file` | the file the row comes from: `Package.resolved` or `.build/workspace-state.json` relative to `project_path`, `*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` or `*.xcworkspace/xcshareddata/swiftpm/Package.resolved` relative to `project_path`, with `*` for the name the user chose, or `SourcePackages/workspace-state.json` relative to `install_path` |
 | `file_version` | the format version the file declares: 1, 2 or 3 for `Package.resolved`, 5, 6 or 7 for a workspace state |
