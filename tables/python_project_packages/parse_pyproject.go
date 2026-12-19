@@ -2,6 +2,7 @@ package python_project_packages
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 )
 
@@ -27,6 +28,11 @@ type pyprojectSources struct {
 var pyprojectSourceKeys = map[string]struct{}{"name": {}, "url": {}, "priority": {}, "links": {},
 	"indexed": {}}
 
+// pyprojectURIRe is an ASCII part of the `uri` format the schema gives a source's `url`, which
+// fastjsonschema 2.22 checks with `^\w+:(\/?\/?)[^\s]+\Z`: word characters, a colon and one or
+// more characters that are not white space.
+var pyprojectURIRe = regexp.MustCompile(`^[A-Za-z0-9_]+:[!-~]+$`)
+
 // pyprojectPriorities are the `priority` values the schema allows.
 var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {}, "explicit": {}}
 
@@ -38,7 +44,8 @@ var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {},
 // (`add_repository`), and on PyPI named with every source `explicit`. Only a strict form of
 // what these accept is read: `tool.poetry.source` absent, or an array of tables, each with a
 // non-empty `name` of ASCII characters, as Python's `lower` folds other characters in ways this
-// table does not follow, a string `url` on every source but PyPI and none on PyPI, a `priority`
+// table does not follow, a string `url` in the schema's `uri` format (pyprojectURIRe) on every
+// source but PyPI and none on PyPI, a `priority`
 // the schema lists, boolean `links` and `indexed`, no other key, no two names alike in
 // lowercase, and a source other than `explicit` when PyPI is named, in a project whose package
 // mode `Factory.validate` accepts (pyprojectPackageMode). Any other file, or one this
@@ -102,7 +109,8 @@ func parsePyproject(data []byte) pyprojectSources {
 		}
 		location, hasURL := table["url"]
 		url, urlIsText := location.(string)
-		if _, repeated := sources.urls[lowered]; repeated || (hasURL && !urlIsText) ||
+		if _, repeated := sources.urls[lowered]; repeated ||
+			(hasURL && (!urlIsText || !pyprojectURIRe.MatchString(url))) ||
 			(lowered == "pypi") == hasURL {
 			return pyprojectSources{}
 		}
