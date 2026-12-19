@@ -1846,7 +1846,8 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
-// text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, and `extras`, when present, for a file or path when Python reads it as true, is a string,
+// text unless both are, a `markers` Python reads as true is one `_pip_marker` reads, each string
+// part pip reads as written is a marker packaging parses, and `extras`, when present, for a file or path when Python reads it as true, is a string,
 // an object, whose keys are strings, or a list of strings.
 func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unchecked bool) {
 	// The parts Python reads as true are joined with `' and '.join`, which fails on one that is
@@ -1860,6 +1861,37 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 	}
 	if truthy == 1 && other {
 		return false, false
+	}
+	// A string part without "dependency_groups" is joined into the line as written, and pip
+	// refuses the line when packaging's `Marker` does not parse it. Two parts are joined as
+	// `(os_markers) and (markers)`, which parses when each part does, so each is checked alone,
+	// which may refuse a pair whose parentheses only parse joined.
+	for _, key := range []string{"markers", "os_markers"} {
+		raw, present := fields[key]
+		if !present || jsonFalsy(raw) || jsonFirst(raw) != '"' {
+			continue
+		}
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			continue
+		}
+		if key == "markers" && strings.Contains(text, "dependency_groups") {
+			continue
+		}
+		// pip's requirements file reader ends a line's requirement at a comment, a line
+		// continuation, an option or a line break, and expands `${NAME}`, before the marker is
+		// parsed, so a part with any of them is not checked and is counted.
+		if pipenvMarkerRewritten(text) {
+			unchecked = true
+			continue
+		}
+		parsed, _, decided := pipMarkerGroups(text)
+		switch {
+		case !parsed && decided:
+			return false, false
+		case !decided:
+			unchecked = true
+		}
 	}
 	// `Lockfile.get_requirements` first passes a `markers` Python reads as true to `_pip_marker`,
 	// which asks whether "dependency_groups" is in it: a number or boolean fails that test, and
@@ -1903,6 +1935,22 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 		return pipenvStringList(raw), unchecked
 	}
 	return false, false
+}
+
+// pipenvMarkerRewritten reports whether pip's requirements file reader may change a marker before
+// it parses it: a `#`, `\` or `$`, a white space character before a `-`, or a byte outside
+// printable ASCII.
+func pipenvMarkerRewritten(marker string) bool {
+	for index := 0; index < len(marker); index++ {
+		char := marker[index]
+		switch {
+		case char == '#' || char == '\\' || char == '$' || char < ' ' || char > '~':
+			return true
+		case (char == ' ' || char == '\t') && index+1 < len(marker) && marker[index+1] == '-':
+			return true
+		}
+	}
+	return false
 }
 
 // pipenvNamesGroups reports whether a JSON list has the string "dependency_groups" as an item, or

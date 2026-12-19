@@ -3375,7 +3375,6 @@ func TestPipenvLineRenamed(t *testing.T) {
 	for entry, want := range map[string]string{
 		`"foo--index-bar": {"version": "==1.0", "index": "corp"}`:                                              "",
 		`"foo-bar": {"version": "==1.0+a.zip", "index": "corp"}`:                                               "",
-		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == 'a.whl"}`:                     "",
 		`"foo-bar": {"version": "==1.0", "index": "corp", "markers": "os_name == ' -i x'"}`:                    "",
 		`"foo-bar": {"version": "==1.0+cpu", "index": "corp"}`:                                                 "pypi.corp.example.com",
 		`"foo": {"version": "==1.0", "index": "corp", "extras": ["a]@file:///tmp/foo-1.0-py3-none-any.whl#"]}`: "",
@@ -3393,6 +3392,33 @@ func TestPipenvLineRenamed(t *testing.T) {
 		if len(result.Entries) != 1 || result.Entries[0].Host != want ||
 			result.DroppedValues != wantDropped {
 			t.Errorf("%s: %+v, want host %q and %d dropped values", entry, result, want, wantDropped)
+		}
+	}
+}
+
+// TestPipenvOrdinaryMarker: pipenv joins a `markers` without "dependency_groups", and any
+// `os_markers`, into the requirement line as written, and pip refuses the line when packaging does
+// not parse the marker, so the entry is dropped and counted (CodeRabbit). A marker pip's
+// requirements file reader may change first is listed and counted as unchecked.
+func TestPipenvOrdinaryMarker(t *testing.T) {
+	for fields, want := range map[string]struct{ listed, unchecked bool }{
+		`"markers": "python_version >= '3.8'"`:                             {true, false},
+		`"markers": "python_version >="`:                                   {false, false},
+		`"os_markers": "python_version >="`:                                {false, false},
+		`"markers": "os_name == 'a.whl"`:                                   {false, false},
+		`"markers": "(os_name == 'a'", "os_markers": "os_name == 'b')"`:    {false, false},
+		`"markers": "os_name == 'a'", "os_markers": "sys_platform == 'x'"`: {true, false},
+		`"markers": "python_version >= #"`:                                 {true, true},
+		`"markers": "os_name == 'a' --hash=sha256:00"`:                     {true, true},
+		`"markers": ""`: {true, false},
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
+			fields + `}}}`))
+		listed := len(result.Entries) == 1
+		if result.Malformed || listed != want.listed || (result.Dropped == 1) == want.listed ||
+			(result.Unchecked > 0) != want.unchecked {
+			t.Errorf("%s: %+v, want listed %v and unchecked %v", fields, result, want.listed, want.unchecked)
 		}
 	}
 }
