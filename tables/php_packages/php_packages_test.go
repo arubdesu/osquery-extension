@@ -430,7 +430,7 @@ func TestAComposerJSONOutsideTheSchemaDecidesNothing(t *testing.T) {
 		`{"config":{"preferred-install":[],"allow-plugins":true}}`, `{"config":{"allow-plugins":{"composer/installers":1}}}`,
 		`{"config":{"preferred-install":{"*":true},"allow-plugins":true}}`, `{"require":[],"config":{"allow-plugins":true}}`,
 		`{"name":5,"config":{"allow-plugins":true}}`, `{"config":{"process-timeout":1.5,"allow-plugins":true}}`,
-		`{"config":{"bin-compat":"other","allow-plugins":true}}`} {
+		`{"config":{"bin-compat":"other","allow-plugins":true}}`, `{"\u0000x":1,"config":{"allow-plugins":true}}`} {
 		home, _ := projectWith(t, map[string]string{manifestFile: project, lockFile: lockWith(installersEntry)})
 		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), `{"config":{"allow-plugins":true}}`)
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})

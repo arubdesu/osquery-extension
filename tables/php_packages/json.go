@@ -126,6 +126,29 @@ func jsonTooDeep(data []byte) bool {
 	return false
 }
 
+// jsonNULKey reports whether any object key in the JSON document data, at any depth, starts with
+// the NUL character. json_decode refuses such a key when it decodes objects as objects
+// (PHP_JSON_ERROR_INVALID_PROPERTY_NAME, ext/json/json_parser.y:269 at php-8.4.29), and accepts it
+// in an associative array. data must be valid JSON, where a NUL in a string is the escape
+// `\u0000`, so a key that starts with it is a string that starts with that escape and is followed
+// by a colon.
+func jsonNULKey(data []byte) bool {
+	for index := 0; index < len(data); index++ {
+		if data[index] != '"' {
+			continue
+		}
+		nul := bytes.HasPrefix(data[index+1:], []byte(`\u0000`))
+		end := jsonSkip(data, index)
+		if nul {
+			if next := jsonSpace(data, end); next < len(data) && data[next] == ':' {
+				return true
+			}
+		}
+		index = end - 1
+	}
+	return false
+}
+
 // jsonMembers calls visit with the key and the raw value of each member of the JSON object data,
 // in order, until visit returns false, and reports false when data is not an object. data must be
 // valid JSON, which phpJSONValid checks once for the whole file, so the scan only finds where each

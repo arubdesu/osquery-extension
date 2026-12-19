@@ -175,7 +175,9 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 	if config := lastMember(trimmed, "config"); len(config) > 0 && config[0] == '{' {
 		layer = readConfig(config)
 	}
-	if manifest && checkManifestSchema(trimmed) != schemaPassed {
+	// validateSchema decodes the file with objects kept as objects, which refuses a key that starts
+	// with NUL, and then checks null against the schema, which fails.
+	if manifest && (checkManifestSchema(trimmed) != schemaPassed || jsonNULKey(trimmed)) {
 		layer.allow = allowLayer{state: layerUnknown}
 		layer.lock = lockLayer{state: layerUnknown}
 		layer.prefer = preferLayer{state: layerUnknown}
