@@ -32,6 +32,7 @@ go_test(
         "dropped_test.go",
         "expand_test.go",
         "homeonly_test.go",
+        "nearestwith_test.go",
         "projectrows_test.go",
         "projectscan_test.go",
         "shared_test.go",
