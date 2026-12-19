@@ -113,7 +113,8 @@ func TestBazelVersionForms(t *testing.T) {
 		}
 	}
 	for _, spec := range []string{"7.4.1 ", "someone/last_rc", "someone/last_green", "a/b/c", "~/bin/bazel",
-		"7", "latest-99999999999999999999", "99999999999999999999.x"} {
+		"7", "latest-99999999999999999999", "99999999999999999999.x", "myfork%zz/7.4.1", "my\x01fork/latest",
+		"my fork/7.4.1"} {
 		if _, _, failed := readBazelVersionSpec(rcValue{text: spec}); !failed {
 			t.Errorf("%q is not refused", spec)
 		}

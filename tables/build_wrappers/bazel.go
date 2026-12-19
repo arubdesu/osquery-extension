@@ -504,6 +504,11 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	case isFork && relative && (candidate || kind == bazelVersionCommit):
 		// resolveFork refuses last_rc and last_green.
 		return "", "", true
+	case isFork && !bazelForkRe.MatchString(fork):
+		// Bazelisk puts the fork in a GitHub URL, which DownloadBinary and the release list
+		// request refuse when net/url cannot parse it, so a fork outside the characters of a
+		// GitHub account name is not modeled.
+		return "", "", true
 	case isFork:
 		host = "github.com"
 	case kind == bazelVersionCommit:
@@ -521,6 +526,10 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	}
 	return version, host, false
 }
+
+// bazelForkRe is the fork names this table reads: letters, digits, _, . and -, which net/url
+// parses in a URL path whatever surrounds them.
+var bazelForkRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // rcCredential reports whether a URL setting looks like a credential. An oversized value does.
 func rcCredential(value rcValue) bool {
