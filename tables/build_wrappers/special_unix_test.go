@@ -310,4 +310,11 @@ func TestBazeliskrcProbeStorageChecks(t *testing.T) {
 	if len(rows) != 1 || rows[0].Entry.Bazel == nil || rows[0].Entry.Bazel.nearestUnread {
 		t.Errorf("rows = %+v", rows)
 	}
+	// The whole scan: the upward search reports the settings unread at the refused directory.
+	claudeList(t, home, project)
+	published, warned := bazelRows(t, home)
+	if len(published) != 1 || published[0]["version"] != "" || published[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, warnSentences[warnBazeliskrcUnread]) {
+		t.Errorf("rows = %v, warnings = %s", published, warned)
+	}
 }
