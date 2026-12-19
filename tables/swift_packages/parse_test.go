@@ -58,6 +58,11 @@ func TestRealResolvedFiles(t *testing.T) {
 			continue
 		}
 		got := summary(result.Entries)
+		if len(got) == 0 {
+			t.Errorf("%s: version %s, no pins, want %d", testCase.dir, result.FileVersion,
+				testCase.pins)
+			continue
+		}
 		if len(got) != testCase.pins || result.FileVersion != testCase.version ||
 			!strings.HasPrefix(got[0], testCase.first) {
 			t.Errorf("%s: version %s, %d pins starting %q, want %s, %d starting %q", testCase.dir,
