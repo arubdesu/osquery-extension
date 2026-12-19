@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
 )
@@ -115,7 +116,14 @@ type lockResult struct {
 
 // parseLock reads a MODULE.bazel.lock.
 func parseLock(data []byte) lockResult {
-	if !json.Valid(data) || !uniqueKeys(data) {
+	if !json.Valid(data) {
+		return lockResult{Malformed: true}
+	}
+	unique, readAlike := uniqueKeys(data)
+	if !readAlike {
+		return lockResult{NotModeled: true}
+	}
+	if !unique {
 		return lockResult{Malformed: true}
 	}
 	var top map[string]json.RawMessage
@@ -461,7 +469,12 @@ type keyLevel struct {
 // Gson refuses a map key twice and reads a member twice into a record, where the first value can
 // fail, and Bazel never writes one, so a file with one is malformed. data is valid JSON. Keys are
 // compared by a 64-bit hash, so the memory is a few words per key.
-func uniqueKeys(data []byte) bool {
+//
+// readAlike is false, and unique not decided, when a key is not valid UTF-8 or escapes a UTF-16
+// surrogate. Bazel decodes the file with Java's UTF-8 decoder and Gson keeps a lone surrogate,
+// while Go replaces each with U+FFFD in its own way, so two such keys can be one key to one
+// reader and two to the other.
+func uniqueKeys(data []byte) (unique, readAlike bool) {
 	seed := maphash.MakeSeed()
 	var stack []keyLevel
 	expectKey := false
@@ -493,22 +506,41 @@ func uniqueKeys(data []byte) bool {
 			}
 			if expectKey {
 				key := data[index+1 : end]
+				if !utf8.Valid(key) || (escaped && surrogateEscape(key)) {
+					return false, false
+				}
 				if escaped {
 					var text string
 					if json.Unmarshal(data[index:end+1], &text) != nil {
-						return false
+						return false, true
 					}
 					key = []byte(text)
 				}
 				if !stack[len(stack)-1].add(maphash.Bytes(seed, key)) {
-					return false
+					return false, true
 				}
 				expectKey = false
 			}
 			index = end
 		}
 	}
-	return true
+	return true, true
+}
+
+// surrogateEscape reports whether the raw text of a JSON string, between its quotes, has a \u
+// escape of a UTF-16 surrogate, D800 to DFFF.
+func surrogateEscape(raw []byte) bool {
+	for index := 0; index < len(raw)-1; index++ {
+		if raw[index] != '\\' {
+			continue
+		}
+		index++
+		if raw[index] == 'u' && index+2 < len(raw) && (raw[index+1] == 'd' || raw[index+1] == 'D') &&
+			strings.IndexByte("89abcdefABCDEF", raw[index+2]) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // add records a key's hash in the object, and reports false when it is there already.

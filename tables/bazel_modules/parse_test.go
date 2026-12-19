@@ -247,6 +247,34 @@ func TestParseLockDuplicateKeys(t *testing.T) {
 	}
 }
 
+// TestParseLockKeysReadDifferently: a key that is not valid UTF-8, or escapes a UTF-16
+// surrogate, lists nothing, as Java's decoder and Gson can make two such keys one where Go does
+// not, or the other way.
+func TestParseLockKeysReadDifferently(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`
+	for name, keys := range map[string]string{
+		"invalid bytes":            "\"\xff/bazel_registry.json\": \"not found\", \"\xfe/bazel_registry.json\": \"not found\"",
+		"one invalid byte":         "\"\xff/bazel_registry.json\": \"not found\"",
+		"lone surrogates":          `"\ud800/bazel_registry.json": "not found", "\udc00/bazel_registry.json": "not found"`,
+		"uppercase surrogate":      `"\uDBFF/bazel_registry.json": "not found"`,
+		"invalid byte beside fffd": "\"\xff\": \"not found\", \"\\ufffd\": \"not found\"",
+	} {
+		result := parseLock([]byte(lockWith("28", hashes+", "+keys, "")))
+		if !result.NotModeled || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	for name, keys := range map[string]string{
+		"escaped backslash before u": `"\\ud800/bazel_registry.json": "not found"`,
+		"replacement character":      `"\ufffd/bazel_registry.json": "not found"`,
+	} {
+		result := parseLock([]byte(lockWith("28", hashes+", "+keys, "")))
+		if result.NotModeled || result.Malformed || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
 // TestParseLockKeyCheckAllocations: a file at the size cap of small objects, or of one object
 // with many keys, allocates a bounded multiple of its size while its keys are compared.
 func TestParseLockKeyCheckAllocations(t *testing.T) {
