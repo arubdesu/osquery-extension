@@ -316,7 +316,14 @@ func TestParseInstalledForms(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 			continue
 		}
-		if !got.Malformed && len(got.Entries) == 1 && got.Entries[0].DependencyType != testCase.depType {
+		if got.Malformed {
+			continue
+		}
+		if len(got.Entries) != 1 {
+			t.Errorf("%s: %d entries, want 1", name, len(got.Entries))
+			continue
+		}
+		if got.Entries[0].DependencyType != testCase.depType {
 			t.Errorf("%s: dependency type %q", name, got.Entries[0].DependencyType)
 		}
 	}
