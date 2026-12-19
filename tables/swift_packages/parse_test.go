@@ -423,9 +423,13 @@ func TestEditedBasedOn(t *testing.T) {
 		len(result.Entries) != 1 || result.Entries[0].State != stateEdited {
 		t.Errorf("parsed %+v, want one edited dependency", result)
 	}
-	broken := strings.Replace(edited, `"name":"checkout"`, `"name":"nothing"`, 1)
-	if result := parseState([]byte(stateV7([]string{broken}, nil))); !result.Malformed {
-		t.Errorf("parsed %+v, want malformed", result)
+	for _, broken := range []string{
+		strings.Replace(edited, `"name":"checkout"`, `"name":"nothing"`, 1),
+		strings.Replace(edited, `"},"name":"checkout"`, `","version":"1.2.3+a+b"},"name":"checkout"`, 1),
+	} {
+		if result := parseState([]byte(stateV7([]string{broken}, nil))); !result.Malformed {
+			t.Errorf("parsed %+v, want malformed", result)
+		}
 	}
 }
 
@@ -439,7 +443,9 @@ func TestCheckVersion(t *testing.T) {
 		"1234567890123456789.0.0": versionNotReported,
 		"1.2":                     versionRefused, "1.2.3.4": versionRefused, "v1.2.3": versionRefused,
 		"1.2.3-a_b": versionRefused, "1..3": versionRefused, "": versionRefused,
-		"1.2.3-é": versionRefused,
+		"1.2.3-é": versionRefused, "1.2.3+a+b": versionRefused, "1.2.3-rc+a+b": versionRefused,
+		"9223372036854775807.0.0": versionNotReported, "00000000000000000009.0.0": versionNotReported,
+		"9223372036854775808.0.0": versionRefused, "99999999999999999999.0.0": versionRefused,
 	} {
 		if got := checkVersion(version); got != want {
 			t.Errorf("checkVersion(%q) = %d, want %d", version, got, want)

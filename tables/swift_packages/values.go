@@ -2,6 +2,7 @@ package swift_packages
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -71,7 +72,7 @@ const (
 // checkVersion decides a version string. Version(versionString:) refuses a string that is not
 // ASCII, whose core, the text before the first `-` or `+`, is not three `.`-separated
 // identifiers that Int reads, or whose other identifiers have a character that is not a letter,
-// a digit or `-`.
+// a digit or `-`, a second `+` included.
 func checkVersion(version string) versionVerdict {
 	switch {
 	case valid(version, versionRe):
@@ -90,11 +91,19 @@ func checkVersion(version string) versionVerdict {
 		return versionRefused
 	}
 	for _, identifier := range core {
-		if identifier == "" || strings.Trim(identifier, "0123456789") != "" {
+		// Int refuses an empty identifier, one with a character that is not a digit, and one
+		// past Int.max, the largest a 64-bit Int reads.
+		if _, err := strconv.ParseInt(identifier, 10, 64); err != nil ||
+			strings.Trim(identifier, "0123456789") != "" {
 			return versionRefused
 		}
 	}
-	// Three numeric identifiers too long for this table's check, which Int may still read.
+	// Build metadata runs from the first `+` to the end, so a second `+` is a character
+	// Version refuses in it.
+	if strings.Count(version, "+") > 1 {
+		return versionRefused
+	}
+	// Three numeric identifiers too long for this table's check, which Int still reads.
 	return versionNotReported
 }
 
