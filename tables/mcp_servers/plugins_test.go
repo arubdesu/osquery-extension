@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2228,5 +2229,43 @@ func TestEachPluginEvidenceReadChecksTheBudget(t *testing.T) {
 	if !beforeRecords || !beforeVersion {
 		t.Errorf("a stop between the settings and the records = %v, between the records and the version = %v; want both",
 			beforeRecords, beforeVersion)
+	}
+}
+
+// TestRootServersThePerPassBoundSkipsAreNotShadowed: a declared ./.mcp.json the per-pass bound
+// leaves unread is the file the root .mcp.json read listed, so the client loads the root's
+// definitions again at that declaration. A row still holding the root's definition is not
+// marked; an inline definition of a name the root also defines is, since the declaration
+// replaces it, and so is any other earlier row.
+func TestRootServersThePerPassBoundSkipsAreNotShadowed(t *testing.T) {
+	home := t.TempDir()
+	installs, enabled := usePerPassBound(t, home)
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, ".mcp.json"),
+		`{"mcpServers":{"r":{"command":"npx"},"x":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"x":{"command":"inline"}},{"y":{"command":"npx"}},"./.mcp.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+	shadowed := map[string]bool{}
+	exhausted := 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.Warning.Code == warnPluginManifestExhausted {
+			exhausted++
+		}
+		if row.ServerName == "r" || row.ServerName == "x" || row.ServerName == "y" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.ServerName] = slices.Contains(codes, warnPluginShadowedDecl)
+		}
+	}
+	if len(shadowed) != 3 || exhausted != 1 {
+		t.Fatalf("listed %v with %d exhaustion rows; want r, x and y and 1 (fixture wrong)",
+			shadowed, exhausted)
+	}
+	if want := map[string]bool{"r": false, "x": true, "y": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
 	}
 }

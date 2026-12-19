@@ -869,13 +869,22 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// policy, and the same finding about the same file is one row. Inline declarations are
 		// not keyed: each is its own declaration in the manifest.
 		reported := map[string]bool{}
+		// The read each server row's current definition came from, by row index; an inline
+		// declaration's is the zero key.
+		origin := map[int]readKey{}
+		rootRel := filepath.Join(versionRel, claudePluginConfigName)
 		// shadowEarlier marks every server row taken so far as possibly replaced by the current
 		// source, which is later and so higher precedence. Used when that source failed to parse,
 		// and when it was not read and no read established that it is absent, because either way
 		// it may redefine a name this scan already listed.
-		shadowEarlier := func() {
+		//
+		// A row whose definition came from the root .mcp.json read is spared when every source
+		// that may override it is a declared ./.mcp.json that rootListed vouches for: the client
+		// loads that same file at that declaration, so the row's definition is loaded again
+		// unchanged.
+		shadowEarlier := func(spareRoot bool) {
 			for i := range rows {
-				if rows[i].rawName == "" {
+				if rows[i].rawName == "" || (spareRoot && origin[i] == readKey{rel: rootRel}) {
 					continue
 				}
 				rows[i].ScanComplete = false
@@ -910,6 +919,34 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			return rootCached && (establishesAbsence(root.err) || root.empty)
 		}
 		mayOverride := func(source manifestSource) bool { return !cannotOverride(source) }
+		// rootListed reports whether source is a declared ./.mcp.json with no read of its own, or
+		// one that refused the path, whose root read succeeded: the client loads the file that
+		// read followed, so a name it defined is defined again with the same definition.
+		rootListed := func(source manifestSource) bool {
+			if !source.Declared || source.Inline != nil || source.Rel != rootRel {
+				return false
+			}
+			if memo, cached := cache[readKey{source.Rel, true}]; cached &&
+				fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath {
+				return false
+			}
+			root, rootCached := cache[readKey{source.Rel, false}]
+			return rootCached && root.err == nil
+		}
+		// shadowFor marks the rows taken so far when any of the given unread or failed sources
+		// may override them, sparing root rows when only sources rootListed vouches for may.
+		shadowFor := func(pending []manifestSource) {
+			spareRoot, some := true, false
+			for _, source := range pending {
+				if mayOverride(source) {
+					some = true
+					spareRoot = spareRoot && rootListed(source)
+				}
+			}
+			if some {
+				shadowEarlier(spareRoot)
+			}
+		}
 		for at, source := range sources {
 			if !fsscan.BudgetRemains(ctx, deadline) {
 				// Breaks to the single finalization below rather than returning here, so an
@@ -922,9 +959,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// This source and any after it are not read, so either may redefine a server an
 				// earlier source listed, unless what this version already read shows each of them
 				// declares none.
-				if slices.ContainsFunc(sources[at:], mayOverride) {
-					shadowEarlier()
-				}
+				shadowFor(sources[at:])
 				interrupted = true
 				break
 			}
@@ -932,9 +967,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// An over-cap repeat of a file this version found absent, or found to declare
 			// nothing, is not, since the client loads no server from it either.
 			if source.Unread {
-				if mayOverride(source) {
-					shadowEarlier()
-				}
+				shadowFor([]manifestSource{source})
 				continue
 			}
 			path := manifestPath
@@ -966,9 +999,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 						}
 						// Not read, so it may exist and redefine an earlier server, unless what this
 						// version already read shows it declares none.
-						if mayOverride(source) {
-							shadowEarlier()
-						}
+						shadowFor([]manifestSource{source})
 						continue
 					}
 					declaredReads++
@@ -1004,9 +1035,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 					// or one under a path component that is not a directory, is not, since the client
 					// cannot load it either, and neither is a declared ./.mcp.json whose refused read
 					// follows a root read that found it absent or declaring nothing.
-					if mayOverride(source) {
-						shadowEarlier()
-					}
+					shadowFor([]manifestSource{source})
 					switch {
 					case repeated:
 					case source.Declared:
@@ -1050,7 +1079,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// qualified row and carries nothing from it, while a name this source failed to
 			// redefine keeps the qualification.
 			if hasScope(produced, scopeSource) {
-				shadowEarlier()
+				shadowEarlier(false)
 			}
 			if source.Declared && slices.ContainsFunc(produced, func(row Server) bool {
 				return row.rawName == "" && !row.Warning.empty() && row.Warning.Code.scope() == scopeSource
@@ -1092,9 +1121,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// server twice with two definitions, and the client runs only the last.
 				if at, seenName := latest[row.rawName]; seenName {
 					rows[at] = row
+					origin[at] = key
 					continue
 				}
 				latest[row.rawName] = len(rows)
+				origin[len(rows)] = key
 				rows = append(rows, row)
 			}
 		}
