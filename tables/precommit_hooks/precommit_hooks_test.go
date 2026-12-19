@@ -3,6 +3,7 @@ package precommit_hooks
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -234,6 +235,41 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
+		}
+	}
+}
+
+// TestTheReadmeGivesEachSentence: each row of the README's warning tables has the sentence its
+// code renders as, because the README tells admins to match on it. Round 27: the README said a
+// nesting stop "nests deeper" and the sentence still named only aliases and merge keys.
+func TestTheReadmeGivesEachSentence(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[warnCode]bool{}
+	for _, line := range strings.Split(string(readme), "\n") {
+		cells := strings.Split(line, " | ")
+		if len(cells) < 3 || !strings.HasPrefix(cells[0], "| `") {
+			continue
+		}
+		code := warnCode(strings.Trim(cells[0], "| `"))
+		sentence, ok := warnSentences[code]
+		if !ok {
+			continue
+		}
+		seen[code] = true
+		if cells[1] != sentence {
+			t.Errorf("%s: README gives %q, the warning column renders %q", code, cells[1], sentence)
+		}
+	}
+	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
+		warnValuesDropped, warnMergeOrder, warnByteOrderMark, warnUnreadableYAML,
+		warnCacheUnreadable, warnCacheLinks, warnCacheTruncated, warnCloneUnreadable,
+		warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable, warnGitFileMalformed,
+		warnGitReftable} {
+		if !seen[code] {
+			t.Errorf("%s has no row in the README", code)
 		}
 	}
 }

@@ -41,7 +41,7 @@ go_test(
         "race_test.go",
         "real_fixtures_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["README.md"],
     embed = [":precommit_hooks"],
     deps = [
         "//pkg/fsscan",
