@@ -147,7 +147,8 @@ func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	// another file or none elsewhere, so the first lines are compared only where it reads this one.
 	readersDiffer := version.bazelReadersDiffer && (stats == nil || !stats.launcherElsewhere)
 	project := &bazelProject{version: version.bazelVersion, readersDiffer: readersDiffer,
-		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile)}
+		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile),
+		nearestAtHome: stats != nil && stats.rcAtHome}
 	switch {
 	case stats == nil || !stats.root || stats.earlier || (wrapper.noted && !stats.noWrapper):
 		project.wrapperUndecided = true
@@ -176,6 +177,9 @@ type wrapperStats struct {
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
 	// such as a FIFO, which projectscan's upward search walks past.
 	rcNotFile bool
+	// rcAtHome is set when that .bazeliskrc is a regular file in the home itself, ~/.bazeliskrc,
+	// which the home scan reads again.
+	rcAtHome bool
 	// launcherElsewhere is set when the project root has none of bazelLauncherMarkers, in any
 	// form, so Bazel's launcher reads the .bazelversion of a workspace above it, or none.
 	launcherElsewhere bool
@@ -227,7 +231,7 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {
-		stats.rcNotFile = nearestRcNotFile(home, homeStorage, projectRel, probe.budget)
+		stats.rcNotFile, stats.rcAtHome = nearestRcNotFile(home, homeStorage, projectRel, probe.budget)
 	}
 	probe.rel, probe.stats = projectRel, stats
 }
@@ -261,14 +265,15 @@ func wrapperStat(home string, homeStorage fsscan.ErrClass, projectRel string) (t
 // either reads. A directory above the project root first passes the storage checks projectscan's
 // upward search makes, and one they refuse ends the search unopened, as projectscan reports the
 // settings unread there. A search the budget stops before a directory reports true, as what
-// Bazelisk reads is then not known, and the settings are reported unread.
-func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string, budget func() bool) bool {
+// Bazelisk reads is then not known, and the settings are reported unread. atHome reports whether
+// the search stopped at a regular file in the home itself.
+func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string, budget func() bool) (notFile, atHome bool) {
 	for _, dir := range bazelAncestorDirs(projectRel) {
 		if !budget() {
-			return true
+			return true, false
 		}
 		if dir != projectRel && dir != "." && !ancestorStoredAlike(home, homeStorage, dir) {
-			return false
+			return false, false
 		}
 		file, err := fsscan.OpenBeneath(home, filepath.Join(dir, bazeliskrcFile))
 		if err != nil {
@@ -277,19 +282,19 @@ func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel strin
 				(class == fsscan.ClassRefusedPath && danglingLink(home, homeStorage, dir)) {
 				continue
 			}
-			return false
+			return false, false
 		}
 		info, err := file.Stat()
 		_ = file.Close()
 		switch {
 		case err != nil:
-			return false
+			return false, false
 		case info.IsDir():
 			continue
 		}
-		return !info.Mode().IsRegular()
+		return !info.Mode().IsRegular(), info.Mode().IsRegular() && dir == "."
 	}
-	return false
+	return false, false
 }
 
 // danglingLink reports whether the .bazeliskrc link in dir names nothing as projectscan's read

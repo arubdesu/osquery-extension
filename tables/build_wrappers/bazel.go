@@ -2,6 +2,7 @@ package build_wrappers
 
 import (
 	"bytes"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -252,6 +253,9 @@ type bazelProject struct {
 	// nearestUnread is set when one was found and could not be read.
 	nearest       bazeliskrc
 	nearestUnread bool
+	// nearestAtHome is set when the nearest .bazeliskrc is ~/.bazeliskrc, which the home scan
+	// reads again.
+	nearestAtHome bool
 	// wrapperSHA256 is the SHA-256 of tools/bazel when Bazelisk runs it, if it is executable, and
 	// wrapperUndecided is set when which wrapper Bazelisk runs, or whether it runs one, is not known.
 	wrapperSHA256    string
@@ -310,9 +314,13 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	if home != nil {
 		homeLayer = *home
 	}
+	// When the nearest .bazeliskrc is ~/.bazeliskrc and its two reads differ, the file changed
+	// between them, so which revision Bazelisk reads is not known, and the settings are unread.
+	nearestUnread := project.nearestUnread || (project.nearestAtHome && !homeLayer.unread &&
+		!maps.Equal(project.nearest, homeLayer.settings))
 	config := bazelConfig{layers: []bazeliskrc{project.nearest, homeLayer.settings},
-		unread: []bool{project.nearestUnread, homeLayer.unread}}
-	result.configUnread = project.nearestUnread || homeLayer.unread
+		unread: []bool{nearestUnread, homeLayer.unread}}
+	result.configUnread = nearestUnread || homeLayer.unread
 	unknown := func() { result.complete = false }
 
 	for _, key := range notModeledKeys {

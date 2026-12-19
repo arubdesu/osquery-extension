@@ -265,6 +265,44 @@ func TestUnreadHomeBazeliskrc(t *testing.T) {
 	}
 }
 
+// TestHomeBazeliskrcReadTwice: when the nearest .bazeliskrc is ~/.bazeliskrc, which the home scan
+// reads again, two reads that differ leave the settings unread, and two that agree settle the row.
+func TestHomeBazeliskrcReadTwice(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "src", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, bazeliskrcFile), []byte("USE_BAZEL_VERSION=7.4.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	always := func() bool { return true }
+	if notFile, atHome := nearestRcNotFile(home, fsscan.ClassNone, filepath.Join("src", "app"), always); notFile || !atHome {
+		t.Errorf("home rc: notFile = %v, atHome = %v", notFile, atHome)
+	}
+	if err := os.WriteFile(filepath.Join(home, "src", bazeliskrcFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, atHome := nearestRcNotFile(home, fsscan.ClassNone, filepath.Join("src", "app"), always); atHome {
+		t.Error("closer rc: atHome = true")
+	}
+	first := bazeliskrc{keyUseBazelVersion: {text: "7.4.1"}}
+	for name, test := range map[string]struct {
+		second  bazeliskrc
+		version string
+		unread  bool
+	}{
+		"changed":   {bazeliskrc{keyBaseURL: {text: "https://mirror.example.com"}}, "", true},
+		"unchanged": {bazeliskrc{keyUseBazelVersion: {text: "7.4.1"}}, "7.4.1", false},
+	} {
+		project := &bazelProject{version: bazelVersionLine{text: "8.0.0"}, nearest: first, nearestAtHome: true}
+		entry, result := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project},
+			&bazelHome{settings: test.second})
+		if entry.Version != test.version || result.configUnread != test.unread || result.complete == test.unread {
+			t.Errorf("%s: entry = %+v, result = %+v", name, entry, result)
+		}
+	}
+}
+
 // TestBazelMeasuredIsNotShorter: the row the output cap measures is at least as long as any row
 // settling can give.
 func TestBazelMeasuredIsNotShorter(t *testing.T) {
