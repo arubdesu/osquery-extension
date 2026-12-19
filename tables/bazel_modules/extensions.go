@@ -16,9 +16,10 @@ import (
 //     (MODULE_EXTENSION_ID_TYPE_ADAPTER). Each key under an ID is the os and arch the extension
 //     was evaluated for, general for neither, which ModuleExtensionEvalFactors.parse reads, and
 //     two keys it reads as the same factors are one map key twice.
-//   - From Bazel 8.9.0, which writes lockFileVersion 28, isValidLockfile ignores the lock file's
-//     content when moduleExtensions is missing or null, an extension's generatedRepoSpecs is
-//     null, or a repo spec has no repoRuleId.
+//   - A missing or null moduleExtensions is an empty map, as BazelLockFileValue's builder sets
+//     one and its type adapter skips a null member, so isValidLockfile accepts it.
+//   - From Bazel 8.8.0, which writes lockFileVersion 28, isValidLockfile ignores the lock file's
+//     content when an extension's generatedRepoSpecs is null or a repo spec has no repoRuleId.
 //
 // The table models a narrow form of each and lists nothing from a file outside it: a canonical
 // label of letters, digits and _.+- path segments, whose repo name RepositoryName.validate
@@ -131,7 +132,9 @@ const (
 // recordFields are the members LockFileModuleExtension requires in a lock file version besides
 // the digests and generatedRepoSpecs, each with the JSON delimiter its value starts with, and
 // optional is the one with a builder default that is checked when present. Their contents are not
-// checked. ok is false for a version whose fields are not known.
+// checked, and a null optional one is skipped as missing, as LockFileModuleExtension's type adapter
+// skips a null member and its builder sets an empty table. ok is false for a version whose fields
+// are not known.
 func recordFields(version int) (required map[string]json.Delim, optional map[string]json.Delim, ok bool) {
 	switch {
 	case version <= inputMapsVersion:
@@ -144,10 +147,11 @@ func recordFields(version int) (required map[string]json.Delim, optional map[str
 }
 
 // modeledExtensions reports whether moduleExtensions is in the form this table models for the
-// lock file version. raw is valid JSON, or nil when the member is missing.
+// lock file version. raw is valid JSON, or nil when the member is missing or null, which Bazel
+// reads as an empty map.
 func modeledExtensions(raw json.RawMessage, version int) bool {
 	if raw == nil {
-		return false
+		return true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	// Numbers are skipped as text, so one past a float64, which Bazel reads, is not an error.
@@ -196,7 +200,7 @@ var factsVersionRe = regexp.MustCompile(`^(?:0|-?[1-9][0-9]{0,9})$`)
 // as an ImmutableMap of extension ID to Integer (BazelLockFileValue.java at 9.3.3) and fails the
 // whole read on a key or value it refuses, is missing or an object of extension IDs in the
 // modeled form, each with an integer that fits an int. raw is valid JSON, or nil when the member
-// is missing. Other versions' readers have no such field and skip it.
+// is missing or null, which Bazel reads as an empty map. Other versions' readers have no such field and skip it.
 func modeledFactsVersions(raw json.RawMessage, version int) bool {
 	if raw == nil || version != factsVersionsVersion {
 		return true
@@ -232,7 +236,7 @@ const (
 // read on a key it refuses or a value FactsAdapter refuses, is missing or an object of extension
 // IDs in the modeled form, each with an object, as Facts.validateAndCreate casts the value to a
 // dict, with no value nested in more than maxFactsDepth containers. raw is valid JSON, or nil when
-// the member is missing. The scalars in a fact are not checked. Earlier versions' readers have no
+// the member is missing or null, which Bazel reads as an empty map. The scalars in a fact are not checked. Earlier versions' readers have no
 // such field and skip it.
 func modeledFacts(raw json.RawMessage, version int) bool {
 	if raw == nil || version < firstFactsVersion {
@@ -292,7 +296,7 @@ func modeledExtension(decoder *json.Decoder, version int) bool {
 			return containerValue(decoder, delim)
 		}
 		if delim, isOptional := optional[key]; isOptional {
-			return containerValue(decoder, delim)
+			return optionalContainerValue(decoder, delim)
 		}
 		switch key {
 		case "bzlTransitiveDigest", "usagesDigest":
@@ -352,6 +356,16 @@ func modeledRepoSpec(decoder *json.Decoder, version int) bool {
 func containerValue(decoder *json.Decoder, delim json.Delim) bool {
 	token, err := decoder.Token()
 	return err == nil && token == delim && skipNested(decoder, 1)
+}
+
+// optionalContainerValue reads one value from decoder and reports whether it is null or an object
+// or array that starts with delim.
+func optionalContainerValue(decoder *json.Decoder, delim json.Delim) bool {
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	return token == nil || (token == delim && skipNested(decoder, 1))
 }
 
 // eachMember reads an object from decoder, calling visit with each key while the decoder is at

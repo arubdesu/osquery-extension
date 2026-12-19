@@ -35,6 +35,8 @@ import (
 //     version it considered.
 //   - selectedYankedVersions maps <name>@<version> to the reason a selected version was yanked,
 //     for versions the project allows. A key ModuleKey.fromString cannot parse fails the build.
+//   - A missing or null registryFileHashes, selectedYankedVersions, moduleExtensions, facts or
+//     factsVersions is an empty map.
 //
 // Strict JSON is required, as encoding/json reads it. Gson's lenient reader also accepts forms
 // Bazel never writes, such as comments, which this table reports as malformed.
@@ -87,6 +89,13 @@ var (
 		`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]{1,5})?$`)
 )
 
+// nullableMembers are the BazelLockFileValue members that auto-value-gson 1.3.1's generated
+// reader skips when null, as every other null member, leaving the empty map BazelLockFileValue's
+// builder sets (BazelLockFileValue.java at 7.2.0, 8.7.0 and 9.3.3, AutoValueGsonExtension.java at
+// 1.3.1). Members a version's reader does not have are skipped whatever their value.
+var nullableMembers = []string{"registryFileHashes", "selectedYankedVersions", "moduleExtensions", "facts",
+	"factsVersions"}
+
 // moduleEntry is one registry module version a lock file records.
 type moduleEntry struct {
 	Name, Version string
@@ -135,6 +144,13 @@ func parseLock(data []byte) lockResult {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil || top == nil {
 		return lockResult{Malformed: true}
+	}
+	// BazelLockFileValue's type adapter skips a null member, and its builder sets each of these
+	// maps to an empty one, so a null member reads as a missing one.
+	for _, member := range nullableMembers {
+		if bytes.Equal(bytes.TrimSpace(top[member]), []byte("null")) {
+			delete(top, member)
+		}
 	}
 	version, ok := lockfileVersion(data, top["lockFileVersion"])
 	if !ok {

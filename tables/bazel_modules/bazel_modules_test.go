@@ -100,7 +100,7 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 		`{"lockFileVersion": 11,`: "MODULE.bazel.lock: this MODULE.bazel.lock is not a JSON object",
 		lockWith("6", "", ""):     "MODULE.bazel.lock: this MODULE.bazel.lock has a lockFileVersion other than 11",
 		`{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` +
-			sumA + `"}}`: "MODULE.bazel.lock: this MODULE.bazel.lock has no moduleExtensions",
+			sumA + `"}, "moduleExtensions": {"not a label": {}}}`: "MODULE.bazel.lock: this MODULE.bazel.lock has moduleExtensions",
 	} {
 		home, _ := projectWith(t, text)
 		rows := run(t, home)

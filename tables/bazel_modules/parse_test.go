@@ -73,7 +73,7 @@ func TestParseLockMalformed(t *testing.T) {
 		"bad hash":         lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
 		"null hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
 		"repeated key":     lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "not found", "https://r/modules/a/1/MODULE.bazel": "not found"`, ""),
-		"hashes not map":   `{"lockFileVersion": 11, "registryFileHashes": null}`,
+		"hashes not map":   `{"lockFileVersion": 11, "registryFileHashes": []}`,
 		"yanked no @":      lockWith("11", "", `"a": "x"`),
 		"yanked bad":       lockWith("11", "", `"a@1..0": "x"`),
 		"yanked repeated":  lockWith("11", "", `"<root>": "x", "@_": "y"`),
@@ -83,6 +83,22 @@ func TestParseLockMalformed(t *testing.T) {
 		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)
 		}
+	}
+}
+
+// TestParseLockNullMaps: a null registryFileHashes or selectedYankedVersions is an empty map, as
+// BazelLockFileValue's type adapter skips a null member and its builder sets an empty map.
+func TestParseLockNullMaps(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/zlib/1.3.1/source.json": "` + sumA + `"`
+	result := parseLock([]byte(`{"lockFileVersion": 28, "registryFileHashes": {` + hashes +
+		`}, "selectedYankedVersions": null, "moduleExtensions": null, "facts": null, "factsVersions": null}`))
+	if got := summary(result); result.Malformed || result.NotModeled || len(got) != 1 ||
+		got[0] != "zlib@1.3.1 true 0 bcr.bazel.build  "+sumA {
+		t.Errorf("null yanked: %+v", result)
+	}
+	result = parseLock([]byte(`{"lockFileVersion": 11, "registryFileHashes": null, "moduleExtensions": {}}`))
+	if result.Malformed || result.NotModeled || len(result.Entries) != 0 {
+		t.Errorf("null hashes: %+v", result)
 	}
 }
 
@@ -360,8 +376,9 @@ func fields(version string) string {
 	return digests + `, "recordedFileInputs": {}, "recordedDirentsInputs": {}, "envVariables": {}`
 }
 
-// TestParseLockExtensions: moduleExtensions outside the modeled form, or missing, lists nothing,
-// and so does a record without a member its LockFileModuleExtension or RepoSpec requires.
+// TestParseLockExtensions: moduleExtensions outside the modeled form lists nothing, and so does a
+// record without a member its LockFileModuleExtension or RepoSpec requires. A missing or null
+// moduleExtensions, which Bazel reads as an empty map, is modeled.
 func TestParseLockExtensions(t *testing.T) {
 	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`
 	lock := func(version, extensions string) []byte {
@@ -376,8 +393,6 @@ func TestParseLockExtensions(t *testing.T) {
 		`"generatedRepoSpecs": {"go_sdk": ` + spec + `}}, "os:osx,arch:aarch64": {` + fields("28") + `, "generatedRepoSpecs": {}}}, ` +
 		`"//:ext.bzl%root_ext": {"os:linux": {` + fields("28") + `, "generatedRepoSpecs": {}}}}`
 	for name, data := range map[string][]byte{
-		"missing":              lock("28", ""),
-		"null":                 lock("28", "null"),
 		"array":                lock("28", "[]"),
 		"null repo specs":      lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`, "generatedRepoSpecs": null}}}`),
 		"no repo specs":        lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+`}}}`),
@@ -468,7 +483,12 @@ func TestParseLockExtensions(t *testing.T) {
 		"version 12 rule fields": lock("12", `{"//:e.bzl%e": {"general": {`+fields("12")+
 			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z", "attributes": {}}}}}}`),
 		"empty":                 lock("28", "{}"),
+		"missing":               lock("28", ""),
+		"null":                  lock("28", "null"),
+		"version 11 null":       lock("11", "null"),
 		"version 25 no records": lock("25", "{}"),
+		"version 24 null repo mapping": lock("24", `{"//:e.bzl%e": {"general": {`+fields("24")+
+			`, "recordedRepoMappingEntries": null, "generatedRepoSpecs": {}}}}`),
 		"huge attribute": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
 			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {"a": 1e400}}}}}}`),
 		"version 11 optional fields": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
@@ -499,7 +519,6 @@ func TestParseLockFactsVersions(t *testing.T) {
 		"too large":       lock("28", `{"//:x.bzl%ext": 2147483648}`),
 		"not a label":     lock("28", `{"not_a_label": 1}`),
 		"main repo twice": lock("28", `{"//:x.bzl%ext": 1, "@@//:x.bzl%ext": 2}`),
-		"null":            lock("28", `null`),
 		"array":           lock("28", `[]`),
 	} {
 		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
@@ -508,6 +527,7 @@ func TestParseLockFactsVersions(t *testing.T) {
 	}
 	for name, data := range map[string][]byte{
 		"empty":      lock("28", `{}`),
+		"null":       lock("28", `null`),
 		"integers":   lock("28", `{"//:x.bzl%ext": 0, "@@rules_go+//go:extensions.bzl%go_sdk": -2147483648}`),
 		"version 26": lock("26", `{"not_a_label": "1"}`),
 	} {
@@ -530,7 +550,6 @@ func TestParseLockFacts(t *testing.T) {
 	}
 	for name, data := range map[string][]byte{
 		"not a label":     lock("28", `{"not_a_label": {}}`),
-		"null":            lock("28", `null`),
 		"array":           lock("28", `[]`),
 		"main repo twice": lock("28", `{"//:a.bzl%ext": {}, "@@//:a.bzl%ext": {}}`),
 		"number value":    lock("28", `{"//:a.bzl%ext": 123}`),
@@ -544,6 +563,7 @@ func TestParseLockFacts(t *testing.T) {
 	}
 	for name, data := range map[string][]byte{
 		"empty":        lock("28", `{}`),
+		"null":         lock("28", `null`),
 		"facts":        lock("28", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"k": [1, "a", null, {"x": 1.5}]}}`),
 		"deepest":      lock("28", `{"//:a.bzl%ext": {"k": `+nested(6)+`}}`),
 		"version 18":   lock("18", `{"not_a_label": 1}`),
