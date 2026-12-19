@@ -201,3 +201,16 @@ func TestParseLockOneFileName(t *testing.T) {
 		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(summary(result), "\n"))
 	}
 }
+
+// TestParseLockRegistryForms: a port above 65535 is no host, and a module path in a query or a
+// fragment is no module file.
+func TestParseLockRegistryForms(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "https://bcr.bazel.build:99999/modules/foo/1.0.0/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build?x=/modules/bar/1.0.0/MODULE.bazel": "`+sumA+`",
+    "https://bcr.bazel.build#/modules/baz/1.0.0/MODULE.bazel": "`+sumA+`"`, "")))
+	want := []string{"foo@1.0.0 false 0  " + sumA + " "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 3 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}

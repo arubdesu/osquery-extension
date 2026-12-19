@@ -241,7 +241,10 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	// IndexRegistry.constructUrl puts a / between the registry and modules, so a registry that
 	// ends in modules, such as a host named so, is not cut short.
 	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "/modules/")
-	if !isModules || registry == "" || !validModuleName(name) || !validVersion(version) {
+	// A ? or # before modules puts the module path in a query or fragment, which constructUrl
+	// never does.
+	if !isModules || registry == "" || strings.ContainsAny(registry, "?#") || !validModuleName(name) ||
+		!validVersion(version) {
 		result.Dropped++
 		return
 	}
@@ -332,14 +335,14 @@ func registryHost(registry string) (string, bool) {
 	return rest, true
 }
 
-// validHost reports whether host is in hostRe, at most maxHostLen bytes before its port, with no
-// known credential format.
+// validHost reports whether host is in hostRe, at most maxHostLen bytes before its port, with a
+// port no larger than 65535 and no known credential format.
 func validHost(host string) bool {
 	if !hostRe.MatchString(host) || redact.ContainsDistinctiveToken(host) {
 		return false
 	}
-	name, _, _ := strings.Cut(host, ":")
-	return len(name) <= maxHostLen
+	name, port, hasPort := strings.Cut(host, ":")
+	return len(name) <= maxHostLen && (!hasPort || len(port) < 5 || port <= "65535")
 }
 
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every
