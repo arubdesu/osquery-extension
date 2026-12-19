@@ -153,7 +153,7 @@ func uvExtractedSdist(name string) bool {
 // entry (`Package::to_source_dist`, `SourceDist::filename` and `RemoteSource for UrlString` in
 // crates/uv-distribution-types/src/lib.rs), and reports whether this table decides it. A `url`
 // with no `?`, `#` or `%`, which uvFileURL accepts, names the part after its last `/`. An index on
-// the disk also takes a `path` with no NUL byte when there is no `url`, and names it as Rust's
+// the disk also takes a `path` uvDiskFilePath decides when there is no `url`, and names it as Rust's
 // `Path::file_name` does (rustFileName), so `dist/x-1.0.tar.gz/.` names `x-1.0.tar.gz`. A
 // URL index with no `url` fails (`MissingUrl`), as does a disk index with neither (`MissingPath`),
 // and so does a name uvPlainFileNameRe does not match, which this table does not decide.
@@ -167,11 +167,21 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 		return name, uvPlainFileNameRe.MatchString(name)
 	}
 	location, isPath := sdist["path"].(string)
-	if urlIndex || !isPath || strings.ContainsRune(location, 0) {
+	if urlIndex || !isPath || !uvDiskFilePath(location) {
 		return "", false
 	}
 	name, named, unsure := rustFileName(location, backslashSeparates)
 	return name, named && !unsure && uvPlainFileNameRe.MatchString(name)
+}
+
+// uvDiskFilePath reports whether this table decides a disk index's wheel or sdist `path`, which
+// uv joins to the index's folder and makes a file URL of (`SafeUrl::from_file_path`): one with no
+// NUL byte and, on Windows, no `:` and no two leading separators. Rust's join replaces the folder
+// with a path that has a drive prefix, and a drive-relative path such as `C:demo-1.0.tar.gz` is
+// not absolute, so uv fails to make it a URL (`PathToUrl`). A prefix this table does not port
+// (uvWindowsPrefix) is not decided, rather than modeled.
+func uvDiskFilePath(path string) bool {
+	return !strings.ContainsRune(path, 0) && !(backslashSeparates && uvWindowsPrefix(path))
 }
 
 // uvRegistryArtifacts returns a uv.lock registry package's artifact_kinds and reports whether it
@@ -199,7 +209,7 @@ func uvRegistryArtifacts(index string, sdist map[string]any, wheels []map[string
 		location, hasURL := wheel["url"].(string)
 		path, hasPath := wheel["path"].(string)
 		if (hasURL && !uvFileURL(location)) ||
-			(!hasURL && (urlIndex || !hasPath || strings.ContainsRune(path, 0))) {
+			(!hasURL && (urlIndex || !hasPath || !uvDiskFilePath(path))) {
 			return 0, false
 		}
 	}

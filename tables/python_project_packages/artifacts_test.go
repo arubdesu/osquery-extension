@@ -396,3 +396,28 @@ func TestPoetryArtifactsOfAnUnreportableName(t *testing.T) {
 	}
 	t.Logf("allocated %d KiB for a %d KiB file", allocated>>10, len(data)>>10)
 }
+
+// TestUVDiskIndexWindowsPrefixedPath: on Windows a disk index's wheel or sdist `path` with a drive
+// prefix replaces the index's folder when uv joins them, and a drive-relative one is not absolute,
+// so uv fails to make it a file URL, and its kinds are not decided (CodeRabbit). Elsewhere the
+// wheel path is an ordinary relative path.
+func TestUVDiskIndexWindowsPrefixedPath(t *testing.T) {
+	saved := backslashSeparates
+	t.Cleanup(func() { backslashSeparates = saved })
+	wheels := []map[string]any{{"path": "C:demo-1.0-py3-none-any.whl"}}
+	backslashSeparates = false
+	if kinds, decided := uvRegistryArtifacts("vendor/index", nil, wheels); !decided || kinds != artifactWheel {
+		t.Errorf("wheel off Windows: kinds %v decided %v, want wheel", kinds, decided)
+	}
+	backslashSeparates = true
+	for name, sdist := range map[string]map[string]any{"wheel": nil,
+		"sdist": {"path": "C:demo-1.0.tar.gz"}} {
+		var listed []map[string]any
+		if sdist == nil {
+			listed = wheels
+		}
+		if kinds, decided := uvRegistryArtifacts("vendor/index", sdist, listed); decided {
+			t.Errorf("%s on Windows: kinds %v decided, want not decided", name, kinds)
+		}
+	}
+}
