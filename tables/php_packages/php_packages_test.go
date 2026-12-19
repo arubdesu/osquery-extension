@@ -368,6 +368,24 @@ func TestAnUndecidedHomeLeavesPreferredInstallToTheProject(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeComparesTheVendorDirPath: two undecided Composer homes whose vendor-dir
+// differs only by a trailing separator give one install record path, which a project follows.
+func TestAnUndecidedHomeComparesTheVendorDirPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`,
+		"deps/composer/installed.json": installedWith(nil, monologEntry)})
+	withSystemXDG(t, false)
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"vendor-dir":"deps"}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{"config":{"vendor-dir":"deps/"}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"monolog/monolog@3.9.0 composer/installed.json plugin=0/ complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAWithheldLocationIsCountedOnce: a dist location whose host is already withheld and counted
 // is not counted again when preferred-install withholds the location.
 func TestAWithheldLocationIsCountedOnce(t *testing.T) {

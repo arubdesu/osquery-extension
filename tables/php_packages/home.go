@@ -250,13 +250,18 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 
 // agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
 // be the one Composer uses: each setting whose effective value is the same in both, with an unset
-// value read as Composer's default (`vendor`, an empty allow-plugins, which merges as an unset one
+// value read as Composer's default and a vendor-dir as the relative path vendorDirRel gives (`vendor`, an empty allow-plugins, which merges as an unset one
 // does, a lock of true and a preferred-install of `dist`), and unknown where they differ. differ names the settings that differ.
 func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ settingMask) {
 	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
+	// A vendor-dir vendorDirRel follows is compared as the path it gives, so `deps` and `deps/`
+	// agree.
 	effectiveVendor := func(vendor vendorLayer) vendorLayer {
 		if vendor.state == layerUnset {
 			return defaultVendor
+		}
+		if rel, ok := vendorDirRel(vendor.value); vendor.state == layerSet && ok {
+			vendor.value = rel
 		}
 		return vendor
 	}
