@@ -543,3 +543,17 @@ func TestParseLockIndirectRefAndRev(t *testing.T) {
 		t.Errorf("%+v, want one listed input", result)
 	}
 }
+
+// TestParseLockLoneSurrogate: nlohmann::json refuses an unpaired surrogate escape, so the file is
+// malformed, and a paired one stays unmodeled.
+func TestParseLockLoneSurrogate(t *testing.T) {
+	lock := lockWith(`"a":"a"`, `"a":`+githubNode("o", "r", "", ""))
+	for _, escape := range []string{`\ud800`, `\udc00`, `\ud800\u0041`, `\uDBFFx`, `\ude00\ud83d`} {
+		if result := parseLock([]byte(`{"extra":"` + escape + `",` + lock[1:])); !result.Malformed || result.Unmodeled {
+			t.Errorf("%s: %+v, want malformed", escape, result)
+		}
+	}
+	if result := parseLock([]byte(`{"extra":"\ud83d\ude00",` + lock[1:])); result.Malformed || !result.Unmodeled {
+		t.Errorf("paired: %+v, want unmodeled", result)
+	}
+}

@@ -263,11 +263,11 @@ type jsonForm int
 const (
 	// jsonModeled is a document this table decodes as nlohmann::json would.
 	jsonModeled jsonForm = iota
-	// jsonMalformed is a document nlohmann::json::parse refuses: invalid UTF-8, not JSON, or a
-	// number that overflows a double.
+	// jsonMalformed is a document nlohmann::json::parse refuses: invalid UTF-8, not JSON, an
+	// unpaired surrogate escape, or a number that overflows a double.
 	jsonMalformed
 	// jsonUnmodeled is a document whose reading by nlohmann::json this table does not model: one
-	// that starts with a byte order mark, or that escapes a UTF-16 surrogate, which Go's decoder
+	// that starts with a byte order mark, or that escapes a UTF-16 surrogate pair, which Go's decoder
 	// and nlohmann::json read differently, or one nested deeper than maxJSONDepth.
 	jsonUnmodeled
 )
@@ -275,7 +275,14 @@ const (
 // classifyJSON reports how a document stands against nlohmann::json. Each check is a linear pass
 // that keeps nothing.
 func classifyJSON(data []byte) jsonForm {
-	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) || surrogateEscape(data) || jsonTooDeep(data) {
+	if bytes.HasPrefix(data, []byte("\xef\xbb\xbf")) {
+		return jsonUnmodeled
+	}
+	surrogate, lone := surrogateEscape(data)
+	if lone {
+		return jsonMalformed
+	}
+	if surrogate || jsonTooDeep(data) {
 		return jsonUnmodeled
 	}
 	if !utf8.Valid(data) {
@@ -349,19 +356,51 @@ func numberMayOverflow(number []byte) bool {
 	return digits+power >= 309
 }
 
-// surrogateEscape reports whether data has a `\u` escape of a UTF-16 surrogate, U+D800 to U+DFFF.
-// It may report one outside a string too, in a document that is then not JSON at all.
-func surrogateEscape(data []byte) bool {
+// surrogateEscape reports whether data has a `\u` escape of a UTF-16 surrogate, U+D800 to
+// U+DFFF, and whether one of them is unpaired: a high surrogate not followed at once by a `\u`
+// escape of a low one, or a low surrogate with no high one before it. nlohmann::json's lexer
+// refuses an unpaired surrogate (detail/input/lexer.hpp, v3.12.0). It may report one outside a
+// string too, in a document that is then not JSON at all.
+func surrogateEscape(data []byte) (surrogate, lone bool) {
 	for index := 0; index+5 < len(data); index++ {
 		if data[index] != '\\' {
 			continue
 		}
-		if data[index+1] == 'u' && (data[index+2] == 'd' || data[index+2] == 'D') &&
-			strings.IndexByte("89abcdefABCDEF", data[index+3]) >= 0 {
-			return true
+		switch surrogateAt(data, index) {
+		case highSurrogate:
+			surrogate = true
+			if surrogateAt(data, index+6) != lowSurrogate {
+				return true, true
+			}
+			index += 11
+			continue
+		case lowSurrogate:
+			return true, true
 		}
 		// The escaped character is skipped, so `\\u` is not read as an escape.
 		index++
 	}
-	return false
+	return surrogate, false
+}
+
+// Kinds of `\u` escape surrogateAt reports.
+const (
+	notSurrogate = iota
+	highSurrogate
+	lowSurrogate
+)
+
+// surrogateAt reports whether data has a `\u` escape of a high or low UTF-16 surrogate at index.
+func surrogateAt(data []byte, index int) int {
+	if index+5 >= len(data) || data[index] != '\\' || data[index+1] != 'u' ||
+		(data[index+2] != 'd' && data[index+2] != 'D') || !isHex(data[index+4]) || !isHex(data[index+5]) {
+		return notSurrogate
+	}
+	switch {
+	case strings.IndexByte("89abAB", data[index+3]) >= 0:
+		return highSurrogate
+	case strings.IndexByte("cdefCDEF", data[index+3]) >= 0:
+		return lowSurrogate
+	}
+	return notSurrogate
 }
