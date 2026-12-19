@@ -1,10 +1,10 @@
 # `php_packages`
 
-One row per PHP package Composer records on this host: each package a recorded project's `composer.lock` pins, each package the project's install record lists, each package the global install in each Composer home lists, and each `composer.phar` committed at a project root. The table never runs Composer or PHP, never contacts a repository and never verifies installed content. Every rule below was read from composer/composer at the tag 2.11.4, and the version grammar from composer/semver 3.6.0, which that tag locks.
+One row per PHP package Composer records on this host: each package a recorded project's `composer.lock` pins, each package the project's install record lists, each package the global install in each Composer home lists, and each `composer.phar` present at a project root, whether or not source control tracks it. The table never runs Composer or PHP, never contacts a repository and never verifies installed content. Every rule below was read from composer/composer at the tag 2.11.4, and the version grammar from composer/semver 3.6.0, which that tag locks.
 
 ## What a row establishes
 
-A `lockfile` row says a `composer.lock` pins the package, which the next `composer install` in that project installs. An `installed` row says Composer's record of its last install or update lists the package, which another tool changing `vendor` afterwards can leave stale. A `phar` row says a `composer.phar` is committed at the project root, which `php composer.phar install` runs in place of an installed Composer. A row is a candidate for an advisory, to confirm with `composer show` in that project.
+A `lockfile` row says a `composer.lock` pins the package, which the next `composer install` in that project installs. An `installed` row says Composer's record of its last install or update lists the package, which another tool changing `vendor` afterwards can leave stale. A `phar` row says a `composer.phar` is present at the project root, tracked by source control or not, as the table never reads source control, which `php composer.phar install` runs in place of an installed Composer. A row is a candidate for an advisory, to confirm with `composer show` in that project.
 
 A package of type `composer-plugin` or `composer-installer` is PHP code Composer loads and runs on every Composer command once it is installed and allowed (`PluginManager::registerPackage` in `src/Composer/Plugin/PluginManager.php`). A plugin in a Composer home's global install runs in every project the user runs Composer in, because Composer loads the global install's plugins beside the project's (`PluginManager::loadInstalledPlugins`). Only the root package's own `scripts` run, never a dependency's (`EventDispatcher::getScriptListeners`), so a plugin is the way a dependency runs code at install. `composer_plugin` and `plugin_allowed` report both facts.
 
@@ -63,7 +63,7 @@ Each file is read as plain JSON as `JsonFile::parseJson` decodes it with PHP's `
 | `plugin_allowed` | On a plugin row, `1`, `0` or NULL as above. NULL on every other row. |
 | `reference` | The commit ID the entry pins: the `source` reference, or the `dist` reference when there is no source. Packagist writes the same commit in both. |
 | `checksum_recorded`, `checksum` | `1` and the SHA-1 when the dist records a `shasum`. Packagist leaves it empty for the archives GitHub serves, so most rows read `0` and `reference` is the pin. |
-| `phar_sha256` | The SHA-256 of a committed `composer.phar`. |
+| `phar_sha256` | The SHA-256 of a `composer.phar` present at the project root. |
 | `project_path`, `user`, `uid`, `user_id`, `scan_complete`, `warning` | As `js_packages` reports them. |
 
 ### What `scan_complete` means

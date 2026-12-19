@@ -401,9 +401,9 @@ func TestAMalformedLockListsNothing(t *testing.T) {
 	}
 }
 
-// TestACommittedPharIsHashed: a composer.phar at the root is a phar row with its SHA-256, and is
+// TestAPresentPharIsHashed: a composer.phar at the root is a phar row with its SHA-256, and is
 // never parsed.
-func TestACommittedPharIsHashed(t *testing.T) {
+func TestAPresentPharIsHashed(t *testing.T) {
 	home, _ := projectWith(t, map[string]string{pharFile: "#!/usr/bin/env php\n<?php"})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var phar []map[string]string

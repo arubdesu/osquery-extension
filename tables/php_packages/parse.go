@@ -12,7 +12,7 @@ import (
 )
 
 // phpEntry is one listed row: a package a lock file pins or an install record lists, or a
-// committed composer.phar.
+// composer.phar present at a project root.
 type phpEntry struct {
 	Name    string
 	Version string

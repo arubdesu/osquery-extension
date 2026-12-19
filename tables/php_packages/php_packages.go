@@ -1,7 +1,7 @@
 // Package php_packages implements the php_packages table: one row per package a recorded
 // project's composer.lock pins, one per package the project's Composer install record lists, one
 // per package each Composer home's global install record lists, and one per composer.phar
-// committed at a project root.
+// present at a project root.
 //
 // It is an inventory of the files Composer writes. It never runs Composer or PHP, does not
 // resolve packages or contact a repository, and its checksums are what the file states, not a
@@ -69,7 +69,7 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		// 1 when the dist records a shasum, and the SHA-1 itself.
 		table.IntegerColumn("checksum_recorded"),
 		table.TextColumn("checksum"),
-		// The SHA-256 of a committed composer.phar.
+		// The SHA-256 of a composer.phar present at the project root.
 		table.TextColumn("phar_sha256"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
