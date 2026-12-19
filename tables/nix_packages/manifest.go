@@ -319,22 +319,23 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 
 // nameFragmentModeled reports whether an element of an `elements` array has a name this table
 // knows Nix derives. Nix names such an element with a locked reference by parsing
-// `<original>#<attrPath>^<outputs>` with parseURL in src/libutil/url.cc, which refuses a fragment
-// character RFC 3986 does not allow and throws out of the ProfileManifest constructor. An
-// attrPath or output with a character outside urlChars is outside the modeled form, so the
-// manifest is unmodeled. An element with no locked reference is named without parseURL.
+// `<original>#<attrPath>^<outputs>` with parseURL in src/libutil/url.cc in its lenient mode,
+// which percent-encodes a space, `"` and `^` in the fragment and then refuses any other fragment
+// character RFC 3986 does not allow, throwing out of the ProfileManifest constructor. An attrPath
+// or output with a character outside fragmentChars is outside the modeled form, so the manifest
+// is unmodeled. An element with no locked reference is named without parseURL.
 func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool {
 	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
 		return true
 	}
 	attrPath, _ := jsonString(fields["attrPath"])
-	if !urlChars(attrPath) {
+	if !fragmentChars(attrPath) {
 		return false
 	}
 	var outputs []json.RawMessage
 	if raw := fields["outputs"]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
 		for _, member := range outputs {
-			if output, _ := jsonString(member); !urlChars(output) {
+			if output, _ := jsonString(member); !fragmentChars(output) {
 				return false
 			}
 		}
@@ -524,6 +525,18 @@ func urlChars(reference string) bool {
 		}
 	}
 	return true
+}
+
+// fragmentChars reports whether text is made of characters a lenient parseURL accepts in a URL
+// fragment: those urlChars allows, plus a space, `"` and `^`, which extraAllowedCharsInFragment in
+// src/libutil/url.cc lets through.
+func fragmentChars(text string) bool {
+	return urlChars(strings.Map(func(char rune) rune {
+		if char == ' ' || char == '"' || char == '^' {
+			return 'x'
+		}
+		return char
+	}, text))
 }
 
 // isHex reports whether char is a hexadecimal digit.

@@ -305,7 +305,8 @@ func TestParseFlakeURLPlus(t *testing.T) {
 
 // TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
 // `<original>#<attrPath>^<outputs>` as a URL, so an output or attrPath with a character a URL
-// fragment cannot have makes the manifest unmodeled. A keyed element is not named that way.
+// fragment cannot have makes the manifest unmodeled, apart from the space, `"` and `^` the lenient
+// parser accepts. A keyed element is not named that way.
 func TestParseManifestArrayElementName(t *testing.T) {
 	withOutputs := func(attrPath, outputs string) string {
 		return `,"attrPath":"` + attrPath + `","originalUrl":"flake:nixpkgs","url":"` + lockedRipgrep +
@@ -325,6 +326,12 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		if result := parseManifest([]byte(keyed), testStore); result.Unmodeled || len(result.Entries) != 1 {
 			t.Errorf("%s keyed: %+v, want listed", name, result)
 		}
+	}
+	lenient := `{"version":2,"elements":[` + element([]string{ripgrepPath},
+		withOutputs(`packages.x86_64-linux.\"my tool\"`, `["bin"]`)) + `]}`
+	if result := parseManifest([]byte(lenient), testStore); result.Unmodeled || len(result.Entries) != 1 ||
+		result.DroppedValues != 1 {
+		t.Errorf("attrPath with a space and quotes: %+v, want listed with the attrPath dropped", result)
 	}
 	data := `{"version":2,"elements":[` + element([]string{ripgrepPath},
 		withOutputs("legacyPackages.x86_64-linux.ripgrep", `["bin","out"]`)) + `]}`
