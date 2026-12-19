@@ -784,6 +784,35 @@ func TestRelativeUserProfileLink(t *testing.T) {
 	}
 }
 
+// TestUserProfileLinkDotDot: a link target with `..` after a named component, such as
+// `missing/../profiles/profile`, reaches the profile only when `missing` is a directory, which
+// cleaning the path does not establish, so default_profile is left out and counted. A leading
+// `..` is resolved.
+func TestUserProfileLinkDotDot(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	clienter := roster(map[string]string{"alice": home})
+	for target, want := range map[string][2]string{
+		"missing/../profiles/profile": {"", "0"},
+		dir + "/../profiles/profile":  {"", "0"},
+		"../nix/profiles/profile":     {"1", "1"},
+	} {
+		link := filepath.Join(home, homeStateRel, xdgProfileLink)
+		symlink(t, target, link)
+		rows := run(t, clienter, table.QueryContext{})
+		generations := bySource(rows, sourceGeneration)
+		if len(generations) != 1 || generations[0]["default_profile"] != want[0] ||
+			generations[0]["scan_complete"] != want[1] {
+			t.Errorf("%s: generations = %v", target, generations)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestBothUserProfileLinks: Nix's profile scripts put ~/.local/state/nix/profile on PATH when it
 // exists, and ~/.nix-profile otherwise. Both naming one profile marks it. Both naming different
 // profiles marks the one ~/.local/state/nix/profile names while its store path opens, and leaves

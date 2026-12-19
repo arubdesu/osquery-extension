@@ -481,6 +481,27 @@ func storePathExists(storeBase string) bool {
 	return true
 }
 
+// errLinkUnresolved marks a user profile link whose target the table does not resolve.
+var errLinkUnresolved = errors.New("profile link target has `..` after a named component")
+
+// dotDotAfterName reports whether a link target has a `..` component after a component that names
+// an entry, such as `missing/../profiles/work`. A leading `..` and `.` components are kept.
+func dotDotAfterName(target string) bool {
+	named := false
+	for _, component := range strings.Split(target, "/") {
+		switch component {
+		case "", ".":
+		case "..":
+			if named {
+				return true
+			}
+		default:
+			named = true
+		}
+	}
+	return false
+}
+
 // storePathAbsent reports whether target is written as storeDir/<base>, with a base that is a
 // store path name, and the store has no entry of that name.
 func storePathAbsent(target string) bool {
@@ -504,7 +525,9 @@ func storePathAbsent(target string) bool {
 // both are present and name different profiles, the one ~/.nix-profile names is on PATH only when
 // that test fails, which the reader does not establish. A relative target is resolved against the
 // link's directory and the path cleaned, as getDefaultProfile in profiles.cc does with absPath,
-// which canonPath cleans without reading links.
+// which canonPath cleans without reading links. A target with `..` after a named component, which
+// the scripts' `[ -e ]` and PATH lookups resolve through the component cleaning drops, leaves the
+// profile undetermined.
 func defaultProfileTarget(home string) defaultProfile {
 	read := func(linkDir, rel, name string) (string, bool, error) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
@@ -515,6 +538,11 @@ func defaultProfileTarget(home string) defaultProfile {
 			return "", false, nil
 		case err != nil:
 			return "", false, err
+		case dotDotAfterName(target):
+			// The kernel resolves `..` against the component before it, which may be missing or
+			// a link, while cleaning drops both, so the profile the cleaned path names is not
+			// established as the one the link reaches.
+			return "", false, errLinkUnresolved
 		case !filepath.IsAbs(target):
 			return filepath.Join(linkDir, target), true, nil
 		}
