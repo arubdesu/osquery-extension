@@ -340,6 +340,20 @@ func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, err
 	return listEntries(base, rel, readLimit, false)
 }
 
+// isProviderFile is providerFile, which tests replace to stand for Windows.
+var isProviderFile = providerFile
+
+// entryType is the type the directory listing gives entry, except that a file a storage provider
+// placed on Windows, such as a WOF-compressed file, is a regular file: Go gives it
+// os.ModeIrregular, as it gives a junction, and Gradle wrote it as a file.
+func entryType(entry fs.DirEntry) fs.FileMode {
+	kind := entry.Type()
+	if kind == fs.ModeIrregular && isProviderFile(entry) {
+		return 0
+	}
+	return kind
+}
+
 // listEntries lists the directories, or the regular files, directly inside rel, which is
 // relative to base, sorted. At most readLimit entries are read, and truncated reports that the
 // directory held more. Each entry's type is the one the directory listing gives, without a stat
@@ -374,7 +388,7 @@ func listEntries(base, rel string, readLimit int, dirs bool) (names []string, li
 		entries, truncated = entries[:readLimit], true
 	}
 	for _, entry := range entries {
-		switch kind := entry.Type(); {
+		switch kind := entryType(entry); {
 		case kind == fs.ModeDir && dirs, kind.IsRegular() && !dirs:
 			names = append(names, entry.Name())
 		case kind == fs.ModeDir, kind.IsRegular():

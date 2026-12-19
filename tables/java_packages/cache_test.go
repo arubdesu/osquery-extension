@@ -1,6 +1,7 @@
 package java_packages
 
 import (
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -182,6 +183,30 @@ func TestCacheRowsWithholdInProgressFiles(t *testing.T) {
 	for _, r := range rows {
 		if r.Warning.Code == warnCacheInProgress && r.Warning.Count != 1 {
 			t.Errorf("count = %d, want 1", r.Warning.Count)
+		}
+	}
+}
+
+// fakeEntry is a directory entry with a fixed type.
+type fakeEntry struct{ kind fs.FileMode }
+
+func (entry fakeEntry) Name() string               { return "m-1.jar" }
+func (entry fakeEntry) IsDir() bool                { return entry.kind.IsDir() }
+func (entry fakeEntry) Type() fs.FileMode          { return entry.kind }
+func (entry fakeEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+
+// TestProviderFilesAreFiles: on Windows a file a storage provider placed, which Go gives
+// os.ModeIrregular, is a regular file, and a junction or another irregular entry is not.
+func TestProviderFilesAreFiles(t *testing.T) {
+	original := isProviderFile
+	t.Cleanup(func() { isProviderFile = original })
+	for _, provider := range []bool{true, false} {
+		isProviderFile = func(fs.DirEntry) bool { return provider }
+		if got := entryType(fakeEntry{fs.ModeIrregular}).IsRegular(); got != provider {
+			t.Errorf("provider file %v: regular = %v", provider, got)
+		}
+		if got := entryType(fakeEntry{fs.ModeSymlink}); got != fs.ModeSymlink {
+			t.Errorf("provider file %v: a link is %v", provider, got)
 		}
 	}
 }
