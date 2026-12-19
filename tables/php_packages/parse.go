@@ -224,6 +224,10 @@ func validHost(host string) bool {
 // json_decode keeps.
 type packageMembers struct {
 	name, version, packageType, source, dist, installationSource []byte
+	// The members configureObject passes to a typed setter or a string function, checked only
+	// for their type.
+	targetDir, bin, autoload, autoloadDev, includePath, phpExt, notificationURL, archive,
+	suggest []byte
 }
 
 // readMembers returns an entry's members, and reports false when it is not an object.
@@ -243,6 +247,24 @@ func readMembers(raw []byte) (packageMembers, bool) {
 			members.dist = value
 		case "installation-source":
 			members.installationSource = value
+		case "target-dir":
+			members.targetDir = value
+		case "bin":
+			members.bin = value
+		case "autoload":
+			members.autoload = value
+		case "autoload-dev":
+			members.autoloadDev = value
+		case "include-path":
+			members.includePath = value
+		case "php-ext":
+			members.phpExt = value
+		case "notification-url":
+			members.notificationURL = value
+		case "archive":
+			members.archive = value
+		case "suggest":
+			members.suggest = value
 		}
 		return true
 	})
@@ -259,7 +281,7 @@ func readMembers(raw []byte) (packageMembers, bool) {
 // `dist` `type` or `url`, a non-null dist `shasum` or `installation-source` that is not a string
 // one from its ?string setter, and an array `reference`, which configureObject casts with
 // (string), is a warning Composer's ErrorHandler throws as an ErrorException. These are refused
-// too. installed is set for an install record's entry, whose `installation-source` says whether
+// too, as is a member typedMembersValid refuses. installed is set for an install record's entry, whose `installation-source` says whether
 // Composer installed the dist or the source, which then decides the location. It drops, with
 // listed false, an entry whose version is not a string or whose name or version fails its
 // grammar, and counts each value it does not report in result.DroppedValues.
@@ -299,7 +321,8 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 			return phpEntry{}, false, true
 		}
 	}
-	if !jsonNull(members.installationSource) && !jsonIsString(members.installationSource) {
+	if !jsonNull(members.installationSource) && !jsonIsString(members.installationSource) ||
+		!typedMembersValid(members) {
 		return phpEntry{}, false, true
 	}
 	name, _ := jsonString(members.name)
@@ -348,6 +371,99 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		}
 	}
 	return entry, true, false
+}
+
+// maxNonStringKeys bounds the keys phpStringValues tracks in one object whose value is not a
+// string, so a crafted object cannot grow its map. An object past it is taken as one Composer
+// refuses.
+const maxNonStringKeys = 64
+
+// typedMembersValid reports whether the members configureObject passes to a typed setter or to a
+// string function have a type Composer accepts at 2.11.4, as ArrayLoader.php and Package.php
+// declare strict_types, so another type is a TypeError that refuses the file. Each is checked as
+// configureObject tests it: `target-dir`, when set, is a string (setTargetDir). `bin`, when set,
+// is a string or an array of strings (ltrim). `autoload`, `autoload-dev`, `include-path` and
+// `php-ext`, when set, are arrays (setAutoload, setDevAutoload, setIncludePaths, setPhpExt), as
+// are a source's and a dist's `mirrors` (setSourceMirrors, setDistMirrors). `notification-url`,
+// when not empty, is a string (setNotificationUrl). An object `archive`'s `name`, when not empty,
+// is a string, and its `exclude`, when not empty, an array (setArchiveName,
+// setArchiveExcludes). An array `suggest` has string values (trim). An array is a JSON object or
+// list, which json_decode makes a PHP array.
+func typedMembersValid(members packageMembers) bool {
+	if !jsonNull(members.targetDir) && !jsonIsString(members.targetDir) {
+		return false
+	}
+	for _, value := range [][]byte{members.autoload, members.autoloadDev, members.includePath,
+		members.phpExt} {
+		if !jsonNull(value) && !phpArray(value) {
+			return false
+		}
+	}
+	if !jsonNull(members.bin) && !jsonIsString(members.bin) &&
+		!(phpArray(members.bin) && phpStringValues(members.bin)) {
+		return false
+	}
+	if !phpEmpty(members.notificationURL) && !jsonIsString(members.notificationURL) {
+		return false
+	}
+	if len(members.archive) > 0 && members.archive[0] == '{' {
+		name, exclude := lastMember(members.archive, "name"), lastMember(members.archive, "exclude")
+		if !phpEmpty(name) && !jsonIsString(name) || !phpEmpty(exclude) && !phpArray(exclude) {
+			return false
+		}
+	}
+	if phpArray(members.suggest) && !phpStringValues(members.suggest) {
+		return false
+	}
+	for _, location := range [][]byte{members.source, members.dist} {
+		if len(location) > 0 && location[0] == '{' {
+			if mirrors := lastMember(location, "mirrors"); !jsonNull(mirrors) && !phpArray(mirrors) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// phpEmpty reports whether a raw value is one PHP's empty() takes as empty: absent, null, a falsy
+// scalar or an empty array.
+func phpEmpty(raw []byte) bool {
+	return jsonNull(raw) || phpFalsyScalar(raw) || phpEmptyArray(raw)
+}
+
+// phpStringValues reports whether every value of a JSON list or object is a string, as
+// json_decode stores it: for an object, the last value of a repeated key.
+func phpStringValues(raw []byte) bool {
+	if raw[0] == '[' {
+		valid := true
+		jsonElements(raw, func(element []byte) bool {
+			valid = jsonIsString(element)
+			return valid
+		})
+		return valid
+	}
+	// lastIsString has each key that had a value other than a string, and whether its last value
+	// so far is a string. A key never in it has only string values.
+	var lastIsString map[string]bool
+	valid := true
+	jsonMembers(raw, func(key string, value []byte) bool {
+		isString := jsonIsString(value)
+		if _, tracked := lastIsString[key]; tracked || !isString {
+			if lastIsString == nil {
+				lastIsString = map[string]bool{}
+			}
+			if !tracked && len(lastIsString) >= maxNonStringKeys {
+				valid = false
+				return false
+			}
+			lastIsString[key] = isString
+		}
+		return true
+	})
+	for _, isString := range lastIsString {
+		valid = valid && isString
+	}
+	return valid
 }
 
 // locate sets the entry's resolved_kind and resolved_host from where Composer fetches it: the
