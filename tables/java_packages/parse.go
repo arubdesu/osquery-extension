@@ -122,9 +122,10 @@ func parseLockfile(data []byte) lockResult {
 		return result
 	}
 	index := map[string]int{}
-	// lineIDs and entryIDs are sets reused for each line, so a lock ID is looked up once rather
-	// than compared with every ID kept before it.
-	lineIDs, entryIDs := map[string]struct{}{}, map[string]struct{}{}
+	// lineIDs is a set reused for each line, so a lock ID is looked up once rather than compared
+	// with every ID kept before it.
+	lineIDs := map[string]struct{}{}
+	// lockIDs are each entry's lock IDs, which can repeat between compactions.
 	var lockIDs [][]string
 	var unclean []bool
 	line := 0
@@ -176,17 +177,18 @@ func parseLockfile(data []byte) lockResult {
 		}
 		unclean[position] = unclean[position] || !valid
 		if !unclean[position] {
-			clear(entryIDs)
-			for _, id := range lockIDs[position] {
-				entryIDs[id] = struct{}{}
+			// The line's IDs are appended, and the list is sorted with its repeats removed only
+			// when it is past twice the cap. A compaction follows at least the cap's worth of
+			// appended IDs, so the work is linear in the file's size, and not one pass over the
+			// entry's IDs for each of its lines.
+			lockIDs[position] = append(lockIDs[position], kept...)
+			if len(lockIDs[position]) > 2*maxLockIDs {
+				lockIDs[position] = compactIDs(lockIDs[position])
+				unclean[position] = len(lockIDs[position]) > maxLockIDs
 			}
-			for _, id := range kept {
-				if _, present := entryIDs[id]; !present {
-					entryIDs[id] = struct{}{}
-					lockIDs[position] = append(lockIDs[position], id)
-				}
-			}
-			unclean[position] = len(lockIDs[position]) > maxLockIDs
+		}
+		if unclean[position] {
+			lockIDs[position] = nil
 		}
 	}
 	listed := result.Entries[:0]
@@ -196,16 +198,23 @@ func parseLockfile(data []byte) lockResult {
 			result.Dropped++
 			continue
 		}
-		if unclean[position] {
+		ids := compactIDs(lockIDs[position])
+		if unclean[position] || len(ids) > maxLockIDs {
 			result.DroppedValues++
 		} else {
-			entry.Configurations = slices.Sorted(slices.Values(lockIDs[position]))
+			entry.Configurations = ids
 			entry.ConfigurationsKnown = true
 		}
 		listed = append(listed, entry)
 	}
 	result.Entries = listed
 	return result
+}
+
+// compactIDs sorts ids and removes the repeats.
+func compactIDs(ids []string) []string {
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // invalidLine returns the number of the line, counted as Gradle counts lines, that has the

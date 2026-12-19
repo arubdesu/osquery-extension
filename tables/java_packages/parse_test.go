@@ -1,11 +1,13 @@
 package java_packages
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // header is the comment block Gradle 9.9.4 writes at the top of a lock file
@@ -114,23 +116,28 @@ func TestParseLockfileDropsValuesOutsideTheGrammar(t *testing.T) {
 }
 
 // TestParseLockfileCapCountsDistinctLockIDs: a repeat of a kept lock ID after the cap's worth of
-// distinct ones keeps them, and one more distinct ID is past the cap.
+// distinct ones keeps them, on one line or across lines of an entry, and one more distinct ID is
+// past the cap.
 func TestParseLockfileCapCountsDistinctLockIDs(t *testing.T) {
 	ids := make([]string, maxLockIDs)
 	for index := range ids {
 		ids[index] = "c" + strconv.Itoa(index)
 	}
 	sorted := slices.Sorted(slices.Values(ids))
-	content := "g:repeat:1=" + strings.Join(ids, ",") + ",c0\ng:more:1=" + strings.Join(ids, ",") + ",c256\n"
+	content := "g:repeat:1=" + strings.Join(ids, ",") + ",c0\ng:more:1=" + strings.Join(ids, ",") + ",c256\n" +
+		"g:lines:1=" + strings.Join(ids[:200], ",") + "\ng:lines:1=" + strings.Join(ids[150:], ",") + "\n" +
+		"g:split:1=" + strings.Join(ids[:200], ",") + "\ng:split:1=" + strings.Join(ids[100:], ",") + ",c256\n"
 	result := parseLockfile([]byte(content))
-	want := []string{"g:repeat:1=" + strings.Join(sorted, ","), "g:more:1=?"}
-	if got := summary(result); !slices.Equal(got, want) || result.DroppedValues != 1 {
-		t.Errorf("entries = %.80q, values dropped %d, want %.80q and 1", got, result.DroppedValues, want)
+	want := []string{"g:repeat:1=" + strings.Join(sorted, ","), "g:more:1=?",
+		"g:lines:1=" + strings.Join(sorted, ","), "g:split:1=?"}
+	if got := summary(result); !slices.Equal(got, want) || result.DroppedValues != 2 {
+		t.Errorf("entries = %.80q, values dropped %d, want %.80q and 2", got, result.DroppedValues, want)
 	}
 }
 
-// TestParseLockfileChecksEachLockIDOnce: a lock ID repeated on a line, or on many lines of one
-// entry, is checked against the grammar once, so the parse is linear in the file's size.
+// TestParseLockfileChecksEachLockIDOnce: a lock ID repeated on a line is checked against the
+// grammar once, and one on many lines of an entry once for each line, so the checks are linear in
+// the file's size.
 func TestParseLockfileChecksEachLockIDOnce(t *testing.T) {
 	checks := 0
 	original := checkLockID
@@ -149,6 +156,45 @@ func TestParseLockfileChecksEachLockIDOnce(t *testing.T) {
 	// One check for each distinct ID on each of the 101 lines.
 	if want := 101 * len(ids); checks > want {
 		t.Errorf("checked %d lock IDs, want at most %d", checks, want)
+	}
+}
+
+// TestParseLockfileRepeatedEntryIsLinear: an entry with the cap's worth of lock IDs on its first
+// line, repeated with one of them on every other line to the size cap, parses in about the time
+// a file of the same size of short repeated lines does, not in time that grows with lines times
+// lock IDs.
+func TestParseLockfileRepeatedEntryIsLinear(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector slows each map operation")
+	}
+	ids := make([]string, maxLockIDs)
+	for index := range ids {
+		ids[index] = "c" + strconv.Itoa(index)
+	}
+	fill := func(prefix, unit string) []byte {
+		var built strings.Builder
+		built.WriteString(prefix)
+		for built.Len()+len(unit) <= maxLockfileSize {
+			built.WriteString(unit)
+		}
+		return []byte(built.String())
+	}
+	repeated := fill("g:m:1="+strings.Join(ids, ",")+"\n", "g:m:1=c0\n")
+	plain := fill("", "g:m:1=c0\n")
+	timed := func(data []byte) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			result := parseLockfile(data)
+			best = min(best, time.Since(start))
+			if len(result.Entries) != 1 {
+				t.Fatalf("entries = %.80q", summary(result))
+			}
+		}
+		return best
+	}
+	if repeatedTime, plainTime := timed(repeated), timed(plain); repeatedTime > 4*plainTime+50*time.Millisecond {
+		t.Errorf("repeated entry with %d lock IDs: %v, short lines: %v", maxLockIDs, repeatedTime, plainTime)
 	}
 }
 
