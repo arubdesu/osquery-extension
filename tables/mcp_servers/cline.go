@@ -56,8 +56,9 @@ func extractClineSettings(data []byte) ([]Server, error) {
 	skipped := 0
 	for name, entryValue := range entries {
 		entry, listed := clineServerEntry(entryValue)
-		// An empty name is counted, not listed, for the reason decodeInto gives.
-		if !listed || name == "" {
+		// An empty name is counted, not listed, for the reason decodeInto gives. zod 4.3.6's
+		// record skips a __proto__ key, so neither reader loads a server by that name.
+		if !listed || name == "" || name == clineProtoKey {
 			skipped++
 			continue
 		}
@@ -107,6 +108,9 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 		return rawServerEntry{}, false
 	}
 	if raw, nested := keys["transport"]; nested && clineNestedTransport(raw) != nestedBothRefuse {
+		return rawServerEntry{}, false
+	}
+	if clineHasProtoKey(keys, "env") || clineHasProtoKey(keys, "headers") {
 		return rawServerEntry{}, false
 	}
 	typ, hasType, typeOK := clineString(keys, "type")
@@ -283,6 +287,9 @@ func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		_, argsOK := clineStrings(keys, "args")
 		_, envOK := clineStringMap(keys, "env")
+		if clineHasProtoKey(keys, "env") {
+			return nestedUnconfirmed
+		}
 		if !commandOK || command == "" || !cwdOK || !argsOK || !envOK {
 			return nestedBothRefuse
 		}
@@ -293,6 +300,9 @@ func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 	case "sse", "streamableHttp":
 		url, hasURL, urlOK := clineString(keys, "url")
 		_, headersOK := clineStringMap(keys, "headers")
+		if clineHasProtoKey(keys, "headers") {
+			return nestedUnconfirmed
+		}
 		if !hasURL || !urlOK || !headersOK {
 			return nestedBothRefuse
 		}
@@ -303,6 +313,19 @@ func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 	default:
 		return nestedBothRefuse
 	}
+}
+
+// clineProtoKey is the key zod 4.3.6's $ZodRecord skips before checking a value, so a record
+// both readers parse never has it, whatever its value.
+const clineProtoKey = "__proto__"
+
+// clineHasProtoKey reports whether the object in field has a clineProtoKey key. An entry with one
+// in env or headers is not listed: the readers drop that key whatever it holds, and the table
+// does not report a key set that differs from the file.
+func clineHasProtoKey(keys map[string]json.RawMessage, field string) bool {
+	fields, ok := clineObject(keys[field])
+	_, found := fields[clineProtoKey]
+	return ok && found
 }
 
 // clineObject decodes a JSON object, reporting false for anything else, null included.

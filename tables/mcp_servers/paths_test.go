@@ -163,6 +163,9 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 			`"nested":{"transport":{"type":"stdio","command":"npx"}}}}`, false, 1, true},
 		{"rejected entry beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
 			`"bad":{"type":"http","url":"https://example.test/mcp"}}}`, false, 1, true},
+		// zod 4.3.6's record skips a __proto__ key, so neither reader loads that server.
+		{"server named __proto__", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
+			`"__proto__":{"command":"npx"}}}`, false, 1, true},
 		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"byte-order mark", "\ufeff" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"servers envelope", `{"servers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
@@ -364,6 +367,11 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"url on a command entry is not checked", `{"command":"npx","url":"not a url"}`, "stdio"},
 		// The CLI loads npx mcp-remote <url> as a streamableHttp server and the extension spawns
 		// it, so it is counted; with env, another argument or another package it is stdio.
+		// zod 4.3.6's record drops a __proto__ key whatever it holds, so the entry is counted.
+		{"env __proto__ key", `{"command":"npx","env":{"__proto__":"x","A":"1"}}`, "counted"},
+		{"null env __proto__ value", `{"command":"npx","env":{"__proto__":null}}`, "counted"},
+		{"header __proto__ key", `{"url":"https://example.test/mcp","headers":{"__proto__":"x"}}`, "counted"},
+		{"nested null env __proto__ value beside a flat command", `{"transport":{"type":"stdio","command":"npx","env":{"__proto__":null}},"command":"npx"}`, "counted"},
 		{"npx mcp-remote", `{"command":"npx","args":["-y","mcp-remote","https://example.test/mcp"]}`, "counted"},
 		{"npx.cmd mcp-remote with a version", `{"command":"C:\\bin\\NPX.cmd","args":["mcp-remote@1.0","https://example.test/mcp"]}`, "counted"},
 		{"npx mcp-remote with env", `{"command":"npx","args":["mcp-remote","https://example.test/mcp"],"env":{"A":"1"}}`, "stdio"},
