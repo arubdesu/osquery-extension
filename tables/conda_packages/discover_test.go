@@ -1211,23 +1211,31 @@ func TestALibmambaLineNamesTheRecordsChannelExactly(t *testing.T) {
 // TestARecordWithNoReportedSubdirHasNoTool: a record whose subdir is absent, null, empty or a
 // value this table does not report gets no linked_by from any history line, a local channel's
 // line that states no subdir included, and is counted, as the line may be about a build for
-// another platform.
+// another platform. A record whose channel is the same local channel the line names is no
+// exception.
 func TestARecordWithNoReportedSubdirHasNoTool(t *testing.T) {
 	noSystem(t)
-	for _, testCase := range []struct{ subdir, channel string }{
-		{``, "conda-forge/linux-64"},
-		{``, "https://conda.anaconda.org/conda-forge/"},
-		{`, "subdir": null`, "https://conda.anaconda.org/conda-forge/"},
-		{`, "subdir": "OSX ARM"`, "https://conda.anaconda.org/conda-forge/"},
-		{`, "subdir": ""`, "file:///home/alice/conda-bld"},
-		{``, "/home/alice/conda-bld"},
-		{`, "subdir": "INVALID_SUBDIR"`, "file:///home/alice/conda-bld/other"},
-		{``, "conda-forge"},
+	for _, testCase := range []struct{ subdir, channel, recordChannel string }{
+		{``, "conda-forge/linux-64", ""},
+		{``, "https://conda.anaconda.org/conda-forge/", ""},
+		{`, "subdir": null`, "https://conda.anaconda.org/conda-forge/", ""},
+		{`, "subdir": "OSX ARM"`, "https://conda.anaconda.org/conda-forge/", ""},
+		{`, "subdir": ""`, "file:///home/alice/conda-bld", ""},
+		{``, "/home/alice/conda-bld", ""},
+		{`, "subdir": "INVALID_SUBDIR"`, "file:///home/alice/conda-bld/other", ""},
+		{``, "conda-forge", ""},
+		{``, "file:///home/alice/conda-bld", "file:///home/alice/conda-bld"},
+		{`, "subdir": ""`, "file:///home/alice/conda-bld", "file:///home/alice/conda-bld"},
+		{``, "/home/alice/conda-bld", "/home/alice/conda-bld"},
 	} {
+		recordChannel := testCase.recordChannel
+		if recordChannel == "" {
+			recordChannel = "conda-forge"
+		}
 		home := filepath.Join(t.TempDir(), "alice")
 		env := filepath.Join(home, ".conda", "envs", "e")
 		testutil.WriteFile(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"),
-			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "conda-forge"`+
+			`{"name": "demo", "version": "1.0", "build": "0", "build_number": 0, "channel": "`+recordChannel+`"`+
 				testCase.subdir+`}`)
 		backdate(t, filepath.Join(env, condaMetaDir, "demo-1.0-0.json"))
 		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
@@ -1235,8 +1243,8 @@ func TestARecordWithNoReportedSubdirHasNoTool(t *testing.T) {
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 		got, warned := packages(rows), strings.Join(warnings(rows), "\n")
 		if len(got) != 1 || got[0] != "demo@1.0 home_location  0" || !strings.Contains(warned, unmatchedLine) {
-			t.Errorf("record subdir %q, line %q: packages %q, warnings %q, want linked_by withheld and counted",
-				testCase.subdir, testCase.channel, got, warned)
+			t.Errorf("record subdir %q, channel %q, line %q: packages %q, warnings %q, want linked_by "+
+				"withheld and counted", testCase.subdir, recordChannel, testCase.channel, got, warned)
 		}
 	}
 }
