@@ -1523,12 +1523,35 @@ func TestAnUnreadComposerHomeIsNotLookedAtInAnotherCase(t *testing.T) {
 	sameDirectory = func(string, string, string) bool { looked++; return true }
 	t.Cleanup(func() { sameDirectory = saved })
 	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true, unread: true}}}
-	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir)); found || looked != 0 {
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir), reading); found || looked != 0 {
 		t.Errorf("found %v after %d looks", found, looked)
 	}
 	state.dirs[0].unread = false
-	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir)); !found {
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir), reading); !found {
 		t.Error("a read home in another case is not found")
+	}
+}
+
+// reading is a continueReads that never stops the scan.
+func reading() bool { return true }
+
+// TestAStoppedScanComparesTheComposerHomeByPathKeyOnly: once the scan is stopped, a project in
+// another letter case is compared with the Composer home by the path key alone, with no read.
+func TestAStoppedScanComparesTheComposerHomeByPathKeyOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the path key folds letter case on Windows")
+	}
+	saved := sameDirectory
+	looked := 0
+	sameDirectory = func(string, string, string) bool { looked++; return true }
+	t.Cleanup(func() { sameDirectory = saved })
+	stopped := func() bool { return false }
+	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true}}}
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir), stopped); found || looked != 0 {
+		t.Errorf("found %v after %d looks", found, looked)
+	}
+	if _, found := state.composerHomeOf(t.TempDir(), dotComposerDir, stopped); !found {
+		t.Error("the same spelling is not found after a stop")
 	}
 }
 
@@ -1539,10 +1562,10 @@ func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {
 	samePathKey = strings.ToLower
 	t.Cleanup(func() { samePathKey = saved })
 	state := homeState{dirs: []composerHome{{rel: windowsComposerDir, exists: true}}}
-	if _, found := state.composerHomeOf(t.TempDir(), strings.ToLower(windowsComposerDir)); !found {
+	if _, found := state.composerHomeOf(t.TempDir(), strings.ToLower(windowsComposerDir), reading); !found {
 		t.Errorf("%q is not taken for %q", strings.ToLower(windowsComposerDir), windowsComposerDir)
 	}
-	if _, found := state.composerHomeOf(t.TempDir(), filepath.Join("AppData", "Roaming", "Other")); found {
+	if _, found := state.composerHomeOf(t.TempDir(), filepath.Join("AppData", "Roaming", "Other"), reading); found {
 		t.Error("another directory is taken for the Composer home")
 	}
 }

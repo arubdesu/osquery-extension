@@ -123,7 +123,7 @@ func projectRows(states homeStates,
 		manifest, lock, phar := values[0], values[1], values[2]
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		report := newReporter("")
-		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
+		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel, scope.Continue)
 		// A finding about the home's settings files is there only when the home is unsure,
 		// which withholds every plugin_allowed and leaves every package row incomplete, so
 		// each is reported once beside the project's lock file or install record, except the

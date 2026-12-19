@@ -225,15 +225,17 @@ var lstatBelow = func(home, rel string) (os.FileInfo, error) {
 // project_path constraint that names the Composer home in another letter case still names it: by
 // the path key on Windows, and elsewhere when the two spellings open one directory, as on the
 // default case-insensitive macOS volume. A home that was not read is compared only by the path
-// key, so its refused spelling is never looked at.
-func (state *homeState) composerHomeOf(home, rel string) (composerHome, bool) {
+// key, so its refused spelling is never looked at, and so is every home once continueReads stops
+// the scan, as the path key needs no read.
+func (state *homeState) composerHomeOf(home, rel string,
+	continueReads func() bool) (composerHome, bool) {
 	for _, dir := range state.dirs {
 		if !dir.exists {
 			continue
 		}
 		dirRel, projectRel := filepath.Clean(dir.rel), filepath.Clean(rel)
 		if samePathKey(dirRel) == samePathKey(projectRel) ||
-			(!dir.unread && strings.EqualFold(dirRel, projectRel) &&
+			(!dir.unread && strings.EqualFold(dirRel, projectRel) && continueReads() &&
 				sameDirectory(home, dirRel, projectRel)) {
 			return dir, true
 		}
@@ -305,6 +307,12 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	state := &homeState{}
 	var candidates []string
 	if runtime.GOOS == "windows" {
+		if !continueReads() {
+			// The roaming folder lookup reads the account's registry, so a stop before it is a
+			// stop, which the scan reports, not an undetermined home.
+			state.layer, state.unsure = opaqueLayer, true
+			return state
+		}
 		_, redirected, ok := seams.RoamingAppDataFor(owner, home)
 		if !ok || redirected {
 			state.undetermined, state.unsure, state.layer = true, true, opaqueLayer
