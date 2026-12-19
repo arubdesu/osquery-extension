@@ -30,8 +30,8 @@ import (
 //     input with an empty name.
 //   - A node Nix reads must have `locked` and `original` objects whose attributes are numbers,
 //     strings or booleans, with `type`, `ref` and `dir` strings and `revCount` and
-//     `lastModified` numbers when present, `flake` when present must be a boolean, and `parent` when present and
-//     not null an array of strings. An `info` object's attributes are laid over `locked` whatever the
+//     `lastModified` numbers when present, `flake` when present must be a boolean, and `parent` when present,
+//     null included, an array of strings. An `info` object's attributes are laid over `locked` whatever the
 //     version, so a node with one is withheld and counted, and one whose attributes jsonToAttrs
 //     refuses is a file Nix refuses.
 //
@@ -355,9 +355,12 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 			return lockNode{}, formMalformed
 		}
 	}
-	// `parent` is read as an optional list, which json-utils.hh's adl_serializer reads as absent
-	// when it is null.
-	if raw, present := fields["parent"]; present && !isNull(raw) {
+	// `parent` is cast to std::optional<InputAttrPath>. lockfile.cc does not include json-utils.hh,
+	// whose adl_serializer reads null as absent, and nlohmann::json 3.12.0 defines its own optional
+	// from_json only without implicit conversions, so the cast constructs the list from the value,
+	// and get<std::vector<std::string>> throws on null or any value that is not an array of
+	// strings.
+	if raw, present := fields["parent"]; present {
 		allStrings := len(raw) > 0 && raw[0] == '['
 		if !allStrings || !eachJSONItem(raw, func(_ int, _ string, element json.RawMessage) bool {
 			_, allStrings = jsonString(element)
