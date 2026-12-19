@@ -2533,10 +2533,17 @@ func TestAStopAfterAProbeIsAStop(t *testing.T) {
 	found := newEnvironmentSet(home, nil)
 	var noted []projectscan.Warning
 	note := func(_, _ string, w projectscan.Warning) { noted = append(noted, w) }
+	// The budget runs out during the probe, so only a check after the probe sees it.
+	probes := 0
+	probeWith(t, func(root, rel string) error {
+		probes++
+		return fsscan.ProbeProjectDir(root, rel)
+	})
 	if stopped := listEnvironments(home, "envs", sourceHomeLocation, fsscan.ClassNone, found, note,
-		func() bool { return false }); !stopped || len(found.environments) != 0 || len(noted) != 0 {
-		t.Errorf("stopped %v, environments %+v, findings %+v, want a stop and nothing listed", stopped,
-			found.environments, noted)
+		func() bool { return probes == 0 }); !stopped || probes != 1 || len(found.environments) != 0 ||
+		len(noted) != 0 {
+		t.Errorf("stopped %v after %d probes, environments %+v, findings %+v, want a stop after one "+
+			"probe and nothing listed", stopped, probes, found.environments, noted)
 	}
 	if stopped := listEnvironments(home, "envs", sourceHomeLocation, fsscan.ClassNone, found, note,
 		func() bool { return true }); stopped || len(found.environments) != 1 {
