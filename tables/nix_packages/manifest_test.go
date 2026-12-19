@@ -76,13 +76,13 @@ func TestParseManifestVersions1And2(t *testing.T) {
 			t.Errorf("version %s: %+v", name, result)
 			continue
 		}
-		if entry := result.Entries[0]; entry.ElementName != "" || entry.Repo != "NixOS/nixpkgs" ||
-			entry.FormatVersion != name {
+		entry := result.Entries[0]
+		if entry.ElementName != "" || entry.Repo != "NixOS/nixpkgs" || entry.FormatVersion != name {
 			t.Errorf("version %s: %+v", name, entry)
 		}
-	}
-	if entry := parseManifest([]byte(v1), testStore).Entries[0]; entry.Active != "0" || entry.Priority != "" {
-		t.Errorf("v1 active and priority = %q %q", entry.Active, entry.Priority)
+		if name == "1" && (entry.Active != "0" || entry.Priority != "") {
+			t.Errorf("v1 active and priority = %q %q", entry.Active, entry.Priority)
+		}
 	}
 }
 

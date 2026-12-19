@@ -63,7 +63,11 @@ func TestParseLockRealFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := parseLock(data).Entries[0]
+	entries := parseLock(data).Entries
+	if len(entries) == 0 {
+		t.Fatal("home-manager lists no entries")
+	}
+	entry := entries[0]
 	if entry.InputType != typeTarball || entry.SourceHost != "releases.nixos.org" ||
 		entry.Rev != "aa994752b26810444f71141fd14eb427c0748824" || entry.Repo != "" ||
 		entry.IsFlake != "1" || entry.FormatVersion != "7" || entry.LastModified != "1796878850" {
@@ -199,7 +203,7 @@ func TestParseLockTraversal(t *testing.T) {
 	result := parseLock([]byte(document))
 	want := "app|app|direct,nixpkgs|nixpkgs|direct,shared|app/shared|indirect,utils|app/utils|indirect"
 	if got := strings.Join(names(result.Entries), ","); got != want {
-		t.Errorf("entries = %s, want %s", got, want)
+		t.Fatalf("entries = %s, want %s", got, want)
 	}
 	if result.Entries[1].Ref != "nixos-26.11" {
 		t.Errorf("the original's ref is not reported: %+v", result.Entries[1])
