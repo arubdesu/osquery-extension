@@ -368,6 +368,12 @@ func TestParseConfigTruncates(t *testing.T) {
 		// CSafeLoader loads them, so the hook is not listed as complete.
 		"nested past the composer's recursion": {deepNesting(500), maxYAMLNesting},
 		"nested past yaml.v3's depth":          {deepNesting(10001), maxYAMLNesting},
+		// Round 27: yaml.v3 refuses `\/` and `[a?b]` first, which CSafeLoader reads, and the
+		// rewritten file then stops at yaml.v3's depth, so the file is not decided either.
+		"escape then nested past yaml.v3's depth": {
+			strings.Replace(deepNesting(10001), "\nx:", "\ny: \"\\/\"\nx:", 1), maxYAMLNesting},
+		"flow question mark then nested past yaml.v3's depth": {
+			strings.Replace(deepNesting(10001), "\nx:", "\ny: [a?b]\nx:", 1), maxYAMLNesting},
 	} {
 		if result := parseConfig([]byte(testCase.data)); !result.Truncated || result.Malformed ||
 			len(result.Entries) != 0 || result.TruncatedLimit != testCase.limit {

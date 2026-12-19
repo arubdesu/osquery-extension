@@ -38,14 +38,16 @@ import (
 
 // refusedText returns the number of places and the first line of the text that makes a file
 // yaml.v3 refused one to withhold as precommit_config_unreadable_yaml, or 0 and 0 when the file is
-// malformed. A file outside the modeled set counts every place rawPlaces finds, and one inside it
-// is checked by unreadableText and refusalDisagreement.
-func refusedText(data []byte) (count, line int) {
+// malformed, and the limit reached when the file is rewritten and then nests past what yaml.v3
+// reads. A file outside the modeled set counts every place rawPlaces finds, and one inside it is
+// checked by unreadableText and refusalDisagreement.
+func refusedText(data []byte) (count, line, limit int) {
 	if !modeled(data) {
-		return rawPlaces(data)
+		count, line = rawPlaces(data)
+		return count, line, 0
 	}
 	if count, line = unreadableText(data, nil, true); count > 0 {
-		return count, line
+		return count, line, 0
 	}
 	return refusalDisagreement(data)
 }

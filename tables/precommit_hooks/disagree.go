@@ -304,22 +304,23 @@ func eachNode(root *yaml.Node, visit func(*yaml.Node)) {
 // when the rewritten file then loads and has no `\'` escape, which libyaml refuses too, so the
 // file is parsed once more at most. A file with a `?` rewritten and also a surrogate escape or a
 // `:` rewritten is one neither of PyYAML's loaders reads, so nothing counts and it is not parsed
-// again. Comments, quoted scalars and flow collections are found as unreadableText finds them
-// when yaml.v3 refuses the file (flowMarks). An escape counts when it is in a double-quoted scalar
-// (escapePlaces).
-func refusalDisagreement(data []byte) (count, line int) {
+// again. When the rewritten file nests past the 10,000 levels yaml.v3 reads, nothing counts and
+// the limit is returned, as the file is not decided. Comments, quoted scalars and flow collections
+// are found as unreadableText finds them when yaml.v3 refuses the file (flowMarks). An escape
+// counts when it is in a double-quoted scalar (escapePlaces).
+func refusalDisagreement(data []byte) (count, line, limit int) {
 	regions := textRegions(data)
 	rewritten, escapes := refusedEscapes(data)
 	marks, colons := flowMarks(data, regions)
 	if len(escapes)+len(marks)+len(colons) == 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	places, surrogate := escapePlaces(data, regions, escapes, len(marks)+len(colons) > 0)
 	// libyaml reads `\/` and a `?` in a flow plain scalar, and the pure-Python loader reads `\/`,
 	// a surrogate escape and a `:` before a bracket, so a file with rewrites of both kinds is one
 	// neither reads.
 	if (surrogate || len(colons) > 0) && len(marks) > 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	if len(marks) > 0 && len(escapes) == 0 {
 		rewritten = bytes.Clone(data)
@@ -337,11 +338,14 @@ func refusalDisagreement(data []byte) (count, line int) {
 		rewritten = append(spaced, rewritten[last:]...)
 	}
 	document, err := loadDocument(rewritten)
+	if limit := limitOf(err); limit > 0 {
+		return 0, 0, limit
+	}
 	if err != nil || newConstruction(rewritten).checkEscapes(document) != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	places = append(append(places, marks...), colons...)
-	return len(places), lineOf(data, slices.Min(places))
+	return len(places), lineOf(data, slices.Min(places)), 0
 }
 
 // escapePlaces returns the escapes refusalDisagreement counts, and whether one of them is a

@@ -181,7 +181,11 @@ func parseConfig(data []byte) configResult {
 		return configResult{Truncated: true, TruncatedLimit: limit}
 	}
 	if err != nil {
-		if count, line := refusedText(data); count > 0 {
+		count, line, limit := refusedText(data)
+		if limit > 0 {
+			return configResult{Truncated: true, TruncatedLimit: limit}
+		}
+		if count > 0 {
 			return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 		}
 		return refused(err)
