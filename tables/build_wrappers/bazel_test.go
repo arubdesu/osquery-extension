@@ -10,7 +10,9 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
 const wrapperScript = "#!/bin/sh\nexec \"$BAZEL_REAL\" \"$@\"\n"
@@ -292,4 +294,33 @@ func TestBazeliskCacheRows(t *testing.T) {
 		}
 	}
 	t.Logf("home rows: %v", rows)
+}
+
+// TestBazeliskSharedHome: two accounts that share a home each settle their rows with their own
+// read of ~/.bazeliskrc, so the account that does not own it does not mark the owner's rows
+// unread, or lend them its settings.
+func TestBazeliskSharedHome(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": ""})
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "BAZELISK_BASE_URL=https://mirror.example.com\n")
+	uid, uuid := testutil.Account()
+	var accounts []map[string]string
+	for _, account := range [][2]string{{"alice", uid}, {"bob", "4242424"}} {
+		accounts = append(accounts, map[string]string{"uid": account[1], "uuid": uuid, "username": account[0],
+			"directory": home, "shell": "/bin/zsh"})
+	}
+	rows := run(t, &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: accounts}},
+		table.QueryContext{})
+	found := false
+	for _, r := range rows {
+		if r["tool"] != toolBazel || r["source"] != sourceProject || r["user"] != "alice" {
+			continue
+		}
+		found = true
+		if r["distribution_host"] != "mirror.example.com" || r["scan_complete"] != "1" {
+			t.Errorf("alice's row = %v", r)
+		}
+	}
+	if !found {
+		t.Fatalf("no row for alice: %v", rows)
+	}
 }

@@ -70,7 +70,7 @@ var seams = projectscan.DefaultSeams()
 type row = projectscan.Row[wrapperEntry, struct{}]
 
 // newScanner is the scan of the wrapper files in each recorded project and the distribution
-// folders in each home. homes receives what each home's ~/.bazeliskrc gave, keyed by the home,
+// folders in each home. homes receives what each home's ~/.bazeliskrc gave, keyed by homeKey,
 // which generate needs to settle the Bazelisk project rows: the home rows are read after the
 // projects, and Build cannot read a file outside the project.
 func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, struct{}, parsed] {
@@ -102,8 +102,14 @@ func newScanner(homes map[string]*bazelHome) projectscan.Scanner[wrapperEntry, s
 // scanHome reads ~/.bazeliskrc into homes, then lists the distribution folders.
 func scanHome(scope projectscan.HomeScope, homes map[string]*bazelHome) []row {
 	home, rows := readHomeBazeliskrc(scope)
-	homes[scope.Home] = &home
+	homes[homeKey(scope.Owner, scope.Home)] = &home
 	return append(rows, distributionRows(scope)...)
+}
+
+// homeKey names an account's ~/.bazeliskrc read: the account the read checked as the owner, and
+// the home. Two accounts can share a home, and each read refuses a file the other owns.
+func homeKey(owner, home string) string {
+	return owner + "\x00" + home
 }
 
 // buildRows lists one row for each wrapper properties file in the project, with the SHA-256 of

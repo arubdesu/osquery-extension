@@ -32,6 +32,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -160,7 +161,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	return rows, nil
 }
 
-// settleBazelRows settles each Bazelisk project row with its account's ~/.bazeliskrc, and adds
+// settleBazelRows settles each Bazelisk project row with its own account's ~/.bazeliskrc, and adds
 // the findings about it after it. A home whose rows were not read, because a cap, the time
 // budget or a cancellation stopped the projects first, leaves the values ~/.bazeliskrc can set
 // unreported.
@@ -171,7 +172,8 @@ func settleBazelRows(found []row, homes map[string]*bazelHome) []row {
 			out = append(out, r)
 			continue
 		}
-		entry, result := resolveBazel(r.Entry, homes[r.Home])
+		owner := fsscan.UserHome{ID: r.UserID}.OwnerID()
+		entry, result := resolveBazel(r.Entry, homes[homeKey(owner, r.Home)])
 		r.Entry = entry
 		r.ScanComplete = r.ScanComplete && result.complete
 		out = append(out, r)
