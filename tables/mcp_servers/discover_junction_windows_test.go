@@ -93,13 +93,19 @@ func init() {
 
 // TestARedirectedAppDataIsNotCheckedAfterTheBudget: a hive lookup that uses the rest of the
 // budget stops the account with the budget warning before the redirected directory is opened.
+// The budget remains when the lookup starts and is gone when it returns, so only a check after
+// the lookup stops the probe.
 func TestARedirectedAppDataIsNotCheckedAfterTheBudget(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	uid, uuid := testutil.Account()
 	account := fsscan.UserHome{Name: "alice", ID: uuid, UID: uid, Path: home}
 	savedLookup, savedProbe := roamingAppDataFor, probeRedirectedDir
 	t.Cleanup(func() { roamingAppDataFor, probeRedirectedDir = savedLookup, savedProbe })
+	deadline := time.Now().Add(time.Second)
+	looked := false
 	roamingAppDataFor = func(string, string) (string, bool, bool) {
+		looked = time.Now().Before(deadline)
+		time.Sleep(time.Until(deadline) + 10*time.Millisecond)
 		return filepath.Join(home, "Redirected"), true, true
 	}
 	checked := 0
@@ -107,9 +113,10 @@ func TestARedirectedAppDataIsNotCheckedAfterTheBudget(t *testing.T) {
 		checked++
 		return nil
 	}
-	root, note, stopped := roamingRootFor(context.Background(), account, time.Now().Add(-time.Second))
-	if checked != 0 || root != "" || note.Code != warnBudgetExhaustedInHome || !stopped {
-		t.Errorf("checks %d, root %q, note %+v, stopped %v; want no check and a stop with "+
-			"budget_exhausted_during_home", checked, root, note, stopped)
+	root, note, stopped := roamingRootFor(context.Background(), account, deadline)
+	if !looked || checked != 0 || root != "" || note.Code != warnBudgetExhaustedInHome || !stopped {
+		t.Errorf("lookup before the deadline %v, checks %d, root %q, note %+v, stopped %v; want a "+
+			"lookup, no check and a stop with budget_exhausted_during_home", looked, checked, root,
+			note, stopped)
 	}
 }
