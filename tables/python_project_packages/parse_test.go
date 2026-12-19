@@ -2442,21 +2442,27 @@ func TestUVFormValue(t *testing.T) {
 	}
 }
 
-// TestPoetrySharedFileHashRecorded: a lock-version 1.1 `file` source reports hashes_recorded only
-// when a shared file of its path's name has a hash, and its hashes stay withheld and counted.
+// TestPoetrySharedFileHashRecorded: a lock-version 1.1 `file` source takes the shared files of
+// the name Poetry resolves its path to, which a symbolic link can change, so it reports
+// hashes_recorded whenever a shared file of its package name has a hash, with its hashes withheld
+// and counted, whatever its path names (CodeRabbit).
 func TestPoetrySharedFileHashRecorded(t *testing.T) {
-	source := poetryPackage("wheel", "1.0", `category = "main"`,
-		"[package.source]\ntype = \"file\"\nurl = \"dist/wheel-1.0-py3-none-any.whl\"")
-	for files, want := range map[string]bool{
-		`[{file = "wheel-2.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: false,
-		`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: true,
-	} {
-		result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
-			files + "\n"))
-		entry, listed := byName(result)["wheel@1.0"]
-		// A file source has no artifact kinds to count.
-		if !listed || entry.HashesRecorded != want || result.DroppedValues != 1 {
-			t.Errorf("%s: %+v, want recorded %v and one dropped value", files, result, want)
+	for _, location := range []string{"dist/wheel-1.0-py3-none-any.whl", ".", "dist/..", "/"} {
+		source := poetryPackage("wheel", "1.0", `category = "main"`,
+			"[package.source]\ntype = \"file\"\nurl = \""+location+"\"")
+		for files, want := range map[string]bool{
+			`[{file = "wheel-2.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: true,
+			`[{file = "wheel-1.0-py3-none-any.whl", hash = "` + sdistHash + `"}]`: true,
+			`[{file = ".", hash = "` + sdistHash + `"}]`:                          true,
+			`[{file = "wheel-1.0-py3-none-any.whl"}]`:                             false,
+		} {
+			result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
+				files + "\n"))
+			entry, listed := byName(result)["wheel@1.0"]
+			// A file source has no artifact kinds to count.
+			if !listed || entry.HashesRecorded != want || result.DroppedValues != map[bool]int{true: 1}[want] {
+				t.Errorf("%s, %s: %+v, want recorded %v", location, files, result, want)
+			}
 		}
 	}
 }
@@ -2495,37 +2501,6 @@ func TestPipenvPipArgsDecodedOnce(t *testing.T) {
 	}
 	if allocated > 64<<20 {
 		t.Errorf("%d bytes allocated, want at most 64 MiB", allocated)
-	}
-}
-
-// TestPoetrySharedFileDirectoryName: a `file` source whose url ends in `.` names a directory
-// Poetry resolves, so a shared element named `.` is not taken as its file.
-func TestPoetrySharedFileDirectoryName(t *testing.T) {
-	for _, location := range []string{".", "dist/..", "/", "dist/wheel/.."} {
-		source := poetryPackage("wheel", "1.0", `category = "main"`,
-			"[package.source]\ntype = \"file\"\nurl = \""+location+"\"")
-		for _, file := range []string{".", "..", "/"} {
-			result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\nwheel = " +
-				`[{file = "` + file + `", hash = "` + sdistHash + `"}]` + "\n"))
-			if entry, listed := byName(result)["wheel@1.0"]; !listed || entry.HashesRecorded {
-				t.Errorf("%s, %s: %+v, want wheel@1.0 without hashes recorded", location, file, result)
-			}
-		}
-	}
-}
-
-// TestPoetrySharedFileBackslashName: outside Windows `\` is an ordinary character of a file name,
-// so a shared element named with one is the file source's own.
-func TestPoetrySharedFileBackslashName(t *testing.T) {
-	if backslashSeparates {
-		t.Skip("`\\` separates path parts on Windows")
-	}
-	source := poetryPackage("demo", "1.0", `category = "main"`,
-		"[package.source]\ntype = \"file\"\nurl = \"dist/demo\\\\archive-1.0.tar.gz\"")
-	result := parsePoetry([]byte(poetryLock("1.1", source) + "\n[metadata.files]\ndemo = " +
-		`[{file = "demo\\archive-1.0.tar.gz", hash = "` + sdistHash + `"}]` + "\n"))
-	if entry, listed := byName(result)["demo@1.0"]; !listed || !entry.HashesRecorded {
-		t.Errorf("%+v, want demo@1.0 with hashes recorded", result)
 	}
 }
 

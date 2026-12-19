@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -279,8 +278,8 @@ func readPoetryPackage(table map[string]any, version string,
 		found.hashes = poetryOwnHashes(files)
 	} else if _, none := poetryNoFiles[source.kind]; !none {
 		var sharedUnchecked bool
-		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name, source.kind == "file",
-			source.url); !ok {
+		if found.hashes, ok, sharedUnchecked = cache.hashes(found.name,
+			source.kind == "file"); !ok {
 			return record, false
 		}
 		found.unchecked = found.unchecked || sharedUnchecked
@@ -484,11 +483,9 @@ type poetryNameFiles struct {
 	// unnamed is set when an element has no `file`, which Poetry's filter for a `file` source
 	// fails on (`item["file"] == filename` in `Locker._get_locked_package`).
 	unnamed bool
-	// hashed is set when an element has a `hash`, and hashedNames lists the `file` of each
-	// element with a `hash`.
-	hashed      bool
-	hashedNames map[string]struct{}
-	all         []map[string]any
+	// hashed is set when an element has a `hash`.
+	hashed bool
+	all    []map[string]any
 	// listed is whether the value is a list of tables, or an empty value Poetry iterates as one.
 	listed bool
 	whole  *checkedList
@@ -502,9 +499,9 @@ type poetryNameFiles struct {
 // `file` is the name of its path after Poetry resolves it on the disk, so each element needs a
 // `file`, and when any has a hash, which hashes Poetry takes is not known here: they are withheld
 // and counted, and one that is not a string, which may be one Poetry takes, is unchecked. Such a
-// source records a hash when an element whose `file` is the name of its path as written has one.
-func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (checkedList, bool,
-	bool) {
+// source records a hash when any element has one, as the name Poetry resolves its path to, which
+// a symbolic link can change, is not known here.
+func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bool, bool) {
 	files, seen := shared.byName[name]
 	if !seen {
 		files = &poetryNameFiles{}
@@ -528,12 +525,6 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 			_, hashed := each["hash"]
 			files.unnamed = files.unnamed || !named
 			files.hashed = files.hashed || hashed
-			if fileName, isText := each["file"].(string); isText && hashed {
-				if files.hashedNames == nil {
-					files.hashedNames = map[string]struct{}{}
-				}
-				files.hashedNames[fileName] = struct{}{}
-			}
 		}
 	}
 	if !files.ok || (file && (files.unnamed || !files.listed)) {
@@ -556,17 +547,7 @@ func (shared *poetrySharedFiles) hashes(name string, file bool, path string) (ch
 	if !files.hashed {
 		return checkedList{}, true, false
 	}
-	// Poetry takes the name of the resolved path. Its `.` and `..` parts are resolved here as
-	// written, without the symbolic links Poetry follows on the disk, and a path that leaves
-	// `.` or `..` names a directory this table does not know, so no element is taken as its
-	// own. filepath splits on `\` only on Windows, as Python's Path does, and gives the
-	// separator alone for a root.
-	cleaned := filepath.Clean(path)
-	fileName := filepath.Base(cleaned)
-	_, recorded := files.hashedNames[fileName]
-	recorded = recorded && fileName != "." && fileName != ".." &&
-		fileName != string(filepath.Separator)
-	return checkedList{recorded: recorded, dropped: true}, true, !files.wholeOK
+	return checkedList{recorded: true, dropped: true}, true, !files.wholeOK
 }
 
 // poetryPackageSource is a package's [package.source] table, with reference the commit a git
