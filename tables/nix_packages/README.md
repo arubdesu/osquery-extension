@@ -106,7 +106,7 @@ Every rule is taken from Nix 2.36.1.
 | `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, with `N` an integer of at most 18 digits and no leading zero, such as `default` naming `per-user/root/profile` |
 | `nix_store_dir_unmodeled` | a generation in a store other than `/nix/store` |
 | `nix_profiles_truncated` | more than 4,096 entries or 64 profiles in one directory |
-| `nix_profiles_unattributed` | per-user profiles whose directory is not a rostered account, or whose link another account owns |
+| `nix_profiles_unattributed` | per-user profiles whose directory is not a rostered account, or whose link another account owns, which is reported under that account and its directory |
 | `nix_manifest_malformed`, `nix_manifest_version_unsupported`, `nix_manifest_version_unmodeled`, `nix_manifest_unmodeled` | as for a lock file, about a `manifest.json` |
 | `nix_manifest_source_unchecked` | elements whose flake references are in a form not modeled |
 | `nix_manifest_nix_unmodeled` | a generation with a `manifest.nix` |
@@ -132,7 +132,7 @@ One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` 
 
 ## Narrowing by user and project
 
-`WHERE user = 'alice'` reads only that account, including its `per-user` directory, and skips the system profiles, whose rows have no user. `WHERE project_path = '/nix/var/nix/profiles'` reads only that system directory, with no account or `per-user` directory. A `project_path` in a home reads only that directory, as in [go_modules](../go_modules/README.md#narrowing-by-project). A `project_path` inside a system profiles directory that the table does not report as a directory of its own, such as `/nix/var/nix/profiles/default`, or one written another way, is reported as a path outside every home.
+`WHERE user = 'alice'` reads only that account, including its `per-user` directory, and skips the system profiles, whose rows have no user. `WHERE project_path = '/nix/var/nix/profiles'` reads only that system directory, with no account or `per-user` directory. A `project_path` in a home reads only that directory, as in [go_modules](../go_modules/README.md#narrowing-by-project). A warning row from the system profiles that belongs to no account is repeated under each requested user and, when its directory is not one the query names, under each named directory, so the constraint does not filter out the row that explains an empty result. A roster that cannot be read while the `per-user` directories are attributed is a `roster_unreachable` or `roster_query_failed` row for `/nix/var/nix/profiles/per-user`. A `project_path` inside a system profiles directory that the table does not report as a directory of its own, such as `/nix/var/nix/profiles/default`, or one written another way, is reported as a path outside every home.
 
 ## Example queries
 

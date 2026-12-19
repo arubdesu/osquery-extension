@@ -132,7 +132,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		}
 		system := systemRows(systemScope{ctx: ctx, deadline: time.Now().Add(fsscan.WalkTimeout()),
 			clienter: clienter, userFilter: userFilter, wanted: systemPaths})
-		found = append(found, fitSystemRows(system, room)...)
+		found = append(found, scopeDiagnostics(fitSystemRows(system, room), userFilter, systemPaths)...)
 	}
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {

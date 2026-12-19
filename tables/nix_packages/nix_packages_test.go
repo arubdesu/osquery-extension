@@ -541,3 +541,65 @@ func TestSystemPathConstraintSplit(t *testing.T) {
 		t.Errorf("%d osquery clients opened, rows %v", counting.opens, rows)
 	}
 }
+
+// TestSystemDiagnosticsKeepTheQueryScope: a per-user profile refused for its link's owner is
+// reported under the account and its directory, and an accountless system finding is given the
+// requested user, so a user or project_path constraint does not filter out the explanation.
+func TestSystemDiagnosticsKeepTheQueryScope(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUser := filepath.Join(nixStateDir, systemProfilesRel, "per-user", "alice")
+	generationIn(t, perUser, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	generationIn(t, filepath.Join(nixStateDir, systemProfilesRel, "per-user", "bob"), "profile", 1,
+		"7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	uid, uuid := testutil.Account()
+	other := map[string]string{"uid": uid + "1", "uuid": uuid, "username": "alice", "directory": home,
+		"shell": "/bin/zsh"}
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {other}}}
+	has := func(rows []map[string]string, user, path, warning string) bool {
+		for _, r := range rows {
+			if r["user"] == user && r["project_path"] == path && strings.Contains(r["warning"], warning) {
+				return true
+			}
+		}
+		return false
+	}
+	const unattributed = "per-user Nix profiles are not listed"
+	byUser := run(t, clienter, constrained("user", "alice"))
+	if !has(byUser, "alice", perUser, unattributed) {
+		t.Errorf("user = alice: %v", warnings(byUser))
+	}
+	byPath := run(t, clienter, constrained("project_path", perUser))
+	if !has(byPath, "alice", perUser, unattributed) {
+		t.Errorf("project_path = per-user/alice: %v", warnings(byPath))
+	}
+	bobDir := filepath.Join(nixStateDir, systemProfilesRel, "per-user", "bob")
+	byBob := run(t, clienter, constrained("project_path", bobDir))
+	if !has(byBob, "", bobDir, unattributed) {
+		t.Errorf("project_path = per-user/bob: %v", warnings(byBob))
+	}
+}
+
+// TestPerUserRosterFailure: a roster that cannot be read is reported, not counted as per-user
+// directories whose name is not an account.
+func TestPerUserRosterFailure(t *testing.T) {
+	nixRoot(t)
+	generationIn(t, filepath.Join(nixStateDir, systemProfilesRel, "per-user", "alice"), "profile", 1,
+		"6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	rows := run(t, &utils.MockOsqueryClienter{Err: os.ErrPermission}, table.QueryContext{})
+	joined := strings.Join(warnings(rows), "\n")
+	if strings.Contains(joined, "per-user Nix profiles are not listed") {
+		t.Errorf("a roster failure counted as unattributed: %s", joined)
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	found := false
+	for _, r := range rows {
+		found = found || (r["project_path"] == perUserDir && strings.Contains(r["warning"], "osquery could not be reached"))
+	}
+	if !found {
+		t.Errorf("no roster failure for the per-user directory: %v", rows)
+	}
+}

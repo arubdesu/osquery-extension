@@ -3,6 +3,7 @@ package nix_packages
 import (
 	"context"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -115,15 +116,23 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool)
 	if len(names) == 0 {
 		return nil
 	}
-	accounts := map[string]fsscan.UserHome{}
-	if client, clientErr := scope.clienter.NewOsqueryClient(); clientErr == nil {
-		homes, rosterErr := fsscan.ListUserHomes(scope.ctx, client, scope.userFilter)
-		client.Close()
-		if rosterErr == nil {
-			for _, home := range homes.Homes {
-				accounts[home.Name] = home
-			}
+	// A roster that cannot be read leaves every directory unattributed for a reason other than
+	// its name, so the failure is reported in place of a count, and a cancellation is a stop.
+	client, clientErr := scope.clienter.NewOsqueryClient()
+	if clientErr != nil {
+		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterUnreachable}}}
+	}
+	homes, rosterErr := fsscan.ListUserHomes(scope.ctx, client, scope.userFilter)
+	client.Close()
+	if rosterErr != nil {
+		if !proceed() {
+			return nil
 		}
+		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterQueryFailed}}}
+	}
+	accounts := map[string]fsscan.UserHome{}
+	for _, home := range homes.Homes {
+		accounts[home.Name] = home
 	}
 	var rows []row
 	unattributed := 0
@@ -144,7 +153,11 @@ func perUserRows(scope systemScope, want func(string) bool, proceed func() bool)
 			owner: account.OwnerID(), readManifests: true, linkOwner: account.UID,
 			defaultTarget: defaultProfileTarget(account.Path), proceed: proceed}
 		found, halted, refused := reader.read()
-		unattributed += refused
+		if refused > 0 {
+			// The account's own directory, so a query about the account keeps the row.
+			found = append(found, row{ProjectPath: dir, Warning: projectscan.Warning{
+				Code: warnProfilesUnattributed, Count: refused}})
+		}
 		for _, listed := range found {
 			listed.User, listed.UID, listed.UserID = account.Name, account.UID, account.ID
 			rows = append(rows, listed)
@@ -181,6 +194,45 @@ func publishedSystemPath(path string) string {
 		return path
 	}
 	return ""
+}
+
+// scopeDiagnostics gives each system diagnostic row that belongs to no account the query's
+// constraints, as rosterFailureRows in pkg/projectscan does, so osquery's own filtering does not
+// drop the row that explains an empty result: one copy for each requested user, and, when the
+// row's directory is not one a project_path constraint names, one copy for each named directory.
+func scopeDiagnostics(rows []row, userFilter, wanted map[string]struct{}) []row {
+	sorted := func(set map[string]struct{}) []string {
+		names := make([]string, 0, len(set))
+		for name := range set {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return names
+	}
+	users, paths := sorted(userFilter), sorted(wanted)
+	out := make([]row, 0, len(rows))
+	for _, r := range rows {
+		if r.Entry.Listed() || r.User != "" {
+			out = append(out, r)
+			continue
+		}
+		rowUsers := []string{""}
+		if userFilter != nil {
+			rowUsers = users
+		}
+		rowPaths := []string{r.ProjectPath}
+		if _, named := wanted[r.ProjectPath]; wanted != nil && !named {
+			rowPaths = paths
+		}
+		for _, user := range rowUsers {
+			for _, path := range rowPaths {
+				scoped := r
+				scoped.User, scoped.ProjectPath = user, path
+				out = append(out, scoped)
+			}
+		}
+	}
+	return out
 }
 
 // fitSystemRows keeps every finding and the listed system rows that fit room, in order, stopping
