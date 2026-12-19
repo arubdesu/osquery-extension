@@ -101,7 +101,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // the composer.phar. The project's composer.json is merged over the Composer home's config.json
 // for vendor-dir and allow-plugins. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
-// php_lockfile_not_selected.
+// php_lockfile_not_selected. A project that is a Composer home homeRows lists, recorded or named
+// by project_path, has its install record listed by homeRows alone, with the global install's
+// rules, so it is not listed twice with two plugin_allowed values.
 func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult) []row {
 	return func(scope projectscan.ProjectScope, values []parseResult) []row {
 		manifest, lock, phar := values[0], values[1], values[2]
@@ -139,7 +141,9 @@ func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult
 				scope.Project.Rel, rel, maxLockfileSize)
 			return data, finding, present, false
 		}
-		report.installed(settings, settings.allow, read)
+		if !state.isComposerHome(scope.Project.Rel) {
+			report.installed(settings, settings.allow, read)
+		}
 		if phar.Present {
 			for _, entry := range phar.Entries {
 				report.rows = append(report.rows, row{Entry: entry, SourceFile: pharFile,

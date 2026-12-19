@@ -75,6 +75,17 @@ type homeState struct {
 	findings []projectscan.Warning
 }
 
+// isComposerHome reports whether a directory, relative to the home, is one of the Composer homes
+// homeRows lists for the account.
+func (state *homeState) isComposerHome(rel string) bool {
+	for _, dir := range state.dirs {
+		if dir.exists && filepath.Clean(dir.rel) == filepath.Clean(rel) {
+			return true
+		}
+	}
+	return false
+}
+
 // homeStates caches each account's homeState for one query, keyed by home and owner.
 type homeStates map[string]*homeState
 

@@ -392,6 +392,27 @@ func TestGlobalRowsComeFromEachComposerHome(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeNamedAsAProjectIsListedOnce: a project_path naming the Composer home lists its
+// global install once, with the global rule that no composer.json in the home loads no plugin.
+func TestAComposerHomeNamedAsAProjectIsListedOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows Composer home is tested by GOOS=windows vet only")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home, composerHome)
+	for name, qc := range map[string]table.QueryContext{"named": onPath(composerHome), "recorded": {}} {
+		rows := run(t, roster(map[string]string{"alice": home}), qc)
+		if got := packages(rows); len(got) != 1 || got[0] !=
+			"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/0 complete=1" {
+			t.Errorf("%s: packages = %v, warnings %v", name, got, warnings(rows))
+		}
+	}
+}
+
 // TestAnUndecidedComposerHomeIsReported: with .config/composer and no /etc/xdg, which home
 // Composer uses depends on its environment: both are listed with php_composer_home_undecided, and
 // a setting that differs between them is not reported for the projects.
