@@ -35,8 +35,9 @@ func BazelModulesColumns() []table.ColumnDefinition {
 		// The module's name and the version, as the registry file URLs name them.
 		table.TextColumn("module_name"),
 		table.TextColumn("version"),
-		// 1 when the lock file records a source.json hash for this version, which Bazel fetches
-		// only for the version resolution selected, and 0 when it records only the MODULE.bazel.
+		// 1 when the lock file records this version's source.json, with a hash or as not found,
+		// which Bazel fetches only for the version resolution selected, and 0 when it records
+		// only the MODULE.bazel.
 		// NULL when the registry file hashes were cut short before a source.json was read.
 		table.IntegerColumn("selected"),
 		// 1 when selectedYankedVersions lists this version and it is selected, which the project

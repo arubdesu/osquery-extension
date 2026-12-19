@@ -9,7 +9,7 @@ The table never runs Bazel and never contacts a registry. Core osquery has no Ba
 A row records what a lock file states, not what a build fetched.
 
 - Bazel writes `MODULE.bazel.lock` when it resolves the project's modules, and it can lag `MODULE.bazel`.
-- `selected = 1` means the lock file records a hash for the version's `source.json`, which Bazel fetches only for the version resolution selected. `selected = 0` means it records only the version's `MODULE.bazel`, which Bazel fetches for every version it considered. Bazel evaluates a considered version's `MODULE.bazel`, which is restricted Starlark with no file or network access, and runs nothing else of it.
+- `selected = 1` means the lock file records the version's `source.json`, which Bazel fetches only for the version resolution selected, with a hash, or as `not found`, which `source_json_sha256` shows empty and which fails the fetch of that module. `selected = 0` means it records only the version's `MODULE.bazel`, which Bazel fetches for every version it considered. Bazel evaluates a considered version's `MODULE.bazel`, which is restricted Starlark with no file or network access, and runs nothing else of it.
 - Dependencies a `WORKSPACE` file declares are not in the lock file. This repository's own lock file, written by Bazel 7.4.1, lists only the modules Bazel itself depends on, because its rules_go and Gazelle come from `WORKSPACE`.
 
 ## Sources
@@ -44,7 +44,7 @@ These files Bazel refuses list nothing, with `bazel_lockfile_malformed`: a hash 
 | --- | --- |
 | `module_name` | the module's name, as the registry file URL names it |
 | `version` | the module version, as the registry file URL names it |
-| `selected` | `1` when the lock file records a `source.json` hash for this version, `0` when it records only its `MODULE.bazel`, NULL in place of `0` when the registry file hashes were cut at 40,000, as its `source.json` can be past the cut |
+| `selected` | `1` when the lock file records this version's `source.json`, with a hash or as `not found`, `0` when it records only its `MODULE.bazel`, NULL in place of `0` when the registry file hashes were cut at 40,000, as its `source.json` can be past the cut |
 | `yanked` | `1` when `selectedYankedVersions` lists this version and it is selected, `0` when it does not and the version is selected, NULL for a version that is not selected or whose selection is not known, as the map lists only selected versions, and NULL when a key there has a second `@`, or a build part in a version 11 file |
 | `registry_host` | the registry's host, with its port when it has one and it is no larger than 65535, for an `https://` or `http://` registry. Empty for a `file:` registry and a URL this table does not read |
 | `module_file_sha256` | the SHA-256 the lock file records for the version's `MODULE.bazel`, empty when it records `not found` |
