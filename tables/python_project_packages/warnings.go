@@ -91,8 +91,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"more than 4300 digits, with comparisons Poetry may merge into one it reads back " +
 		"differently, with an in or not in comparison on a version-like name, or with a " +
 		"comparison another marker in the file has with the string on the other side, or a " +
-		"Pipfile.lock integer of more than 4300 digits or markers string with dependency_groups whose " +
-		"quoted strings or nesting this table does not decide, or a poetry.lock source URL outside " +
+		"Pipfile.lock integer of more than 4300 digits, a markers or os_markers string this table " +
+		"does not parse or decide or pip's requirements file reader may rewrite, or two true " +
+		"markers and os_markers of which one is not a string, or a poetry.lock source URL outside " +
 		"the URL allowlist or a source field Poetry's re-resolution may fail to hash, or a dependency or extra requirement " +
 		"read from a git URL outside the URL allowlist, from the disk or in a form this table " +
 		"does not follow, are in a form the tool reads and this table does not check, so the " +
