@@ -81,7 +81,8 @@ func extractClineSettings(data []byte) ([]Server, error) {
 //   - a non-empty command, with a type that is absent or "stdio", no transportType other than
 //     "stdio", and a cwd that is absent or a non-empty string: transport stdio. A url beside it
 //     must be a string and is ignored, as both readers ignore it on a stdio entry. An entry
-//     clineRemoteProxy matches is not listed, because the CLI loads it as a url server.
+//     clineRemoteProxy matches is not listed, because the CLI loads it as a url server, and nor
+//     is one clineCommandSplit matches.
 //   - a url clineURLAccepted passes with nothing for JS trim to remove and a host and port
 //     clineURLRespelled does not report, with a type of "sse" or "streamableHttp", or with no
 //     type and no command: transport sse when the type is absent,
@@ -134,7 +135,7 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") ||
-			clineRemoteProxy(command, args, env) {
+			clineRemoteProxy(command, args, env) || clineCommandSplit(command) {
 			return rawServerEntry{}, false
 		}
 		out.Command, out.Type, out.Args = command, "stdio", args
@@ -157,6 +158,16 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 		return rawServerEntry{}, false
 	}
 	return out, true
+}
+
+// clineCommandSplit reports whether a stdio command contains white space or a double quote. The
+// extension's StdioClientTransport and the CLI on macOS and Linux spawn the whole command as one
+// executable, while the CLI on Windows spawns it through a shell, which splits it at white space
+// and reads quotes, and commandFields splits some such commands into a launcher and arguments,
+// so the readers and command_basename can each name a different executable. Such an entry is
+// counted rather than listed.
+func clineCommandSplit(command string) bool {
+	return containsWhitespace(command) || strings.ContainsRune(command, '"')
 }
 
 // clineRemoteProxy reports whether a stdio entry may be one the CLI loads as a streamableHttp

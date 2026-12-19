@@ -383,6 +383,15 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"null env __proto__ value", `{"command":"npx","env":{"__proto__":null}}`, "counted"},
 		{"header __proto__ key", `{"url":"https://example.test/mcp","headers":{"__proto__":"x"}}`, "counted"},
 		{"nested null env __proto__ value beside a flat command", `{"transport":{"type":"stdio","command":"npx","env":{"__proto__":null}},"command":"npx"}`, "counted"},
+		// The extension and the CLI on macOS and Linux spawn the command as one executable, the
+		// CLI on Windows through a shell that splits it, so a command with white space or a
+		// double quote is counted.
+		{"command with a space after a launcher path", `{"command":"/opt/tools/npx helper","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command path with a space", `{"command":"C:\\Program Files\\nodejs\\npx.cmd","args":["-y","example-pkg"]}`, "counted"},
+		{"command with embedded arguments", `{"command":"uvx example-pkg"}`, "counted"},
+		{"command with a trailing space", `{"command":"npx "}`, "counted"},
+		{"quoted command", `{"command":"\"C:\\tools\\npx.cmd\"","args":["-y","example-pkg"]}`, "counted"},
+		{"command path without a space", `{"command":"/opt/tools/npx","args":["-y","example-pkg"]}`, "stdio"},
 		{"npx mcp-remote", `{"command":"npx","args":["-y","mcp-remote","https://example.test/mcp"]}`, "counted"},
 		{"npx.cmd mcp-remote with a version", `{"command":"C:\\bin\\NPX.cmd","args":["mcp-remote@1.0","https://example.test/mcp"]}`, "counted"},
 		{"npx mcp-remote with env", `{"command":"npx","args":["mcp-remote","https://example.test/mcp"],"env":{"A":"1"}}`, "stdio"},
