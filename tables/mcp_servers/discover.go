@@ -184,6 +184,11 @@ type probe struct {
 	client  string
 	jsonc   bool
 
+	// refusesBOM is set for a source whose client parses the file with JSON.parse as read,
+	// which refuses a leading UTF-8 byte-order mark, so its extractor sees the mark that
+	// finishProcessing strips for every other source and the file is parse_failed.
+	refusesBOM bool
+
 	// maxSize is this source's own cap, or 0 for MaxFileSize.
 	//
 	// Per source because one file needs a different answer from the rest, and a single
@@ -347,8 +352,10 @@ var handWrittenHomeProbes = []probe{
 	// file is not read. Strict JSON, because McpHub parses it with JSON.parse, and only the
 	// mcpServers envelope, which extractClineSettings explains. Cline 3 kept the file in each
 	// editor's extension storage, which vscodeFamilySources probes.
+	// McpHub reads it with fs.readFile, which keeps a byte-order mark, and the CLI with
+	// readFileSync, and both pass the text to JSON.parse, which refuses one, so refusesBOM.
 	{relPath: filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json"), client: "cline",
-		jsonc: false, extract: extractClineSettings},
+		jsonc: false, refusesBOM: true, extract: extractClineSettings},
 	// Codex's actual configuration. TOML, not JSON, so jsonc is false and the extractor is a
 	// TOML one: the probe abstraction only ever promised bytes in and Servers out, so a
 	// second format needed no change to it.
@@ -1074,8 +1081,14 @@ func probeHome(ctx context.Context, home, owner string, homeStorage fsscan.ErrCl
 			// a later version of the file than the one its projects came from.
 			seen[path] = struct{}{}
 		}
+		extract := src.extract
+		if src.refusesBOM {
+			// The bytes as read, mark included, which encoding/json refuses as the client does.
+			read := data
+			extract = func([]byte) ([]Server, error) { return src.extract(read) }
+		}
 		rows := finishProcessing(home, data, readErr, path, user, src.client, src.jsonc,
-			src.cap(), src.extract)
+			src.cap(), extract)
 		if rows == nil {
 			continue
 		}

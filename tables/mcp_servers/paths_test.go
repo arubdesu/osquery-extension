@@ -147,6 +147,8 @@ func TestGeneratedProfileConfigsAreFound(t *testing.T) {
 // An entry both readers reject makes them load nothing, so the file is parse_failed.
 // A comment makes the file one Cline cannot parse, so it lists nothing. Cline 4 requires the
 // mcpServers envelope, so a servers envelope or a flat document is parse_failed and lists nothing.
+// Both readers pass the text as read to JSON.parse, which refuses a leading byte-order mark, so a
+// file with one is parse_failed too.
 func TestClineSharedSettingsAreRead(t *testing.T) {
 	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
 	for _, tc := range []struct {
@@ -161,6 +163,7 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 		{"rejected entry beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
 			`"bad":{"type":"http","url":"https://example.test/mcp"}}}`, false, 0, false},
 		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"byte-order mark", "\ufeff" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"servers envelope", `{"servers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"flat document", `{"flat":{"command":"npx","args":["x"]}}`, false, 0, false},
 	} {
@@ -194,6 +197,22 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 					flat.ScanComplete, tc.complete)
 			}
 		})
+	}
+}
+
+// TestAByteOrderMarkIsStrippedForOtherClients: only the Cline 4 file refuses a leading
+// byte-order mark; another client's file, such as Cursor's, is read with the mark stripped.
+func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
+	home := buildFakeHome(t, map[string]string{
+		filepath.Join(".cursor", "mcp.json"): "\ufeff" + `{"mcpServers":{"s":{"command":"npx"}}}`})
+	listed := false
+	for _, row := range discoverForTest("alice", home) {
+		if row.rawName == "s" && row.Client == "cursor" && row.ScanComplete {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Errorf("a Cursor file with a byte-order mark did not list s complete")
 	}
 }
 
