@@ -345,7 +345,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
 		forgeRefused(locked) || forgeRefused(original) || forgeRefused(effective) ||
-		commonAttrsMistyped(effective) {
+		commonAttrsMistyped(effective) || lockedNarHashMistyped(locked) || lockedNarHashMistyped(effective) {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
@@ -438,10 +438,40 @@ func lockedWithInfo(locked, info json.RawMessage) (lockedForm, infoForm form, ef
 	return formUnmodeled, formUnmodeled, effective
 }
 
-// effectiveAttrs are the attributes of a node with `info` that forgeRefused and
-// commonAttrsMistyped check.
+// effectiveAttrs are the attributes of a node with `info` that forgeRefused, commonAttrsMistyped
+// and lockedNarHashMistyped check.
 var effectiveAttrs = map[string]struct{}{"type": {}, "owner": {}, "repo": {}, "ref": {}, "rev": {},
-	"host": {}, "dir": {}, "revCount": {}, "lastModified": {}}
+	"host": {}, "dir": {}, "revCount": {}, "lastModified": {}, "narHash": {}}
+
+// lockedNarHashMistyped reports whether a node's locked attributes, with any `info` laid over
+// them, give `narHash` as a value that is not a string where LockedNode::LockedNode in
+// src/libflake/lockfile.cc reads it, so Nix refuses the file. The constructor calls isLocked and,
+// when that is false, getNarHash, and Input::getNarHash in src/libfetchers/fetchers.cc reads
+// `narHash` with maybeGetStrAttr, which throws on any other type. The path, file and tarball
+// schemes' isLocked is getNarHash itself (path.cc, tarball.cc). A git input is locked by a `rev`
+// other than 40 zeros (git.cc), a Mercurial input by any `rev` (mercurial.cc), and a forge input by
+// a `rev` with trustTarballsFromGitForges, true by default (github.cc), so for these `narHash` is
+// read only without such a `rev`. Any other type is never locked (InputScheme::isLocked in
+// fetchers.hh), so `narHash` is read.
+func lockedNarHashMistyped(attrs map[string]json.RawMessage) bool {
+	raw, present := attrs["narHash"]
+	if !present {
+		return false
+	}
+	if _, isString := jsonString(raw); isString {
+		return false
+	}
+	kind, _ := jsonString(attrs["type"])
+	rawRev, hasRev := attrs["rev"]
+	switch kind {
+	case typeGit:
+		rev, revIsString := jsonString(rawRev)
+		return !hasRev || (revIsString && rev == strings.Repeat("0", 40))
+	case typeHg, typeGitHub, typeGitLab, typeSourcehut:
+		return !hasRev
+	}
+	return true
+}
 
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
 // object whose values are numbers, strings or booleans, any other value refused. One that is

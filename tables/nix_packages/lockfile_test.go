@@ -317,6 +317,39 @@ func TestParseLockMistypedCommonAttrs(t *testing.T) {
 	}
 }
 
+// TestParseLockMistypedNarHash: a `narHash` that is not a string refuses the file where
+// LockedNode::LockedNode reads it through isLocked or getNarHash, in `locked` or in `info`, and an
+// input whose `rev` locks it without reading `narHash` stays withheld and counted.
+func TestParseLockMistypedNarHash(t *testing.T) {
+	good := `"good":` + githubNode("NixOS", "nixpkgs", "", "")
+	zeros := strings.Repeat("0", 40)
+	for name, node := range map[string]string{
+		"path":              `{"locked":{"type":"path","path":"/srv/a","narHash":true},"original":{"type":"path","path":"/srv/a"}}`,
+		"relative path":     `{"locked":{"type":"path","path":"./a","narHash":1},"original":{"type":"path","path":"./a"}}`,
+		"tarball":           `{"locked":{"type":"tarball","url":"https://corp.example.com/x.tar.gz","narHash":1},"original":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"}}`,
+		"file":              `{"locked":{"type":"file","url":"https://corp.example.com/x","narHash":false},"original":{"type":"file","url":"https://corp.example.com/x"}}`,
+		"git without rev":   `{"locked":{"type":"git","url":"https://corp.example.com/r","narHash":1},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
+		"git null rev":      `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + zeros + `","narHash":1},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
+		"forge without rev": `{"locked":{"type":"github","owner":"o","repo":"r","narHash":1},"original":{"type":"github","owner":"o","repo":"r"}}`,
+		"path in info":      `{"locked":{"type":"path","path":"/srv/a","narHash":"` + narHashA + `"},"info":{"narHash":true},"original":{"type":"path","path":"/srv/a"}}`,
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+node, good)))
+		if !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	for name, node := range map[string]string{
+		"git with rev":   `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + revA + `","narHash":1},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
+		"hg with rev":    `{"locked":{"type":"hg","url":"https://corp.example.com/r","rev":"` + revA + `","narHash":1},"original":{"type":"hg","url":"https://corp.example.com/r"}}`,
+		"forge with rev": strings.Replace(githubNode("o", "r", "", ""), `"`+narHashA+`"`, "1", 1),
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+node, good)))
+		if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want one listed and one unchecked", name, result)
+		}
+	}
+}
+
 // TestParseLockUncheckedInputs: an input outside the modeled subset is counted and not listed,
 // the others are listed, and a node it names is still read.
 func TestParseLockUncheckedInputs(t *testing.T) {
