@@ -282,6 +282,8 @@ func TestAHomeConfigMemberComposerMayStopOn(t *testing.T) {
 		`{"config":{"cache-files-maxsize":"-1"}}`:                           true,
 		`{"config":{"cache-files-maxsize":"1 TB"}}`:                         true,
 		`{"config":{"cache-files-maxsize":-1.0}}`:                           true,
+		`{"config":{"cache-files-maxsize":-0.0}}`:                           true,
+		`{"config":{"cache-files-maxsize":-0}}`:                             false,
 		`{"config":{"cache-ttl":-1}}`:                                       false,
 		`{"repositories":[{"url":"https://example.com"}]}`:                  true,
 		`{"repositories":{"packagist.org":false,"private":{"type":"vcs"}}}`: true,

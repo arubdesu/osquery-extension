@@ -378,9 +378,10 @@ var maxSizeGrammar = regexp.MustCompile(
 // negativeMaxSize reports whether value, the raw value of the `config` member key, is a negative
 // number for `cache-files-maxsize`, which the schema allows and Config::get refuses, as its size
 // grammar has no sign (Config.php:434-438 at 2.11.4), when FileDownloader's constructor collects the
-// cache. `-0`, which json_decode makes 0, is taken as negative too.
+// cache. The integer `-0`, which json_decode makes the integer 0, is not negative.
 func negativeMaxSize(key string, value []byte) bool {
-	return key == "cache-files-maxsize" && len(value) > 0 && value[0] == '-'
+	return key == "cache-files-maxsize" && len(value) > 0 && value[0] == '-' &&
+		string(value) != "-0"
 }
 
 // parseJSONInteger returns the raw JSON value as an integer, and reports false for any other
