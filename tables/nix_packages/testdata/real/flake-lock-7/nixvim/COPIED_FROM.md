@@ -1,5 +1,3 @@
-<!-- markdownlint-disable MD013 -->
-
 # Where flake.lock was copied from
 
 - Source repository: <https://github.com/nix-community/nixvim>

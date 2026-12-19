@@ -1,5 +1,3 @@
-<!-- markdownlint-disable MD013 -->
-
 # `nix_packages`
 
 One row per store path that the manifest of a Nix profile lists, one row per profile's current generation, and one row per input that a project's `flake.lock` locks. It reads what Nix wrote and never runs `nix`, `nix-env` or a profile's activation script. Security uses it to find which computers have a vulnerable build installed in a profile and which projects pin a compromised nixpkgs revision, and IT and operations use it to see which nix-darwin, NixOS or home-manager generation is current on a computer.
