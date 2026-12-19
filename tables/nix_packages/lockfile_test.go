@@ -262,6 +262,10 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 		"type not a string":    `{"locked":{"type":1},"original":{"type":"indirect","id":"a"}}`,
 		"ref with two dots":    githubNode("o", "r", "", `,"ref":"a..b"`),
 		"tarball without hash": `{"locked":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"},"original":{"type":"tarball","url":"https://corp.example.com/x.tar.gz"}}`,
+		// parseURL refuses a space in a URL's path and ParsedURL::Authority::parse port 0.
+		"url with a space":    `{"locked":{"type":"git","url":"https://corp.example.com/a b","rev":"` + revA + `"},"original":{"type":"git","url":"https://corp.example.com/a b"}}`,
+		"original port zero":  `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + revA + `"},"original":{"type":"git","url":"https://corp.example.com:0/r"}}`,
+		"locked port too big": `{"locked":{"type":"hg","url":"https://corp.example.com:70000/r","rev":"` + revA + `"},"original":{"type":"hg","url":"https://corp.example.com/r"}}`,
 	} {
 		if name == "float lastModified" {
 			node = strings.Replace(node, `"lastModified":1796020869`, `"lastModified":1.5`, 1)

@@ -91,6 +91,9 @@ var (
 	flakeIDRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,127}$`)
 	// revRe is a git revision as Nix writes it: 40 lowercase hexadecimal digits.
 	revRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// anyCaseRevRe is revRegexS in src/libutil/include/nix/util/url-parts.hh: 40 hexadecimal
+	// digits in either case, which Nix reads as a revision where a URL names a ref or a revision.
+	anyCaseRevRe = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	// refRe is the form of a branch or tag name this table models: components of letters,
 	// digits, `.`, `_`, `+` and `-`, each starting with a letter or digit, separated by `/`.
 	// Every such name with no `..` component, no component ending in `.lock` or `.`, and at

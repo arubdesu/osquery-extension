@@ -150,6 +150,18 @@ func TestParseFlakeURLForms(t *testing.T) {
 		"git narHash query":      {gitLocked + "&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "nixpkgs", "", "", true},
 		"git lastModified query": {gitLocked + "&lastModified=1", "nixpkgs", "", "", true},
 		"git revCount query":     {gitLocked + "&revCount=1", "nixpkgs", "", "", true},
+		// IndirectInputScheme::inputFromURL refuses a third segment that is not a revision.
+		"flake id three segments": {lockedRipgrep, "flake:nixpkgs/a/b", "", "", true},
+		"bare id four segments":   {lockedRipgrep, "nixpkgs/a/b/c", "", "", true},
+		"flake id empty ref":      {lockedRipgrep, "nixpkgs/", "", "", true},
+		// revRegex accepts either case, so Nix reads these as revisions, not refs.
+		"flake id upper rev": {lockedRipgrep, "nixpkgs/" + strings.ToUpper(revA), "", "", true},
+		"github upper rev":   {lockedRipgrep, "github:NixOS/nixpkgs/" + strings.ToUpper(revA), "", "", true},
+		"flake id rev":       {lockedRipgrep, "nixpkgs/" + revA, typeGitHub, "github.com", false},
+		"github brackets":    {lockedRipgrep, "github:o/r[1]", "", "", true},
+		"path brackets":      {"path:/srv/a[b]?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "path:/srv/a[b]", "", "", true},
+		"git port zero":      {"git+https://corp.example.com:0/repo?rev=" + revA, "nixpkgs", "", "", true},
+		"git bad escape":     {"git+https://corp.example.com/a%zz?rev=" + revA, "nixpkgs", "", "", true},
 	} {
 		data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(test.locked, test.original)) + `}}`
 		result := parseManifest([]byte(data), testStore)

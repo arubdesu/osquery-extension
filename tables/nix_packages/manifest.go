@@ -324,7 +324,7 @@ var flakeURLQuery = map[string]map[string]attrRule{
 // references, `path:` with an absolute path, `git+https`, `git+http`, `git+ssh` and `git+file`
 // URLs, and, as an original reference, a flake id with an optional ref, bare or after `flake:`.
 func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
-	if strings.ContainsAny(reference, "# \t\n") {
+	if !urlChars(reference) {
 		return inputModel{}, false
 	}
 	body, rawQuery, _ := strings.Cut(reference, "?")
@@ -347,6 +347,9 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 		switch {
 		case len(segments) == 3 && revRe.MatchString(segments[2]):
 			put("rev", segments[2])
+		case len(segments) == 3 && anyCaseRevRe.MatchString(segments[2]):
+			// revRegex in url-parts.hh accepts either case, so Nix reads this as a revision.
+			return inputModel{}, false
 		case len(segments) >= 3:
 			put("ref", strings.Join(segments[2:], "/"))
 		}
@@ -366,14 +369,23 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 		if !hasScheme {
 			rest = body
 		}
-		id, ref, hasRef := strings.Cut(rest, "/")
-		if rawQuery != "" || strings.Contains(reference, "?") {
+		// IndirectInputScheme::inputFromURL reads `<id>/<ref or rev>` and `<id>/<ref>/<rev>`.
+		// Only `<id>` and `<id>/<ref or rev>` with no empty segment are modeled.
+		id, second, hasSecond := strings.Cut(rest, "/")
+		if rawQuery != "" || strings.Contains(reference, "?") ||
+			(hasSecond && (second == "" || strings.Contains(second, "/"))) {
 			return inputModel{}, false
 		}
 		put("type", typeIndirect)
 		put("id", id)
-		if hasRef {
-			put("ref", ref)
+		switch {
+		case !hasSecond:
+		case revRe.MatchString(second):
+			put("rev", second)
+		case anyCaseRevRe.MatchString(second):
+			return inputModel{}, false
+		default:
+			put("ref", second)
 		}
 	default:
 		return inputModel{}, false
@@ -427,6 +439,33 @@ func addQuery(attrs map[string]json.RawMessage, rawQuery string, rules map[strin
 		}
 	}
 	return true
+}
+
+// urlChars reports whether a reference or URL has only the characters RFC 3986 allows in a URL
+// with no fragment, each `%` followed by two hexadecimal digits, which boost::urls, the parser
+// parseURL in src/libutil/url.cc uses, requires. A space or `"` in a query, which parseURL lets
+// through when it is lenient, is outside this form too.
+func urlChars(reference string) bool {
+	for index := 0; index < len(reference); index++ {
+		char := reference[index]
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case strings.IndexByte("-._~!$&'()*+,;=:@/?", char) >= 0:
+		case char == '%':
+			if index+2 >= len(reference) || !isHex(reference[index+1]) || !isHex(reference[index+2]) {
+				return false
+			}
+			index += 2
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isHex reports whether char is a hexadecimal digit.
+func isHex(char byte) bool {
+	return char >= '0' && char <= '9' || char >= 'a' && char <= 'f' || char >= 'A' && char <= 'F'
 }
 
 // nonEmpty returns the segments that are not empty, as pathSegments(skipEmpty) does in

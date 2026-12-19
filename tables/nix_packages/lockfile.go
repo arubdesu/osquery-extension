@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -561,16 +562,23 @@ var locationSchemes = map[string]map[string][2]bool{
 	typeFile:    {"https": {true, true}, "http": {true, true}, "file": {false, false}},
 }
 
-// parseLocation reads an input's URL, and reports whether it is in a form this table models.
+// parseLocation reads an input's URL, and reports whether it is in a form this table models: only
+// the characters urlChars allows, and a port, when there is one, from 1 to 65535, since
+// ParsedURL::Authority::parse in src/libutil/url.cc refuses port 0 and one too large.
 func parseLocation(raw, kind string) (location, bool) {
 	scheme, rest, found := strings.Cut(raw, "://")
 	kinds, known := locationSchemes[kind][scheme]
-	if !found || !known || rest == "" {
+	if !found || !known || rest == "" || !urlChars(raw) {
 		return location{}, false
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Opaque != "" {
 		return location{}, false
+	}
+	if port := parsed.Port(); port != "" {
+		if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+			return location{}, false
+		}
 	}
 	if !kinds[0] {
 		return location{}, parsed.Host == ""
