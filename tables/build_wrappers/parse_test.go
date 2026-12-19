@@ -841,13 +841,14 @@ func TestMavenURLWithoutAFileName(t *testing.T) {
 }
 
 // TestRelativeGradleURL: Gradle resolves a distributionUrl with no scheme beside the properties
-// file and names the distribution after its file name, so the version and name are reported, and
-// the hash, which covers the absolute path, is counted in values_dropped.
+// file, and File.toURI adds a trailing / when that path is a directory, after which Gradle takes
+// an empty file name, so the version and name are withheld, and the name and the hash, which
+// covers the absolute path, count two values_dropped.
 func TestRelativeGradleURL(t *testing.T) {
 	parsedFile := parseGradle([]byte("distributionUrl=../dists/gradle-8.5-bin.zip\n"))
 	entry := parsedFile.Value.entry
-	if entry.Version != "8.5" || entry.DistributionType != typeBin || entry.DistributionName != "gradle-8.5-bin" ||
-		entry.Hash != "" || entry.Host != "" || findingCodes(parsedFile)[warnValuesDropped] != 1 {
+	if entry.Version != "" || entry.DistributionType != "" || entry.DistributionName != "" ||
+		entry.Hash != "" || entry.Host != "" || findingCodes(parsedFile)[warnValuesDropped] != 2 {
 		t.Errorf("got %+v, findings %v", entry, parsedFile.Findings)
 	}
 }

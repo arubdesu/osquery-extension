@@ -98,9 +98,10 @@ func parseURL(raw string, gradle bool) distributionURL {
 	}
 	scheme, rest, found := strings.Cut(raw, ":")
 	if !found || scheme == "" || !onlyChars(scheme, schemeChars) || !isLetter(scheme[0]) {
-		// No scheme: the wrappers resolve the value as a path beside the properties file.
+		// No scheme: the wrappers resolve the value as a path beside the properties file. Its file
+		// name is kept only to count it as withheld, as parsed stays unset.
 		if gradle {
-			result.segment, result.parsed = relativeArchive(raw)
+			result.segment = relativeArchive(raw)
 		}
 		return result
 	}
@@ -191,22 +192,21 @@ func decodeEscapes(text string) string {
 	return string(decoded)
 }
 
-// relativeArchive returns the file name Gradle takes from a distributionUrl with no scheme, which
-// WrapperDistributionUrlConverter resolves as new File(dir, getSchemeSpecificPart()).toURI(), and
-// whether one is taken. Only a path of characters java.net.URI accepts in a relative path and
-// File.toURI writes back as they are is read: no %, which getSchemeSpecificPart decodes, no ?,
-// which would join the file name, no #, no :, which java.net.URI reads as ending a scheme, no
-// leading //, which starts an authority, and no trailing /, after which the name depends on
-// whether the path is a directory. The hash is not derived, as it covers the absolute path.
-func relativeArchive(raw string) (string, bool) {
+// relativeArchive returns the file name a distributionUrl with no scheme states, or empty when it
+// states none. Gradle resolves such a value as new File(dir, getSchemeSpecificPart()).toURI()
+// (WrapperDistributionUrlConverter), and File.toURI adds a trailing / when the path is a
+// directory when the build runs, after which PathAssembler takes an empty file name, so the
+// name is never reported and only counts as withheld. A value with a %, ?, #, :, a leading // or
+// a trailing / states no file name here.
+func relativeArchive(raw string) string {
 	if !onlyChars(raw, pathChars) || strings.Contains(raw, ":") || strings.HasPrefix(raw, "//") {
-		return "", false
+		return ""
 	}
 	segment := raw[strings.LastIndex(raw, "/")+1:]
-	if segment == "" || segment == "." || segment == ".." {
-		return "", false
+	if segment == "." || segment == ".." {
+		return ""
 	}
-	return segment, true
+	return segment
 }
 
 // lastSegmentStart is where the last segment of a path onlyCharsOrEscapes accepted starts, after
