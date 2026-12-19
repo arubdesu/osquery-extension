@@ -610,6 +610,32 @@ func TestAHomeComposerJSONIsReportedBesideAnInstallRecord(t *testing.T) {
 	}
 }
 
+// TestAHomeIntegerKeyStopsUnderAnUnmodeledProjectObject: a home allow-plugins key PHP stores as
+// an integer stays in the merge with a composer.json allow-plugins object the table does not
+// model, such as one with a non-ASCII pattern, so Composer stops, in the project and, from the
+// home's composer.json, in every project.
+func TestAHomeIntegerKeyStopsUnderAnUnmodeledProjectObject(t *testing.T) {
+	unmodeled := `{"config":{"allow-plugins":{"vendor/café":true}}}`
+	home, _ := projectWith(t, map[string]string{manifestFile: unmodeled,
+		lockFile: lockWith(monologEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile),
+		`{"config":{"allow-plugins":{"0":true}}}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
+		t.Errorf("project: packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
+		t.Errorf("project: warnings = %v", warnings(rows))
+	}
+	testutil.WriteFile(t, filepath.Join(home, "site", manifestFile), `{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), unmodeled)
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
+		t.Errorf("global: packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAHomeAuthJSONLeavesTheHomeSettingsUnknown: Composer merges a Composer home's auth.json over
 // config.json without a filter, so a present one, which the table never opens, leaves the home's
 // allow-plugins, lock and vendor-dir unknown for the projects and the global install, beside

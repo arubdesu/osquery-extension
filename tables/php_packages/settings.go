@@ -491,6 +491,12 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 				rules: arrayMerge(project.allow.rules, result.allow.rules)}
 		}
 	case layerUnknown:
+		if result.allow.integerKey {
+			// A project value that may be an array keeps the home's integer key in the merge,
+			// and Composer stops on it, so the home's value stays the one blamed.
+			result.allow = allowLayer{state: layerUnknown, integerKey: true}
+			break
+		}
 		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, projectName
 		result.homeAllowUnknown = false
 	}
