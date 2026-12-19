@@ -1247,6 +1247,33 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	}
 }
 
+// TestAStopBeforeTheAuthLookWithholdsPluginAllowed: a stop before the project's auth.json is
+// looked at skips the look and leaves it not ruled out, so plugin_allowed is withheld beside
+// php_project_auth_unread.
+func TestAStopBeforeTheAuthLookWithholdsPluginAllowed(t *testing.T) {
+	home, project := projectWith(t, map[string]string{manifestFile: allowInstallers})
+	// The account's Composer homes are already read, so the look is the first read left.
+	states := homeStates{home + "\x00" + ownerID(): &homeState{}}
+	looks := 0
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)}
+	lock := parseLock([]byte(lockWith(installersEntry)))
+	lock.Present = true
+	rows := projectRows(states, func(string) bool { return false })(projectscan.ProjectScope{
+		Home: home, Owner: ownerID(), Project: devclients.Project{Rel: "site", Abs: project},
+		Continue: func() bool { looks++; return false }},
+		[]parseResult{manifest, lock, {}})
+	allowed, warned := "unset", false
+	for _, r := range rows {
+		if r.Entry.Name == "composer/installers" {
+			allowed = r.Entry.PluginAllowed
+		}
+		warned = warned || r.SourceFile == authFile && r.Warning.Code == warnProjectAuthUnread
+	}
+	if looks == 0 || allowed != "" || !warned {
+		t.Errorf("looks %d, plugin_allowed %q, rows %+v", looks, allowed, rows)
+	}
+}
+
 // TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins: when the Composer home's
 // composer.json a project's scan read differs from the one the home's read gave, the lock file's
 // rows came from the first and the install record would come from the second, so a global

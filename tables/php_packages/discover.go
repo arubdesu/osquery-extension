@@ -161,8 +161,10 @@ func projectRows(states homeStates,
 		}
 		// Composer stops on a project auth.json it cannot read or decode before it reads the lock
 		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
-		// are incomplete and plugin_allowed is withheld.
-		projectAuth := !notSelected && projectAuthPresent(scope.Home, scope.Project.Rel)
+		// are incomplete and plugin_allowed is withheld. A stop before the look leaves it
+		// not ruled out, and the scan marks the project's rows incomplete.
+		projectAuth := !notSelected &&
+			(!scope.Continue() || projectAuthPresent(scope.Home, scope.Project.Rel))
 		if projectAuth {
 			report.note(authFile, projectscan.Warning{Code: warnProjectAuthUnread},
 				settingAllow|settingLock)
