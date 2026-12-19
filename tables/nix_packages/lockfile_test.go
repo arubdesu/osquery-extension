@@ -376,6 +376,44 @@ func TestParseLockForgeRefused(t *testing.T) {
 	}
 }
 
+// TestParseLockForgeRevParseAny: a forge `rev` is refused exactly when Hash::parseAny(rev, SHA1)
+// throws, and one it reads in a form other than 40 lowercase hexadecimal digits is withheld and
+// counted with the other input listed.
+func TestParseLockForgeRevParseAny(t *testing.T) {
+	good := `"good":` + githubNode("NixOS", "nixpkgs", "", "")
+	base64Digits := strings.Repeat("A", 27)
+	for rev, refused := range map[string]bool{
+		"sha1:abcd":                              true,
+		"md5:" + revA:                            true,
+		"SHA1:" + revA:                           true,
+		"sha256-" + base64Digits + "=":           true,
+		"sha1:" + revA + "-x":                    true,
+		strings.Repeat("g", 40):                  true,
+		strings.Repeat("e", 32):                  true,
+		strings.Repeat("A", 28):                  true,
+		"sha1-" + strings.Repeat("A", 26) + "==": true,
+		"sha1-" + base64Digits + "!":             true,
+		"sha1:" + revA:                           false,
+		"sha1:" + strings.ToUpper(revA):          false,
+		strings.ToUpper(revA):                    false,
+		strings.Repeat("z", 32):                  false,
+		"sha1:" + strings.Repeat("0", 32):        false,
+		base64Digits + "=":                       false,
+		"sha1-" + base64Digits + "=":             false,
+		"sha1-" + base64Digits:                   false,
+		"sha1-" + base64Digits + "=junk":         false,
+	} {
+		node := githubNode("o", "r", "", `,"rev":"`+rev+`"`)
+		result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+node, good)))
+		switch {
+		case refused && (!result.Malformed || len(result.Entries) != 0):
+			t.Errorf("rev %q: %+v, want malformed", rev, result)
+		case !refused && (result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1):
+			t.Errorf("rev %q: %+v, want one listed and one unchecked", rev, result)
+		}
+	}
+}
+
 // TestParseLockHgNullRevision: a locked hg input with the 40-zero revision is listed, as
 // MercurialInputScheme::isLocked needs only a revision, while git refuses it.
 func TestParseLockHgNullRevision(t *testing.T) {

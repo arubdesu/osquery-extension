@@ -493,9 +493,8 @@ func commonAttrsMistyped(attrs map[string]json.RawMessage) bool {
 // src/libflake/flakeref.cc removes `dir` before it. GitArchiveInputScheme::inputFromAttrs in
 // src/libfetchers/github.cc then refuses an `owner` or `repo` that is absent or not a string, a
 // `rev` or `host` that is not a string, both a `ref` and a `rev`, a `rev` Hash::parseAny in
-// src/libutil/hash.cc cannot read as SHA-1, and a `host` outside hostRegexS. Only a `rev` with no
-// `:` or `-` algorithm prefix and a length that is no SHA-1 encoding's, 40, 32 or 28, is taken as
-// one parseAny refuses. Any other refusal, such as a ref isLegalRefName refuses, stays unmodeled.
+// src/libutil/hash.cc cannot read as SHA-1 (sha1RevRefused), and a `host` outside hostRegexS.
+// Any other refusal, such as a ref isLegalRefName refuses, stays unmodeled.
 func forgeRefused(attrs map[string]json.RawMessage) bool {
 	kind, _ := jsonString(attrs["type"])
 	if kind != typeGitHub && kind != typeGitLab && kind != typeSourcehut {
@@ -518,10 +517,66 @@ func forgeRefused(attrs map[string]json.RawMessage) bool {
 		return true
 	case hasRef && hasRev, hasHost && !forgeHostRe.MatchString(host):
 		return true
-	case hasRev && !strings.ContainsAny(rev, ":-") && len(rev) != 40 && len(rev) != 32 && len(rev) != 28:
+	case hasRev && sha1RevRefused(rev):
 		return true
 	}
 	return false
+}
+
+// sha1RevRefused reports whether Hash::parseAny(rev, HashAlgorithm::SHA1) in src/libutil/hash.cc
+// at Nix 2.36.1 throws. parseAnyHelper takes the text before the first `:`, or when there is none
+// the text before the first `-` as an SRI prefix, as the algorithm, which must be `sha1`, since
+// parseHashAlgo refuses an unknown name and parseAnyReturningFormat one that is not the SHA1 the
+// caller gives. An SRI hash is decoded as Base64, and a hash with a `:` prefix or none picks its
+// encoding by length (baseFromSize): 40 Base16 characters, 32 Nix32 characters or 28 Base64
+// characters, and any other length throws. parseLowLevel then throws unless the decoding is 20
+// bytes. base16::decode reads either case, BaseNix32::decode reads 32 characters of its alphabet
+// as 20 bytes, and base64::decode (src/libutil/base-n.cc) skips a newline, stops at the first `=`,
+// throws on any other character outside its alphabet, and gives 20 bytes for exactly 27
+// characters, so this is exact.
+func sha1RevRefused(rev string) bool {
+	sri := false
+	if prefix, rest, found := strings.Cut(rev, ":"); found {
+		if prefix != "sha1" {
+			return true
+		}
+		rev = rest
+	} else if prefix, rest, found := strings.Cut(rev, "-"); found {
+		if prefix != "sha1" {
+			return true
+		}
+		rev, sri = rest, true
+	}
+	switch {
+	case sri, len(rev) == 28:
+		return !base64SHA1(rev)
+	case len(rev) == 40:
+		return !anyCaseRevRe.MatchString(rev)
+	case len(rev) == 32:
+		return strings.Trim(rev, nix32Alphabet) != ""
+	default:
+		return true
+	}
+}
+
+// base64SHA1 reports whether base64::decode in src/libutil/base-n.cc decodes text without throwing
+// to the 20 bytes of a SHA-1 hash: it skips a newline, stops at the first `=`, throws on any other
+// character outside the Base64 alphabet, and keeps a byte for each 8 bits of 6-bit digits, so 20
+// bytes need exactly 27 digits.
+func base64SHA1(text string) bool {
+	digits := 0
+	for index := 0; index < len(text); index++ {
+		switch c := text[index]; {
+		case c == '=':
+			return digits == 27
+		case c == '\n':
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/':
+			digits++
+		default:
+			return false
+		}
+	}
+	return digits == 27
 }
 
 // forgeAllows reports whether a forge input may have the attribute name: one in allowedAttrs of
