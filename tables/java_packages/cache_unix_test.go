@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -37,5 +38,41 @@ func TestCacheLinksAreNotFollowed(t *testing.T) {
 	listed, findings = cacheSummary(cacheRows(homeScope(linkedHome), nil, nil))
 	if listed != nil || !slices.Equal(findings, []string{string(warnCacheLinks)}) {
 		t.Errorf("linked .gradle: rows = %q, findings %q", listed, findings)
+	}
+}
+
+// TestCacheSpecialEntriesAreCounted: a FIFO among a group's modules, or in a version folder, is
+// counted in gradle_cache_links, and the rows of the folder it is in are incomplete.
+func TestCacheSpecialEntriesAreCounted(t *testing.T) {
+	for _, at := range []string{"g", filepath.Join("g", "m", "1")} {
+		home := t.TempDir()
+		cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+		if err := syscall.Mkfifo(filepath.Join(home, filepath.FromSlash(cacheFolder), at, "pipe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+		want := []string{"g:m:1 m-1.jar " + jarSHA1Dir + " false"}
+		if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheLinks)}) {
+			t.Errorf("FIFO in %s: rows = %q, findings %q, want %q", at, listed, findings, want)
+		}
+	}
+}
+
+// TestCacheUnsearchableFolderIsAFinding: a group folder the account can list but not search is
+// a finding, not a group with no modules.
+func TestCacheUnsearchableFolderIsAFinding(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches every folder")
+	}
+	home := t.TempDir()
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	group := filepath.Join(home, filepath.FromSlash(cacheFolder), "g")
+	if err := os.Chmod(group, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(group, 0o700) })
+	listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+	if listed != nil || !slices.Equal(findings, []string{string(warnCacheUnreadable)}) {
+		t.Errorf("rows = %q, findings %q, want one gradle_cache_unreadable", listed, findings)
 	}
 }

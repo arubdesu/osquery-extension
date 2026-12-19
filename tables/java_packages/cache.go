@@ -3,6 +3,7 @@ package java_packages
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,7 +52,7 @@ const (
 // listSubdirNames and listFiles list a directory. Tests replace them to see when the scan lists
 // one.
 var (
-	listSubdirNames = fsscan.ListSubdirNames
+	listSubdirNames = listDirectories
 	listFiles       = listRegularFiles
 )
 
@@ -278,15 +279,30 @@ func (scan *cacheScan) result() []row {
 	return rows
 }
 
-// listRegularFiles lists the regular files directly inside rel, which is relative to base,
-// sorted. At most readLimit entries are read, and truncated reports that the directory held
-// more. Each entry's type is read relative to the open directory without following a link.
-// links counts the symbolic links and the entries that are neither a file nor a directory, such
-// as a Windows junction, which the caller reports. A directory is skipped, as Gradle stores
-// none there. An absent directory, or one with a regular file partway down its path, returns
-// nothing and no error, and a refusal, such as a link on the path, is an error.
-func listRegularFiles(base, rel string, readLimit int) (names []string, links int, truncated bool,
-	err error) {
+// listDirectories lists the directories directly inside rel, which is relative to base, as
+// listEntries does. A regular file is skipped, as Gradle stores none at the folder levels above a
+// SHA-1 folder.
+func listDirectories(base, rel string, readLimit int) ([]string, int, bool, error) {
+	return listEntries(base, rel, readLimit, true)
+}
+
+// listRegularFiles lists the regular files directly inside rel, which is relative to base, as
+// listEntries does. A directory is skipped, as Gradle stores none in a SHA-1 folder.
+func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, error) {
+	return listEntries(base, rel, readLimit, false)
+}
+
+// listEntries lists the directories, or the regular files, directly inside rel, which is
+// relative to base, sorted. At most readLimit entries are read, and truncated reports that the
+// directory held more. Each entry's type is the one the directory listing gives, without a stat
+// of the entry, so an entry the scan cannot stat is still counted. links counts the symbolic
+// links and the entries that are neither a file nor a directory, such as a Windows junction, a
+// FIFO or a socket, which the caller reports. pkg/fsscan's ListSubdirNames skips an entry it
+// cannot stat and counts only links, so it is not used. An absent directory, or one with a
+// regular file partway down its path, returns nothing and no error, and a refusal, such as a
+// link on the path, is an error.
+func listEntries(base, rel string, readLimit int, dirs bool) (names []string, links int,
+	truncated bool, err error) {
 	dir, err := fsscan.OpenBeneath(base, rel)
 	if err != nil {
 		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
@@ -311,9 +327,9 @@ func listRegularFiles(base, rel string, readLimit int) (names []string, links in
 	}
 	for _, entry := range entries {
 		switch kind := entry.Type(); {
-		case kind.IsRegular():
+		case kind == fs.ModeDir && dirs, kind.IsRegular() && !dirs:
 			names = append(names, entry.Name())
-		case kind.IsDir():
+		case kind == fs.ModeDir, kind.IsRegular():
 		default:
 			links++
 		}
