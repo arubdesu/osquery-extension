@@ -137,8 +137,13 @@ const (
 // anyway (Factory::validateJsonSchema), so either form outside the schema is unknown here. `lock`
 // is read as the booleans true and false, and any other value, which Config::get casts with PHP's
 // truthiness, is unknown.
-// Config::merge reads `config` only when it is a non-empty array.
-func readSettings(data []byte) settingsLayer {
+// Config::merge reads `config` only when it is a non-empty array. manifest is set for a
+// composer.json, where a `config` of null or of an empty list, and an `allow-plugins` of an empty
+// list, which json_decode makes the same empty array as an empty object, are outside the schema,
+// which JsonFile::validateSchema checks on the file decoded with objects kept apart from lists,
+// so Composer refuses the file (Factory::createComposer). They are unknown here, and in a
+// config.json, where Composer only warns, they leave the values unset.
+func readSettings(data []byte, manifest bool) settingsLayer {
 	if !phpJSONValid(data) {
 		return settingsLayer{vendor: vendorLayer{state: layerUnknown},
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
@@ -154,12 +159,12 @@ func readSettings(data []byte) settingsLayer {
 	}
 	config := lastMember(trimmed, "config")
 	var layer settingsLayer
-	if jsonNull(config) {
+	if config == nil {
 		return layer
 	}
 	if config[0] != '{' {
-		// A list, empty or not, or a scalar is outside the schema's object.
-		if phpEmptyArray(config) {
+		// null, a list, empty or not, or a scalar is outside the schema's object.
+		if !manifest && (jsonNull(config) || phpEmptyArray(config)) {
 			return layer
 		}
 		return unknownLayer
@@ -173,6 +178,9 @@ func readSettings(data []byte) settingsLayer {
 	}
 	if allow := lastMember(config, "allow-plugins"); allow != nil {
 		layer.allow = readAllowPlugins(allow)
+		if manifest && allow[0] == '[' {
+			layer.allow = allowLayer{state: layerUnknown}
+		}
 	}
 	if lock := lastMember(config, "lock"); lock != nil {
 		switch string(lock) {

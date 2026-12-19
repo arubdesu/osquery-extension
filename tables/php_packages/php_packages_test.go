@@ -324,6 +324,24 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 	}
 }
 
+// TestAComposerJSONOutsideTheSchemaDecidesNothing: a composer.json whose config is null or an
+// empty list, or whose allow-plugins is an empty list, is one Composer refuses, so it does not
+// leave the home's allow-plugins in place or replace it, and plugin_allowed is withheld and
+// counted.
+func TestAComposerJSONOutsideTheSchemaDecidesNothing(t *testing.T) {
+	for _, project := range []string{`{"config":null}`, `{"config":[]}`, `{"config":{"allow-plugins":[]}}`} {
+		home, _ := projectWith(t, map[string]string{manifestFile: project, lockFile: lockWith(installersEntry)})
+		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), `{"config":{"allow-plugins":true}}`)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
+			t.Errorf("%s: packages = %v", project, got)
+		}
+		if !hasWarning(rows, manifestFile, warnSettingsUnusable) || !hasWarning(rows, lockFile, warnValuesDropped) {
+			t.Errorf("%s: warnings = %v", project, warnings(rows))
+		}
+	}
+}
+
 // TestAnUnusableSettingsFileIsReported: a home config.json Composer would read differently makes
 // plugin_allowed NULL, counted in the lock file's values_dropped, with php_settings_unusable about
 // config.json, and the lock file's rows incomplete.

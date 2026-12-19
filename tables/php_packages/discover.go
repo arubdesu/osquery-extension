@@ -85,7 +85,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	switch file {
 	case manifestFile:
 		return projectscan.Parsed[parseResult]{Value: parseResult{Present: true,
-			Settings: readSettings(data)}}
+			Settings: readSettings(data, true)}}
 	case pharFile:
 		digest := sha256.Sum256(data)
 		return projectscan.Parsed[parseResult]{Value: parseResult{Present: true,

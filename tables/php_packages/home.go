@@ -340,7 +340,7 @@ func readSettingsFile(home, owner string, storage fsscan.ErrClass, dirRel,
 	if !present {
 		return settingsLayer{}, false, nil
 	}
-	layer := readSettings(data)
+	layer := readSettings(data, file == manifestFile)
 	if layer.unusable() {
 		return layer, true, &projectscan.Warning{Code: warnSettingsUnusable}
 	}

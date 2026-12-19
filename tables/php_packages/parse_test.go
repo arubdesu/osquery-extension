@@ -146,6 +146,7 @@ func TestReadSettings(t *testing.T) {
 		`{}`:                                      {},
 		`{"config":{}}`:                           {},
 		`{"config":[]}`:                           {},
+		`{"config":null}`:                         {},
 		`{"Config":{"vendor-dir":"x"}}`:           {},
 		`{"config":{"Vendor-Dir":"x"}}`:           {},
 		`{"config":{"vendor-dir":"x"}}`:           {vendor: vendorLayer{state: layerSet, value: "x"}},
@@ -159,27 +160,40 @@ func TestReadSettings(t *testing.T) {
 			state: layerSet, rules: []allowRule{{"a/b", false}, {"c/*", false}}}},
 		`{"config":"x"}`: unknownLayer,
 	} {
-		if got := readSettings([]byte(document)); !reflect.DeepEqual(got, want) {
+		if got := readSettings([]byte(document), false); !reflect.DeepEqual(got, want) {
 			t.Errorf("readSettings(%s) = %+v, want %+v", document, got, want)
 		}
 	}
-	if got := readSettings([]byte(`[]`)); !got.unparsed {
+	if got := readSettings([]byte(`[]`), false); !got.unparsed {
 		t.Errorf("a list is %+v, want unparsed", got)
+	}
+	for document, want := range map[string]settingsLayer{
+		`{}`:                                {},
+		`{"config":{}}`:                     {},
+		`{"config":null}`:                   unknownLayer,
+		`{"config":[]}`:                     unknownLayer,
+		`{"config":{"allow-plugins":[]}}`:   {allow: allowLayer{state: layerUnknown}},
+		`{"config":{"allow-plugins":{}}}`:   {allow: allowLayer{state: layerSet}},
+		`{"config":{"allow-plugins":true}}`: {allow: allowLayer{state: layerSet, isBoolean: true, boolean: true}},
+	} {
+		if got := readSettings([]byte(document), true); !reflect.DeepEqual(got, want) {
+			t.Errorf("readSettings(%s) as a composer.json = %+v, want %+v", document, got, want)
+		}
 	}
 }
 
 // TestMergeSettings: array_merge(project, home, project) keeps the project's order and values and
 // appends the home's other patterns.
 func TestMergeSettings(t *testing.T) {
-	home := readSettings([]byte(`{"config":{"allow-plugins":{"b/*":true,"a/a":true},"vendor-dir":"h"}}`))
-	project := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":false,"c/c":true}}}`))
+	home := readSettings([]byte(`{"config":{"allow-plugins":{"b/*":true,"a/a":true},"vendor-dir":"h"}}`), false)
+	project := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":false,"c/c":true}}}`), false)
 	got := mergeSettings(home, homeConfigFile, project, manifestFile)
 	want := []allowRule{{"a/a", false}, {"c/c", true}, {"b/*", true}}
 	if !reflect.DeepEqual(got.allow.rules, want) || got.vendor.value != "h" || got.vendorSetBy != homeConfigFile {
 		t.Errorf("merged = %+v", got)
 	}
-	decided := readSettings([]byte(`{"config":{"allow-plugins":true,"lock":true,"vendor-dir":"p"}}`))
-	for _, opaque := range []settingsLayer{readSettings([]byte(`{`)), readSettings([]byte(`"x"`))} {
+	decided := readSettings([]byte(`{"config":{"allow-plugins":true,"lock":true,"vendor-dir":"p"}}`), false)
+	for _, opaque := range []settingsLayer{readSettings([]byte(`{`), false), readSettings([]byte(`"x"`), false)} {
 		got = mergeSettings(opaque, homeConfigFile, decided, manifestFile)
 		if got.allow.state != layerUnknown || got.allowFrom != homeConfigFile ||
 			got.lock.state != layerUnknown || got.lockFrom != homeConfigFile || got.vendor.value != "p" {
@@ -434,7 +448,7 @@ func TestParseBoundsAllocations(t *testing.T) {
 		patterns.WriteString(`"a/` + strconv.Itoa(index) + `":true,`)
 	}
 	settings := []byte(`{"config":{"allow-plugins":{` + patterns.String() + `"b":true}}}`)
-	if got := readSettings(settings); got.allow.state != layerUnknown {
+	if got := readSettings(settings, false); got.allow.state != layerUnknown {
 		t.Errorf("a file past the pattern cap = %+v", got.allow)
 	}
 }
@@ -519,7 +533,7 @@ func TestRealFixtures(t *testing.T) {
 	}
 	for _, path := range []string{"composer-2.9/symfony-demo/composer.json",
 		"composer-2.6/serendipity/composer.json"} {
-		if layer := readSettings(read(path)); layer.allow.state != layerSet || len(layer.allow.rules) == 0 {
+		if layer := readSettings(read(path), true); layer.allow.state != layerSet || len(layer.allow.rules) == 0 {
 			t.Errorf("%s: %+v", path, layer)
 		}
 	}
