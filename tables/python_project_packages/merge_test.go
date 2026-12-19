@@ -2863,7 +2863,8 @@ func TestPoetryMarkerStrings(t *testing.T) {
 
 // TestPoetryMarkerStringsOnce: Poetry reads a package's groups as a set and caches
 // `parse_marker`, so a group named many times, or many groups with one marker string, read the
-// marker once.
+// marker once, and a conjunction of 5,000 comparisons, past what poetryWorkExpands allows, is
+// counted once.
 func TestPoetryMarkerStringsOnce(t *testing.T) {
 	marker := strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 5000), " and ")
 	repeated := strings.TrimSuffix(strings.Repeat(`"main", `, 20000), ", ")
@@ -2879,8 +2880,8 @@ func TestPoetryMarkerStringsOnce(t *testing.T) {
 	} {
 		start := time.Now()
 		result := parsePoetry([]byte(poetryLock("2.1", lock)))
-		if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 {
-			t.Errorf("%+v, want one package", result)
+		if result.Malformed || result.Unchecked != 1 || len(result.Entries) != 1 {
+			t.Errorf("%+v, want one package and one value unchecked", result)
 		}
 		checkElapsed(t, "the file", start)
 	}

@@ -236,6 +236,13 @@ func TestPoetryDependencyMarkerExpansion(t *testing.T) {
 		wantUnchecked bool
 	}{
 		{fmt.Sprintf(`{version = "*", markers = '%s'}`, cnf), false},
+		// Six parenthesized pairs of distinct names, which poetry-core 2.5.0 reads in 9.6 seconds
+		// (Grok).
+		{`{version = "*", markers = '(os_name == "v0a" or sys_platform == "v0b") and ` +
+			`(sys_platform == "v1a" or platform_machine == "v1b") and (platform_machine == "v2a" or ` +
+			`platform_system == "v2b") and (platform_system == "v3a" or platform_version == "v3b") ` +
+			`and (platform_version == "v4a" or implementation_name == "v4b") and ` +
+			`(implementation_name == "v5a" or platform_python_implementation == "v5b")'}`, true},
 		{fmt.Sprintf(`{version = "*", markers = '%s', python = ">=3.8"}`, cnf), true},
 		{fmt.Sprintf(`{version = "*", markers = '%s', platform = "linux"}`, cnf), true},
 		{fmt.Sprintf(`{version = "*", python = "%s"}`, strings.Join(branches, " || ")), true},

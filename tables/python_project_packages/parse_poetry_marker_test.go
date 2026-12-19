@@ -42,8 +42,11 @@ func TestPoetryCoreMarkerCases(t *testing.T) {
 		`platform_release|implementation_version)|(?:python_version|python_full_version|` +
 		`platform_release|implementation_version)\s*(?:not )?in[\s'"]`)
 	// Five `or`s of conjunctions give a conjunctive normal form whose `dnf` may build more than
-	// poetryExpansionCap terms before poetry-core simplifies it, so they are read and flagged.
-	expanded := map[int]bool{8: true, 190: true, 192: true, 331: true, 332: true}
+	// poetryExpansionCap terms before poetry-core simplifies it, and five have two terms whose
+	// widths let poetryWorkExpands estimate more work than it allows, so they are read and flagged.
+	// poetry-core 2.5.0 reads each of the ten in under 0.1 seconds.
+	expanded := map[int]bool{8: true, 190: true, 192: true, 328: true, 329: true, 330: true,
+		331: true, 332: true, 339: true, 341: true}
 	flagged := 0
 	for index, testCase := range cases.Markers {
 		marker, want := testCase[0].(string), testCase[1].(bool)
@@ -56,8 +59,8 @@ func TestPoetryCoreMarkerCases(t *testing.T) {
 			flagged++
 		}
 	}
-	if flagged != 20 {
-		t.Errorf("%d read cases flagged, want 20", flagged)
+	if flagged != 25 {
+		t.Errorf("%d read cases flagged, want 25", flagged)
 	}
 	for _, testCase := range cases.Version {
 		constraint, pep440, want := testCase[0].(string), testCase[1].(bool), testCase[2].(bool)
@@ -312,8 +315,11 @@ func TestPoetryMarkerIsBounded(t *testing.T) {
 
 // TestPoetryMarkerExpansion: poetry-core's `union` builds the product of the conjunctions of each
 // `or` with `cnf`, and of the disjunctions of each `and` with `dnf`, before it simplifies, so a
-// marker whose clauses or terms multiply past 4,096 is unchecked, while a long conjunction or
-// disjunction, which builds one form linearly, is read (CodeRabbit).
+// marker whose clauses or terms multiply past 4,096 is unchecked. Each `of` call compares its
+// operands in pairs, and builds the `union` of what two terms do not share, so a marker whose
+// operand count and term widths pass poetryWorkExpands is unchecked too: in poetry-core 2.5.0, six
+// parenthesized pairs of distinct names take 9.6 seconds (Grok), an `or` of 1,024 `extra`
+// comparisons 16 seconds, and the same `or` beside one comparison 16 seconds.
 func TestPoetryMarkerExpansion(t *testing.T) {
 	join := func(count int, format, separator string) string {
 		var parts []string
@@ -324,16 +330,28 @@ func TestPoetryMarkerExpansion(t *testing.T) {
 	}
 	pair := `os_name == "a%d" and sys_platform == "b%d"`
 	choice := `(os_name == "a%d" or sys_platform == "b%d")`
+	extras := join(512, `extra == "a%d" or extra == "b%d"`, " or ")
+	grok := `(os_name == "v0a" or sys_platform == "v0b") and (sys_platform == "v1a" or ` +
+		`platform_machine == "v1b") and (platform_machine == "v2a" or platform_system == "v2b") and ` +
+		`(platform_system == "v3a" or platform_version == "v3b") and (platform_version == "v4a" or ` +
+		`implementation_name == "v4b") and (implementation_name == "v5a" or ` +
+		`platform_python_implementation == "v5b")`
 	for marker, wantUnchecked := range map[string]bool{
 		join(2, pair, " or "):  false,
 		join(3, pair, " or "):  true,
 		join(12, pair, " or "): true,
-		`(os_name == "a" or os_name == "b") and sys_platform == "c"`:              false,
-		join(12, choice, " and "):                                                 false,
-		join(13, choice, " and "):                                                 true,
-		"(" + join(13, pair, " or ") + `) and os_name == "x"`:                     true,
-		strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 5000), " and "): false,
-		strings.TrimSuffix(strings.Repeat(`os_name == "nt" or `, 5000), " or "):   false,
+		`(os_name == "a" or os_name == "b") and sys_platform == "c"`: false,
+		join(4, choice, " and "):  false,
+		join(5, choice, " and "):  true,
+		grok:                      true,
+		join(13, choice, " and "): true,
+		"(" + join(13, pair, " or ") + `) and os_name == "x"`: true,
+		extras:                                true,
+		`os_name == "x" and (` + extras + ")": true,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 256), " and "): false,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" or `, 256), " or "):   false,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" and `, 257), " and "): true,
+		strings.TrimSuffix(strings.Repeat(`os_name == "nt" or `, 257), " or "):   true,
 	} {
 		ok, unchecked := poetryMarker(marker)
 		if !ok || unchecked != wantUnchecked {

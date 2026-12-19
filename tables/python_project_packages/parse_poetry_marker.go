@@ -217,11 +217,16 @@ func (parser *poetryMarkerParser) marker() bool {
 // when that is a conjunction, the disjunctive normal form with `dnf`, which takes the product of
 // the disjunctions of each `and`, each before it simplifies anything, so a marker such as
 // `a1 and b1 or a2 and b2 or ...` or `(a1 or b1) and (a2 or b2) and ...` takes time exponential
-// in its length. A product with a count of one, such as a long conjunction beside one comparison,
-// is linear, so only a product of two counts of two or more is checked against the cap. The
-// largest marker in poetry-core 2.5.0's own tests builds 180 clauses and 864 terms. `dnf` then
-// reads what `cnf` returns, after `MultiMarker.of` and `MarkerUnion.of` simplify it, which this
-// table does not port, so that step is bounded by poetryForms.cnfThenDNF instead.
+// in its length. A product with a count of one, such as a conjunction beside one comparison,
+// builds one form, so only a product of two counts of two or more is checked against the cap. `dnf`
+// then reads what `cnf` returns, after `MultiMarker.of` and `MarkerUnion.of` simplify it, which
+// this table does not port, so that step is bounded by poetryForms.cnfThenDNF instead. Each `of`
+// call also compares its operands in pairs until nothing merges, which costs up to the cube of
+// their count, and for two conjunctions or two disjunctions that share a comparison it builds the
+// `union` or `intersection` of the rest, whose `dnf` or `cnf` takes up to 2 to the power of the
+// product of their sizes. poetryWorkExpands bounds both. In poetry-core 2.5.0, six parenthesized
+// `or` pairs joined by `and` take 9.6 seconds and seven more than 100, and an `or` of 1,024
+// `extra` comparisons 16 seconds.
 const poetryExpansionCap = 1 << 12
 
 // poetryForms are the clause count of a marker's conjunctive normal form, the term count of its
@@ -235,16 +240,57 @@ const poetryExpansionCap = 1 << 12
 // marker whose estimate is past poetryExpansionCap is counted in values_unchecked rather than
 // refused, as poetry-core may simplify it first. termWidth is the most comparisons in one term of
 // the disjunctive normal form, and size the count of comparisons, which bound what `intersection`
-// builds from the marker (poetryIntersectionExpands).
-type poetryForms struct{ clauses, terms, width, cnfThenDNF, termWidth, size int }
+// builds from the marker (poetryIntersectionExpands). width2 and termWidth2 are the second most
+// comparisons in a clause and in a term, 0 when there is one clause or one term.
+type poetryForms struct {
+	clauses, terms, width, cnfThenDNF, termWidth, size int
+	width2, termWidth2                                 int
+}
 
 // poetryLeaf is the poetryForms of one comparison.
 var poetryLeaf = poetryForms{clauses: 1, terms: 1, width: 1, cnfThenDNF: 1, termWidth: 1, size: 1}
 
-// unionExpands reports whether `union`, which `parse_marker` ends with, may build more than
-// poetryExpansionCap terms with `dnf` from what `cnf` returns.
+// unionExpands reports whether `union`, which `parse_marker` ends with, or the `dnf` that
+// `Dependency`'s `marker` setter runs on what it returns (`convert_markers`), may build more than
+// poetryExpansionCap terms, or take more work than poetryWorkExpands allows in `MultiMarker.of`
+// over the clauses, `MarkerUnion.of` over one clause's comparisons, `MultiMarker.of` over one
+// term's comparisons, or `MarkerUnion.of` over the terms of the marker as written.
 func (forms poetryForms) unionExpands() bool {
-	return forms.clauses > 1 && forms.cnfThenDNF > poetryExpansionCap
+	return forms.clauses > 1 && forms.cnfThenDNF > poetryExpansionCap ||
+		poetryWorkExpands(forms.clauses, forms.width, forms.width2) ||
+		poetryWorkExpands(forms.width, 1, 1) || poetryWorkExpands(forms.termWidth, 1, 1) ||
+		poetryWorkExpands(forms.terms, forms.termWidth, forms.termWidth2)
+}
+
+// poetryWorkExpands reports whether an `of` call over count operands, whose two largest have
+// width and second comparisons, may take more than poetryExpansionCap squared steps: the cube of
+// count for its pairwise passes, times 2 to the power of (width-1)*(second-1) for the `dnf` or
+// `cnf` that `union_simplify` or `intersect_simplify` builds from the comparisons two operands do
+// not share. Below two comparisons an operand has nothing for them to build.
+func poetryWorkExpands(count, width, second int) bool {
+	limit := int64(poetryExpansionCap) * poetryExpansionCap
+	work := int64(min(count, poetryExpansionCap+1))
+	work *= work * work
+	for range max(0, (width-1)*(second-1)) {
+		if work > limit {
+			break
+		}
+		work *= 2
+	}
+	return work > limit
+}
+
+// poetrySecond returns the second largest sum of one count from each of two lists, given the
+// largest and second largest of each, 0 for a list of one, up to poetryExpansionCap and one more.
+func poetrySecond(largest, second, otherLargest, otherSecond int) int {
+	result := 0
+	if second > 0 {
+		result = second + otherLargest
+	}
+	if otherSecond > 0 {
+		result = max(result, largest+otherSecond)
+	}
+	return min(result, poetryExpansionCap+1)
 }
 
 // poetryIntersectionExpands reports whether poetry-core 2.5.0's `intersection` of markers, each
@@ -258,7 +304,9 @@ func (forms poetryForms) unionExpands() bool {
 // sum of the widths, and `cnf` builds up to that sum to the power of the term count. When
 // `intersection` returns what `cnf` returns, it is no more complex than the conjunction, so the
 // setter's `dnf` builds at most the product of clause widths whose sum is the markers' size and
-// each at most the term count, below 3 to the power of a third of the size.
+// each at most the term count, below 3 to the power of a third of the size. The `MarkerUnion.of`
+// in `dnf` over the conjunction's terms, each of up to the sum of the widths, is bounded by
+// poetryWorkExpands.
 func poetryIntersectionExpands(markers ...poetryForms) bool {
 	terms, width, size := 1, 0, 0
 	for _, forms := range markers {
@@ -272,7 +320,8 @@ func poetryIntersectionExpands(markers ...poetryForms) bool {
 	}
 	base := min(terms, 3)
 	return poetryPower(width, terms) > poetryExpansionCap ||
-		poetryPower(base, (size+base-1)/base) > poetryExpansionCap
+		poetryPower(base, (size+base-1)/base) > poetryExpansionCap ||
+		poetryWorkExpands(terms, width, width)
 }
 
 // poetryPower raises base to the power of exponent, up to poetryExpansionCap and one more.
@@ -312,6 +361,10 @@ func (group *poetryMarkerGroup) atom(forms poetryForms) (expanded bool) {
 		return false
 	}
 	group.conjunction.clauses = min(group.conjunction.clauses+forms.clauses, poetryExpansionCap+1)
+	group.conjunction.width2 = max(min(group.conjunction.width, forms.width),
+		group.conjunction.width2, forms.width2)
+	group.conjunction.termWidth2 = poetrySecond(group.conjunction.termWidth,
+		group.conjunction.termWidth2, forms.termWidth, forms.termWidth2)
 	group.conjunction.width = max(group.conjunction.width, forms.width)
 	group.conjunction.termWidth = min(group.conjunction.termWidth+forms.termWidth,
 		poetryExpansionCap+1)
@@ -331,6 +384,10 @@ func (group *poetryMarkerGroup) or() (expanded bool) {
 		return false
 	}
 	group.branches.terms = min(group.branches.terms+group.conjunction.terms, poetryExpansionCap+1)
+	group.branches.width2 = poetrySecond(group.branches.width, group.branches.width2,
+		group.conjunction.width, group.conjunction.width2)
+	group.branches.termWidth2 = max(min(group.branches.termWidth, group.conjunction.termWidth),
+		group.branches.termWidth2, group.conjunction.termWidth2)
 	group.branches.width = min(group.branches.width+group.conjunction.width, poetryExpansionCap+1)
 	group.branches.termWidth = max(group.branches.termWidth, group.conjunction.termWidth)
 	group.branches.size = min(group.branches.size+group.conjunction.size, poetryExpansionCap+1)
