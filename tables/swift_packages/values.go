@@ -1,0 +1,179 @@
+package swift_packages
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// The grammars a reported value must match. A value that fails is dropped and counted, never
+// rewritten.
+var (
+	// identityRe is a package identity as SwiftPM derives one from a location (the last path
+	// component with .git removed, lowercased, PackageIdentityParser in
+	// Sources/PackageModel/PackageIdentity.swift) or a registry identity, scope.name. SwiftPM
+	// decodes an identity in Package.resolved and the workspace state as any string and compares
+	// identities without regard to case.
+	identityRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	// nameRe is a package name, the name a version 1 pin or the workspace state records.
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	// versionRe is a version in the form TSCUtility's Version(versionString:) reads it and its
+	// description writes it back: three decimal identifiers with no leading zero, then optional
+	// pre-release and build identifiers of ASCII letters, digits and `-`, each part separated by
+	// `.`. A version Version reads that its description writes differently, such as 01.2.3, is
+	// dropped.
+	versionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})` +
+		`(-[0-9A-Za-z.-]*)?(\+[0-9A-Za-z.-]*)?$`)
+	// versionReadRe is a version Version(versionString:) reads (Sources/TSCUtility/Version.swift
+	// in swift-tools-support-core at swift-6.4.4-RELEASE): ASCII, three identifiers of decimal
+	// digits before the first `-` or `+`, then identifiers of letters, digits and `-`. Each core
+	// identifier must fit in an Int, which 18 digits always does.
+	versionReadRe = regexp.MustCompile(`^[0-9]{1,18}\.[0-9]{1,18}\.[0-9]{1,18}` +
+		`(-[0-9A-Za-z.-]*)?(\+[0-9A-Za-z.-]*)?$`)
+	// versionCoreRe is the core of a version, the text before the first `-` or `+`.
+	versionCoreRe = regexp.MustCompile(`^[^-+]*`)
+	// revisionRe is a git commit, SHA-1 or SHA-256, in lowercase hexadecimal as git writes it.
+	revisionRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	// branchRe is a branch name of the characters git allows that are common in branch names.
+	branchRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,254}$`)
+	// targetRe is a binary target's name.
+	targetRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	// checksumRe is an artifact's checksum, the SHA-256 digest SwiftPM computes, in lowercase
+	// hexadecimal.
+	checksumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// hostRe is a host name of lowercase ASCII letters, digits, `-` and `.`, with an optional port.
+	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
+	// userRe and pathRe are the user and path of a location this table reads a host from.
+	userRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	pathRe = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
+)
+
+// valid reports whether a value matches its grammar and contains no known credential format.
+func valid(value string, grammar *regexp.Regexp) bool {
+	return grammar.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+}
+
+// versionVerdict says what SwiftPM and this table make of a version string.
+type versionVerdict int
+
+const (
+	// versionReported is a version SwiftPM reads and writes back as it is, which is reported.
+	versionReported versionVerdict = iota
+	// versionNotReported is a version SwiftPM reads, which this table does not report: one its
+	// description writes differently, one with a known credential format, or one whose core does
+	// not fit the digits this table checks.
+	versionNotReported
+	// versionRefused is a version SwiftPM certainly refuses, so the file is malformed.
+	versionRefused
+)
+
+// checkVersion decides a version string. Version(versionString:) refuses a string that is not
+// ASCII, whose core, the text before the first `-` or `+`, is not three `.`-separated
+// identifiers that Int reads, or whose other identifiers have a character that is not a letter,
+// a digit or `-`.
+func checkVersion(version string) versionVerdict {
+	switch {
+	case valid(version, versionRe):
+		return versionReported
+	case versionReadRe.MatchString(version):
+		return versionNotReported
+	}
+	for _, char := range []byte(version) {
+		if char >= 0x80 || !(char == '.' || char == '-' || char == '+' || char >= '0' && char <= '9' ||
+			char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z') {
+			return versionRefused
+		}
+	}
+	core := strings.Split(versionCoreRe.FindString(version), ".")
+	if len(core) != 3 {
+		return versionRefused
+	}
+	for _, identifier := range core {
+		if identifier == "" || strings.Trim(identifier, "0123456789") != "" {
+			return versionRefused
+		}
+	}
+	// Three numeric identifiers too long for this table's check, which Int may still read.
+	return versionNotReported
+}
+
+// derivedIdentity is the identity SwiftPM derives from a version 1 pin's repositoryURL
+// (PackageIdentityParser.computeDefaultName in Sources/PackageModel/PackageIdentity.swift): the
+// text after the last `/`, a trailing `/` passed over, with a .git suffix removed, lowercased.
+// Only an ASCII location is derived, so lowercasing it is the same in Swift and Go.
+func derivedIdentity(location string) (string, bool) {
+	for _, char := range []byte(location) {
+		if char >= 0x80 {
+			return "", false
+		}
+	}
+	end := strings.TrimSuffix(location, "/")
+	last := end[strings.LastIndexByte(end, '/')+1:]
+	return strings.ToLower(strings.TrimSuffix(last, ".git")), true
+}
+
+// hostVerdict says what this table makes of a remote location.
+type hostVerdict int
+
+const (
+	// hostRead is a location in a form this table reads, whose host is reported.
+	hostRead hostVerdict = iota
+	// hostUnchecked is a location in a form this table does not read, so no host is reported.
+	hostUnchecked
+	// hostDropped is a location with a password, a user name other than git, a query, a fragment
+	// or a known credential format, so no host is reported.
+	hostDropped
+)
+
+// locationHost reads the host of a git or download location in the forms this table reads:
+// https://host/path, http://host/path, ssh://[git@]host/path, git://host/path, and the scp form
+// git@host:path, each host with an optional port and the path of plain characters. Any other
+// form is hostUnchecked, and git decides it by rules this table does not model.
+func locationHost(location string) (string, hostVerdict) {
+	if redact.ContainsDistinctiveToken(location) || strings.ContainsAny(location, "?#") {
+		return "", hostDropped
+	}
+	scheme, rest, hasScheme := strings.Cut(location, "://")
+	if !hasScheme {
+		// The scp form: user@host:path, with no `/` before the `:`.
+		userHost, path, ok := strings.Cut(location, ":")
+		user, host, hasUser := strings.Cut(userHost, "@")
+		if !ok || !hasUser || strings.Contains(userHost, "/") {
+			return "", hostUnchecked
+		}
+		if user != "git" {
+			if userRe.MatchString(user) {
+				return "", hostDropped
+			}
+			return "", hostUnchecked
+		}
+		if !hostRe.MatchString(host) || strings.Contains(host, ":") || !pathRe.MatchString(path) {
+			return "", hostUnchecked
+		}
+		return host, hostRead
+	}
+	switch scheme {
+	case "https", "http", "ssh", "git":
+	default:
+		return "", hostUnchecked
+	}
+	authority, path, _ := strings.Cut(rest, "/")
+	if userinfo, host, hasUser := strings.Cut(authority, "@"); hasUser {
+		if scheme != "ssh" || userinfo != "git" {
+			return "", hostDropped
+		}
+		authority = host
+	}
+	if !hostRe.MatchString(authority) || !pathRe.MatchString(path) {
+		return "", hostUnchecked
+	}
+	return authority, hostRead
+}
+
+// localPath reports whether a location is a path Basics.AbsolutePath(validating:) reads as
+// absolute on macOS and Linux, a path starting with `/`. SwiftPM refuses a local package whose
+// location is not one.
+func localPath(location string) bool {
+	return strings.HasPrefix(location, "/")
+}

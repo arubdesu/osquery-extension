@@ -28,6 +28,7 @@ import (
 	"github.com/macadmins/osquery-extension/tables/puppet"
 	"github.com/macadmins/osquery-extension/tables/socpower"
 	"github.com/macadmins/osquery-extension/tables/sofa"
+	swiftpackages "github.com/macadmins/osquery-extension/tables/swift_packages"
 	terraformproviders "github.com/macadmins/osquery-extension/tables/terraform_providers"
 	"github.com/macadmins/osquery-extension/tables/thermalthrottling"
 	"github.com/macadmins/osquery-extension/tables/touchid"
@@ -118,6 +119,11 @@ func main() {
 			"js_packages", jspackages.JSPackagesColumns(),
 			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
 				return jspackages.JSPackagesGenerate(ctx, queryContext, *flSocketPath)
+			}))
+		plugins = append(plugins, newTable(
+			"swift_packages", swiftpackages.SwiftPackagesColumns(),
+			func(ctx context.Context, queryContext table.QueryContext) ([]map[string]string, error) {
+				return swiftpackages.SwiftPackagesGenerate(ctx, queryContext, *flSocketPath)
 			}))
 	}
 

@@ -1,0 +1,506 @@
+package swift_packages
+
+import (
+	"strconv"
+	"strings"
+)
+
+// workspace-state.json is read as WorkspaceStateStorage.load in Sources/Workspace/Workspace+State.swift
+// at swift-6.4.4-RELEASE reads it. SwiftPM always writes version 7, reads 1 to 4 with one decoder
+// and 5, 6 and 7 with their own, and refuses any other version. A file it cannot read is
+// discarded and rebuilt at the next resolve. This table reads versions 5, 6 and 7. Each has an
+// object with dependencies and artifacts, and version 7 adds prebuilts. A dependency has a
+// packageRef (identity, kind, location, name), a subpath, a basedOn and a state named local or
+// fileSystem, checkout or sourceControlCheckout, registryDownload, edited or custom. An artifact
+// has a packageRef, a targetName, a source (local, or remote with a url and checksum), an absolute
+// path and, from version 6, a kind. Two dependencies with one identity, or two artifacts with one
+// identity and target name, are refused (ManagedDependencies and ManagedArtifacts in
+// ManagedDependency.swift and ManagedArtifact.swift).
+
+// The state column's values on an installed row.
+const (
+	stateCheckout         = "checkout"
+	stateRegistryDownload = "registry_download"
+	stateLocal            = "local"
+	stateEdited           = "edited"
+	stateCustom           = "custom"
+)
+
+// The artifact_kind column's values.
+const (
+	artifactXCFramework = "xcframework"
+	artifactArchive     = "artifacts_archive"
+	artifactUnknown     = "unknown"
+)
+
+// artifactTypes are the artifact bundle types SwiftPM keeps (ArtifactsArchiveMetadata.ArtifactType
+// in Sources/PackageModel/ArtifactsArchiveMetadata.swift). A version 7 file's other types are
+// dropped by SwiftPM as it decodes them (compactMap in Workspace+State.swift).
+var artifactTypes = map[string]bool{"executable": true, "staticLibrary": true, "swiftSDK": true,
+	"experimentalWindowsDLL": true, "crossCompilationDestination": true}
+
+// parseState reads a workspace-state.json.
+func parseState(data []byte) parseResult {
+	if err := checkDocument(data); err != nil {
+		return refusal(err)
+	}
+	top, ok := objectOf(data)
+	if !ok {
+		return parseResult{Malformed: true}
+	}
+	version, err := fileVersion(top)
+	if err != nil {
+		return refusal(err)
+	}
+	switch {
+	case version >= 1 && version <= 4:
+		return parseResult{Unsupported: true, FileVersion: strconv.Itoa(version)}
+	case version < 5 || version > 7:
+		return parseResult{Unsupported: true}
+	}
+	result := parseResult{FileVersion: strconv.Itoa(version)}
+	container, err := requiredObject(top, "object")
+	if err != nil {
+		return refusal(err)
+	}
+	if version == 7 {
+		// Prebuilt swift-syntax libraries for macros, which this table does not list.
+		if !elements(container["prebuilts"], func([]byte) bool { result.Dropped++; return true }) {
+			return parseResult{Malformed: true}
+		}
+	}
+	seen := make(map[string]struct{})
+	var failure error
+	isArray := elements(container["dependencies"], func(raw []byte) bool {
+		if len(result.Entries) >= maxEntriesPerFile {
+			result.Truncated = true
+			return false
+		}
+		var dependency entry
+		var identityKey string
+		dependency, identityKey, failure = readDependency(raw, true, &result)
+		if failure != nil {
+			return false
+		}
+		if _, duplicate := seen[identityKey]; duplicate {
+			failure = errMalformed
+			return false
+		}
+		seen[identityKey] = struct{}{}
+		if dependency.Identity == "" {
+			result.Dropped++
+			return true
+		}
+		dependency.Source, dependency.FileVersion = sourceInstalled, result.FileVersion
+		result.Entries = append(result.Entries, dependency)
+		return true
+	})
+	if !isArray {
+		return parseResult{Malformed: true}
+	}
+	if failure != nil {
+		return refusal(failure)
+	}
+	seen = make(map[string]struct{})
+	isArray = elements(container["artifacts"], func(raw []byte) bool {
+		if len(result.Entries) >= maxEntriesPerFile {
+			result.Truncated = true
+			return false
+		}
+		var artifact entry
+		var artifactKey string
+		artifact, artifactKey, failure = readArtifact(raw, version, &result)
+		if failure != nil {
+			return false
+		}
+		if _, duplicate := seen[artifactKey]; duplicate {
+			failure = errMalformed
+			return false
+		}
+		seen[artifactKey] = struct{}{}
+		if artifact.Identity == "" {
+			result.Dropped++
+			return true
+		}
+		artifact.Source, artifact.FileVersion = sourceArtifact, result.FileVersion
+		result.Entries = append(result.Entries, artifact)
+		return true
+	})
+	if !isArray {
+		return parseResult{Malformed: true}
+	}
+	if failure != nil {
+		return refusal(failure)
+	}
+	return result
+}
+
+// readPackageRef reads a dependency's or an artifact's packageRef into target: its identity, its
+// name and resolved_kind, and the host of a remote location. identityKey is the identity
+// lowercased, which SwiftPM compares by. A reference whose identity or kind this table does not
+// report leaves target's identity empty.
+func readPackageRef(members object, target *entry, result *parseResult) (identityKey string, err error) {
+	ref, err := requiredObject(members, "packageRef")
+	if err != nil {
+		return "", err
+	}
+	identity, err := requiredString(ref, "identity")
+	if err != nil {
+		return "", err
+	}
+	kind, err := requiredString(ref, "kind")
+	if err != nil {
+		return "", err
+	}
+	location, err := requiredString(ref, "location")
+	if err != nil {
+		return "", err
+	}
+	name, err := requiredString(ref, "name")
+	if err != nil {
+		return "", err
+	}
+	if !asciiOnly(identity) {
+		return "", errUnsupported
+	}
+	identityKey = strings.ToLower(identity)
+	reported := true
+	switch kind {
+	case refRoot, refFileSystem, refLocalSourceControl:
+		if !localPath(location) {
+			return "", errMalformed
+		}
+		target.Kind = kindLocal
+		// A root package is the project itself, not a dependency.
+		reported = kind != refRoot
+	case refRemoteSourceControl:
+		target.Kind = kindRemote
+	case refRegistry:
+		target.Kind = kindRegistry
+	default:
+		return "", errMalformed
+	}
+	if !reported || !valid(identity, identityRe) {
+		*target = entry{}
+		return identityKey, nil
+	}
+	target.Identity = identity
+	if kind == refRemoteSourceControl {
+		readHost(location, target, result)
+	}
+	if valid(name, nameRe) {
+		target.Name = name
+	} else if name != "" {
+		result.DroppedValues++
+	}
+	return identityKey, nil
+}
+
+// readDependency reads one dependency. outer is false for an edited dependency's basedOn, which
+// SwiftPM writes as a dependency whose own basedOn is null, the one form of it this table reads.
+func readDependency(raw []byte, outer bool, result *parseResult) (dependency entry,
+	identityKey string, err error) {
+	members, ok := objectOf(raw)
+	if !ok {
+		return entry{}, "", errMalformed
+	}
+	identityKey, err = readPackageRef(members, &dependency, result)
+	if err != nil {
+		return entry{}, "", err
+	}
+	subpath, err := requiredString(members, "subpath")
+	if err != nil {
+		return entry{}, "", err
+	}
+	// RelativePath(validating:) refuses an absolute path, and how it reads an empty one or one
+	// starting with ~ is not modeled.
+	switch {
+	case strings.HasPrefix(subpath, "/"):
+		return entry{}, "", errMalformed
+	case subpath == "", strings.HasPrefix(subpath, "~"):
+		return entry{}, "", errUnsupported
+	}
+	// The decoder reads basedOn with decode rather than decodeIfPresent, so the key must be there,
+	// and SwiftPM writes it, null unless the dependency is edited.
+	basedOn, present := members["basedOn"]
+	if !present {
+		return entry{}, "", errMalformed
+	}
+	state, err := requiredObject(members, "state")
+	if err != nil {
+		return entry{}, "", err
+	}
+	name, err := requiredString(state, "name")
+	if err != nil {
+		return entry{}, "", err
+	}
+	if !isNull(basedOn) {
+		if !outer || name != "edited" {
+			return entry{}, "", errUnsupported
+		}
+		// SwiftPM decodes basedOn, and refuses the file if it cannot, so it is checked whole.
+		var nested parseResult
+		if _, _, err := readDependency(basedOn, false, &nested); err != nil {
+			return entry{}, "", err
+		}
+	}
+	switch name {
+	case "local", "fileSystem":
+		path, err := requiredString(state, "path")
+		if err != nil {
+			return entry{}, "", err
+		}
+		if !localPath(path) {
+			return entry{}, "", errMalformed
+		}
+		dependency.State = stateLocal
+	case "checkout", "sourceControlCheckout":
+		if err := readCheckout(state, &dependency, result); err != nil {
+			return entry{}, "", err
+		}
+		dependency.State = stateCheckout
+	case "registryDownload":
+		version, err := requiredString(state, "version")
+		if err != nil {
+			return entry{}, "", err
+		}
+		if err := readVersion(version, &dependency, result); err != nil {
+			return entry{}, "", err
+		}
+		if _, _, err := optionalString(state, "scmUrl"); err != nil {
+			return entry{}, "", err
+		}
+		dependency.State = stateRegistryDownload
+	case "edited":
+		// The decoder reads path with decode rather than decodeIfPresent, so the key must be there,
+		// null or an absolute path.
+		path, present := state["path"]
+		if !present {
+			return entry{}, "", errMalformed
+		}
+		if !isNull(path) {
+			text, err := requiredString(state, "path")
+			if err != nil {
+				return entry{}, "", err
+			}
+			if !localPath(text) {
+				return entry{}, "", errMalformed
+			}
+		}
+		dependency.State = stateEdited
+	case "custom":
+		version, err := requiredString(state, "version")
+		if err != nil {
+			return entry{}, "", err
+		}
+		path, err := requiredString(state, "path")
+		if err != nil {
+			return entry{}, "", err
+		}
+		if !localPath(path) {
+			return entry{}, "", errMalformed
+		}
+		if err := readVersion(version, &dependency, result); err != nil {
+			return entry{}, "", err
+		}
+		dependency.State = stateCustom
+	default:
+		return entry{}, "", errMalformed
+	}
+	return dependency, identityKey, nil
+}
+
+// readCheckout reads a checkout's checkoutState as CheckoutState's initializer does: a branch,
+// then a version, then the revision alone. The revision is always there.
+func readCheckout(state object, target *entry, result *parseResult) error {
+	checkout, err := requiredObject(state, "checkoutState")
+	if err != nil {
+		return err
+	}
+	revision, err := requiredString(checkout, "revision")
+	if err != nil {
+		return err
+	}
+	branch, hasBranch, err := optionalString(checkout, "branch")
+	if err != nil {
+		return err
+	}
+	version, hasVersion, err := optionalString(checkout, "version")
+	if err != nil {
+		return err
+	}
+	switch {
+	case hasBranch:
+		readBranch(branch, target, result)
+	case hasVersion:
+		if err := readVersion(version, target, result); err != nil {
+			return err
+		}
+	}
+	readRevision(revision, target, result)
+	return nil
+}
+
+// readArtifact reads one artifact. artifactKey is its identity lowercased and its target name,
+// which SwiftPM refuses two artifacts sharing.
+func readArtifact(raw []byte, version int, result *parseResult) (artifact entry, artifactKey string,
+	err error) {
+	members, ok := objectOf(raw)
+	if !ok {
+		return entry{}, "", errMalformed
+	}
+	identityKey, err := readPackageRef(members, &artifact, result)
+	if err != nil {
+		return entry{}, "", err
+	}
+	target, err := requiredString(members, "targetName")
+	if err != nil {
+		return entry{}, "", err
+	}
+	source, err := requiredObject(members, "source")
+	if err != nil {
+		return entry{}, "", err
+	}
+	path, err := requiredString(members, "path")
+	if err != nil {
+		return entry{}, "", err
+	}
+	if !localPath(path) {
+		return entry{}, "", errMalformed
+	}
+	sourceType, err := requiredString(source, "type")
+	if err != nil {
+		return entry{}, "", err
+	}
+	// The artifact's own location replaces its package's: the row reports where the artifact came
+	// from.
+	artifact.Host = ""
+	checksum, hasChecksum := "", false
+	switch sourceType {
+	case "local":
+		if checksum, hasChecksum, err = optionalString(source, "checksum"); err != nil {
+			return entry{}, "", err
+		}
+		if artifact.Identity != "" {
+			artifact.Kind = kindLocal
+		}
+	case "remote":
+		url, err := requiredString(source, "url")
+		if err != nil {
+			return entry{}, "", err
+		}
+		if checksum, err = requiredString(source, "checksum"); err != nil {
+			return entry{}, "", err
+		}
+		hasChecksum = true
+		if artifact.Identity != "" {
+			artifact.Kind = kindRemote
+			readHost(url, &artifact, result)
+		}
+	default:
+		return entry{}, "", errMalformed
+	}
+	switch version {
+	case 5:
+		// Version 5 records no kind, and SwiftPM takes it from the path's extension
+		// (BinaryModule.Kind.forPath).
+		artifact.ArtifactKind = artifactUnknown
+		switch {
+		case strings.HasSuffix(path, ".xcframework"):
+			artifact.ArtifactKind = artifactXCFramework
+		case strings.HasSuffix(path, ".artifactbundle"):
+			artifact.ArtifactKind = artifactArchive
+		}
+	case 6:
+		kind, err := requiredString(members, "kind")
+		if err != nil {
+			return entry{}, "", err
+		}
+		switch kind {
+		case "xcframework":
+			artifact.ArtifactKind = artifactXCFramework
+		case "artifactsArchive":
+			artifact.ArtifactKind = artifactArchive
+		case "unknown":
+			artifact.ArtifactKind = artifactUnknown
+		default:
+			return entry{}, "", errMalformed
+		}
+	default:
+		if err := readKindV7(members, &artifact, result); err != nil {
+			return entry{}, "", err
+		}
+	}
+	artifactKey = identityKey + "\x00" + target
+	if artifact.Identity == "" {
+		return entry{}, artifactKey, nil
+	}
+	if valid(target, targetRe) {
+		artifact.ArtifactTarget = target
+	} else {
+		result.DroppedValues++
+	}
+	if hasChecksum {
+		if valid(checksum, checksumRe) {
+			artifact.ArtifactChecksum = checksum
+		} else {
+			result.DroppedValues++
+		}
+	}
+	return artifact, artifactKey, nil
+}
+
+// readKindV7 reads a version 7 artifact's kind, which Swift's synthesized enum coding writes as an
+// object with one key naming the case: {"xcframework":{}}, {"artifactsArchive":{}},
+// {"unknown":{}}, or {"typedArtifactsArchive":{"_0":[types]}}. The decoder refuses an object with
+// no key naming a case, or more than one, and ignores a key naming none. This table reads the
+// object with exactly one key, which names a case.
+func readKindV7(members object, target *entry, result *parseResult) error {
+	kind, err := requiredObject(members, "kind")
+	if err != nil {
+		return err
+	}
+	if len(kind) != 1 {
+		return errUnsupported
+	}
+	for name, raw := range kind {
+		payload, ok := objectOf(raw)
+		if !ok {
+			return errMalformed
+		}
+		switch name {
+		case "xcframework":
+			target.ArtifactKind = artifactXCFramework
+		case "artifactsArchive":
+			target.ArtifactKind = artifactArchive
+		case "unknown":
+			target.ArtifactKind = artifactUnknown
+		case "typedArtifactsArchive":
+			target.ArtifactKind = artifactArchive
+			var types []string
+			var failure error
+			isArray := elements(payload["_0"], func(element []byte) bool {
+				value, err := requiredString(object{"type": element}, "type")
+				if err != nil {
+					failure = err
+					return false
+				}
+				if artifactTypes[value] && len(types) <= maxArtifactTypes {
+					types = append(types, value)
+				}
+				return true
+			})
+			if !isArray || failure != nil {
+				return errMalformed
+			}
+			if len(types) > maxArtifactTypes {
+				result.DroppedValues++
+				break
+			}
+			target.ArtifactTypes = strings.Join(types, ",")
+		default:
+			return errUnsupported
+		}
+	}
+	return nil
+}

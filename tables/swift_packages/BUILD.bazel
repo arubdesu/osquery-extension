@@ -1,0 +1,45 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "swift_packages",
+    srcs = [
+        "deriveddata.go",
+        "discover.go",
+        "json.go",
+        "resolved.go",
+        "state.go",
+        "swift_packages.go",
+        "values.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/swift_packages",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/plistxml",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "swift_packages_test",
+    srcs = [
+        "bounds_test.go",
+        "norace_test.go",
+        "parse_test.go",
+        "race_test.go",
+        "swift_packages_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":swift_packages"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

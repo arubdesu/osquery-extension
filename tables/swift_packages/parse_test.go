@@ -1,0 +1,477 @@
+package swift_packages
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// readFixture reads a file under testdata.
+func readFixture(t *testing.T, parts ...string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{"testdata"}, parts...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// summary is "identity version branch revision kind host" for each entry.
+func summary(entries []entry) []string {
+	var out []string
+	for _, found := range entries {
+		out = append(out, strings.Join([]string{found.Source, found.Identity, found.Name, found.Version,
+			found.Branch, found.Revision[:min(len(found.Revision), 7)], found.State, found.Kind,
+			found.Host}, " "))
+	}
+	return out
+}
+
+// TestRealResolvedFiles: Package.resolved files SwiftPM and Xcode wrote, versions 1, 2 and 3, are
+// read in full, every pin listed with its version and revision and nothing dropped.
+func TestRealResolvedFiles(t *testing.T) {
+	for _, testCase := range []struct {
+		dir, version string
+		pins         int
+		first        string
+	}{
+		{"resolved-1/accessibilitysnapshot", "1", 5,
+			"resolved ios-snapshot-test-case iOSSnapshotTestCase 8.0.0  7b10770  remote github.com"},
+		{"resolved-2/swiftlint", "2", 9,
+			"resolved collectionconcurrencykit  0.2.0  b4f23e2  remote github.com"},
+		{"resolved-3/codeedit", "3", 34, "resolved aboutwindow"},
+	} {
+		result := parseResolved(readFixture(t, "real", testCase.dir, fileResolved))
+		if result.Malformed || result.Unsupported || result.FormUnsupported || result.Dropped != 0 ||
+			result.DroppedValues != 0 || result.UncheckedValues != 0 || result.Truncated {
+			t.Errorf("%s: parsed %+v, want every pin read", testCase.dir, result)
+			continue
+		}
+		got := summary(result.Entries)
+		if len(got) != testCase.pins || result.FileVersion != testCase.version ||
+			!strings.HasPrefix(got[0], testCase.first) {
+			t.Errorf("%s: version %s, %d pins starting %q, want %s, %d starting %q", testCase.dir,
+				result.FileVersion, len(got), got[0], testCase.version, testCase.pins, testCase.first)
+		}
+		for _, found := range result.Entries {
+			if found.Revision == "" || (found.Version == "" && found.Branch == "") {
+				t.Errorf("%s: pin %+v without its revision and version or branch", testCase.dir, found)
+			}
+		}
+	}
+	// CodeEdit pins one package to a branch.
+	result := parseResolved(readFixture(t, "real", "resolved-3", "codeedit", fileResolved))
+	branches := 0
+	for _, found := range result.Entries {
+		if found.Branch == "codeedit" && found.Version == "" {
+			branches++
+		}
+	}
+	if branches != 1 {
+		t.Errorf("%d branch pins, want 1", branches)
+	}
+}
+
+// TestRealStateFiles: workspace states SwiftPM wrote, versions 6 and 7, are read in full.
+func TestRealStateFiles(t *testing.T) {
+	for dir, want := range map[string][]string{
+		"workspace-state-6/macos-ui-cli": {"installed swift-argument-parser swift-argument-parser " +
+			"1.5.0  41982a3 checkout remote github.com"},
+		"workspace-state-7/whisperkit-bridge": nil,
+	} {
+		result := parseState(readFixture(t, "real", dir, "workspace-state.json"))
+		if result.Malformed || result.Unsupported || result.FormUnsupported || result.Dropped != 0 ||
+			result.DroppedValues != 0 || result.UncheckedValues != 0 {
+			t.Errorf("%s: parsed %+v, want every dependency read", dir, result)
+			continue
+		}
+		if want != nil && !reflect.DeepEqual(summary(result.Entries), want) {
+			t.Errorf("%s: %q, want %q", dir, summary(result.Entries), want)
+		}
+		if want == nil && len(result.Entries) != 5 {
+			t.Errorf("%s: %q, want 5 dependencies", dir, summary(result.Entries))
+		}
+	}
+}
+
+// pinV2 is a version 2 pin with the given members inside its braces.
+func pinV2(members string) string { return `{` + members + `}` }
+
+// resolvedV2 is a version 2 or 3 Package.resolved with the given pins.
+func resolvedV2(version string, pins ...string) string {
+	return `{"pins":[` + strings.Join(pins, ",") + `],"version":` + version + `}`
+}
+
+const (
+	revisionA = "0123456789abcdef0123456789abcdef01234567"
+	revisionB = "89abcdef0123456789abcdef0123456789abcdef"
+)
+
+// TestResolvedForms: each pin form SwiftPM reads lists the values it records.
+func TestResolvedForms(t *testing.T) {
+	remote := `"kind":"remoteSourceControl","location":"https://github.com/apple/swift-syntax.git"`
+	for name, testCase := range map[string]struct {
+		file string
+		want []string
+	}{
+		"a version and revision": {resolvedV2("2", pinV2(`"identity":"swift-syntax",`+remote+
+			`,"state":{"version":"600.0.1","revision":"`+revisionA+`"}`)),
+			[]string{"resolved swift-syntax  600.0.1  0123456  remote github.com"}},
+		"a version with no revision": {resolvedV2("3", pinV2(`"identity":"swift-syntax",`+remote+
+			`,"state":{"version":"1.0.0-beta.1+build.5"}`)),
+			[]string{"resolved swift-syntax  1.0.0-beta.1+build.5    remote github.com"}},
+		"a branch": {resolvedV2("2", pinV2(`"identity":"swift-syntax",`+remote+
+			`,"state":{"branch":"release/6.0","revision":"`+revisionA+`"}`)),
+			[]string{"resolved swift-syntax   release/6.0 0123456  remote github.com"}},
+		"a revision": {resolvedV2("2", pinV2(`"identity":"swift-syntax",`+remote+
+			`,"state":{"revision":"`+revisionA+`","branch":null}`)),
+			[]string{"resolved swift-syntax    0123456  remote github.com"}},
+		"a registry pin": {resolvedV2("2", pinV2(`"identity":"mona.linkedlist","kind":"registry",`+
+			`"location":"","state":{"version":"1.1.0"}`)),
+			[]string{"resolved mona.linkedlist  1.1.0    registry "}},
+		"a local pin": {resolvedV2("2", pinV2(`"identity":"lib","kind":"localSourceControl",`+
+			`"location":"/opt/src/lib","state":{"revision":"`+revisionB+`"}`)),
+			[]string{"resolved lib    89abcde  local "}},
+		"an scp location": {resolvedV2("2", pinV2(`"identity":"app","kind":"remoteSourceControl",`+
+			`"location":"git@git.corp.example.com:mobile/app.git","state":{"revision":"`+revisionA+`"}`)),
+			[]string{"resolved app    0123456  remote git.corp.example.com"}},
+		"an ssh location with a port": {resolvedV2("2", pinV2(`"identity":"app",`+
+			`"kind":"remoteSourceControl","location":"ssh://git@corp.example.com:7999/m/app.git",`+
+			`"state":{"revision":"`+revisionA+`"}`)),
+			[]string{"resolved app    0123456  remote corp.example.com:7999"}},
+		"version 1 derives the identity": {`{"object":{"pins":[{"package":"Swift-Syntax",` +
+			`"repositoryURL":"https://github.com/apple/Swift-Syntax.git/","state":{"branch":null,` +
+			`"revision":"` + revisionA + `","version":"509.0.0"}}]},"version":1}`,
+			[]string{"resolved swift-syntax Swift-Syntax 509.0.0  0123456  remote github.com"}},
+		"version 1 local path": {`{"object":{"pins":[{"package":null,"repositoryURL":"/opt/lib",` +
+			`"state":{"revision":"` + revisionA + `"}}]},"version":1}`,
+			[]string{"resolved lib    0123456  local "}},
+		"an unknown member": {resolvedV2("3", pinV2(`"identity":"swift-syntax",`+remote+
+			`,"state":{"revision":"`+revisionA+`"},"future":[1,{"a":2}]`)),
+			[]string{"resolved swift-syntax    0123456  remote github.com"}},
+	} {
+		result := parseResolved([]byte(testCase.file))
+		if got := summary(result.Entries); !reflect.DeepEqual(got, testCase.want) ||
+			result.Malformed || result.FormUnsupported || result.DroppedValues != 0 ||
+			result.UncheckedValues != 0 {
+			t.Errorf("%s: %q (%+v), want %q", name, got, result, testCase.want)
+		}
+	}
+}
+
+// TestResolvedRefused: a Package.resolved SwiftPM refuses lists nothing and is malformed, one with
+// a version it does not read is unsupported, and one outside the narrow JSON form is
+// formUnsupported.
+func TestResolvedRefused(t *testing.T) {
+	remote := `"kind":"remoteSourceControl","location":"https://github.com/a/b.git"`
+	good := pinV2(`"identity":"b",` + remote + `,"state":{"revision":"` + revisionA + `"}`)
+	for name, testCase := range map[string]struct {
+		file string
+		want parseResult
+	}{
+		"not JSON":          {`{"pins":[`, parseResult{Malformed: true}},
+		"an array":          {`[]`, parseResult{Malformed: true}},
+		"no version":        {`{"pins":[]}`, parseResult{Malformed: true}},
+		"a string version":  {`{"pins":[],"version":"2"}`, parseResult{Malformed: true}},
+		"version 4":         {resolvedV2("4", good), parseResult{Unsupported: true}},
+		"version 0":         {resolvedV2("0", good), parseResult{Unsupported: true}},
+		"a real version":    {resolvedV2("2.0", good), parseResult{FormUnsupported: true}},
+		"no pins":           {`{"version":2}`, parseResult{Malformed: true}},
+		"pins as an object": {`{"pins":{},"version":2}`, parseResult{Malformed: true}},
+		"a repeated key":    {`{"pins":[],"pins":[],"version":2}`, parseResult{FormUnsupported: true}},
+		"a byte order mark": {"\xef\xbb\xbf" + resolvedV2("2", good), parseResult{FormUnsupported: true}},
+		"two pins, one identity": {resolvedV2("2", good, strings.Replace(good, `"b"`, `"B"`, 1)),
+			parseResult{Malformed: true}},
+		"an unknown kind": {resolvedV2("2", strings.Replace(good, "remoteSourceControl", "git", 1)),
+			parseResult{Malformed: true}},
+		"a relative local location": {resolvedV2("2", pinV2(`"identity":"b",`+
+			`"kind":"localSourceControl","location":"lib","state":{"revision":"`+revisionA+`"}`)),
+			parseResult{Malformed: true}},
+		"a state with nothing": {resolvedV2("2", pinV2(`"identity":"b",`+remote+`,"state":{}`)),
+			parseResult{Malformed: true}},
+		"a branch with no revision": {resolvedV2("2", pinV2(`"identity":"b",`+remote+
+			`,"state":{"branch":"main"}`)), parseResult{Malformed: true}},
+		"a version that is not semantic": {resolvedV2("2", pinV2(`"identity":"b",`+remote+
+			`,"state":{"version":"1.0"}`)), parseResult{Malformed: true}},
+		"a numeric revision": {resolvedV2("2", pinV2(`"identity":"b",`+remote+
+			`,"state":{"revision":5}`)), parseResult{Malformed: true}},
+		"a null identity": {resolvedV2("2", pinV2(`"identity":null,`+remote+
+			`,"state":{"revision":"`+revisionA+`"}`)), parseResult{Malformed: true}},
+		"version 1 with no revision": {`{"object":{"pins":[{"repositoryURL":"https://a/b",` +
+			`"state":{"version":"1.0.0"}}]},"version":1}`, parseResult{Malformed: true}},
+		"version 1 with one identity twice": {`{"object":{"pins":[` +
+			`{"repositoryURL":"https://a/b","state":{"revision":"` + revisionA + `"}},` +
+			`{"repositoryURL":"https://c/B.git","state":{"revision":"` + revisionA + `"}}]},"version":1}`,
+			parseResult{Malformed: true}},
+		"deep nesting": {`{"pins":[],"version":2,"x":` + strings.Repeat("[", 20) +
+			strings.Repeat("]", 20) + `}`, parseResult{FormUnsupported: true}},
+	} {
+		got := parseResolved([]byte(testCase.file))
+		got.FileVersion = ""
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
+		}
+	}
+}
+
+// TestResolvedValuesDropped: a value outside its grammar is dropped and counted, and the pin is
+// listed without it. A pin whose identity is outside the grammar is dropped and counted.
+func TestResolvedValuesDropped(t *testing.T) {
+	pin := func(identity, location, state string) string {
+		return pinV2(`"identity":"` + identity + `","kind":"remoteSourceControl","location":"` +
+			location + `","state":` + state)
+	}
+	revision := `{"revision":"` + revisionA + `"}`
+	for name, testCase := range map[string]struct {
+		file                       string
+		dropped, values, unchecked int
+		want                       []string
+	}{
+		"a password": {resolvedV2("2", pin("b", "https://user:secret@github.com/a/b.git", revision)),
+			0, 1, 0, []string{"resolved b    0123456  remote "}},
+		"a user name": {resolvedV2("2", pin("b", "https://deploy@github.com/a/b.git", revision)),
+			0, 1, 0, []string{"resolved b    0123456  remote "}},
+		"a query": {resolvedV2("2", pin("b", "https://github.com/a/b.git?x=1", revision)),
+			0, 1, 0, []string{"resolved b    0123456  remote "}},
+		"a credential format": {resolvedV2("2", pin("b",
+			"https://github.com/ghp_0123456789abcdefghijABCDEFGHIJ012345/b.git", revision)),
+			0, 1, 0, []string{"resolved b    0123456  remote "}},
+		"an uppercase host": {resolvedV2("2", pin("b", "https://GitHub.com/a/b.git", revision)),
+			0, 0, 1, []string{"resolved b    0123456  remote "}},
+		"a file URL": {resolvedV2("2", pin("b", "file:///opt/b", revision)),
+			0, 0, 1, []string{"resolved b    0123456  remote "}},
+		"a short revision": {resolvedV2("2", pin("b", "https://github.com/a/b", `{"revision":"abc"}`)),
+			0, 1, 0, []string{"resolved b      remote github.com"}},
+		"a version with a leading zero": {resolvedV2("2", pin("b", "https://github.com/a/b",
+			`{"version":"01.2.3"}`)), 0, 1, 0, []string{"resolved b      remote github.com"}},
+		"an identity outside the grammar": {resolvedV2("2", pin("b c", "https://github.com/a/b",
+			revision)), 1, 0, 0, nil},
+	} {
+		result := parseResolved([]byte(testCase.file))
+		if got := summary(result.Entries); !reflect.DeepEqual(got, testCase.want) ||
+			result.Malformed || result.Dropped != testCase.dropped ||
+			result.DroppedValues != testCase.values || result.UncheckedValues != testCase.unchecked {
+			t.Errorf("%s: %q (%+v), want %q, %d dropped, %d values, %d unchecked", name, got, result,
+				testCase.want, testCase.dropped, testCase.values, testCase.unchecked)
+		}
+	}
+}
+
+// stateV7 is a version 7 workspace state with the given dependencies and artifacts.
+func stateV7(dependencies, artifacts []string) string {
+	return `{"object":{"artifacts":[` + strings.Join(artifacts, ",") + `],"dependencies":[` +
+		strings.Join(dependencies, ",") + `],"prebuilts":[]},"version":7}`
+}
+
+// dependency is a workspace state dependency with the given state.
+func dependency(identity, kind, location, state string) string {
+	return `{"basedOn":null,"packageRef":{"identity":"` + identity + `","kind":"` + kind +
+		`","location":"` + location + `","name":"` + identity + `"},"state":` + state +
+		`,"subpath":"` + identity + `"}`
+}
+
+// artifact is a workspace state artifact with the given source and kind.
+func artifact(identity, target, source, path, kind string) string {
+	return `{"kind":` + kind + `,"packageRef":{"identity":"` + identity +
+		`","kind":"remoteSourceControl","location":"https://github.com/a/` + identity +
+		`","name":"` + identity + `"},"path":"` + path + `","source":` + source +
+		`,"targetName":"` + target + `"}`
+}
+
+const checksumA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// TestStateForms: each dependency state and artifact form SwiftPM reads lists what it records.
+func TestStateForms(t *testing.T) {
+	checkout := `{"checkoutState":{"revision":"` + revisionA + `","version":"1.2.3"},"name":"sourceControlCheckout"}`
+	dependencies := []string{
+		dependency("swiftlint", "remoteSourceControl", "https://github.com/realm/SwiftLint.git", checkout),
+		dependency("branchy", "remoteSourceControl", "https://github.com/a/branchy",
+			`{"checkoutState":{"branch":"main","revision":"`+revisionB+`","version":"9.9.9"},"name":"checkout"}`),
+		dependency("mona.linkedlist", "registry", "mona.linkedlist",
+			`{"name":"registryDownload","version":"1.1.0","scmUrl":"https://github.com/mona/l"}`),
+		dependency("lib", "fileSystem", "/opt/lib", `{"name":"fileSystem","path":"/opt/lib"}`),
+		dependency("edited", "remoteSourceControl", "https://github.com/a/edited",
+			`{"name":"edited","path":null}`),
+		dependency("custom", "remoteSourceControl", "https://github.com/a/custom",
+			`{"name":"custom","path":"/opt/custom","version":"2.0.0"}`),
+		dependency("root", "root", "/opt/root", `{"name":"fileSystem","path":"/opt/root"}`),
+	}
+	artifacts := []string{
+		artifact("swiftlint", "SwiftLintBinary", `{"checksum":"`+checksumA+`","type":"remote",`+
+			`"url":"https://github.com/realm/SwiftLint/releases/download/0.63.2/SwiftLintBinary.artifactbundle.zip"}`,
+			"/opt/a/SwiftLintBinary.artifactbundle",
+			`{"typedArtifactsArchive":{"_0":["executable","notAType"]}}`),
+		artifact("sdk", "SDK", `{"type":"local"}`, "/opt/a/SDK.xcframework", `{"xcframework":{}}`),
+	}
+	result := parseState([]byte(stateV7(dependencies, artifacts)))
+	want := []string{
+		"installed swiftlint swiftlint 1.2.3  0123456 checkout remote github.com",
+		"installed branchy branchy  main 89abcde checkout remote github.com",
+		"installed mona.linkedlist mona.linkedlist 1.1.0   registry_download registry ",
+		"installed lib lib    local local ",
+		"installed edited edited    edited remote github.com",
+		"installed custom custom 2.0.0   custom remote github.com",
+		"artifact swiftlint swiftlint     remote github.com",
+		"artifact sdk sdk     local ",
+	}
+	if got := summary(result.Entries); !reflect.DeepEqual(got, want) || result.Dropped != 1 ||
+		result.DroppedValues != 0 || result.Malformed {
+		t.Errorf("parsed %q (%+v), want %q and the root package dropped", got, result, want)
+	}
+	if len(result.Entries) == len(want) {
+		bundle, framework := result.Entries[6], result.Entries[7]
+		if bundle.ArtifactKind != artifactArchive || bundle.ArtifactTypes != "executable" ||
+			bundle.ArtifactTarget != "SwiftLintBinary" || bundle.ArtifactChecksum != checksumA ||
+			framework.ArtifactKind != artifactXCFramework || framework.ArtifactChecksum != "" {
+			t.Errorf("artifacts %+v and %+v", bundle, framework)
+		}
+	}
+}
+
+// TestStateVersions: version 5 takes an artifact's kind from its path, version 6 from a string,
+// versions 1 to 4 and 8 are not read, and version 7 counts its prebuilts as dropped.
+func TestStateVersions(t *testing.T) {
+	art := `{"packageRef":{"identity":"a","kind":"remoteSourceControl","location":"https://h/a",` +
+		`"name":"a"},"path":"/x/A.artifactbundle","source":{"type":"local"},"targetName":"A"%s}`
+	for name, testCase := range map[string]struct {
+		file string
+		kind string
+		want parseResult
+	}{
+		"version 5": {`{"object":{"artifacts":[` + strings.Replace(art, "%s", "", 1) +
+			`],"dependencies":[]},"version":5}`, artifactArchive, parseResult{}},
+		"version 6": {`{"object":{"artifacts":[` + strings.Replace(art, "%s", `,"kind":"xcframework"`, 1) +
+			`],"dependencies":[]},"version":6}`, artifactXCFramework, parseResult{}},
+		"version 6 with an unknown kind": {`{"object":{"artifacts":[` +
+			strings.Replace(art, "%s", `,"kind":"zip"`, 1) + `],"dependencies":[]},"version":6}`, "",
+			parseResult{Malformed: true}},
+		"version 7 with two kinds": {stateV7(nil, []string{strings.Replace(art, "%s",
+			`,"kind":{"xcframework":{},"unknown":{}}`, 1)}), "", parseResult{FormUnsupported: true}},
+		"version 7 with prebuilts": {`{"object":{"artifacts":[],"dependencies":[],` +
+			`"prebuilts":[{},{}]},"version":7}`, "", parseResult{Dropped: 2}},
+		"version 7 with no prebuilts": {`{"object":{"artifacts":[],"dependencies":[]},"version":7}`,
+			"", parseResult{Malformed: true}},
+		"version 4": {`{"object":{"artifacts":[],"dependencies":[]},"version":4}`, "",
+			parseResult{Unsupported: true}},
+		"version 8": {`{"object":{"artifacts":[],"dependencies":[]},"version":8}`, "",
+			parseResult{Unsupported: true}},
+	} {
+		got := parseState([]byte(testCase.file))
+		kind := ""
+		if len(got.Entries) == 1 {
+			kind = got.Entries[0].ArtifactKind
+		}
+		got.Entries, got.FileVersion = nil, ""
+		if !reflect.DeepEqual(got, testCase.want) || kind != testCase.kind {
+			t.Errorf("%s: parsed %+v with kind %q, want %+v with %q", name, got, kind, testCase.want,
+				testCase.kind)
+		}
+	}
+}
+
+// TestStateRefused: a workspace state SwiftPM discards is malformed, and one outside the forms
+// this table reads is formUnsupported.
+func TestStateRefused(t *testing.T) {
+	checkout := `{"checkoutState":{"revision":"` + revisionA + `"},"name":"checkout"}`
+	good := dependency("b", "remoteSourceControl", "https://h/b", checkout)
+	for name, testCase := range map[string]struct {
+		file string
+		want parseResult
+	}{
+		"two dependencies, one identity": {stateV7([]string{good,
+			dependency("B", "remoteSourceControl", "https://h/c", checkout)}, nil), parseResult{Malformed: true}},
+		"an unknown state": {stateV7([]string{dependency("b", "remoteSourceControl", "https://h/b",
+			`{"name":"downloaded"}`)}, nil), parseResult{Malformed: true}},
+		"no basedOn": {stateV7([]string{strings.Replace(good, `"basedOn":null,`, "", 1)}, nil),
+			parseResult{Malformed: true}},
+		"a basedOn on a checkout": {stateV7([]string{strings.Replace(good, `"basedOn":null`,
+			`"basedOn":`+good, 1)}, nil), parseResult{FormUnsupported: true}},
+		"an absolute subpath": {stateV7([]string{strings.Replace(good, `"subpath":"b"`,
+			`"subpath":"/b"`, 1)}, nil), parseResult{Malformed: true}},
+		"a relative local path": {stateV7([]string{dependency("lib", "fileSystem", "/opt/lib",
+			`{"name":"local","path":"lib"}`)}, nil), parseResult{Malformed: true}},
+		"a registry version that is not semantic": {stateV7([]string{dependency("m.l", "registry",
+			"m.l", `{"name":"registryDownload","version":"v1"}`)}, nil), parseResult{Malformed: true}},
+		"two artifacts, one target": {stateV7(nil, []string{
+			artifact("a", "T", `{"type":"local"}`, "/x/T.xcframework", `{"xcframework":{}}`),
+			artifact("A", "T", `{"type":"local"}`, "/y/T.xcframework", `{"xcframework":{}}`)}),
+			parseResult{Malformed: true}},
+		"a remote artifact with no checksum": {stateV7(nil, []string{artifact("a", "T",
+			`{"type":"remote","url":"https://h/T.zip"}`, "/x/T.xcframework", `{"xcframework":{}}`)}),
+			parseResult{Malformed: true}},
+		"a relative artifact path": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
+			"T.xcframework", `{"xcframework":{}}`)}), parseResult{Malformed: true}},
+	} {
+		got := parseState([]byte(testCase.file))
+		got.FileVersion = ""
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Errorf("%s: parsed %+v, want %+v", name, got, testCase.want)
+		}
+	}
+}
+
+// TestEditedBasedOn: an edited dependency's basedOn, a dependency with a null basedOn, is checked
+// whole, and one SwiftPM refuses makes the file malformed.
+func TestEditedBasedOn(t *testing.T) {
+	based := dependency("b", "remoteSourceControl", "https://h/b",
+		`{"checkoutState":{"revision":"`+revisionA+`"},"name":"checkout"}`)
+	edited := strings.Replace(dependency("b", "remoteSourceControl", "https://h/b",
+		`{"name":"edited","path":"/Users/placeholder/b"}`), `"basedOn":null`, `"basedOn":`+based, 1)
+	if result := parseState([]byte(stateV7([]string{edited}, nil))); result.Malformed ||
+		len(result.Entries) != 1 || result.Entries[0].State != stateEdited {
+		t.Errorf("parsed %+v, want one edited dependency", result)
+	}
+	broken := strings.Replace(edited, `"name":"checkout"`, `"name":"nothing"`, 1)
+	if result := parseState([]byte(stateV7([]string{broken}, nil))); !result.Malformed {
+		t.Errorf("parsed %+v, want malformed", result)
+	}
+}
+
+// TestCheckVersion: a version is reported, read and not reported, or refused, as
+// Version(versionString:) reads it.
+func TestCheckVersion(t *testing.T) {
+	for version, want := range map[string]versionVerdict{
+		"1.2.3": versionReported, "0.0.0": versionReported, "1.0.0-": versionReported,
+		"1.0.0-rc.1+exp.sha.5114f85": versionReported, "1.0.0+20130313144700": versionReported,
+		"01.2.3": versionNotReported, "1.2.03": versionNotReported,
+		"1234567890123456789.0.0": versionNotReported,
+		"1.2":                     versionRefused, "1.2.3.4": versionRefused, "v1.2.3": versionRefused,
+		"1.2.3-a_b": versionRefused, "1..3": versionRefused, "": versionRefused,
+		"1.2.3-é": versionRefused,
+	} {
+		if got := checkVersion(version); got != want {
+			t.Errorf("checkVersion(%q) = %d, want %d", version, got, want)
+		}
+	}
+}
+
+// TestLocationHost: the host is read from each location form this table reads.
+func TestLocationHost(t *testing.T) {
+	for location, want := range map[string]struct {
+		host    string
+		verdict hostVerdict
+	}{
+		"https://github.com/a/b.git":        {"github.com", hostRead},
+		"http://corp.example.com:8080/a/b":  {"corp.example.com:8080", hostRead},
+		"ssh://git@corp.example.com/a/b":    {"corp.example.com", hostRead},
+		"git://corp.example.com/a/b":        {"corp.example.com", hostRead},
+		"git@github.com:a/b.git":            {"github.com", hostRead},
+		"https://github.com":                {"github.com", hostRead},
+		"ssh://deploy@corp.example.com/a/b": {"", hostDropped},
+		"deploy@github.com:a/b.git":         {"", hostDropped},
+		"https://u:p@github.com/a/b":        {"", hostDropped},
+		"https://github.com/a/b#frag":       {"", hostDropped},
+		"github.com:a/b":                    {"", hostUnchecked},
+		"ftp://github.com/a/b":              {"", hostUnchecked},
+		"https://github.com/a b":            {"", hostUnchecked},
+		"https://[::1]/a/b":                 {"", hostUnchecked},
+	} {
+		host, verdict := locationHost(location)
+		if host != want.host || verdict != want.verdict {
+			t.Errorf("locationHost(%q) = %q, %d, want %q, %d", location, host, verdict, want.host,
+				want.verdict)
+		}
+	}
+}
