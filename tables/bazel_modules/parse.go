@@ -318,8 +318,10 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	// A ? or # before modules puts the module path in a query or fragment, which constructUrl
 	// never does, and modules right after :// is the URL's authority, which only a registry of
 	// <scheme>:// with no authority gives, a URI Bazel refuses. A file: registry with no / after
-	// the scheme is an opaque URI, whose getPath is null, which RegistryFactoryImpl refuses.
-	if !isModules || registry == "" || strings.ContainsAny(registry, "?#") ||
+	// the scheme is an opaque URI, whose getPath is null, which RegistryFactoryImpl refuses. So
+	// does a registry with no scheme or one other than http, https and file, and this table reads
+	// only https://, http:// and file: as written.
+	if !isModules || !modeledScheme(registry) || strings.ContainsAny(registry, "?#") ||
 		strings.HasSuffix(rest[:nameStart+1], "://modules/") || opaqueFileRegistry(registry) ||
 		!validModuleName(name) || !validVersion(version) {
 		result.Dropped++
@@ -396,6 +398,13 @@ func identifiersFit(part string, bits int) bool {
 		}
 	}
 	return true
+}
+
+// modeledScheme reports whether registry starts with https://, http:// or file:, the schemes
+// RegistryFactoryImpl.createRegistry accepts, in the lowercase form Bazel writes.
+func modeledScheme(registry string) bool {
+	return strings.HasPrefix(registry, "https://") || strings.HasPrefix(registry, "http://") ||
+		strings.HasPrefix(registry, "file:")
 }
 
 // opaqueFileRegistry reports whether registry is a file: URI with neither nothing nor / after

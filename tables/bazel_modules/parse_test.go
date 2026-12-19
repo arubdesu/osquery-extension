@@ -233,6 +233,21 @@ func TestParseLockModulesAuthority(t *testing.T) {
 	}
 }
 
+// TestParseLockRegistryScheme: a registry with no scheme, or one other than https://, http:// and
+// file:, which RegistryFactoryImpl refuses, is no module file, and is counted.
+func TestParseLockRegistryScheme(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "relative/modules/foo/1.0/source.json": "`+sumA+`",
+    "/abs/modules/bar/1.0/source.json": "`+sumA+`",
+    "ftp://r.example/modules/baz/1.0/source.json": "`+sumA+`",
+    "HTTPS://r.example/modules/qux/1.0/source.json": "`+sumA+`",
+    "https://r.example/modules/ok/1.0/source.json": "`+sumA+`"`, "")))
+	want := []string{"ok@1.0 true 0 r.example  " + sumA}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 4 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}
+
 // TestParseLockCredentialModuleName: a module name in VALID_MODULE_NAME with a known credential
 // format is counted, not listed.
 func TestParseLockCredentialModuleName(t *testing.T) {
