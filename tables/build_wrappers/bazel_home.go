@@ -86,8 +86,12 @@ func readHomeBazeliskrc(scope projectscan.HomeScope) (bazelHome, []row) {
 		return bazelHome{}, nil
 	}
 	note := row{ProjectPath: scope.Home, SourceFile: bazeliskrcFile, Warning: listFailure(err)}
-	if failure, report := projectscan.ReadFailure(err, maxFileSize); report {
-		note.Warning = failure
+	// listFailure names a cloud placeholder and a refused link, and ReadFailure the size cap.
+	class := fsscan.ClassifyError(err)
+	if class != fsscan.ClassCloudPlaceholder && class != fsscan.ClassRefusedPath {
+		if failure, report := projectscan.ReadFailure(err, maxFileSize); report {
+			note.Warning = failure
+		}
 	}
 	return bazelHome{unread: true}, []row{note}
 }

@@ -2,6 +2,7 @@ package build_wrappers
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -422,6 +424,23 @@ func TestBazelWrapperWindows(t *testing.T) {
 	rows, warned := bazelRows(t, home)
 	if len(rows) != 1 || rows[0]["wrapper_file_sha256"] != "" || rows[0]["scan_complete"] != "0" ||
 		!strings.Contains(warned, "tools/bazel: which tools/bazel wrapper") {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestHomeBazeliskrcCloudPlaceholder: a ~/.bazeliskrc whose content a provider stores is a
+// cloud placeholder warning, and the project row is incomplete.
+func TestHomeBazeliskrcCloudPlaceholder(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": ""})
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "USE_BAZEL_VERSION=8.0.0\n")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		return strings.HasSuffix(file.Name(), bazeliskrcFile), nil
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, bazeliskrcFile+": "+warnSentences[projectscan.WarnSourceCloudPlaceholder]) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
