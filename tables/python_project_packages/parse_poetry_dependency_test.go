@@ -16,7 +16,8 @@ import (
 // test_requirements.py passes to `Requirement`, read unless the test expects
 // InvalidRequirementError, and each string tests/packages/test_dependency.py and test_main.py pass
 // to `Dependency.create_from_pep_508`, with the exception each expects. A string with a URL after
-// ` @ ` is unknown and unchecked, as this table does not port Poetry's URL and path handling.
+// ` @ ` is unknown and unchecked, as this table does not port Poetry's URL and path handling, and
+// any other case is unchecked only when it is listed in undecided (CodeRabbit).
 func TestPoetryCoreRequirementCases(t *testing.T) {
 	data, err := os.ReadFile("testdata/poetry_core_requirement_cases.json")
 	if err != nil {
@@ -34,6 +35,20 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	}
 	want := map[string]int{"ok": poetryRequirementRead,
 		"InvalidRequirementError": poetryRequirementInvalid, "InvalidMarkerError": poetryRequirementError}
+	// The cases without a direct reference that are unchecked: a version with labels whose
+	// emptiness is not decided, an `in` or `not in` comparison on a version-like name (the merge
+	// cache), and a `~=` or `.*` python_version comparison that a dependency's marker rewrites.
+	undecided := map[string]bool{
+		"name==1.0.post1":    true,
+		"name==1.2.0b1.dev0": true,
+		`foo (>=1.2.3) ; "tegra" not in platform_release and python_version >= "3.10"`:   true,
+		`requests (==2.18.0); python_version in '3.3 3.4 3.5'`:                           true,
+		`requests (==2.18.0); python_version in '3.3, 3.4, 3.5'`:                         true,
+		`requests (==2.18.0); python_version in '3.3|3.4|3.5'`:                           true,
+		`jinja2 (>=2.7,<2.8); python_version not in "3.0,3.1,3.2" and extra == "export"`: true,
+		`pathlib2 ; python_version == "3.4.*" or python_version < "3"`:                   true,
+		`pathlib2 ; python_version ~= "3.4" or python_version < "3"`:                     true,
+	}
 	decided, urls := 0, 0
 	for _, testCase := range append(cases.Requirement, cases.PEP508...) {
 		text, expected := testCase[0], testCase[1]
@@ -53,6 +68,8 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 			urls++
 		case got != wanted:
 			t.Errorf("poetryRequirement(%q) = %d, want %d", text, got, wanted)
+		case unchecked != undecided[text]:
+			t.Errorf("poetryRequirement(%q) unchecked = %v, want %v", text, unchecked, undecided[text])
 		case !unchecked:
 			decided++
 		}
@@ -60,7 +77,10 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	if urls != 14 {
 		t.Errorf("%d cases with a direct reference, want 14", urls)
 	}
-	t.Logf("%d of %d decided without a flag", decided, len(cases.Requirement)+len(cases.PEP508))
+	if decided != 43 {
+		t.Errorf("%d of %d decided without a flag, want 43", decided,
+			len(cases.Requirement)+len(cases.PEP508))
+	}
 }
 
 // TestPoetryDependencyStrings: Poetry's `Locker._get_locked_package` builds every dependency with
