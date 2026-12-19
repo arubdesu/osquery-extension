@@ -382,7 +382,7 @@ func TestMergeSettings(t *testing.T) {
 
 // TestAProjectArrayReplacesAHomeScalar: Config::merge replaces a home allow-plugins of null or a
 // string with the project's patterns, so they alone decide, unless the scalar is one of two
-// undecided homes' differing values, where the other home's patterns may follow.
+// undecided homes' differing values, where a project pattern decides only a refusal.
 func TestAProjectArrayReplacesAHomeScalar(t *testing.T) {
 	patterns := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":true}}}`), true)
 	scalar := readSettings([]byte(`{"config":{"allow-plugins":null}}`), false)
@@ -397,8 +397,13 @@ func TestAProjectArrayReplacesAHomeScalar(t *testing.T) {
 	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("b/b"); value != "" || !unknown {
 		t.Errorf("over an undecided home null: %q, unknown %v", value, unknown)
 	}
-	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "1" || unknown {
+	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "" || !unknown {
 		t.Errorf("a project pattern over an undecided home null: %q, unknown %v", value, unknown)
+	}
+	refusing := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":false}}}`), true)
+	got = mergeSettings(undecided, homeConfigFile, refusing, manifestFile)
+	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "0" || unknown {
+		t.Errorf("a project refusal over an undecided home null: %q, unknown %v", value, unknown)
 	}
 }
 

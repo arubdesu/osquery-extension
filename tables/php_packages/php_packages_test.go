@@ -1371,6 +1371,40 @@ func TestAnUndecidedHomeKeepsAnAllowPluginsComposerStopsOn(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide: when two undecided homes
+// allow-plugins differ in any way, such as a null in one and an object of patterns the table does
+// not model in the other, a project plugin reads 0 only when the project refuses it whichever home
+// Composer uses, and is withheld and counted otherwise, even when the project allows it.
+func TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	for _, test := range []struct {
+		project, want string
+	}{
+		{`{"config":{"allow-plugins":{"other/plugin":true}}}`, "plugin=1/ complete=0"},
+		{`{"config":{"allow-plugins":{"composer/installers":true}}}`, "plugin=1/ complete=0"},
+		{`{"config":{"allow-plugins":true}}`, "plugin=1/ complete=0"},
+		{`{"config":{"allow-plugins":{"composer/*":false,"*":true}}}`, "plugin=1/0 complete=1"},
+		{`{"config":{"allow-plugins":false}}`, "plugin=1/0 complete=1"},
+	} {
+		home, _ := projectWith(t, map[string]string{manifestFile: test.project,
+			lockFile: lockWith(installersEntry)})
+		testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+			`{"config":{"allow-plugins":null}}`)
+		testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile),
+			`{"config":{"allow-plugins":{"vendor/caf\u00e9":true,"composer/installers":true}}}`)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got := packages(rows)
+		if len(got) != 1 || !strings.HasSuffix(got[0], test.want) {
+			t.Errorf("%s: packages = %v, warnings %v", test.project, got, warnings(rows))
+		}
+		if strings.HasSuffix(test.want, "complete=0") && !hasWarning(rows, "", warnHomeUndecided) {
+			t.Errorf("%s: warnings = %v", test.project, warnings(rows))
+		}
+	}
+}
+
 // TestAnUndecidedHomeReportsEachFinding: each home's own finding about its config.json is
 // reported, so an allow-plugins both homes leave unusable is named, and the vendor-dir that differs
 // between them, which the project sets, does not add php_composer_home_undecided. Two homes'

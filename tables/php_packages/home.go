@@ -322,15 +322,20 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 		layer.prefer = preferLayer{state: layerUnknown, replaceable: replaceable}
 		differ |= settingPrefer
 	}
+	// Two allow-plugins that differ in any way are not compared further: which home's value
+	// decides a plugin is not computed, and mergeSettings keeps only a refusal the project gives
+	// whichever home Composer uses. Either home's value Composer stops on stops it when that home
+	// is the one it uses.
 	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
 	layer.allow = firstAllow
 	if firstAllow.state != secondAllow.state || firstAllow.isBoolean != secondAllow.isBoolean ||
-		firstAllow.boolean != secondAllow.boolean || !slices.Equal(firstAllow.rules, secondAllow.rules) {
-		layer.allow, differ = allowLayer{state: layerUnknown, undecided: true}, differ|settingAllow
+		firstAllow.boolean != secondAllow.boolean || firstAllow.integerKey != secondAllow.integerKey ||
+		firstAllow.scalar != secondAllow.scalar || !slices.Equal(firstAllow.rules, secondAllow.rules) {
+		layer.allow = allowLayer{state: layerUnknown, undecided: true,
+			integerKey: firstAllow.integerKey || secondAllow.integerKey,
+			scalar:     firstAllow.scalar || secondAllow.scalar}
+		differ |= settingAllow
 	}
-	// Either home's value Composer stops on stops it when that home is the one it uses.
-	layer.allow.integerKey = firstAllow.integerKey || secondAllow.integerKey
-	layer.allow.scalar = firstAllow.scalar || secondAllow.scalar
 	return layer, differ
 }
 

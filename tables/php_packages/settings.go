@@ -57,8 +57,8 @@ type allowLayer struct {
 	// (Config.php:208-212, PluginManager.php:761-762 at 2.11.4).
 	scalar bool
 	// undecided is set on an unknown value two undecided Composer homes give that differs, so
-	// scalar says only that one of them may be a scalar, which a later array replaces for that home
-	// and not for the other.
+	// scalar says only that one of them may be a scalar. A rule that matches then decides only a
+	// refusal, and a plugin it allows is withheld.
 	undecided bool
 }
 
@@ -460,10 +460,22 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	switch project.allow.state {
 	case layerSet:
 		switch {
+		case result.allow.undecided:
+			// Either undecided home may be the one Composer uses. A project boolean replaces
+			// either home's value, and the project's patterns come first in either merge, so a
+			// boolean false, or a false pattern that matches first, refuses a plugin whichever
+			// home Composer uses. Every other plugin is withheld. Only a home array keeps an
+			// integer key under a project array.
+			rules := project.allow.rules
+			if project.allow.isBoolean {
+				rules = []allowRule{{pattern: "*", allow: project.allow.boolean}}
+			}
+			result.allow = allowLayer{state: layerUnknown, undecided: true, rules: rules,
+				integerKey: result.allow.integerKey && !project.allow.isBoolean}
 		case project.allow.isBoolean || result.allow.isBoolean:
 			result.allow, result.allowFrom = project.allow, ""
 			result.homeAllowUnknown = false
-		case result.allow.scalar && !result.allow.undecided && !result.allow.integerKey:
+		case result.allow.scalar && !result.allow.integerKey:
 			// Config::merge merges two values as arrays only when both are, so the project's
 			// patterns replace a home scalar (Config.php:208-212 at 2.11.4).
 			result.allow, result.allowFrom = project.allow, ""
@@ -542,7 +554,8 @@ const packageVersionsDeprecated = "composer/package-versions-deprecated"
 // depending on the run and on the lock file's plugin-api-version (parseAllowedPlugins). With
 // patterns and no match, Composer skips the plugin or asks, so the plugin does not run until a
 // file allows it, which is "0". composer/package-versions-deprecated, which no pattern matches,
-// is "0" even with an empty array, as isPluginAllowed refuses it before asking. unknown is set when the value depends on a file that could not be
+// is "0" even with an empty array, as isPluginAllowed refuses it before asking. On the value two
+// undecided Composer homes leave, a matching rule decides only a refusal. unknown is set when the value depends on a file that could not be
 // read or modeled, and the column is then NULL.
 func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bool) {
 	allow := matcher.allow
@@ -555,6 +568,9 @@ func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bo
 	name = strings.ToLower(name)
 	for index, rule := range allow.rules {
 		if globParts(matcher.parts[index], name) {
+			if rule.allow && allow.undecided {
+				return "", true
+			}
 			if rule.allow {
 				return "1", false
 			}
