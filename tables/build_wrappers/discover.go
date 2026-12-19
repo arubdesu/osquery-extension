@@ -211,12 +211,15 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 // nearestRcNotFile reports whether the first .bazeliskrc from projectRel up to the home that
 // ws.FindFile stops at, anything but an absent name or a directory, is not a regular file. One
 // that cannot be opened or inspected ends the search as projectscan's does, which reports it
-// unread.
+// unread. A symbolic link does not end it: ws.FindFile and projectscan both pass a dangling one,
+// so a FIFO, device or socket .bazeliskrc above a link counts, even where the link names a file
+// both stop at.
 func nearestRcNotFile(home, projectRel string) bool {
 	for _, dir := range bazelAncestorDirs(projectRel) {
 		file, err := fsscan.OpenBeneath(home, filepath.Join(dir, bazeliskrcFile))
 		if err != nil {
-			if fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+			if class := fsscan.ClassifyError(err); fsscan.IsNotDirectory(err) || class == fsscan.ClassAbsent ||
+				class == fsscan.ClassRefusedPath {
 				continue
 			}
 			return false

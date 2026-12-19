@@ -217,3 +217,26 @@ func TestBazeliskrcFIFOBesideLinkedVersion(t *testing.T) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
+
+// TestBazeliskrcFIFOAboveDanglingLink: Bazelisk's ws.FindFile and the upward search both pass a
+// dangling .bazeliskrc link, so a FIFO .bazeliskrc above it, which Bazelisk stops at, leaves the
+// row incomplete.
+func TestBazeliskrcFIFOAboveDanglingLink(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "work", "app")
+	testutil.WriteFile(t, filepath.Join(project, bazelVersionFile), "7.4.1\n")
+	testutil.WriteFile(t, filepath.Join(project, "MODULE.bazel"), "")
+	claudeList(t, home, project)
+	if err := os.Symlink(filepath.Join(project, "missing-rc"), filepath.Join(project, bazeliskrcFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(home, "work", bazeliskrcFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "USE_BAZEL_VERSION=8.0.0\n")
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+		!strings.Contains(warned, bazeliskrcFile+": "+warnSentences[warnBazeliskrcUnread]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
