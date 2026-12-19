@@ -221,14 +221,14 @@ A `project_path` constraint reads only the named directories, as in [go_modules]
 
 ## Example queries
 
-Projects whose wrapper downloads from a host other than the official ones:
+Projects whose wrapper downloads from a host other than the official ones. `archive.apache.org` is the host maven-wrapper 3.3.4 writes for mvnd (`WrapperMojo`):
 
 ```sql
 SELECT user, project_path, tool, version, distribution_host, distribution_url_credential
 FROM build_wrappers
 WHERE source = 'project'
   AND distribution_host <> ''
-  AND distribution_host NOT IN ('services.gradle.org', 'downloads.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org');
+  AND distribution_host NOT IN ('services.gradle.org', 'downloads.gradle.org', 'repo.maven.apache.org', 'repo1.maven.org', 'archive.apache.org');
 ```
 
 Project wrappers whose host is not reported, such as a `file:` URL, an IPv6 literal or a URL whose readers disagree, to check by hand:
