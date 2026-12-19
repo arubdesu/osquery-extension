@@ -255,6 +255,25 @@ func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 	}
 }
 
+// TestMavenRootBesideAnArchive: only-mvnw runs bin/mvn from a root whatever files the jar writes
+// are beside it, so the root's maven-core version is read with an archive or a download there.
+func TestMavenRootBesideAnArchive(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	core := jarWith(t, mavenBuildEntry, "version=3.9.6\n")
+	got, _ := homeRows(t, map[string]string{
+		m + "1a1a1a1a/apache-maven-3.9.6-bin.zip":      "zip",
+		m + "1a1a1a1a/bin/mvn":                         "#!/bin/sh",
+		m + "1a1a1a1a/lib/maven-core-3.9.6.jar":        core,
+		m + "2b2b2b2b/apache-maven-3.9.6-bin.zip.part": "zip",
+		m + "2b2b2b2b/bin/mvn":                         "#!/bin/sh",
+		m + "2b2b2b2b/lib/maven-core-3.9.6.jar":        core,
+	}, "distribution_hash", "distribution_version", "installed")
+	want := []string{"1a1a1a1a 3.9.6 ", "2b2b2b2b 3.9.6 "}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // TestMavenBinBesideALinkIsUndecided: a link the scan refuses is not an observed directory, so a
 // bin directory beside it alone can still be the jar's one directory, and installed is NULL.
 func TestMavenBinBesideALinkIsUndecided(t *testing.T) {

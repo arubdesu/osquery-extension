@@ -152,11 +152,12 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	}
 	installed := mavenInstalled(readings)
 	entry.Installed = installedBit(installed == readingReuses)
-	// A root with no file the jar writes is read as a root, as the jar fails on it and states no
-	// version. An mvnd distribution keeps its embedded Maven in mvn, not in lib, so its files are
-	// read only to find whether they are Maven's, which inspect checks.
+	// A root, bin beside another directory, is read as a root whatever files the jar writes are
+	// beside it, as the jar fails on more than one directory and only-mvnw runs the root. An
+	// mvnd distribution keeps its embedded Maven in mvn, not in lib, so its files are read only
+	// to find whether they are Maven's, which inspect checks.
 	switch {
-	case !jarRuns, bin && len(archives)+len(temps) == 0 && !filesUnsure:
+	case !jarRuns, bin && !filesUnsure:
 		content = scan.mavenContent(hashRel, "")
 	case listed && len(dirs) == 1:
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])
