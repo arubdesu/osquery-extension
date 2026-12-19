@@ -99,6 +99,11 @@ func TestParseManifestRefusals(t *testing.T) {
 		// get<StringSet> refuses a member that is not a string.
 		"outputs null member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
 			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":[null]}}}`, "malformed"},
+		// get<StringSet> refuses a value that is not an array.
+		"outputs a string": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
+			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":"out"}}}`, "malformed"},
+		"outputs an object": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
+			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":{}}}}`, "malformed"},
 		"outputs number member": {`{"version":3,"elements":{"a":` + strings.TrimSuffix(good, "}") +
 			`,"url":"` + lockedRipgrep + `","originalUrl":"nixpkgs","attrPath":"a","outputs":["out",1]}}}`, "malformed"},
 	} {

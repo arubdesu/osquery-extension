@@ -351,16 +351,16 @@ func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool 
 
 // outputsForm classifies `outputs` as ExtendedOutputsSpec's from_json in
 // src/libstore/outputs-spec.cc reads it: absent or null is the default outputs, and a non-empty
-// list of strings is modeled. A list with a member that is not a string is one get<StringSet>
-// refuses. An empty list, whose OutputsSpec::Names asserts it is not empty, and any other value
-// are unmodeled.
+// list of strings is modeled. Any other value that is not a list, and a list with a member that
+// is not a string, is one get<StringSet> refuses. An empty list, whose OutputsSpec::Names asserts
+// it is not empty, is unmodeled.
 func outputsForm(raw json.RawMessage) form {
 	if len(raw) == 0 || isNull(raw) {
 		return formModeled
 	}
 	var members []json.RawMessage
 	if raw[0] != '[' || json.Unmarshal(raw, &members) != nil {
-		return formUnmodeled
+		return formMalformed
 	}
 	for _, member := range members {
 		if _, isString := jsonString(member); !isString {
