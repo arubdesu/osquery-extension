@@ -380,8 +380,8 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	}
 	// Package::getUrls puts a preferred mirror before the recorded URL, and the downloaders take
 	// the first URL (Package.php:779-794 and FileDownloader.php:152-182 at 2.11.4). Mirrors are not
-	// modeled, so an entry whose chosen location lists any has its location withheld, counted
-	// once. getSourceUrls reads only the source's mirrors and getDistUrls only the dist's
+	// modeled, so an entry whose chosen location lists any other than a mirror with `preferred`
+	// false, as listsMirrors reports, has its location withheld, counted once. getSourceUrls reads only the source's mirrors and getDistUrls only the dist's
 	// (Package.php:287-290,360-363), and only a source gives kindGit.
 	selected := members.dist
 	if entry.Kind == kindGit {
@@ -537,13 +537,26 @@ func pluginRegistrable(members packageMembers) bool {
 }
 
 // listsMirrors reports whether a `source` or `dist` object has a `mirrors` member that is a
-// PHP array with elements.
+// PHP array with elements, unless every element is an object with a string `url` and a
+// `preferred` of false, which Package::getUrls puts after the recorded URL (Package.php:779-794
+// at 2.11.4). Any other element, including one with no `preferred` key, counts.
 func listsMirrors(location []byte) bool {
 	if len(location) == 0 || location[0] != '{' {
 		return false
 	}
 	mirrors := lastMember(location, "mirrors")
-	return phpArray(mirrors) && !phpEmptyArray(mirrors)
+	if !phpArray(mirrors) || phpEmptyArray(mirrors) {
+		return false
+	}
+	all, decided := phpValuesAll(mirrors, unpreferredMirror)
+	return !all || !decided
+}
+
+// unpreferredMirror reports whether a mirror is an object with a string `url` and a `preferred`
+// of false.
+func unpreferredMirror(mirror []byte) bool {
+	return len(mirror) > 0 && mirror[0] == '{' && jsonIsString(lastMember(mirror, "url")) &&
+		string(lastMember(mirror, "preferred")) == "false"
 }
 
 // phpEmpty reports whether a raw value is one PHP's empty() takes as empty: absent, null, a falsy

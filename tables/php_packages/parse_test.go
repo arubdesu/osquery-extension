@@ -881,7 +881,7 @@ func TestRealFixtures(t *testing.T) {
 
 // TestAnEntryWithMirrorsWithholdsItsLocation: a source or dist that lists mirrors, which
 // Package::getUrls may put before the recorded URL, withholds the location, counted once, and an
-// empty mirrors list does not.
+// empty mirrors list, or one whose every mirror has a string url and preferred false, does not.
 func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
 	dist := `"dist":{"type":"zip","url":"https://origin.example/a.zip"%s}`
 	source := `"source":{"type":"git","url":"https://origin.example/a.git","reference":"` + refA + `"%s}`
@@ -895,6 +895,11 @@ func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
 		"source mirrors":               {fmt.Sprintf(source, preferred), "", 1},
 		"dist mirrors object":          {fmt.Sprintf(dist, `,"mirrors":{"x":{"url":"https://mirror.example/a.zip","preferred":true}}`), "", 1},
 		"empty mirrors":                {fmt.Sprintf(dist, `,"mirrors":[]`), "origin.example", 0},
+		"an unpreferred dist mirror":   {fmt.Sprintf(dist, `,"mirrors":[{"url":"https://mirror.example/a.zip","preferred":false}]`), "origin.example", 0},
+		"an unpreferred source mirror": {fmt.Sprintf(source, `,"mirrors":[{"url":"https://mirror.example/a.git","preferred":false}]`), "origin.example", 0},
+		"a mirror with no preferred":   {fmt.Sprintf(dist, `,"mirrors":[{"url":"https://mirror.example/a.zip"}]`), "", 1},
+		"one preferred of two mirrors": {fmt.Sprintf(dist, `,"mirrors":[{"url":"https://m.example/a.zip","preferred":false},{"url":"https://n.example/a.zip","preferred":true}]`), "", 1},
+		"a repeated preferred key":     {fmt.Sprintf(dist, `,"mirrors":[{"url":"https://m.example/a.zip","preferred":false,"preferred":true}]`), "", 1},
 		"no mirrors":                   {fmt.Sprintf(dist, ""), "origin.example", 0},
 		"source mirrors beside a dist": {fmt.Sprintf(dist, "") + "," + fmt.Sprintf(source, preferred), "origin.example", 0},
 		"dist mirrors beside a source": {fmt.Sprintf(dist, preferred) + "," + fmt.Sprintf(source, ""), "", 1},
