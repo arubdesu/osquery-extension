@@ -318,7 +318,11 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 				testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.home)
 			}
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			seen := map[string]int{}
 			for _, r := range rows {
+				if r["package_name"] != "" {
+					seen[r["package_name"]+" "+r["source_file"]]++
+				}
 				switch {
 				case r["package_name"] == "a/b":
 					if r["resolved_host"] != "dist.example.com" {
@@ -335,6 +339,11 @@ func TestPreferredInstallDecidesTheLocation(t *testing.T) {
 					}
 				}
 			}
+			want := map[string]int{"a/b " + lockFile: 1, "monolog/monolog " + lockFile: 1,
+				"monolog/monolog " + installedDefaultFile: 1}
+			if !reflect.DeepEqual(seen, want) {
+				t.Errorf("package rows = %v, want %v", seen, want)
+			}
 			if hasWarning(rows, lockFile, warnValuesDropped) != testCase.withheld {
 				t.Errorf("warnings = %v", warnings(rows))
 			}
@@ -350,10 +359,17 @@ func TestASourceWithAnEmptyTypeLeavesTheDist(t *testing.T) {
 	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"preferred-install":"source"}}`,
 		lockFile: lockWith(entry)})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	found := 0
 	for _, r := range rows {
-		if r["package_name"] == "a/b" && (r["resolved_host"] != "dist.example.com" || r["scan_complete"] != "1") {
-			t.Errorf("row = %v", r)
+		if r["package_name"] == "a/b" {
+			found++
+			if r["resolved_host"] != "dist.example.com" || r["scan_complete"] != "1" {
+				t.Errorf("row = %v", r)
+			}
 		}
+	}
+	if found != 1 {
+		t.Errorf("a/b rows = %d, want 1; rows %v", found, rows)
 	}
 }
 
@@ -375,10 +391,17 @@ func TestAnUndecidedHomeLeavesPreferredInstallToTheProject(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"preferred-install":"source"}}`)
 		testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		found := 0
 		for _, r := range rows {
-			if r["package_name"] == "monolog/monolog" && (r["resolved_host"] == "") != withheld {
-				t.Errorf("%s: row = %v", project, r)
+			if r["package_name"] == "monolog/monolog" {
+				found++
+				if (r["resolved_host"] == "") != withheld {
+					t.Errorf("%s: row = %v", project, r)
+				}
 			}
+		}
+		if found != 1 {
+			t.Errorf("%s: monolog/monolog rows = %d, want 1", project, found)
 		}
 	}
 }
@@ -410,13 +433,17 @@ func TestAWithheldLocationIsCountedOnce(t *testing.T) {
 		lockFile: lockWith(entry)})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := lockFile + ": " + warnSentences[warnValuesDropped]
+	matched := 0
 	for _, warning := range warnings(rows) {
-		if strings.HasPrefix(warning, want) && !strings.Contains(warning, "count=1") {
-			t.Errorf("warning = %q", warning)
+		if strings.HasPrefix(warning, want) {
+			matched++
+			if warning != want+" [count=1]" {
+				t.Errorf("warning = %q", warning)
+			}
 		}
 	}
-	if !hasWarning(rows, lockFile, warnValuesDropped) {
-		t.Errorf("warnings = %v", warnings(rows))
+	if matched != 1 {
+		t.Errorf("values_dropped warnings = %d, want 1: %v", matched, warnings(rows))
 	}
 }
 
