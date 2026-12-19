@@ -542,6 +542,9 @@ func TestAChannelCondaDerivesIsCounted(t *testing.T) {
 		if r["package_name"] == "openssl" && r["channel"] != "conda-forge" {
 			t.Errorf("legacy record channel = %q, want its schannel, conda-forge", r["channel"])
 		}
+		if r["package_name"] == "zlib" && r["channel"] != "" {
+			t.Errorf("null channel = %q, want it empty rather than derived from the url", r["channel"])
+		}
 	}
 	if got := warnings(rows); len(got) != 1 || !strings.Contains(got[0], "state no channel") {
 		t.Errorf("warnings = %q, want the derived channel counted", got)
