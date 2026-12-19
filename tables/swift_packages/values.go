@@ -23,8 +23,8 @@ var (
 	// versionRe is a version in the form TSCUtility's Version(versionString:) reads it and its
 	// description writes it back: three decimal identifiers with no leading zero, then optional
 	// pre-release and build identifiers of ASCII letters, digits and `-`, each part separated by
-	// `.`. A version Version reads that its description writes differently, such as 01.2.3, is
-	// dropped.
+	// `.`, at most maxVersionLen bytes in all. A version Version reads that its description
+	// writes differently, such as 01.2.3, or a longer one, is dropped.
 	versionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})` +
 		`(-[0-9A-Za-z.-]*)?(\+[0-9A-Za-z.-]*)?$`)
 	// versionReadRe is a version Version(versionString:) reads (Sources/TSCUtility/Version.swift
@@ -51,6 +51,10 @@ var (
 	pathRe = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
 )
 
+// maxVersionLen bounds a reported version, as go_modules, js_packages and terraform_providers
+// bound theirs.
+const maxVersionLen = 128
+
 // valid reports whether a value matches its grammar and contains no known credential format.
 func valid(value string, grammar *regexp.Regexp) bool {
 	return grammar.MatchString(value) && !redact.ContainsDistinctiveToken(value)
@@ -63,8 +67,8 @@ const (
 	// versionReported is a version SwiftPM reads and writes back as it is, which is reported.
 	versionReported versionVerdict = iota
 	// versionNotReported is a version SwiftPM reads, which this table does not report: one its
-	// description writes differently, one with a known credential format, or one whose core does
-	// not fit the digits this table checks.
+	// description writes differently, one longer than maxVersionLen, one with a known credential
+	// format, or one whose core does not fit the digits this table checks.
 	versionNotReported
 	// versionRefused is a version SwiftPM certainly refuses, so the file is malformed.
 	versionRefused
@@ -76,7 +80,7 @@ const (
 // a digit or `-`, a second `+` included.
 func checkVersion(version string) versionVerdict {
 	switch {
-	case valid(version, versionRe):
+	case len(version) <= maxVersionLen && valid(version, versionRe):
 		return versionReported
 	case versionReadRe.MatchString(version):
 		return versionNotReported

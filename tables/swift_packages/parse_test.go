@@ -731,6 +731,8 @@ func TestCheckVersion(t *testing.T) {
 		"1.2.3-é": versionRefused, "1.2.3+a+b": versionRefused, "1.2.3-rc+a+b": versionRefused,
 		"9223372036854775807.0.0": versionNotReported, "00000000000000000009.0.0": versionNotReported,
 		"9223372036854775808.0.0": versionRefused, "99999999999999999999.0.0": versionRefused,
+		"1.0.0-" + strings.Repeat("a", maxVersionLen-6): versionReported,
+		"1.0.0-" + strings.Repeat("a", maxVersionLen-5): versionNotReported,
 	} {
 		if got := checkVersion(version); got != want {
 			t.Errorf("checkVersion(%q) = %d, want %d", version, got, want)
