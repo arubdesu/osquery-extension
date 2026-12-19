@@ -302,3 +302,33 @@ func TestParseFlakeURLPlus(t *testing.T) {
 		t.Errorf("parameter with no '=': %+v", result)
 	}
 }
+
+// TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
+// `<original>#<attrPath>^<outputs>` as a URL, so an output or attrPath with a character a URL
+// fragment cannot have makes the manifest unmodeled. A keyed element is not named that way.
+func TestParseManifestArrayElementName(t *testing.T) {
+	withOutputs := func(attrPath, outputs string) string {
+		return `,"attrPath":"` + attrPath + `","originalUrl":"flake:nixpkgs","url":"` + lockedRipgrep +
+			`","outputs":` + outputs
+	}
+	for name, extra := range map[string]string{
+		"output brackets": withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out[0]"]`),
+		"output hash":     withOutputs("legacyPackages.x86_64-linux.ripgrep", `["out#x"]`),
+		"output escape":   withOutputs("legacyPackages.x86_64-linux.ripgrep", `["%zz"]`),
+		"attrPath brace":  withOutputs("legacyPackages.{x}", `null`),
+	} {
+		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
+		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want unmodeled", name, result)
+		}
+		keyed := `{"version":3,"elements":{"ripgrep":` + element([]string{ripgrepPath}, extra) + `}}`
+		if result := parseManifest([]byte(keyed), testStore); result.Unmodeled || len(result.Entries) != 1 {
+			t.Errorf("%s keyed: %+v, want listed", name, result)
+		}
+	}
+	data := `{"version":2,"elements":[` + element([]string{ripgrepPath},
+		withOutputs("legacyPackages.x86_64-linux.ripgrep", `["bin","out"]`)) + `]}`
+	if result := parseManifest([]byte(data), testStore); len(result.Entries) != 1 || result.Unchecked != 0 {
+		t.Errorf("plain outputs: %+v", result)
+	}
+}

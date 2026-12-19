@@ -21,7 +21,8 @@ import (
 //     `active` must be a boolean. `priority`, when present, is an integer, read as an int. When the locked
 //     reference is a non-empty string, the original reference and `attrPath` must be strings,
 //     `outputs` null or a list of strings, and both references flake references
-//     parseFlakeRef accepts.
+//     parseFlakeRef accepts. An element of an `elements` array with a locked reference is named
+//     by parsing `<original>#<attrPath>^<outputs>` as a URL, which must succeed.
 //
 // This table models the forms of flake reference `nix profile` writes for GitHub, GitLab,
 // SourceHut, git and path flakes, and an original that names a flake in the registry. An element
@@ -47,10 +48,12 @@ type manifestResult struct {
 	Truncated bool
 }
 
-// manifestElement is one element as the manifest writes it, with its name when it has one.
+// manifestElement is one element as the manifest writes it, with its key when `elements` is an
+// object, which keyed reports.
 type manifestElement struct {
-	name string
-	raw  json.RawMessage
+	name  string
+	keyed bool
+	raw   json.RawMessage
 }
 
 // parseManifest reads one manifest.json. storeDir is the store its store paths must be in.
@@ -152,7 +155,7 @@ func manifestElements(raw json.RawMessage) ([]manifestElement, form) {
 		sort.Strings(names)
 		elements := make([]manifestElement, 0, len(names))
 		for _, name := range names {
-			elements = append(elements, manifestElement{name: name, raw: members[name]})
+			elements = append(elements, manifestElement{name: name, keyed: true, raw: members[name]})
 		}
 		return elements, formModeled
 	default:
@@ -209,6 +212,9 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string) 
 		return nil, formMalformed, false, 0
 	case formUnmodeled:
 		unchecked = true
+	}
+	if !element.keyed && !nameFragmentModeled(fields, urlKey) {
+		return nil, formUnmodeled, false, 0
 	}
 	if attrPath != "" {
 		if validAttrPath(attrPath) {
@@ -309,6 +315,31 @@ func elementSource(fields map[string]json.RawMessage, urlKey, originalKey string
 		return nil, "", formUnmodeled, attrPath
 	}
 	return &locked, original.ref, formModeled, attrPath
+}
+
+// nameFragmentModeled reports whether an element of an `elements` array has a name this table
+// knows Nix derives. Nix names such an element with a locked reference by parsing
+// `<original>#<attrPath>^<outputs>` with parseURL in src/libutil/url.cc, which refuses a fragment
+// character RFC 3986 does not allow and throws out of the ProfileManifest constructor. An
+// attrPath or output with a character outside urlChars is outside the modeled form, so the
+// manifest is unmodeled. An element with no locked reference is named without parseURL.
+func nameFragmentModeled(fields map[string]json.RawMessage, urlKey string) bool {
+	if lockedURL, _ := jsonString(fields[urlKey]); lockedURL == "" {
+		return true
+	}
+	attrPath, _ := jsonString(fields["attrPath"])
+	if !urlChars(attrPath) {
+		return false
+	}
+	var outputs []json.RawMessage
+	if raw := fields["outputs"]; len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &outputs) == nil {
+		for _, member := range outputs {
+			if output, _ := jsonString(member); !urlChars(output) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // outputsForm classifies `outputs` as ExtendedOutputsSpec's from_json in
