@@ -354,6 +354,33 @@ func TestParseBoundsAllocations(t *testing.T) {
 	}
 }
 
+// TestPluginAllowedBoundsAllocations: deciding plugin_allowed for every plugin row of a file
+// against the most patterns two files can merge allocates in proportion to the patterns, not to
+// rows times patterns.
+func TestPluginAllowedBoundsAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
+	var rules []allowRule
+	for index := range 2 * maxAllowRules {
+		rules = append(rules, allowRule{pattern: "Vendor" + strconv.Itoa(index) + "/*" +
+			strings.Repeat("a*", 100) + "z", allow: true})
+	}
+	settings := merged{allow: allowLayer{state: layerSet, rules: rules}}
+	result := parseResult{}
+	for index := range 2000 {
+		result.Entries = append(result.Entries, phpEntry{Name: "corp/p" + strconv.Itoa(index),
+			Version: "1.0.0", Type: "composer-plugin"})
+	}
+	allocated := testing.AllocsPerRun(1, func() {
+		report := newReporter("")
+		report.entries(result, lockFile, settings, false)
+	})
+	if allocated > 2000 {
+		t.Errorf("allocations = %.0f", allocated)
+	}
+}
+
 // TestRealFixtures: each fixture from a public repository is read as Composer reads it.
 func TestRealFixtures(t *testing.T) {
 	read := func(path string) []byte {

@@ -238,6 +238,23 @@ func arrayMerge(first, second []allowRule) []allowRule {
 	return out
 }
 
+// allowMatcher decides plugin_allowed for the plugin rows of one file, with each allow-plugins
+// pattern lowercased and split at its stars once, so a file of many plugins and many patterns
+// does no per-row work beyond the comparisons.
+type allowMatcher struct {
+	allow allowLayer
+	parts [][]string
+}
+
+// newAllowMatcher prepares the merged allow-plugins for matching.
+func newAllowMatcher(allow allowLayer) allowMatcher {
+	matcher := allowMatcher{allow: allow, parts: make([][]string, len(allow.rules))}
+	for index, rule := range allow.rules {
+		matcher.parts[index] = strings.Split(strings.ToLower(rule.pattern), "*")
+	}
+	return matcher
+}
+
 // pluginAllowed is the plugin_allowed column for a plugin package, as PluginManager's
 // isPluginAllowed decides at 2.11.4 on the merged allow-plugins, reported as "1", "0" or "" for
 // NULL. A boolean decides for every plugin. Otherwise the first pattern that matches the name
@@ -247,15 +264,17 @@ func arrayMerge(first, second []allowRule) []allowRule {
 // patterns and no match, Composer skips the plugin or asks, so the plugin does not run until a
 // file allows it, which is "0". unknown is set when the value depends on a file that could not be
 // read or modeled, and the column is then NULL.
-func pluginAllowed(allow allowLayer, name string) (value string, unknown bool) {
+func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bool) {
+	allow := matcher.allow
 	if allow.isBoolean {
 		if allow.boolean {
 			return "1", false
 		}
 		return "0", false
 	}
-	for _, rule := range allow.rules {
-		if globMatch(rule.pattern, name) {
+	name = strings.ToLower(name)
+	for index, rule := range allow.rules {
+		if globParts(matcher.parts[index], name) {
 			if rule.allow {
 				return "1", false
 			}
@@ -275,12 +294,16 @@ func pluginAllowed(allow allowLayer, name string) (value string, unknown bool) {
 // BasePackage::packageNameToRegexp makes it, `{^<pattern>$}i` with each `*` as `.*` and the rest
 // quoted: the whole name, ASCII case ignored, `*` matching any run of characters. Both are
 // printable ASCII, so PCRE's case folding is ASCII folding and `.` matches every byte of the name.
-// The literal parts between stars are found leftmost first, which decides a star-only pattern.
 func globMatch(pattern, name string) bool {
-	pattern, name = strings.ToLower(pattern), strings.ToLower(name)
-	parts := strings.Split(pattern, "*")
+	return globParts(strings.Split(strings.ToLower(pattern), "*"), strings.ToLower(name))
+}
+
+// globParts matches a lowercase name against a lowercase pattern split at its stars, as
+// globMatch describes. The literal parts between stars are found leftmost first, which decides a
+// star-only pattern.
+func globParts(parts []string, name string) bool {
 	if len(parts) == 1 {
-		return pattern == name
+		return parts[0] == name
 	}
 	first, last := parts[0], parts[len(parts)-1]
 	if len(name) < len(first)+len(last) || !strings.HasPrefix(name, first) ||

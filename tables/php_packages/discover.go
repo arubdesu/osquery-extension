@@ -186,12 +186,13 @@ func (report *reporter) blame(file string) {
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
 	incomplete bool) {
 	dropped := result.DroppedValues
+	matcher := newAllowMatcher(settings.allow)
 	for index := range result.Entries {
 		entry := &result.Entries[index]
 		if entry.plugin() != "1" {
 			continue
 		}
-		value, unknown := pluginAllowed(settings.allow, entry.Name)
+		value, unknown := matcher.pluginAllowed(entry.Name)
 		entry.PluginAllowed = value
 		if unknown {
 			dropped++
