@@ -543,9 +543,10 @@ func (counting *countingClienter) NewOsqueryClient() (utils.OsqueryClient, error
 	return counting.inner.NewOsqueryClient()
 }
 
-// TestSystemPathConstraintSplit: a project_path inside a system profiles directory, or written
-// another way, is reported as the account scan reports a path outside every home, and one naming
-// only the system profiles directory reads no account and no per-user directory.
+// TestSystemPathConstraintSplit: a project_path inside a system profiles directory is reported as
+// the account scan reports a path outside every home, one written another way as a path not
+// written as project_path reports it, and one naming only the system profiles directory reads no
+// account and no per-user directory.
 func TestSystemPathConstraintSplit(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -555,10 +556,18 @@ func TestSystemPathConstraintSplit(t *testing.T) {
 	profiles := filepath.Join(nixStateDir, systemProfilesRel)
 	generationIn(t, profiles, "system", 42, "4y1x0nvzh0wd3vl5kq2bf7wxa1pnm6qs-darwin-system-26.11.4748a9b", "")
 	generationIn(t, filepath.Join(profiles, "per-user", "alice"), "profile", 3, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
-	for _, path := range []string{filepath.Join(profiles, "default"), profiles + "/"} {
+	for path, want := range map[string]string{
+		filepath.Join(profiles, "default"): "not inside the home of any account",
+		profiles + "/":                     "not written as project_path publishes it",
+	} {
 		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
 		if len(rows) == 0 || len(warnings(rows)) != len(rows) {
 			t.Errorf("project_path %q: rows %v", path, rows)
+		}
+		for _, found := range warnings(rows) {
+			if !strings.Contains(found, want) {
+				t.Errorf("project_path %q: warning %q, want %q", path, found, want)
+			}
 		}
 	}
 	counting := &countingClienter{inner: roster(map[string]string{"alice": home})}
@@ -810,7 +819,7 @@ func TestSystemProfileHasNoDefaultProfile(t *testing.T) {
 
 // TestPerUserPathWrittenAnotherWay: a per-user path written with a doubled separator, a `.` or a
 // `..` is not the directory the table reports, so it goes to the account scan and is reported as
-// a path outside every home rather than returning nothing.
+// a path not written as project_path reports it rather than returning nothing.
 func TestPerUserPathWrittenAnotherWay(t *testing.T) {
 	nixRoot(t)
 	home := filepath.Join(t.TempDir(), "alice")
@@ -823,6 +832,11 @@ func TestPerUserPathWrittenAnotherWay(t *testing.T) {
 		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
 		if len(rows) == 0 || len(warnings(rows)) != len(rows) {
 			t.Errorf("project_path %q: rows %v", path, rows)
+		}
+		for _, found := range warnings(rows) {
+			if !strings.Contains(found, "not written as project_path publishes it") {
+				t.Errorf("project_path %q: warning %q", path, found)
+			}
 		}
 	}
 }
