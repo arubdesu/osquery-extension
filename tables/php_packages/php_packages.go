@@ -95,7 +95,7 @@ func PHPPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
-	found := newScanner().DiscoverAll(ctx, clienter, userFilter, pathFilter)
+	found := newScanner(pathFilter).DiscoverAll(ctx, clienter, userFilter, pathFilter)
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, publish(r))

@@ -426,11 +426,45 @@ func TestAComposerHomeInAnotherCaseIsListedOnce(t *testing.T) {
 	samePathKey = strings.ToLower
 	t.Cleanup(func() { samePathKey = saved })
 	state := homeState{dirs: []composerHome{{rel: windowsComposerDir, exists: true}}}
-	if !state.isComposerHome(strings.ToLower(windowsComposerDir)) {
+	if _, found := state.composerHomeOf(strings.ToLower(windowsComposerDir)); !found {
 		t.Errorf("%q is not taken for %q", strings.ToLower(windowsComposerDir), windowsComposerDir)
 	}
-	if state.isComposerHome(filepath.Join("AppData", "Roaming", "Other")) {
+	if _, found := state.composerHomeOf(filepath.Join("AppData", "Roaming", "Other")); found {
 		t.Error("another directory is taken for the Composer home")
+	}
+}
+
+// TestAComposerHomeNamedInAnotherCaseListsItsInstallRecord: on Windows, a project_path constraint
+// naming the Composer home in another letter case is a directory homeRows does not list, so the
+// project lists the home's install record itself, with the global install's rules. The test runs
+// where the filesystem ignores case, with letter case folded as on Windows.
+func TestAComposerHomeNamedInAnotherCaseListsItsInstallRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows Composer home needs the roaming folder seam, and is covered by the fold below")
+	}
+	saved := samePathKey
+	samePathKey = strings.ToLower
+	t.Cleanup(func() { samePathKey = saved })
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, xdgComposerDir)
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	claudeList(t, home)
+	named := filepath.Join(home, ".CONFIG", "composer")
+	if _, err := os.Stat(named); err != nil {
+		t.Skip("this filesystem tells letter case apart")
+	}
+	withSystemXDG(t, true)
+	rows, err := generate(context.Background(), onPath(named), roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
 }
 

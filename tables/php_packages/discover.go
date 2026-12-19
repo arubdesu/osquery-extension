@@ -49,10 +49,17 @@ var seams = projectscan.DefaultSeams()
 // row is one package, or one diagnostic, before publish converts it.
 type row = projectscan.Row[phpEntry, struct{}]
 
-// newScanner returns the scan for one query. The Composer homes' settings are read once per
-// account and query, and shared by the account's projects and its global rows.
-func newScanner() projectscan.Scanner[phpEntry, struct{}, parseResult] {
+// newScanner returns the scan for one query, whose project_path constraint is pathFilter, nil
+// without one. The Composer homes' settings are read once per account and query, and shared by
+// the account's projects and its global rows.
+func newScanner(pathFilter map[string]struct{}) projectscan.Scanner[phpEntry, struct{}, parseResult] {
 	states := homeStates{}
+	// homeListed reports whether homeRows lists a Composer home, by its absolute path, as the
+	// scan's HomeScope.Wanted decides it.
+	homeListed := func(dir string) bool {
+		_, named := pathFilter[dir]
+		return pathFilter == nil || named
+	}
 	return projectscan.Scanner[phpEntry, struct{}, parseResult]{
 		Files:          sourceFiles,
 		MaxFileSize:    maxLockfileSize,
@@ -67,7 +74,7 @@ func newScanner() projectscan.Scanner[phpEntry, struct{}, parseResult] {
 		Build:       func(devclients.Project, []parseResult) []row { return nil },
 		Noted:       func(value parseResult) parseResult { value.Noted = true; return value },
 		Publish:     publish,
-		ProjectRows: projectRows(states),
+		ProjectRows: projectRows(states, homeListed),
 		HomeRows:    homeRows(states),
 	}
 }
@@ -102,10 +109,13 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // the composer.phar. The project's composer.json is merged over the Composer home's config.json
 // for vendor-dir and allow-plugins. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
-// php_lockfile_not_selected. A project that is a Composer home homeRows lists, recorded or named
-// by project_path, has its install record listed by homeRows alone, with the global install's
-// rules, so it is not listed twice with two plugin_allowed values.
-func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult) []row {
+// php_lockfile_not_selected. A project that is a Composer home, recorded or named by
+// project_path, has its install record listed with the global install's rules: by homeRows alone
+// when homeListed says homeRows lists that home, so it is not listed twice with two plugin_allowed
+// values, and here otherwise, as when a project_path constraint names the home in another letter
+// case on Windows.
+func projectRows(states homeStates,
+	homeListed func(dir string) bool) func(projectscan.ProjectScope, []parseResult) []row {
 	return func(scope projectscan.ProjectScope, values []parseResult) []row {
 		manifest, lock, phar := values[0], values[1], values[2]
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
@@ -142,8 +152,16 @@ func projectRows(states homeStates) func(projectscan.ProjectScope, []parseResult
 				scope.Project.Rel, rel, maxLockfileSize)
 			return data, finding, present, false
 		}
-		if !state.isComposerHome(scope.Project.Rel) {
+		dir, isHome := state.composerHomeOf(scope.Project.Rel)
+		switch {
+		case !isHome:
 			report.installed(settings, settings.allow, read)
+		case homeListed(filepath.Join(scope.Home, dir.rel)):
+		case dir.unread:
+			report.rows = append(report.rows, row{Warning: dir.finding})
+		default:
+			global, allow := globalSettings(report, dir, state.undecided)
+			report.installed(global, allow, read)
 		}
 		if phar.Present {
 			for _, entry := range phar.Entries {
