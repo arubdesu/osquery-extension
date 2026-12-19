@@ -62,7 +62,7 @@ type cacheScan struct {
 	scope projectscan.HomeScope
 	path  string
 	// groups and modules are the names a group_id or artifact_id constraint gives, or nil.
-	groups, modules []string
+	groups, modules map[string]struct{}
 	rows            []row
 	unreadable      map[fsscan.ErrClass]int
 	truncated       map[int64]bool
@@ -72,7 +72,7 @@ type cacheScan struct {
 
 // cacheRows lists one row per file in the home's Gradle cache, with the files-2.1 folder as
 // project_path and its path in the home as source_file. groups and modules, when set, are the
-// only group and module folders read. A folder this scan cannot list, a link in one, an entry
+// only group and module folders read below the folder that lists them. A folder this scan cannot list, a link in one, an entry
 // outside the grammar and a listing past its cap are each a finding, and make the rows of the
 // folders that contain it incomplete. The folder is probed as a project's directory is, and one
 // stored elsewhere is one row and is not read. The budget is checked before the probe and each
@@ -104,25 +104,41 @@ func cacheRows(scope projectscan.HomeScope, groups, modules []string) []row {
 	default:
 		return note(projectscan.Warning{Code: warnCacheUnreadable, Count: 1, Class: storage})
 	}
-	scan := &cacheScan{scope: scope, path: path, groups: groups, modules: modules,
+	scan := &cacheScan{scope: scope, path: path, groups: namedSet(groups), modules: namedSet(modules),
 		unreadable: map[fsscan.ErrClass]int{}, truncated: map[int64]bool{}}
 	scan.readGroups(rel)
 	return scan.result()
 }
 
-// level lists the directories in rel, or returns the names a constraint gives, and reports
-// whether the listing is short: refused, cut at its cap, or with a link left out, and whether it
-// failed: refused or not read. A failed folder has no rows of its own, so the folder that contains
-// it marks its rows incomplete. A named directory that is absent lists nothing and is not short.
-func (scan *cacheScan) level(rel string, named []string, limit int) (names []string, short, failed bool) {
+// level lists the directories in rel and reports whether the listing is short: refused, cut at
+// its cap, or with a link left out, and whether it failed: refused or not read. A failed folder
+// has no rows of its own, so the folder that contains it marks its rows incomplete. When a
+// constraint names directories, only the listed ones whose names are exactly a named one are
+// kept. The folder is listed rather than each named directory opened, as macOS and Windows match
+// names without regard to case, and opening org.Example through org.example would report a group
+// that differs from the folder's name. A named directory that is absent lists nothing.
+func (scan *cacheScan) level(rel string, named map[string]struct{}, limit int) (names []string, short,
+	failed bool) {
 	if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
 		return nil, true, false
 	}
-	if named != nil {
-		return named, false, false
-	}
 	names, links, truncated, err := listSubdirNames(scan.scope.Home, rel, limit)
-	return names, scan.listed(err, links, truncated, limit), err != nil
+	short = scan.listed(err, links, truncated, limit)
+	if named != nil {
+		names = slices.DeleteFunc(names, func(name string) bool {
+			_, wanted := named[name]
+			return !wanted
+		})
+	}
+	return names, short, err != nil
+}
+
+// namedSet returns the names as a set, or nil when the column is not constrained.
+func namedSet(names []string) map[string]struct{} {
+	if names == nil {
+		return nil
+	}
+	return setOf(names...)
 }
 
 // listed notes what a listing left out and reports whether it is short.

@@ -118,8 +118,9 @@ func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 	}
 }
 
-// TestCacheRowsNarrowToNamedFolders: with groups and modules named, only their folders are
-// listed, and a named folder that is absent lists nothing and is not a finding.
+// TestCacheRowsNarrowToNamedFolders: with groups and modules named, only their folders are read
+// below the folders that list them, and a named folder that is absent lists nothing and is not a
+// finding.
 func TestCacheRowsNarrowToNamedFolders(t *testing.T) {
 	home := t.TempDir()
 	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", jarSHA1Dir, "log4j-core-2.17.1.jar")
@@ -138,8 +139,27 @@ func TestCacheRowsNarrowToNamedFolders(t *testing.T) {
 		t.Errorf("rows = %q, findings %q", listed, findings)
 	}
 	for _, dir := range listedDirs {
-		if dir == cacheFolder || dir == cacheFolder+"/"+log4jGroup {
-			t.Errorf("listed %s, which the constraint names below", dir)
+		if strings.HasPrefix(dir, cacheFolder+"/other") || strings.HasPrefix(dir, cacheFolder+"/"+log4jGroup+"/log4j-api") {
+			t.Errorf("listed %s, which the constraint does not name", dir)
+		}
+	}
+}
+
+// TestCacheRowsMatchNamedFoldersExactly: a named group that differs from a folder's name only in
+// case, or that names a file, lists nothing and is not a finding, as macOS and Windows would open
+// the folder or the file through it.
+func TestCacheRowsMatchNamedFoldersExactly(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "org.example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	testutil.WriteFile(t, filepath.Join(home, filepath.FromSlash(cacheFolder), ".DS_Store"), "")
+	for _, named := range [][]string{{"ORG.EXAMPLE"}, {".DS_Store"}, {"ORG.EXAMPLE", "org.example"}} {
+		listed, findings := cacheSummary(cacheRows(homeScope(home), named, nil))
+		want := []string(nil)
+		if slices.Contains(named, "org.example") {
+			want = []string{"org.example:lib:1.0 lib-1.0.jar " + jarSHA1Dir + " true"}
+		}
+		if !slices.Equal(listed, want) || findings != nil {
+			t.Errorf("groups %q: rows = %q, findings %q, want %q", named, listed, findings, want)
 		}
 	}
 }
