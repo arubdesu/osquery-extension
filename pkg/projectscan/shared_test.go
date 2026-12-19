@@ -11,6 +11,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
 // TestSharedRowsAreCappedPerAccount: SharedRows is called once, after the homes, with the
@@ -377,5 +378,31 @@ func TestAScannerWithOnlySharedRowsOpensNoHome(t *testing.T) {
 		nil, nil)
 	if probes != 0 || len(found) != 1 || found[0].Entry.Name != "tool" {
 		t.Errorf("probes %d, rows = %+v, want no probe and the one shared row", probes, found)
+	}
+}
+
+// TestAScannerWithOnlySharedRowsGetsNoBeforeHomeStop: a Scanner that reads nothing in a home gets
+// no before-home stop row for a cap spent before the homes, which would say its projects were
+// not listed. SharedRows' check reports the stop instead, once for an account the roster lists
+// with two homes.
+func TestAScannerWithOnlySharedRowsGetsNoBeforeHomeStop(t *testing.T) {
+	scan := fixtureScanner()
+	scan.Files, scan.Parse, scan.Build = nil, nil, nil
+	scan.SharedRows = func(context.Context, []fsscan.UserHome, time.Time) []Row[testEntry, struct{}] {
+		t.Error("SharedRows called with no rows left")
+		return nil
+	}
+	uid, uuid := testutil.Account()
+	var roster []map[string]string
+	for _, home := range []string{t.TempDir(), t.TempDir()} {
+		roster = append(roster, map[string]string{"uid": uid, "uuid": uuid, "username": "alice",
+			"directory": home, "shell": "/bin/zsh"})
+	}
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{
+		fsscan.UsersQuery: roster}}
+	found := scan.DiscoverWithin(context.Background(), clienter, nil, nil,
+		Limits{Rows: 0, Bytes: 1 << 20})
+	if codes := rowWarnings(found); !reflect.DeepEqual(codes, []Code{WarnRowLimitPreShared}) {
+		t.Errorf("rows = %+v, want one %s row", found, WarnRowLimitPreShared)
 	}
 }

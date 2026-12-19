@@ -350,7 +350,8 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	return append(out, scan.namedPathRows(pathFilter, userFilter, enumerated.Homes, out)...)
 }
 
-// RowsForHome returns one rostered account's rows, labeled with its name and identity.
+// RowsForHome returns one rostered account's rows, labeled with its name and identity. A Scanner
+// that reads nothing in a home, with no project reads and no HomeRows, gets none, not even a stop.
 //
 // A home already scanned for another account is reused before the time budget is consulted,
 // because the budget bounds filesystem work and a cached result needs none: when two accounts
@@ -365,6 +366,12 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 func (scan Scanner[E, P, F]) RowsForHome(ctx context.Context, home fsscan.UserHome,
 	deadline time.Time, remaining, limits Limits, pathFilter map[string]struct{},
 	scanned map[string][]Row[E, P]) []Row[E, P] {
+	// A Scanner that reads nothing in a home, such as one with only SharedRows, has no rows here
+	// and no stop to report: a before-home row would say projects went unlisted, and SharedRows'
+	// own check reports a stop once for each account.
+	if !scan.readsProjects() && scan.HomeRows == nil {
+		return nil
+	}
 	if ctx.Err() != nil {
 		return []Row[E, P]{scan.diagnostic(home.Name, home.UID, home.ID,
 			Warning{Code: WarnCancelledPreHome})}
