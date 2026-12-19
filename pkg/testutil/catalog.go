@@ -16,8 +16,9 @@ const catalogHeader = "| Code | Sentence | Details |"
 // code's sentence, because the README tells operators to match the sentence with LIKE, and
 // every code in sentences must have a row, so a new code cannot go undocumented. unreachable
 // names the codes the table can never emit, which need no row. A catalog inside a fenced code
-// block, an indented code block or an HTML block, such as a comment or a <pre> element, is
-// literal text, not a table, and is not checked.
+// block or an HTML block, such as a comment or a <pre> element, is literal text, not a table,
+// and is not checked. A catalog header indented four columns or more fails, because it can be
+// a table in a list item as well as an indented code block.
 func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[K]string,
 	unreachable ...K) {
 	t.Helper()
@@ -125,11 +126,13 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		wantDelimiter = columns < 4 && strings.Contains(line, "|") &&
 			slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
 		// A table in a block quote or a list item renders, but this scanner does not follow
-		// container blocks, so a header in one fails rather than leaving the table unchecked.
-		if inner, nested := containerContent(line); !wantDelimiter && nested &&
+		// container blocks, so a header in one fails rather than leaving the table unchecked. A
+		// header indented four columns or more fails too: it is an indented code line at the
+		// top level, but a rendered table in a list item whose content starts that far in.
+		if inner, nested := containerContent(line); !wantDelimiter && (nested || columns >= 4) &&
 			slices.Equal(catalogCells(inner), []string{"Code", "Sentence", "Details"}) {
-			t.Errorf("%s: catalog header inside a block quote or list item is not checked: %s",
-				readme, line)
+			t.Errorf("%s: catalog header inside a block quote, a list item or an indented line is "+
+				"not checked: %s", readme, line)
 		}
 	}
 	if wantDelimiter {

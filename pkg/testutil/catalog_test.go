@@ -37,8 +37,8 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // still ends at a blank line or at another block, as cmark-gfm ends it: a line indented four
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
 // end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
-// a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block, an indented code block or an HTML block, such as a comment, a <pre>
-// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
+// a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block or an HTML block, such as a comment, a <pre>
+// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header indented four columns or more fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -114,7 +114,13 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"catalog in a nested list item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n1. > - Code | Sentence | Details\n", true},
 		{"catalog after a malformed tag", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<x a==b>\n" + header + "| `one` | a wrong sentence | none |\n", true},
 		{"catalog after a closing tag with an attribute", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n</x a>\n" + header + "| `one` | a wrong sentence | none |\n", true},
-		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},
+		// A header indented four columns or more is code at the top level and a rendered table in
+		// a list item whose content starts that far in, which the scanner does not tell apart, so
+		// it fails, and an example goes in a fenced code block.
+		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", true},
+		{"catalog on a continuation line of an ordered item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n10. Notes\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", true},
+		{"catalog on a continuation line of an indented bullet", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n  - Notes\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", true},
+		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + catalogHeader + "\n| --- | --- | --- |\n| `one` | a wrong sentence | none |\n```\n", false},
 		{"catalog after a closed fence", "```\ncode\n```\n\n" + header + "| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
