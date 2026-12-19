@@ -255,14 +255,14 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 		"the home's false is replaced": {`{"config":{"allow-plugins":false}}`, `{"config":{"allow-plugins":{"other/x":true}}}`, "0"},
 		"a repeated key keeps its last": {"", `{"config":{"allow-plugins":{"composer/installers":true,` +
 			`"composer/installers":false}}}`, "0"},
-		"an unknown home decided by the project": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, "1"},
-		"an unknown home undecided":              {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
-		"a home list Composer stops on":          {`{"config":{"allow-plugins":["other/pkg"]}}`, allowInstallers, ""},
-		"a home integer key Composer stops on":   {`{"config":{"allow-plugins":{"0":true}}}`, allowInstallers, ""},
-		"a home list is no settings":             {`[{"config":{"allow-plugins":false}}]`, allowInstallers, "1"},
-		"package-versions-deprecated unset":      {"", `{}`, ""},
-		"package-versions-deprecated allowed":    {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
-		"package-versions-deprecated unknown":    {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
+		"an unknown home the project cannot decide": {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, allowInstallers, ""},
+		"an unknown home undecided":                 {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
+		"a home list Composer stops on":             {`{"config":{"allow-plugins":["other/pkg"]}}`, allowInstallers, ""},
+		"a home integer key Composer stops on":      {`{"config":{"allow-plugins":{"0":true}}}`, allowInstallers, ""},
+		"a home list is no settings":                {`[{"config":{"allow-plugins":false}}]`, allowInstallers, "1"},
+		"package-versions-deprecated unset":         {"", `{}`, ""},
+		"package-versions-deprecated allowed":       {"", `{"config":{"allow-plugins":{"composer/*":true}}}`, "1"},
+		"package-versions-deprecated unknown":       {`{"config":{"allow-plugins":{"x/y":"yes"}}}`, `{}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			entry, plugin := installersEntry, "composer/installers"
@@ -417,7 +417,8 @@ func TestAnUndecidedHomeLeavesPreferredInstallToTheProject(t *testing.T) {
 }
 
 // TestAnUndecidedHomeComparesTheVendorDirPath: two undecided Composer homes whose vendor-dir
-// differs only by a trailing separator give one install record path, which a project follows.
+// differs only by a trailing separator give one install record path, which a project follows,
+// with its rows incomplete beside php_composer_home_undecided, as an undecided home is unsure.
 func TestAnUndecidedHomeComparesTheVendorDirPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -428,8 +429,8 @@ func TestAnUndecidedHomeComparesTheVendorDirPath(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"vendor-dir":"deps"}}`)
 	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{"config":{"vendor-dir":"deps/"}}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := []string{"monolog/monolog@3.9.0 composer/installed.json plugin=0/ complete=1"}
-	if got := packages(rows); !reflect.DeepEqual(got, want) {
+	want := []string{"monolog/monolog@3.9.0 composer/installed.json plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || !hasWarning(rows, homeConfigFile, warnHomeUndecided) {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
 }
@@ -548,7 +549,8 @@ func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 // on in PluginManager's constructor, a home config.json value with an integer key the project's
 // patterns keep or a null the project does not replace, or a home composer.json the global install
 // loads with an integer key, leaves every lock file row incomplete, not only the plugin rows, with
-// php_settings_unusable about the file. A project boolean replaces the home config.json value.
+// php_settings_unusable about the file. A home settings file the table did not fully check leaves
+// the home unsure, so a project boolean does not decide over it.
 func TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete(t *testing.T) {
 	monolog := lockWith(`{"name":"monolog/monolog","version":"3.5.0","type":"library"}`)
 	for _, test := range []struct {
@@ -559,8 +561,9 @@ func TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete(t *testing.T) {
 		{`{"config":{"allow-plugins":[true]}}`, "", `{"config":{"allow-plugins":{"acme/*":true}}}`, homeConfigFile, false},
 		{"", `{"config":{"allow-plugins":{"0":true}}}`, `{"config":{"allow-plugins":true}}`, manifestFile, false},
 		{`{"config":{"allow-plugins":"x"}}`, `{}`, `{"config":{"allow-plugins":true}}`, homeConfigFile, false},
-		{`{"config":{"allow-plugins":null}}`, "", `{"config":{"allow-plugins":true}}`, "", true},
-		{`{"config":{"allow-plugins":"x"}}`, `{"config":{"allow-plugins":true}}`, `{"config":{"allow-plugins":true}}`, "", true},
+		{`{"config":{"allow-plugins":null}}`, "", `{"config":{"allow-plugins":true}}`, homeConfigFile, false},
+		{`{"config":{"allow-plugins":"x"}}`, `{"config":{"allow-plugins":true}}`, `{"config":{"allow-plugins":true}}`, homeConfigFile, false},
+		{"", `{"config":{"allow-plugins":true}}`, `{"config":{"allow-plugins":true}}`, "", true},
 	} {
 		home, _ := projectWith(t, map[string]string{manifestFile: test.manifest, lockFile: monolog})
 		if test.config != "" {
@@ -699,10 +702,9 @@ func TestAHomeAuthJSONLeavesTheHomeSettingsUnknown(t *testing.T) {
 	}
 }
 
-// TestAHomeAuthJSONDoesNotWidenAConfigFinding: a home config.json finding about allow-plugins is
-// not reported beside a lock file a present auth.json left incomplete, as auth.json's own finding
-// names why.
-func TestAHomeAuthJSONDoesNotWidenAConfigFinding(t *testing.T) {
+// TestAnUnsureHomeReportsEachFinding: a home with a config.json finding and a present auth.json
+// is unsure, and both findings are reported beside the lock file it left incomplete.
+func TestAnUnsureHomeReportsEachFinding(t *testing.T) {
 	home, _ := projectWith(t, map[string]string{
 		manifestFile: `{"config":{"vendor-dir":"vendor","allow-plugins":true}}`,
 		lockFile:     lockWith(monologEntry)})
@@ -714,7 +716,7 @@ func TestAHomeAuthJSONDoesNotWidenAConfigFinding(t *testing.T) {
 	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
-	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
+	if !hasWarning(rows, authFile, warnHomeAuthUnread) || !hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
 		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
@@ -762,6 +764,77 @@ func TestAProjectAuthJSONLeavesTheLockIncomplete(t *testing.T) {
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("linked composer.json: packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
+// TestAnUnsureHomeWithholdsEveryPluginAllowed: a home config.json with `home`, which moves the
+// home whose auth.json Composer merges, or a home auth.json, leaves the home unsure even without a
+// home composer.json: every global and project plugin_allowed is NULL and counted, every package
+// row is incomplete, and an absent global install record is reported as php_vendor_dir_unread.
+func TestAnUnsureHomeWithholdsEveryPluginAllowed(t *testing.T) {
+	for name, file := range map[string]string{
+		"a config.json home": homeConfigFile,
+		"an auth.json":       authFile,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":false}}`,
+				installedDefaultFile: installedWith(nil, installersEntry, monologEntry)})
+			composerHome := filepath.Join(home, composerHomeRel())
+			if file == homeConfigFile {
+				testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile),
+					`{"config":{"home":"/srv/other"}}`)
+			} else {
+				testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{}`)
+			}
+			testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+				installedWith(nil, installersEntry))
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			for _, r := range rows {
+				if r["package_name"] != "" && (r["scan_complete"] != "0" ||
+					r["package_type"] == "composer-plugin" && r["plugin_allowed"] != "") {
+					t.Errorf("row %v, warnings %v", r, warnings(rows))
+				}
+			}
+			if len(packages(rows)) != 3 {
+				t.Errorf("packages = %v", packages(rows))
+			}
+			if err := os.Remove(filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile))); err != nil {
+				t.Fatal(err)
+			}
+			rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			unread := 0
+			for _, r := range rows {
+				if r["project_path"] == composerHome && strings.HasPrefix(r["warning"], installedOtherFile+": ") {
+					unread++
+				}
+			}
+			if unread != 1 {
+				t.Errorf("an absent global install record: warnings %v", warnings(rows))
+			}
+		})
+	}
+}
+
+// TestAnUndecidedHomeIntegerKeyWithholdsAProjectRefusal: two undecided homes, one with an
+// allow-plugins integer key, leave the home unsure, so a project pattern that refuses a plugin
+// does not give 0 on the install record or the lock file.
+func TestAnUndecidedHomeIntegerKeyWithholdsAProjectRefusal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	withSystemXDG(t, false)
+	home, _ := projectWith(t, map[string]string{
+		manifestFile:         `{"config":{"allow-plugins":{"composer/installers":false}}}`,
+		lockFile:             lockWith(installersEntry),
+		installedDefaultFile: installedWith(nil, installersEntry)})
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{"config":{"allow-plugins":{"0":true}}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+		"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) ||
+		!hasWarning(rows, installedDefaultFile, warnValuesDropped) || !hasWarning(rows, lockFile, warnValuesDropped) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
 }
 
@@ -830,7 +903,8 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 		"a parent":           {"", `{"config":{"vendor-dir":"../vendor"}}`, "vendor", "", true},
 		"a reference":        {"", `{"config":{"vendor-dir":"{$home}/v"}}`, "vendor", "", true},
 		"an unparsable home": {`{"config":`, `{}`, "vendor", "", true},
-		"a home overridden":  {`{"config":`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
+		// An unparsable home is unsure, so the record's rows are incomplete.
+		"a home overridden": {`{"config":`, `{"config":{"vendor-dir":"vendor"}}`, "vendor", installedDefaultFile, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
@@ -846,7 +920,7 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 					t.Errorf("packages %v, warnings %v, want the record unread", got, warnings(rows))
 				}
 			case len(got) != 1 || !strings.Contains(got[0], " "+testCase.wantFile+" ") ||
-				!strings.HasSuffix(got[0], "complete=1"):
+				!strings.HasSuffix(got[0], "complete=1") && testCase.home != `{"config":`:
 				t.Errorf("packages = %v, warnings %v, want one complete row from %s", got,
 					warnings(rows), testCase.wantFile)
 			}
@@ -1284,6 +1358,16 @@ func TestAStopBeforeTheAuthLookWithholdsPluginAllowed(t *testing.T) {
 	}
 }
 
+// hasWarningRow reports whether rows has the warning code about file.
+func hasWarningRow(rows []row, file string, code warnCode) bool {
+	for _, candidate := range rows {
+		if candidate.SourceFile == file && candidate.Warning.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
 // TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins: when the Composer home's
 // composer.json a project's scan read differs from the one the home's read gave, the lock file's
 // rows came from the first and the install record would come from the second, so a global
@@ -1295,15 +1379,16 @@ func TestAComposerJSONThatChangedBetweenReadsWithholdsGlobalPlugins(t *testing.T
 		dir := composerHome{rel: dotComposerDir, exists: true, manifest: first, manifestPresent: true}
 		dir.withManifest(manifest)
 		report := newReporter("")
-		_, allow := globalSettings(report, dir, false, homeReported{})
-		if value, unknown := newAllowMatcher(allow).pluginAllowed("composer/installers"); value != "" || !unknown {
-			t.Errorf("present %v: plugin_allowed = %q, unknown %v", manifest.Present, value, unknown)
+		if settings, _ := globalSettings(report, dir, false, homeReported{}); !settings.homeUnsure ||
+			!hasWarningRow(report.rows, manifestFile, warnSettingsChanged) {
+			t.Errorf("present %v: %+v, rows %v", manifest.Present, settings, report.rows)
 		}
 	}
 	dir := composerHome{rel: dotComposerDir, exists: true, manifest: second, manifestPresent: true}
 	dir.withManifest(parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)})
-	if _, allow := globalSettings(newReporter(""), dir, false, homeReported{}); allow.state != layerSet {
-		t.Errorf("an unchanged composer.json: %+v", allow)
+	if settings, allow := globalSettings(newReporter(""), dir, false, homeReported{}); allow.state != layerSet ||
+		settings.homeUnsure {
+		t.Errorf("an unchanged composer.json: %+v", settings)
 	}
 }
 
@@ -1520,9 +1605,9 @@ func TestTheHomeChoiceLooksAtSystemXDGOnce(t *testing.T) {
 	}
 }
 
-// TestAnUndecidedHomeWithholdsGlobalPluginAllowed: Composer may not use a home that is undecided,
-// so its global plugin's plugin_allowed is withheld, and one the home's allow-plugins refuses, or
-// one without a composer.json, is still 0.
+// TestAnUndecidedHomeWithholdsGlobalPluginAllowed: an undecided home is unsure, so its global
+// plugin's plugin_allowed is withheld and counted and its rows are incomplete, whatever its
+// allow-plugins says and with or without a composer.json.
 func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -1539,68 +1624,23 @@ func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile),
 		`{"config":{"allow-plugins":false}}`)
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/0 complete=1") {
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
 		t.Errorf("refused by allow-plugins: packages = %v, warnings %v", got, warnings(rows))
 	}
 	if err := os.Remove(filepath.Join(home, xdgComposerDir, manifestFile)); err != nil {
 		t.Fatal(err)
 	}
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/0 complete=1") {
-		t.Errorf("without composer.json: packages = %v", got)
-	}
-}
-
-// TestAnUndecidedHomeBlamesOnlyTheFileThatLeftAValueUnknown: a config.json finding whose values
-// the home's composer.json replaces is not reported beside an undecided home's global plugin.
-func TestAnUndecidedHomeBlamesOnlyTheFileThatLeftAValueUnknown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has one Composer home")
-	}
-	home := filepath.Join(t.TempDir(), "alice")
-	claudeList(t, home)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
-		`{"config":{"allow-plugins":["bad"]}}`)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile),
-		`{"config":{"vendor-dir":"vendor","allow-plugins":true}}`)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
-		installedWith(nil, installersEntry))
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
-		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
-	}
-	if hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, "", warnHomeUndecided) {
-		t.Errorf("warnings = %v", warnings(rows))
-	}
-}
-
-// TestAnUndecidedHomeBlamesNoFileForAPatternThatDecides: a plugin the home's composer.json
-// patterns decide does not depend on an unusable config.json, so only the undecided home is
-// reported beside its withheld plugin_allowed.
-func TestAnUndecidedHomeBlamesNoFileForAPatternThatDecides(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has one Composer home")
-	}
-	home := filepath.Join(t.TempDir(), "alice")
-	claudeList(t, home)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
-		`{"config":{"allow-plugins":{"other/*":"yes"}}}`)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, manifestFile), allowInstallers)
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, filepath.FromSlash(installedDefaultFile)),
-		installedWith(nil, installersEntry))
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") {
-		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
-	}
-	if hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, "", warnHomeUndecided) ||
+	if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "plugin=1/ complete=0") ||
 		!hasWarning(rows, installedDefaultFile, warnValuesDropped) {
-		t.Errorf("warnings = %v", warnings(rows))
+		t.Errorf("without composer.json: packages = %v", got)
 	}
 }
 
 // TestAnUndecidedHomeKeepsTheSettingsThatAgree: when the two Composer homes differ only in
 // allow-plugins, the vendor-dir both give is still followed, and a home setting the default
-// explicitly agrees with one that leaves it unset.
+// explicitly agrees with one that leaves it unset. The rows are incomplete, as an undecided home
+// is unsure.
 func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -1612,7 +1652,7 @@ func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
-		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=1"}
+		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=0"}
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 	}
@@ -1642,10 +1682,9 @@ func TestAnUndecidedHomeKeepsAnAllowPluginsComposerStopsOn(t *testing.T) {
 	}
 }
 
-// TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide: when two undecided homes
-// allow-plugins differ in any way, such as a null in one and an object of patterns the table does
-// not model in the other, a project plugin reads 0 only when the project refuses it whichever home
-// Composer uses, and is withheld and counted otherwise, even when the project allows it.
+// TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide: an undecided home is unsure, so a
+// project plugin is withheld and counted whatever the project's allow-plugins says, a refusal
+// included.
 func TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -1656,8 +1695,8 @@ func TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide(t *testing.T) {
 		{`{"config":{"allow-plugins":{"other/plugin":true}}}`, "plugin=1/ complete=0"},
 		{`{"config":{"allow-plugins":{"composer/installers":true}}}`, "plugin=1/ complete=0"},
 		{`{"config":{"allow-plugins":true}}`, "plugin=1/ complete=0"},
-		{`{"config":{"allow-plugins":{"composer/*":false,"*":true}}}`, "plugin=1/0 complete=1"},
-		{`{"config":{"allow-plugins":false}}`, "plugin=1/0 complete=1"},
+		{`{"config":{"allow-plugins":{"composer/*":false,"*":true}}}`, "plugin=1/ complete=0"},
+		{`{"config":{"allow-plugins":false}}`, "plugin=1/ complete=0"},
 	} {
 		home, _ := projectWith(t, map[string]string{manifestFile: test.project,
 			lockFile: lockWith(installersEntry)})
@@ -1670,16 +1709,14 @@ func TestAnUndecidedHomeWithholdsAProjectPluginTheHomesMayDecide(t *testing.T) {
 		if len(got) != 1 || !strings.HasSuffix(got[0], test.want) {
 			t.Errorf("%s: packages = %v, warnings %v", test.project, got, warnings(rows))
 		}
-		if strings.HasSuffix(test.want, "complete=0") && !hasWarning(rows, "", warnHomeUndecided) {
+		if !hasWarning(rows, homeConfigFile, warnHomeUndecided) || !hasWarning(rows, lockFile, warnValuesDropped) {
 			t.Errorf("%s: warnings = %v", test.project, warnings(rows))
 		}
 	}
 }
 
 // TestAnUndecidedHomeReportsEachFinding: each home's own finding about its config.json is
-// reported, so an allow-plugins both homes leave unusable is named, and the vendor-dir that differs
-// between them, which the project sets, does not add php_composer_home_undecided. Two homes'
-// different findings are both kept.
+// reported beside php_composer_home_undecided, and two homes' different findings are both kept.
 func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has one Composer home")
@@ -1692,7 +1729,7 @@ func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 		`{"config":{"vendor-dir":"b","allow-plugins":["bad"]}}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) ||
-		hasWarning(rows, homeConfigFile, warnHomeUndecided) {
+		!hasWarning(rows, homeConfigFile, warnHomeUndecided) {
 		t.Errorf("differing vendor-dir: warnings = %v", warnings(rows))
 	}
 	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{`)
@@ -1705,30 +1742,8 @@ func TestAnUndecidedHomeReportsEachFinding(t *testing.T) {
 			blamed++
 		}
 	}
-	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || blamed != 2 {
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || blamed != 3 {
 		t.Errorf("two findings: warnings = %v", warnings(rows))
-	}
-}
-
-// TestAnUndecidedHomeBlamesOnlyTheSettingAFindingLeftUnknown: a home config.json whose lock is
-// unusable is not reported beside a plugin_allowed the two homes' differing allow-plugins left
-// unknown, when the project sets its own lock.
-func TestAnUndecidedHomeBlamesOnlyTheSettingAFindingLeftUnknown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has one Composer home")
-	}
-	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"lock":true}}`,
-		lockFile: lockWith(installersEntry)})
-	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
-		`{"config":{"allow-plugins":true,"lock":"bad"}}`)
-	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile),
-		`{"config":{"allow-plugins":false,"lock":true}}`)
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
-		t.Errorf("packages = %v", got)
-	}
-	if hasWarning(rows, homeConfigFile, warnSettingsUnusable) || !hasWarning(rows, homeConfigFile, warnHomeUndecided) {
-		t.Errorf("warnings = %v", warnings(rows))
 	}
 }
 

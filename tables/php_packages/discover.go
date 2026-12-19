@@ -109,7 +109,8 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // for vendor-dir, allow-plugins, lock and preferred-install. Composer reads composer.lock only beside a composer.json
 // (Factory::getLockFile at 2.11.4), so a lock file without one is listed incomplete, with
 // php_lockfile_not_selected, and every plugin of a project without one reads plugin_allowed = 0,
-// as Composer does not run there, and Composer ignores the lock file when the merged lock is false (Factory::createComposer
+// as Composer does not run there, unless the Composer home is unsure, which withholds every
+// plugin_allowed and leaves every package row incomplete, and Composer ignores the lock file when the merged lock is false (Factory::createComposer
 // at 2.11.4), so a lock file is listed incomplete then, with php_lockfile_disabled, and when the
 // lock a settings file gives is not known, beside that file's finding. A project that is a Composer home, recorded or named by
 // project_path, has its install record listed with the global install's rules: by homeRows alone
@@ -122,22 +123,25 @@ func projectRows(states homeStates,
 		manifest, lock, phar := values[0], values[1], values[2]
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		report := newReporter("")
-		for _, finding := range state.findings {
-			report.note(homeConfigFile, finding.warning, finding.settings)
-		}
-		for _, finding := range state.manifestFindings {
-			report.note(manifestFile, finding.warning, finding.settings)
-		}
-		for _, finding := range state.authFindings {
-			report.note(authFile, finding.warning, finding.settings)
-		}
-		// The home's composer.json or auth.json, not only its config.json, made the home's
-		// values unknown.
-		if len(state.manifestFindings) > 0 {
-			report.homeAlso = append(report.homeAlso, manifestFile)
-		}
-		if len(state.authFindings) > 0 {
-			report.homeAlso = append(report.homeAlso, authFile)
+		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
+		// A finding about the home's settings files is there only when the home is unsure,
+		// which withholds every plugin_allowed and leaves every package row incomplete, so
+		// each is reported once beside the project's lock file or install record, except the
+		// composer.json finding of a project that is that Composer home, which the scan
+		// reported when it did not read the file.
+		homeDone := false
+		reportHome := func() {
+			if homeDone {
+				return
+			}
+			homeDone = true
+			for _, finding := range state.findings {
+				if finding.file == manifestFile && isHome && manifest.Noted &&
+					dir.manifestFinding != nil && *dir.manifestFinding == finding.warning {
+					continue
+				}
+				report.now(finding.file, finding.warning)
+			}
 		}
 		project := settingsLayer{}
 		switch {
@@ -152,12 +156,13 @@ func projectRows(states homeStates,
 			project = opaqueLayer
 		}
 		settings := mergeSettings(state.layer, homeConfigFile, project, manifestFile)
+		settings.homeUnsure = state.unsure
 		notSelected := !manifest.Present && !manifest.Noted
 		if notSelected {
 			// Without a composer.json, createComposer throws before it loads the install record
 			// or any plugin (Factory.php:303-311 at 2.11.4), so no plugin here runs.
 			settings.allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
-			settings.allowFrom, settings.homeAllowUnknown = "", false
+			settings.allowFrom = ""
 		}
 		// Composer stops on a project auth.json it cannot read or decode before it reads the lock
 		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
@@ -169,16 +174,13 @@ func projectRows(states homeStates,
 			report.note(authFile, projectscan.Warning{Code: warnProjectAuthUnread},
 				settingAllow|settingLock)
 			settings.allow, settings.allowFrom = allowLayer{state: layerUnknown}, authFile
-			settings.homeAllowUnknown = false
 		}
 		if lock.Present {
+			reportHome()
 			disabled := !notSelected && settings.lock.state == layerSet && !settings.lock.value
 			lockUnknown := !notSelected && settings.lock.state == layerUnknown
-			// Composer stops in PluginManager's constructor on such an allow-plugins before it
-			// reads composer.lock for any command, so every row is incomplete.
-			allowStops := !notSelected && settings.allow.mayStop()
 			report.entries(lock, lockFile, settings,
-				notSelected || disabled || lockUnknown || allowStops || lock.NoDevList || projectAuth)
+				notSelected || disabled || lockUnknown || lock.NoDevList || projectAuth)
 			if lock.NoDevList {
 				// A default install reads the lock file with its dev requirements and refuses
 				// one without them (InstallCommand.php:137, Installer.php:787 at 2.11.4), and
@@ -196,9 +198,6 @@ func projectRows(states homeStates,
 			case lockUnknown:
 				report.blame(settings.lockFrom, settingLock)
 			}
-			if allowStops {
-				report.blame(settings.allowFrom, settingAllow)
-			}
 			if projectAuth {
 				report.blame(authFile, settingLock)
 			}
@@ -214,10 +213,10 @@ func projectRows(states homeStates,
 		// A composer.json the scan reported as not read, and the home's own config.json finding
 		// when the lock file's rows reported that finding, are not reported again beside the
 		// home's install record.
-		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel)
 		path := filepath.Join(scope.Home, dir.rel)
 		switch {
 		case !isHome:
+			reportHome()
 			report.installed(settings, settings.allow, read)
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
@@ -249,10 +248,10 @@ func projectRows(states homeStates,
 			}
 			globalReport := newReporter("")
 			dir.withManifest(manifest)
-			global, allow := globalSettings(globalReport, dir, state.undecided, homeReported{
-				manifest: manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
-				config:   report.reportedFinding(homeConfigFile, dir.configFinding),
-				auth:     dir.auth && report.reported[authFile]})
+			global, allow := globalSettings(globalReport, dir, state.unsure, homeReported{
+				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
+				homeConfigFile: report.reportedFinding(homeConfigFile, dir.configFinding),
+				authFile:       dir.auth && report.reported[authFile]})
 			globalReport.installed(global, allow, read)
 			report.rows = append(report.rows, globalReport.rows...)
 		}
@@ -276,10 +275,6 @@ type reporter struct {
 	settingsFindings map[string][]notedFinding
 	// reported names each settings file with a finding reported.
 	reported map[string]bool
-	// homeAlso names the Composer home's composer.json or auth.json when either made the home's
-	// values unknown, so blaming the home's config.json, which the opaque layer names, blames
-	// them too.
-	homeAlso []string
 }
 
 // notedFinding is a finding about a settings file, the settings it left unknown, and whether it
@@ -323,28 +318,35 @@ func (report *reporter) reportedFinding(file string, finding *projectscan.Warnin
 	return false
 }
 
+// now reports a finding about a settings file at once, unless it was reported.
+func (report *reporter) now(file string, finding projectscan.Warning) {
+	findings := report.settingsFindings[file]
+	index := 0
+	for index < len(findings) && findings[index].warning != finding {
+		index++
+	}
+	if index == len(findings) {
+		findings = append(findings, notedFinding{scopedFinding: scopedFinding{warning: finding}})
+		report.settingsFindings[file] = findings
+	}
+	if findings[index].reported {
+		return
+	}
+	findings[index].reported, report.reported[file] = true, true
+	report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: file,
+		Warning: finding})
+}
+
 // blame reports the findings about the settings file that made a value of setting unknown, each
 // once. A file with no such finding, such as a composer.json the scan already reported, adds no
 // row.
 func (report *reporter) blame(file string, setting settingMask) {
-	report.blameFrom(file, setting, false)
-}
-
-// blameFrom is blame, with viaHome set when the home's config.json is blamed, which blames the
-// home's composer.json and auth.json and not the project's auth.json.
-func (report *reporter) blameFrom(file string, setting settingMask, viaHome bool) {
 	if file == "" {
 		return
 	}
-	if file == homeConfigFile {
-		for _, also := range report.homeAlso {
-			report.blameFrom(also, setting, true)
-		}
-	}
 	findings := report.settingsFindings[file]
 	for index := range findings {
-		if findings[index].reported || findings[index].settings&setting == 0 ||
-			viaHome && findings[index].warning.Code == warnProjectAuthUnread {
+		if findings[index].reported || findings[index].settings&setting == 0 {
 			continue
 		}
 		findings[index].reported, report.reported[file] = true, true
@@ -354,10 +356,11 @@ func (report *reporter) blameFrom(file string, setting settingMask, viaHome bool
 }
 
 // entries lists a lock file's or install record's packages, with plugin_allowed decided on each
-// plugin row, and the findings about the file. A plugin_allowed a settings file left unknown, or
-// that settings.withheld withholds, is counted in the file's values_dropped, and only the settings
-// file that left it unknown is blamed. Its rows are complete when nothing was left out and
-// incomplete is false.
+// plugin row, and the findings about the file. A plugin_allowed that is NULL is counted in the
+// file's values_dropped, and the settings file that left it unknown, if any, is blamed. When
+// settings.homeUnsure is set, every plugin_allowed is NULL and every row incomplete, and the
+// findings about the home's files are already reported. Its rows are complete when nothing was
+// left out and neither incomplete nor settings.homeUnsure is set.
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
 	incomplete bool) {
 	dropped := result.DroppedValues
@@ -377,16 +380,13 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 			continue
 		}
 		value, unknown := matcher.pluginAllowed(entry.Name)
+		if settings.homeUnsure {
+			value, unknown = "", true
+		}
 		entry.PluginAllowed = value
-		switch {
-		case unknown:
+		if unknown {
 			dropped++
 			report.blame(settings.allowFrom, settingAllow)
-		case settings.withheld && value != "0":
-			// php_composer_home_undecided reports why. A plugin this home's settings refuse
-			// does not run whichever home Composer uses, so its 0 is kept.
-			entry.PluginAllowed = ""
-			dropped++
 		}
 	}
 	var findings []projectscan.Warning
@@ -400,7 +400,7 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 	if dropped > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesDropped, Count: dropped})
 	}
-	complete := len(findings) == 0 && !incomplete
+	complete := len(findings) == 0 && !incomplete && !settings.homeUnsure
 	for _, entry := range result.Entries {
 		report.rows = append(report.rows, row{Entry: entry, ProjectPath: report.path,
 			SourceFile: sourceFile, ScanComplete: complete})

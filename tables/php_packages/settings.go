@@ -46,26 +46,10 @@ type allowLayer struct {
 	rules     []allowRule
 	// integerKey is set for an unknown value that is or may be an array with a key json_decode
 	// stores as an integer: a list with elements, an object with such a key, or one past the caps.
-	// Config::merge keeps that key when it merges a later array over it, and PluginManager's
-	// constructor passes it to BasePackage::packageNameToRegexp(string), a TypeError under
-	// strict_types (PluginManager.php:95,761-764 at 2.11.4), so a later file's patterns decide
-	// nothing.
+	// PluginManager's constructor passes that key to BasePackage::packageNameToRegexp(string), a
+	// TypeError under strict_types (PluginManager.php:95,761-764 at 2.11.4), so a composer.json
+	// with one is taken as refused.
 	integerKey bool
-	// scalar is set for an unknown value that is neither an array nor a boolean, such as null or
-	// a string. Config::merge replaces it with any later allow-plugins, and kept, it reaches
-	// parseAllowedPlugins' foreach, which warns, and Composer's ErrorHandler throws the warning
-	// (Config.php:208-212, PluginManager.php:761-762 at 2.11.4).
-	scalar bool
-	// undecided is set on an unknown value two undecided Composer homes give that differs, so
-	// scalar says only that one of them may be a scalar. A rule that matches then decides only a
-	// refusal, and a plugin it allows is withheld.
-	undecided bool
-}
-
-// mayStop reports whether Composer stops on this merged allow-plugins in PluginManager's
-// constructor, before it loads any plugin: an unknown value with integerKey or scalar set.
-func (allow allowLayer) mayStop() bool {
-	return allow.state == layerUnknown && (allow.integerKey || allow.scalar)
 }
 
 // lockLayer is what one file says about lock. Composer ignores composer.lock when the merged
@@ -98,23 +82,18 @@ type settingsLayer struct {
 	unparsed bool
 	// opaque is set when the file may be one Composer stops at: it could not be read, is not a
 	// JSON object, which JsonFile::read or Config::merge throws on, or is a config.json
-	// homeConfigMayStop takes as one Composer may stop on. In a Composer home this is
-	// config.json, which Factory::createConfig reads before any composer.json is merged, so no
-	// later file decides a value over it.
+	// homeConfigMayStop takes as one Composer may stop on. A Composer home layer that is opaque
+	// leaves the home unsure.
 	opaque bool
 	// refused is set for a composer.json Composer may refuse for failing its schema check, which
 	// leaves allow-plugins, lock and preferred-install unknown.
 	refused bool
-	// vendorUnsure is set on a Composer home's layer when an auth.json the table does not read may
-	// set vendor-dir over it: the vendor-dir it gives is followed, and the install record's rows
-	// are incomplete unless a later file sets vendor-dir.
+	// vendorUnsure is set on a Composer home's layer when a file the table does not read may set
+	// vendor-dir over it: the home's auth.json, or the auth.json of the home a config.json `home`
+	// moves Composer to. The vendor-dir it gives is followed, and php_vendor_dir_unread is reported
+	// when no install record is there, unless a later file sets vendor-dir.
 	vendorUnsure bool
 }
-
-// unknownLayer is the layer of a file that was read and sets the values in forms not modeled.
-var unknownLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
-	allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
-	prefer: preferLayer{state: layerUnknown}}
 
 // opaqueLayer is the layer of a file that may set the values and could not be read.
 var opaqueLayer = settingsLayer{vendor: vendorLayer{state: layerUnknown},
@@ -210,6 +189,9 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 		layer.lock = lockLayer{state: layerUnknown}
 		layer.prefer = preferLayer{state: layerUnknown}
 		layer.opaque = true
+		// Factory::createConfig reads auth.json from the `home` this file sets, and that auth.json
+		// is merged unfiltered, so it may set vendor-dir (Factory.php:184-218 at 2.11.4).
+		layer.vendorUnsure = len(config) > 0 && config[0] == '{' && lastMember(config, "home") != nil
 	}
 	// validateSchema decodes the file with objects kept as objects, which refuses a key that starts
 	// with NUL, and then checks null against the schema, which fails, as it does for a number
@@ -223,7 +205,7 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 		jsonInfinite(trimmed) ||
 		len(config) > 0 && config[0] == '{' && manifestConfigMayStop(config) ||
 		layer.allow.integerKey) {
-		layer.allow = allowLayer{state: layerUnknown, integerKey: layer.allow.integerKey}
+		layer.allow = allowLayer{state: layerUnknown}
 		layer.lock = lockLayer{state: layerUnknown}
 		layer.prefer = preferLayer{state: layerUnknown}
 		layer.refused = true
@@ -323,7 +305,7 @@ func readAllowPlugins(raw []byte) allowLayer {
 		return allowLayer{state: layerUnknown, integerKey: true}
 	}
 	if raw[0] != '{' {
-		return allowLayer{state: layerUnknown, scalar: true}
+		return allowLayer{state: layerUnknown}
 	}
 	members, exceeded, ok := orderedMembers(raw, maxAllowRules)
 	if !ok || exceeded {
@@ -370,12 +352,10 @@ type merged struct {
 	preferFrom string
 	// vendorSetBy names the file whose vendor-dir is the merged value, empty for the default.
 	vendorSetBy string
-	// homeAllowUnknown is set when the home layer's allow-plugins is unknown and still matters
-	// for a plugin the project's patterns, if any, do not match.
-	homeAllowUnknown bool
-	// withheld is set when plugin_allowed is withheld whatever allow decides, as for an undecided
-	// Composer home's global install, which Composer may not use.
-	withheld bool
+	// homeUnsure is set when a Composer home layer is opaque, undecided, linked or has a settings
+	// file the table did not fully check, so every plugin_allowed is withheld and every package row
+	// is incomplete.
+	homeUnsure bool
 	// vendorUnsure is set when the home layer's vendorUnsure decides the merged vendor-dir, so the
 	// install record's rows are incomplete.
 	vendorUnsure bool
@@ -388,16 +368,13 @@ type merged struct {
 // are merged as arrays, the later `*` replacing the earlier, so a later string or `*` object read
 // as `dist` gives `dist`, an all-`dist` object without `*` keeps an earlier `dist`, and a value in
 // a form not modeled leaves it unknown whatever follows, except an unknown two undecided homes
-// give in modeled forms, which a later string or `*` object replaces. allow-plugins: when both are arrays, the result is
-// array_merge(project, home, project), the project's patterns in its order with its values and
-// then the home's the project does not name, in the home's order, and a home value with
-// integerKey stays unknown whatever patterns the project sets. When either is a boolean, or the
-// home value is a scalar such as null, the later value replaces the earlier. homeName and projectName are the source files of each layer,
-// for the warning that names the file that made a value unknown. An opaque home layer is one
-// Composer may stop at before it merges the project's file (Factory::createConfig reads config.json
-// with JsonFile::read, which throws), so allow-plugins and lock stay unknown whatever the project
-// sets. vendor-dir is still taken from the project, as the install record there is on disk
-// whatever Composer does.
+// give in modeled forms, which a later string or `*` object replaces. allow-plugins: when both
+// are arrays, the result is array_merge(project, home, project), the project's patterns in its
+// order with its values and then the home's the project does not name, in the home's order. When
+// either is a boolean, the later value replaces the earlier. A home value that is unknown stays
+// unknown, as the home is then unsure and every plugin_allowed is withheld. homeName and
+// projectName are the source files of each layer, for the warning that names the file that made
+// a value unknown.
 func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	projectName string) merged {
 	result := merged{vendor: vendorLayer{state: layerSet, value: "vendor"},
@@ -452,58 +429,22 @@ func mergeSettings(home settingsLayer, homeName string, project settingsLayer,
 	case layerSet:
 		result.allow = home.allow
 	case layerUnknown:
-		result.allow, result.allowFrom = allowLayer{state: layerUnknown,
-			integerKey: home.allow.integerKey, scalar: home.allow.scalar,
-			undecided: home.allow.undecided}, homeName
-		result.homeAllowUnknown = true
+		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, homeName
 	}
 	switch project.allow.state {
 	case layerSet:
 		switch {
-		case result.allow.undecided:
-			// Either undecided home may be the one Composer uses. A project boolean replaces
-			// either home's value, and the project's patterns come first in either merge, so a
-			// boolean false, or a false pattern that matches first, refuses a plugin whichever
-			// home Composer uses. Every other plugin is withheld. Only a home array keeps an
-			// integer key under a project array.
-			rules := project.allow.rules
-			if project.allow.isBoolean {
-				rules = []allowRule{{pattern: "*", allow: project.allow.boolean}}
-			}
-			result.allow = allowLayer{state: layerUnknown, undecided: true, rules: rules,
-				integerKey: result.allow.integerKey && !project.allow.isBoolean}
+		case result.allow.state == layerUnknown:
+			// A home value that is unknown leaves the home unsure, which withholds every
+			// plugin_allowed, so the project's value is not merged over it.
 		case project.allow.isBoolean || result.allow.isBoolean:
 			result.allow, result.allowFrom = project.allow, ""
-			result.homeAllowUnknown = false
-		case result.allow.scalar && !result.allow.integerKey:
-			// Config::merge merges two values as arrays only when both are, so the project's
-			// patterns replace a home scalar (Config.php:208-212 at 2.11.4).
-			result.allow, result.allowFrom = project.allow, ""
-			result.homeAllowUnknown = false
-		case result.allow.integerKey:
-			// The merged array keeps the home's integer key, and Composer stops on it.
-		case result.allow.state == layerUnknown:
-			// The project's patterns come first and decide a plugin they match. Any other plugin
-			// depends on the unknown home patterns.
-			result.allow = allowLayer{state: layerUnknown, rules: project.allow.rules}
 		default:
 			result.allow = allowLayer{state: layerSet,
 				rules: arrayMerge(project.allow.rules, result.allow.rules)}
 		}
 	case layerUnknown:
-		if result.allow.integerKey {
-			// A project value that may be an array keeps the home's integer key in the merge,
-			// and Composer stops on it, so the home's value stays the one blamed.
-			result.allow = allowLayer{state: layerUnknown, integerKey: true}
-			break
-		}
 		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, projectName
-		result.homeAllowUnknown = false
-	}
-	if home.opaque {
-		result.allow, result.allowFrom = allowLayer{state: layerUnknown}, homeName
-		result.lock, result.lockFrom = lockLayer{state: layerUnknown}, homeName
-		result.homeAllowUnknown = true
 	}
 	return result
 }
@@ -569,9 +510,6 @@ func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bo
 	name = strings.ToLower(name)
 	for index, rule := range allow.rules {
 		if globParts(matcher.parts[index], name) {
-			if rule.allow && allow.undecided {
-				return "", true
-			}
 			if rule.allow {
 				return "1", false
 			}

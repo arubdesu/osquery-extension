@@ -191,8 +191,6 @@ func TestReadSettings(t *testing.T) {
 	refused := settingsLayer{allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
 		prefer: preferLayer{state: layerUnknown}, refused: true}
 	refusedWithVendor := refused
-	refusedIntegerKey := refused
-	refusedIntegerKey.allow.integerKey = true
 	refusedWithVendor.vendor = vendorLayer{state: layerSet, value: "deps"}
 	for document, want := range map[string]settingsLayer{
 		`{}`:                              {},
@@ -201,7 +199,7 @@ func TestReadSettings(t *testing.T) {
 		`{"config":[]}`:                   refused,
 		`{"config":{"allow-plugins":[]}}`: refused,
 		`{"config":{"vendor-dir":"deps","lock":1}}`:                                          refusedWithVendor,
-		`{"config":{"allow-plugins":{"0":true}}}`:                                            refusedIntegerKey,
+		`{"config":{"allow-plugins":{"0":true}}}`:                                            refused,
 		`{"config":{"0":"x","allow-plugins":true}}`:                                          refused,
 		`{"config":{"unknown-key":1,"allow-plugins":true}}`:                                  refused,
 		`{"config":{"bin-dir":"{$bin-dir}","allow-plugins":true}}`:                           refused,
@@ -363,52 +361,24 @@ func TestMergeSettings(t *testing.T) {
 	decided := readSettings([]byte(`{"config":{"allow-plugins":true,"lock":true,"vendor-dir":"p"}}`), false)
 	for _, opaque := range []settingsLayer{readSettings([]byte(`{`), false), readSettings([]byte(`"x"`), false)} {
 		got = mergeSettings(opaque, homeConfigFile, decided, manifestFile)
-		if got.allow.state != layerUnknown || got.allowFrom != homeConfigFile ||
-			got.lock.state != layerUnknown || got.lockFrom != homeConfigFile || got.vendor.value != "p" {
+		if got.allow.state != layerUnknown || got.allowFrom != homeConfigFile || got.vendor.value != "p" {
 			t.Errorf("over an opaque home: %+v", got)
 		}
 	}
-	// A home array with an integer key stays in the merged array, and Composer stops on it, so
-	// the project's patterns decide nothing. A string-keyed value of another type does not.
+	// A home allow-plugins that is unknown leaves the home unsure, so the project's patterns are
+	// not merged over it and decide nothing.
 	patterns := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":true}}}`), true)
-	for document, decides := range map[string]bool{
-		`{"config":{"allow-plugins":["other/pkg"]}}`:          false,
-		`{"config":{"allow-plugins":{"0":true}}}`:             false,
-		`{"config":{"allow-plugins":{"b/b":"yes","1":true}}}`: false,
-		`{"config":{"allow-plugins":{"b/b":"yes"}}}`:          true,
+	for _, document := range []string{
+		`{"config":{"allow-plugins":["other/pkg"]}}`,
+		`{"config":{"allow-plugins":{"0":true}}}`,
+		`{"config":{"allow-plugins":{"b/b":"yes","1":true}}}`,
+		`{"config":{"allow-plugins":{"b/b":"yes"}}}`,
+		`{"config":{"allow-plugins":null}}`,
 	} {
 		got = mergeSettings(readSettings([]byte(document), false), homeConfigFile, patterns, manifestFile)
-		value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a")
-		if decides != (value == "1" && !unknown) || !decides && (value != "" || !unknown) {
+		if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "" || !unknown {
 			t.Errorf("over %s: %q, unknown %v", document, value, unknown)
 		}
-	}
-}
-
-// TestAProjectArrayReplacesAHomeScalar: Config::merge replaces a home allow-plugins of null or a
-// string with the project's patterns, so they alone decide, unless the scalar is one of two
-// undecided homes' differing values, where a project pattern decides only a refusal.
-func TestAProjectArrayReplacesAHomeScalar(t *testing.T) {
-	patterns := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":true}}}`), true)
-	scalar := readSettings([]byte(`{"config":{"allow-plugins":null}}`), false)
-	got := mergeSettings(scalar, homeConfigFile, patterns, manifestFile)
-	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("b/b"); value != "0" || unknown ||
-		got.allow.mayStop() {
-		t.Errorf("over a home null: %q, unknown %v, %+v", value, unknown, got.allow)
-	}
-	other := readSettings([]byte(`{"config":{"allow-plugins":{"b/*":true}}}`), false)
-	undecided, _ := agreeingLayer(scalar, other)
-	got = mergeSettings(undecided, homeConfigFile, patterns, manifestFile)
-	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("b/b"); value != "" || !unknown {
-		t.Errorf("over an undecided home null: %q, unknown %v", value, unknown)
-	}
-	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "" || !unknown {
-		t.Errorf("a project pattern over an undecided home null: %q, unknown %v", value, unknown)
-	}
-	refusing := readSettings([]byte(`{"config":{"allow-plugins":{"a/a":false}}}`), true)
-	got = mergeSettings(undecided, homeConfigFile, refusing, manifestFile)
-	if value, unknown := newAllowMatcher(got.allow).pluginAllowed("a/a"); value != "0" || unknown {
-		t.Errorf("a project refusal over an undecided home null: %q, unknown %v", value, unknown)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -65,12 +64,9 @@ type composerHome struct {
 	// with finding saying why.
 	exists, unread bool
 	finding        projectscan.Warning
-	// config is config.json's layer, configFinding the finding about it, if any, and
-	// configUnknown the settings config.json itself left unknown, before an auth.json made config
-	// opaque, which the finding is reported beside.
+	// config is config.json's layer, and configFinding the finding about it, if any.
 	config        settingsLayer
 	configFinding *projectscan.Warning
-	configUnknown settingMask
 	// manifest is composer.json's layer, manifestPresent set when the file is there.
 	manifest        settingsLayer
 	manifestPresent bool
@@ -91,16 +87,18 @@ type homeState struct {
 	// both when it is undecided.
 	dirs []composerHome
 	// undetermined is set on Windows when the roaming folder could not be determined or is not
-	// the conventional one in the profile, and undecided when which of two directories Composer uses is not known.
+	// the conventional one in the profile, and undecided when which of two directories Composer
+	// uses is not known.
 	undetermined, undecided bool
-	// layer is the home's config.json as every project of the account reads it, and findings the
-	// rows to report about it, beside a project's rows, when it made a value one names unknown.
+	// unsure is set when a home layer is opaque, undecided, linked or has a settings file the
+	// table did not fully check, as composerHome.unsure decides it, or the homes could not be
+	// read. Every project's plugin_allowed is then withheld and every package row incomplete.
+	unsure bool
+	// layer is the home's config.json as every project of the account reads it, for vendor-dir,
+	// lock and preferred-install, and findings the rows about the home's settings files, each
+	// reported once beside every project's rows. There is a finding only when unsure is set.
 	layer    settingsLayer
-	findings []scopedFinding
-	// manifestFindings are the findings about a Composer home's composer.json that made layer
-	// opaque, reported beside a project's rows as composer.json findings, and authFindings those
-	// about a Composer home's auth.json, reported as auth.json findings.
-	manifestFindings, authFindings []scopedFinding
+	findings []fileFinding
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
 	// homeRows uses, reported its composer.json was not read or unusable, and configReported and
 	// authReported each one whose config.json or auth.json findings a project's rows reported
@@ -108,8 +106,14 @@ type homeState struct {
 	manifestReported, configReported, authReported map[string]bool
 }
 
-// scopedFinding is a finding about a settings file and the settings it left unknown, the only
-// ones it is reported beside.
+// fileFinding is a finding about one of a Composer home's settings files.
+type fileFinding struct {
+	file    string
+	warning projectscan.Warning
+}
+
+// scopedFinding is a finding about a project's settings file and the settings it left unknown,
+// the only ones it is reported beside.
 type scopedFinding struct {
 	warning  projectscan.Warning
 	settings settingMask
@@ -229,10 +233,9 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	if runtime.GOOS == "windows" {
 		_, redirected, ok := seams.RoamingAppDataFor(owner, home)
 		if !ok || redirected {
-			state.undetermined = true
-			state.layer = opaqueLayer
-			state.findings = []scopedFinding{{projectscan.Warning{Code: warnHomeUndetermined},
-				opaqueLayer.unknownSettings()}}
+			state.undetermined, state.unsure, state.layer = true, true, opaqueLayer
+			state.findings = []fileFinding{{homeConfigFile,
+				projectscan.Warning{Code: warnHomeUndetermined}}}
 			return state
 		}
 		candidates = []string{windowsComposerDir}
@@ -253,15 +256,14 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 		if stopped {
 			// Which home Composer uses, and its settings, are not known, and the scan reports
 			// the stop, so no home is listed.
-			state.dirs, state.layer = nil, opaqueLayer
+			state.dirs, state.layer, state.unsure = nil, opaqueLayer, true
 			return state
 		}
 		state.dirs = append(state.dirs, dir)
 		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && useXDG() {
 			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
 			// 2.11.4), so a stop while reading it cannot discard this one.
-			state.layer, state.findings, state.manifestFindings = projectLayerOf(dir)
-			state.authFindings = authFindingsOf(dir)
+			state.layer, state.findings, state.unsure = homeLayerOf(dir), dir.findings(), dir.unsure()
 			return state
 		}
 	}
@@ -269,33 +271,24 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	switch {
 	case !xdg.exists || useXDG():
 		state.dirs = state.dirs[1:]
-		state.layer, state.findings, state.manifestFindings = projectLayerOf(dot)
-		state.authFindings = authFindingsOf(dot)
+		state.layer, state.findings, state.unsure = homeLayerOf(dot), dot.findings(), dot.unsure()
 	default:
-		state.undecided = true
-		xdgLayer, xdgFindings, xdgManifestFindings := projectLayerOf(xdg)
-		dotLayer, dotFindings, dotManifestFindings := projectLayerOf(dot)
-		state.manifestFindings = append(xdgManifestFindings, dotManifestFindings...)
-		state.authFindings = authFindingsOf(xdg, dot)
-		var differ settingMask
-		state.layer, differ = agreeingLayer(xdgLayer, dotLayer)
-		// A setting that differs is unknown because of the undecided home, and any setting can
-		// still be unknown because of either home's own finding, so each is kept with the
-		// settings it left unknown.
-		if differ != 0 {
-			state.findings = []scopedFinding{{projectscan.Warning{Code: warnHomeUndecided}, differ}}
-		}
-		state.findings = append(state.findings, xdgFindings...)
-		state.findings = append(state.findings, dotFindings...)
+		state.undecided, state.unsure = true, true
+		state.layer = agreeingLayer(homeLayerOf(xdg), homeLayerOf(dot))
+		state.findings = append([]fileFinding{{homeConfigFile,
+			projectscan.Warning{Code: warnHomeUndecided}}}, xdg.findings()...)
+		state.findings = append(state.findings, dot.findings()...)
 	}
 	return state
 }
 
 // agreeingLayer is the config.json layer the projects merge when either of two Composer homes may
-// be the one Composer uses: each setting whose effective value is the same in both, with an unset
-// value read as Composer's default and a vendor-dir as the relative path vendorDirRel gives (`vendor`, an empty allow-plugins, which merges as an unset one
-// does, a lock of true and a preferred-install of `dist`), and unknown where they differ. differ names the settings that differ.
-func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ settingMask) {
+// be the one Composer uses: each of vendor-dir, lock and preferred-install whose effective value
+// is the same in both, with an unset value read as Composer's default and a vendor-dir as the
+// relative path vendorDirRel gives (`vendor`, a lock of true and a preferred-install of `dist`),
+// and unknown where they differ. allow-plugins is unknown, as an undecided home withholds every
+// plugin_allowed.
+func agreeingLayer(first, second settingsLayer) (layer settingsLayer) {
 	defaultVendor := vendorLayer{state: layerSet, value: "vendor"}
 	// A vendor-dir vendorDirRel follows is compared as the path it gives, so `deps` and `deps/`
 	// agree.
@@ -308,18 +301,12 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 		}
 		return vendor
 	}
-	effectiveAllow := func(allow allowLayer) allowLayer {
-		if allow.state == layerUnset {
-			return allowLayer{state: layerSet}
-		}
-		return allow
-	}
 	// Either home may be the one Composer uses, so one it may stop at makes the layer opaque.
 	layer.opaque = first.opaque || second.opaque
 	layer.vendorUnsure = first.vendorUnsure || second.vendorUnsure
 	layer.vendor = effectiveVendor(first.vendor)
 	if layer.vendor != effectiveVendor(second.vendor) {
-		layer.vendor, differ = vendorLayer{state: layerUnknown}, differ|settingVendor
+		layer.vendor = vendorLayer{state: layerUnknown}
 	}
 	effectiveLock := func(lock lockLayer) lockLayer {
 		if lock.state == layerUnset {
@@ -329,7 +316,7 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 	}
 	layer.lock = effectiveLock(first.lock)
 	if layer.lock != effectiveLock(second.lock) {
-		layer.lock, differ = lockLayer{state: layerUnknown}, differ|settingLock
+		layer.lock = lockLayer{state: layerUnknown}
 	}
 	// An all-`dist` object without `*` merges over the default `dist` as `dist`.
 	effectivePrefer := func(prefer preferLayer) preferLayer {
@@ -344,83 +331,52 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 		// Two values in modeled forms are each replaced by a later string or `*` object.
 		replaceable := firstPrefer.state == layerSet && secondPrefer.state == layerSet && !layer.opaque
 		layer.prefer = preferLayer{state: layerUnknown, replaceable: replaceable}
-		differ |= settingPrefer
-	}
-	// Two allow-plugins that differ in any way are not compared further: which home's value
-	// decides a plugin is not computed, and mergeSettings keeps only a refusal the project gives
-	// whichever home Composer uses. Either home's value Composer stops on stops it when that home
-	// is the one it uses.
-	firstAllow, secondAllow := effectiveAllow(first.allow), effectiveAllow(second.allow)
-	layer.allow = firstAllow
-	if firstAllow.state != secondAllow.state || firstAllow.isBoolean != secondAllow.isBoolean ||
-		firstAllow.boolean != secondAllow.boolean || firstAllow.integerKey != secondAllow.integerKey ||
-		firstAllow.scalar != secondAllow.scalar || !slices.Equal(firstAllow.rules, secondAllow.rules) {
-		layer.allow = allowLayer{state: layerUnknown, undecided: true,
-			integerKey: firstAllow.integerKey || secondAllow.integerKey,
-			scalar:     firstAllow.scalar || secondAllow.scalar}
-		differ |= settingAllow
-	}
-	return layer, differ
-}
-
-// authFinding is the finding about a Composer home's auth.json, which leaves every setting unknown.
-var authFinding = scopedFinding{projectscan.Warning{Code: warnHomeAuthUnread},
-	opaqueLayer.unknownSettings()}
-
-// authFindingsOf returns the auth.json finding when any of dirs has an auth.json.
-func authFindingsOf(dirs ...composerHome) []scopedFinding {
-	for _, dir := range dirs {
-		if dir.auth {
-			return []scopedFinding{authFinding}
-		}
-	}
-	return nil
-}
-
-// projectLayerOf is the config.json layer a Composer home gives the projects, the findings to
-// report when it makes a value unknown, each with the settings it left unknown, and the findings
-// about the home's composer.json when that made the layer opaque. A directory that is absent gives
-// Composer's defaults. A project's PluginManager constructor also parses the global install's
-// merged allow-plugins (PluginManager.php:96 at 2.11.4), outside the try that
-// Factory::createGlobalComposer puts around reading the home's composer.json, so a home
-// composer.json the global install loads with an allow-plugins key PHP stores as an integer, or
-// whose merge with config.json keeps an allow-plugins Composer stops on, stops Composer in every
-// project, and so may one that could not be read. createGlobalComposer catches only \Exception
-// (Factory.php:505-509), so a composer.json readSettings takes as refused, such as one with an
-// integer `config` key, a `{$` string or a `home` of null, may throw a TypeError past it; one the
-// schema check alone refuses, which Composer catches, is taken the same way, a false incomplete.
-// Each makes the layer opaque.
-func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedFinding) {
-	layer, findings := dir.config, []scopedFinding(nil)
-	switch {
-	case dir.unread:
-		return opaqueLayer, []scopedFinding{{dir.finding, opaqueLayer.unknownSettings()}}, nil
-	case dir.configFinding != nil:
-		findings = []scopedFinding{{*dir.configFinding, dir.configUnknown}}
-	}
-	manifest := dir.manifest
-	global := mergeSettings(dir.config, homeConfigFile, manifest, manifestFile)
-	manifestStops := manifest.allow.integerKey || manifest.refused || manifest.opaque && !manifest.unparsed
-	if !dir.manifestPresent || !global.allow.mayStop() && !manifestStops {
-		return layer, findings, nil
 	}
 	layer.allow = allowLayer{state: layerUnknown}
-	layer.lock = lockLayer{state: layerUnknown}
-	layer.prefer = preferLayer{state: layerUnknown}
-	layer.opaque = true
-	opaqueSettings := opaqueLayer.unknownSettings() &^ settingVendor
-	if !manifestStops && dir.manifestFinding == nil && global.allowFrom == homeConfigFile &&
-		len(findings) > 0 {
-		// config.json's allow-plugins, which a usable composer.json without one keeps, is the
-		// value Composer stops on, so config.json's finding is the one reported.
-		findings[0].settings |= opaqueSettings
-		return layer, findings, nil
+	return layer
+}
+
+// authWarning is the finding about a Composer home's auth.json.
+var authWarning = projectscan.Warning{Code: warnHomeAuthUnread}
+
+// homeLayerOf is the config.json layer a Composer home gives the projects: Composer's defaults for
+// a directory that is absent, and an opaque layer for one that could not be read.
+func homeLayerOf(dir composerHome) settingsLayer {
+	if dir.unread {
+		return opaqueLayer
 	}
-	finding := projectscan.Warning{Code: warnSettingsUnusable}
+	return dir.config
+}
+
+// unsure reports whether the Composer home leaves its projects' and its global install's
+// plugin_allowed unknown: it could not be read, or a settings file is one the table did not fully
+// check, an opaque or refused one included, or an auth.json is or may be beside its composer.json
+// or the target of a linked one. A home composer.json counts for every project, as
+// PluginManager's constructor parses the global install's merged allow-plugins outside the try
+// that Factory::createGlobalComposer puts around reading it, and that try catches only \Exception
+// (PluginManager.php:96, Factory.php:505-509 at 2.11.4).
+func (dir composerHome) unsure() bool {
+	return dir.unread || dir.configFinding != nil || dir.manifestFinding != nil || dir.auth ||
+		dir.config.opaque || dir.manifest.opaque || dir.manifest.refused
+}
+
+// findings are the findings about the Composer home's settings files, each with the file it
+// names.
+func (dir composerHome) findings() []fileFinding {
+	if dir.unread {
+		return []fileFinding{{homeConfigFile, dir.finding}}
+	}
+	var findings []fileFinding
+	if dir.configFinding != nil {
+		findings = append(findings, fileFinding{homeConfigFile, *dir.configFinding})
+	}
 	if dir.manifestFinding != nil {
-		finding = *dir.manifestFinding
+		findings = append(findings, fileFinding{manifestFile, *dir.manifestFinding})
 	}
-	return layer, findings, []scopedFinding{{finding, opaqueSettings}}
+	if dir.auth {
+		findings = append(findings, fileFinding{authFile, authWarning})
+	}
+	return findings
 }
 
 // readComposerHome probes one Composer home directory as a project's directory is probed, so one
@@ -455,7 +411,7 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 		}
 		layer, present, finding := readSettingsFile(home, owner, storage, rel, file)
 		if file == homeConfigFile {
-			dir.config, dir.configFinding, dir.configUnknown = layer, finding, layer.unknownSettings()
+			dir.config, dir.configFinding = layer, finding
 		} else {
 			dir.manifest, dir.manifestPresent, dir.manifestFinding = layer, present, finding
 		}
@@ -469,15 +425,15 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 	// link, or one whose kind could not be looked at, may have one beside its target. One it
 	// cannot read or decode stops the global install, and a non-array credential key raises a
 	// TypeError createGlobalComposer does not catch, which stops Composer in every project
-	// (Factory.php:505-510). The target's directory is not looked at, and the home's settings
-	// are opaque, as for the home's own auth.json. That auth.json's non-credential keys are
+	// (Factory.php:505-510). The target's directory is not looked at, and the home is unsure,
+	// as for the home's own auth.json. That auth.json's non-credential keys are
 	// filtered out, so it cannot move the vendor-dir.
 	dir.auth = ownAuth || dir.manifestPresent && dir.manifestFinding == nil && manifestLinked(home, rel)
 	if dir.auth {
 		// The vendor-dir config.json gives, or the default, is still followed, so the install
-		// record there is listed, and its rows are incomplete when the home's own auth.json may
-		// move it.
-		dir.config.vendorUnsure = ownAuth
+		// record there is listed, and php_vendor_dir_unread is reported when there is none and
+		// the home's own auth.json may move it.
+		dir.config.vendorUnsure = dir.config.vendorUnsure || ownAuth
 		dir.config.allow = allowLayer{state: layerUnknown}
 		dir.config.lock = lockLayer{state: layerUnknown}
 		dir.config.prefer = preferLayer{state: layerUnknown}
@@ -578,8 +534,9 @@ func readBelow(home, owner string, storage fsscan.ErrClass, dirRel, file string,
 // allow-plugins come from the home's config.json merged with its composer.json, as Composer
 // creates the global install with the home as its project (Factory::createGlobalComposer at
 // 2.11.4). Without a composer.json in the home, createComposer fails and Composer loads no global
-// plugin, so plugin_allowed is 0. When which of two directories Composer uses is undecided, both
-// are listed and php_composer_home_undecided is reported beside them.
+// plugin, so plugin_allowed is 0, unless the home is unsure. When which of two directories
+// Composer uses is undecided, both are listed and php_composer_home_undecided is reported beside
+// them.
 func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
@@ -602,64 +559,53 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}
-			rows = append(rows, globalRows(scope, dir, path, state.undecided, homeReported{
-				manifest: state.manifestReported[dir.rel], config: state.configReported[dir.rel],
-				auth: state.authReported[dir.rel]})...)
+			rows = append(rows, globalRows(scope, dir, path, state.unsure, homeReported{
+				manifestFile: state.manifestReported[dir.rel], homeConfigFile: state.configReported[dir.rel],
+				authFile: state.authReported[dir.rel]})...)
 		}
 		return rows
 	}
 }
 
 // globalSettings is the merged settings of one Composer home's global install, and the
-// allow-plugins its plugin rows are decided by, as globalRows describes. The findings about the
-// home's settings files are noted on report, except a composer.json, config.json or auth.json
-// finding reported says a project's rows reported under the same project_path.
-func globalSettings(report *reporter, dir composerHome, undecided bool,
+// allow-plugins its plugin rows are decided by, as globalRows describes. When the home is unsure,
+// as the account's homes are (unsure) or as this one is after a project's scan read its
+// composer.json, each finding about this home's settings files is reported, except one reported
+// says a project's rows reported under the same project_path.
+func globalSettings(report *reporter, dir composerHome, unsure bool,
 	reported homeReported) (merged, allowLayer) {
-	manifestReported, configReported := reported.manifest, reported.config
 	settings := mergeSettings(dir.config, homeConfigFile, dir.manifest, manifestFile)
-	if dir.configFinding != nil && !configReported {
-		report.note(homeConfigFile, *dir.configFinding, dir.configUnknown)
-	}
-	if dir.auth {
-		// Blaming config.json, which the opaque layer names, blames auth.json.
-		report.homeAlso = append(report.homeAlso, authFile)
-		if !reported.auth {
-			report.note(authFile, authFinding.warning, authFinding.settings)
+	settings.homeUnsure = unsure || dir.unsure() || dir.manifestChanged
+	if settings.homeUnsure {
+		for _, finding := range dir.findings() {
+			if !reported[finding.file] {
+				report.now(finding.file, finding.warning)
+			}
 		}
 	}
-	if dir.manifestFinding != nil && !manifestReported {
-		report.note(manifestFile, *dir.manifestFinding, dir.manifest.unknownSettings())
-	}
-	allow := settings.allow
 	if dir.manifestChanged {
 		// The vendor-dir is still followed, as the install record there is on disk.
-		report.note(manifestFile, projectscan.Warning{Code: warnSettingsChanged}, settingAllow)
-		allow = allowLayer{state: layerUnknown}
-		settings.allowFrom, settings.homeAllowUnknown = manifestFile, false
-	} else if !dir.manifestPresent {
+		report.now(manifestFile, projectscan.Warning{Code: warnSettingsChanged})
+	}
+	allow := settings.allow
+	if !dir.manifestPresent {
 		allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
-		settings.allowFrom, settings.homeAllowUnknown = "", false
-	} else if undecided {
-		settings.withheld = true
+		settings.allowFrom = ""
 	}
 	return settings, allow
 }
 
-// homeReported says which of a Composer home's settings files had a finding a project's rows
-// reported under the project_path its global install uses.
-type homeReported struct {
-	manifest, config, auth bool
-}
+// homeReported names each of a Composer home's settings files, by file name, that had a finding a
+// project's rows reported under the project_path its global install uses.
+type homeReported map[string]bool
 
-// globalRows lists one Composer home's global install. When undecided is set, Composer may not
-// use this home, so a plugin it would allow may never load: plugin_allowed is withheld and
-// counted, except that a home without a composer.json loads no plugin in either case, and a plugin
-// the home's allow-plugins refuses does not run in either case.
-func globalRows(scope projectscan.HomeScope, dir composerHome, path string, undecided bool,
+// globalRows lists one Composer home's global install. When unsure is set, every plugin_allowed
+// is withheld and counted and every row is incomplete. Otherwise a home without a composer.json
+// loads no plugin, so its plugins read 0.
+func globalRows(scope projectscan.HomeScope, dir composerHome, path string, unsure bool,
 	reported homeReported) []row {
 	report := newReporter(path)
-	settings, allow := globalSettings(report, dir, undecided, reported)
+	settings, allow := globalSettings(report, dir, unsure, reported)
 	read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 		if !scope.Continue() {
 			return nil, nil, false, true

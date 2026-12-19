@@ -68,8 +68,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"install record is not read and none of its packages are listed",
 	warnHomeUndecided: "this account has both .composer and .config/composer, or only " +
 		".config/composer, and which one Composer uses depends on XDG_ variables in its " +
-		"environment, so both are listed, and a project setting that differs between them is " +
-		"not reported",
+		"environment, so both are listed, no plugin_allowed is reported and the packages are " +
+		"listed as incomplete",
 	warnHomeUnread: "this Composer home could not be opened, is a symbolic link this scan does " +
 		"not follow, or is stored with a cloud storage provider or on a network or userspace " +
 		"filesystem unlike this account's home, so its global packages are not listed and its " +
@@ -81,7 +81,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"settings and which can set vendor-dir, allow-plugins, lock and preferred-install or stop " +
 		"Composer, or a composer.json that is a symbolic link, beside whose target Composer reads " +
 		"an auth.json that can stop it, and this table never reads an auth.json because it " +
-		"contains credentials, so a value that depends on the home's settings is not reported",
+		"contains credentials, so no plugin_allowed is reported and the packages are listed as " +
+		"incomplete",
 	warnProjectAuthUnread: "this project has an auth.json beside its composer.json, or may have " +
 		"one, which Composer reads before composer.lock and any plugin and stops on when it " +
 		"cannot read or decode it, and this table never reads it because it contains " +
@@ -95,9 +96,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"outside their grammar, longer than this table reports, in a form it does not model, " +
 		"such as an hg, svn, fossil or perforce source, contain a known credential format, or " +
 		"depend on a Composer setting this table does not know or model, such as a " +
-		"preferred-install other than dist, which may make Composer take a source over a dist, or " +
-		"an undecided Composer home, whose plugins Composer may not load, so they are not " +
-		"reported and the packages are listed without them",
+		"preferred-install other than dist, which may make Composer take a source over a dist, an " +
+		"empty allow-plugins, where Composer asks or stops, or a Composer home whose settings " +
+		"this table could not fully check, so they are not reported and the packages are listed " +
+		"without them",
 	warnEntriesTruncated: "this Composer file lists more packages than this scan reads, so " +
 		"packages past the limit are not listed",
 })
