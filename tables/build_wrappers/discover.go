@@ -138,13 +138,13 @@ func buildRows(values []parsed, stats *wrapperStats) []row {
 // bazelRow is the Bazelisk project row of a project with .bazelversion, to be settled once
 // ~/.bazeliskrc is known. Its wrapper is decided only when the project root is a workspace root,
 // so that Bazelisk looks for it there, and no wrapper it tries first can be there: then it is
-// tools/bazel when that was read, and none when it is absent. stats is nil when the names were
-// not looked at.
+// tools/bazel when that was read, and none when it is absent or a directory. stats is nil when
+// the names were not looked at.
 func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	project := &bazelProject{version: version.bazelVersion, readersDiffer: version.bazelReadersDiffer,
 		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile)}
 	switch {
-	case stats == nil || !stats.root || stats.earlier || wrapper.noted:
+	case stats == nil || !stats.root || stats.earlier || (wrapper.noted && !stats.noWrapper):
 		project.wrapperUndecided = true
 	case wrapper.present && bazelGOOS == "windows":
 		// On Windows Bazelisk picks tools/bazel without an extension last, then refuses to run
@@ -171,6 +171,9 @@ type wrapperStats struct {
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
 	// such as a FIFO, which projectscan's upward search walks past.
 	rcNotFile bool
+	// noWrapper is set when tools/bazel opened as a directory or is absent, which Bazelisk skips,
+	// so a directory's not_regular finding does not leave the wrapper undecided.
+	noWrapper bool
 }
 
 // wrapperProbe keeps what Observe found at one project root until Build takes it.
@@ -200,6 +203,8 @@ func (probe *wrapperProbe) observe(home, projectRel string) {
 			break
 		}
 	}
+	there, _, known := statBeneath(home, filepath.Join(projectRel, bazelWrapperFile))
+	stats.noWrapper = known && !there
 	// A .bazelversion that is a link, which the scan can follow, is not known here, and the row
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {

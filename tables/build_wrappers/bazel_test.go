@@ -537,6 +537,19 @@ func TestBazelURLCredentialWithoutHost(t *testing.T) {
 	}
 }
 
+// TestBazelWrapperDirectory: a tools/bazel directory, such as a Bazel package, is no wrapper, as
+// Bazelisk skips a directory, so the row is complete with no wrapper hash, beside the scan's
+// not_regular row about the directory.
+func TestBazelWrapperDirectory(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "MODULE.bazel": "",
+		bazelWrapperFile + "/BUILD": ""})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "7.4.1" || rows[0]["wrapper_file_sha256"] != "" ||
+		rows[0]["scan_complete"] != "1" || strings.Contains(warned, warnSentences[warnBazelWrapperUndecided]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
 // TestBazelFormatURLCredentialExpanded: a format URL is checked as %h expands it beside a base URL
 // and beside an unread layer, is NULL when an unread layer could set the checksum %h takes, and
 // %%h takes no checksum.
