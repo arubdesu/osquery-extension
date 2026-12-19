@@ -452,6 +452,29 @@ func TestNixEnvManifestLink(t *testing.T) {
 	}
 }
 
+// TestUnreadableManifestNix: a manifest.nix that cannot be opened is still present, so the
+// generation gets the nix_manifest_nix_unmodeled row rather than reading as one with no manifest.
+func TestUnreadableManifestNix(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file with no permissions")
+	}
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	manifestNix := filepath.Join(envPath, manifestNixFile)
+	testutil.WriteFile(t, manifestNix, "[ ]")
+	if err := os.Chmod(manifestNix, 0); err != nil {
+		t.Fatal(err)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	got := warnings(rows)
+	if len(bySource(rows, sourceGeneration)) != 1 || len(got) != 1 ||
+		!strings.HasPrefix(got[0], "manifest.nix: this profile's generation has a manifest.nix") {
+		t.Errorf("warnings = %v", got)
+	}
+}
+
 // TestGenerationNumberForms: a profile link naming a generation number with a leading zero, or one
 // longer than integerRe, is counted as unmodeled rather than listed with an empty generation, and
 // a generation link with a long number is not read as a profile.

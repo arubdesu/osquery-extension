@@ -384,12 +384,15 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 		// buildenv in src/libstore/builtins/buildenv.cc writes as a symbolic link to the
 		// manifest's store path. Its presence is checked as a file or a link, never followed. A
 		// store path with neither, such as a home-manager generation, is not a manifest's
-		// profile.
-		if file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile)); openErr == nil {
+		// profile. An open that fails other than for absence, such as a manifest.nix that cannot
+		// be read, finds an entry there too, so it is reported the same way.
+		file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile))
+		if openErr == nil {
 			_ = file.Close()
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
-		if _, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile); linkErr == nil {
+		if _, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile); linkErr == nil ||
+			fsscan.ClassifyError(openErr) != fsscan.ClassAbsent {
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		return nil
