@@ -597,7 +597,9 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 			true, true
 	case typeGit, typeHg:
 		location, ok := parseLocation(values["url"], kind)
-		if !ok || (locked && (!hasRev || model.rev == strings.Repeat("0", 40))) {
+		// GitInputScheme::isLocked in git.cc refuses the null revision, and
+		// MercurialInputScheme::isLocked in mercurial.cc needs only a revision.
+		if !ok || (locked && (!hasRev || (kind == typeGit && model.rev == strings.Repeat("0", 40)))) {
 			return inputModel{}, false
 		}
 		model.host, model.hostKnown, model.urlRules = location.host, location.remote, location.urlRules

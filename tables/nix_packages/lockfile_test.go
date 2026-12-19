@@ -281,6 +281,19 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 	}
 }
 
+// TestParseLockHgNullRevision: a locked hg input with the 40-zero revision is listed, as
+// MercurialInputScheme::isLocked needs only a revision, while git refuses it.
+func TestParseLockHgNullRevision(t *testing.T) {
+	nullRev := strings.Repeat("0", 40)
+	node := `{"locked":{"type":"hg","url":"https://corp.example.com/r","rev":"` + nullRev +
+		`"},"original":{"type":"hg","url":"https://corp.example.com/r"}}`
+	result := parseLock([]byte(lockWith(`"a":"a"`, `"a":`+node)))
+	if result.Malformed || result.Unchecked != 0 || len(result.Entries) != 1 ||
+		result.Entries[0].Rev != nullRev || result.Entries[0].InputType != "hg" {
+		t.Errorf("%+v", result)
+	}
+}
+
 // TestParseLockDroppedValues: a name outside the flake id form drops the input, and a host or
 // repository outside its form leaves the input listed without it.
 func TestParseLockDroppedValues(t *testing.T) {
