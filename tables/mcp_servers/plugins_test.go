@@ -2061,9 +2061,11 @@ func TestADeclaredReadWithServersOutweighsAnEmptyRootRead(t *testing.T) {
 	refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
 		Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
 	// The budget checks are the plugin, its root .mcp.json and then the declared ./.mcp.json, so
-	// the file is rewritten after the root read and before the declared one.
+	// the file is rewritten after the root read and before the declared one. The rewrite also
+	// declares d, which no inline declaration replaces, so its row shows a read after the rewrite.
 	ctx := &changeAt{Context: context.Background(), remaining: 2, change: func() {
-		testutil.WriteFile(t, root, `{"mcpServers":{"s":{"command":"npx","args":["other"]}}}`)
+		testutil.WriteFile(t, root,
+			`{"mcpServers":{"s":{"command":"npx","args":["other"]},"d":{"command":"d"}}}`)
 	}}
 	rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
 		time.Now().Add(time.Minute), map[string]struct{}{}, refs)
@@ -2071,13 +2073,18 @@ func TestADeclaredReadWithServersOutweighsAnEmptyRootRead(t *testing.T) {
 		t.Error("stopped = true, want false")
 	}
 	var server *Server
+	rewritten := false
 	for i := range rows {
-		if rows[i].rawName == "s" {
+		switch rows[i].rawName {
+		case "s":
 			server = &rows[i]
+		case "d":
+			rewritten = true
 		}
 	}
-	if server == nil || len(server.Args) != 0 {
-		t.Fatalf("s row %+v; want the inline definition (fixture wrong)", server)
+	if server == nil || len(server.Args) != 0 || !rewritten {
+		t.Fatalf("s row %+v, d listed = %v; want the inline definition and d from the rewritten "+
+			"file (fixture wrong)", server, rewritten)
 	}
 	codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
 	if server.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
