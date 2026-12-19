@@ -838,6 +838,28 @@ func TestAnUndecidedHomeIntegerKeyWithholdsAProjectRefusal(t *testing.T) {
 	}
 }
 
+// TestAProjectComposerJSONOfUnknownKindMayHaveAnAuthJSON: a project composer.json whose kind
+// lstat cannot report, for any reason but its absence, may be a link with an auth.json beside its
+// target, so the lock file's rows are incomplete and plugin_allowed is withheld.
+func TestAProjectComposerJSONOfUnknownKindMayHaveAnAuthJSON(t *testing.T) {
+	home, project := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+		lockFile: lockWith(installersEntry)})
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	manifest := filepath.Join(project, manifestFile)
+	lstatBelow = func(root, rel string) (os.FileInfo, error) {
+		if filepath.Join(root, rel) == manifest {
+			return nil, &os.PathError{Op: "lstat", Path: rel, Err: os.ErrPermission}
+		}
+		return original(root, rel)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" ||
+		!hasWarning(rows, authFile, warnProjectAuthUnread) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported: a home auth.json may set vendor-dir,
 // so an absent install record below the default one is reported as php_vendor_dir_unread, not
 // taken as no install record.

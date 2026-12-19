@@ -146,8 +146,9 @@ var sameDirectory = func(home, first, second string) bool {
 
 // lstatBelow describes rel, relative to home, without following a symbolic link in its last
 // component. It resolves the path below home with os.Root, so a component replaced by a link
-// after the directory was probed cannot make it look at anything outside home.
-func lstatBelow(home, rel string) (os.FileInfo, error) {
+// after the directory was probed cannot make it look at anything outside home. Tests substitute
+// it.
+var lstatBelow = func(home, rel string) (os.FileInfo, error) {
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return nil, err
@@ -463,10 +464,14 @@ func manifestLinked(home, rel string) bool {
 // before it reads composer.lock or loads any plugin (Factory.php:341-346 and JsonFile.php:99-106,
 // 205-215 at 2.11.4). auth.json is looked at as authPresent looks at a Composer home's, never
 // opened, and a composer.json that is a symbolic link, whose target's directory is not looked
-// at, counts as one that may have an auth.json beside it.
+// at, counts as one that may have an auth.json beside it, and so does one whose kind could not be
+// looked at for any reason but its absence.
 func projectAuthPresent(home, rel string) bool {
-	if info, err := lstatBelow(home, filepath.Join(rel, manifestFile)); err == nil &&
-		info.Mode()&os.ModeSymlink != 0 {
+	info, err := lstatBelow(home, filepath.Join(rel, manifestFile))
+	switch {
+	case err == nil && info.Mode()&os.ModeSymlink != 0:
+		return true
+	case err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err):
 		return true
 	}
 	return authPresent(home, rel)
