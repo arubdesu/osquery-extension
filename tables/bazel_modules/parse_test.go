@@ -314,6 +314,9 @@ func TestParseLockExtensions(t *testing.T) {
 		"other factors":        lock("28", `{"//:e.bzl%e": {"foo": {"generatedRepoSpecs": {}}}}`),
 		"factors out of order": lock("28", `{"//:e.bzl%e": {"arch:x,os:y": {"generatedRepoSpecs": {}}}}`),
 		"version 11 label":     lock("11", `{"not a label": {}}`),
+		"version 11 null":      lock("11", `{"//:e.bzl%e": {"general": null}}`),
+		"version 11 number":    lock("11", `{"//:e.bzl%e": {"general": 123}}`),
+		"version 11 array":     lock("11", `{"//:e.bzl%e": {"general": []}}`),
 	} {
 		if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v", name, result)

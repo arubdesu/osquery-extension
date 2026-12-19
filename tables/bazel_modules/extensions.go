@@ -20,7 +20,7 @@ import (
 //
 // The table models a narrow form of each and lists nothing from a file outside it: a canonical
 // label of letters, digits and _.+- path segments, with no isolation key, factors written as
-// ModuleExtensionEvalFactors.toString writes them, and, for lockFileVersion 28, a
+// ModuleExtensionEvalFactors.toString writes them, each with an object, and, for lockFileVersion 28, a
 // generatedRepoSpecs object in every extension and a string repoRuleId in every repo spec.
 
 var (
@@ -54,7 +54,9 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 				return false
 			}
 			if version != repoSpecsCheckedVersion {
-				return skipValue(decoder)
+				// Gson reads each record into a LockFileModuleExtension in every version, and
+				// ImmutableMap.copyOf refuses a null one.
+				return eachMember(decoder, func(string) bool { return skipValue(decoder) })
 			}
 			return modeledExtension(decoder)
 		})
