@@ -243,6 +243,29 @@ func TestBazeliskrcFIFOAboveDanglingLink(t *testing.T) {
 	}
 }
 
+// TestBazeliskrcFIFOAboveFollowedLink: a .bazeliskrc link to a regular file, which Bazelisk's
+// ws.FindFile and the upward search both stop at and read, settles the row from that file, so a
+// FIFO .bazeliskrc above it does not leave the row incomplete.
+func TestBazeliskrcFIFOAboveFollowedLink(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "work", "app")
+	testutil.WriteFile(t, filepath.Join(project, bazelVersionFile), "7.4.1\n")
+	testutil.WriteFile(t, filepath.Join(project, "MODULE.bazel"), "")
+	testutil.WriteFile(t, filepath.Join(project, "pinned-rc"), "USE_BAZEL_VERSION=8.0.0\n")
+	claudeList(t, home, project)
+	if err := os.Symlink("pinned-rc", filepath.Join(project, bazeliskrcFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(home, "work", bazeliskrcFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["version"] != "8.0.0" || rows[0]["scan_complete"] != "1" ||
+		strings.Contains(warned, warnSentences[warnBazeliskrcUnread]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
 // TestBazeliskrcProbeStorageChecks: the probe does not open a .bazeliskrc in a directory above the
 // project that projectscan's storage checks refuse, such as one on a network filesystem, so a FIFO
 // there is not looked at, and projectscan reports the settings unread.

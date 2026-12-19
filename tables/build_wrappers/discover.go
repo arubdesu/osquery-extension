@@ -216,9 +216,10 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 // nearestRcNotFile reports whether the first .bazeliskrc from projectRel up to the home that
 // ws.FindFile stops at, anything but an absent name or a directory, is not a regular file. One
 // that cannot be opened or inspected ends the search as projectscan's does, which reports it
-// unread. A symbolic link does not end it: ws.FindFile and projectscan both pass a dangling one,
-// so a FIFO, device or socket .bazeliskrc above a link counts, even where the link names a file
-// both stop at. A directory above the project root first passes the storage checks projectscan's
+// unread. A symbolic link ends it unless projectscan's one-hop follow finds its target absent:
+// ws.FindFile and projectscan both pass a dangling link, and projectscan stops at any other,
+// reading the file it names or reporting the settings unread, so a FIFO above it is not what
+// either reads. A directory above the project root first passes the storage checks projectscan's
 // upward search makes, and one they refuse ends the search unopened, as projectscan reports the
 // settings unread there.
 func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string) bool {
@@ -228,8 +229,9 @@ func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel strin
 		}
 		file, err := fsscan.OpenBeneath(home, filepath.Join(dir, bazeliskrcFile))
 		if err != nil {
-			if class := fsscan.ClassifyError(err); fsscan.IsNotDirectory(err) || class == fsscan.ClassAbsent ||
-				class == fsscan.ClassRefusedPath {
+			class := fsscan.ClassifyError(err)
+			if fsscan.IsNotDirectory(err) || class == fsscan.ClassAbsent ||
+				(class == fsscan.ClassRefusedPath && danglingLink(home, homeStorage, dir)) {
 				continue
 			}
 			return false
@@ -243,6 +245,24 @@ func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel strin
 			continue
 		}
 		return !info.Mode().IsRegular()
+	}
+	return false
+}
+
+// danglingLink reports whether the .bazeliskrc link in dir names nothing as projectscan's read
+// follows it, one hop with fsscan.FollowLink and the same storage checks, so that the upward
+// search passes it. A link it declines, or whose target is anything but absent, it stops at.
+func danglingLink(home string, homeStorage fsscan.ErrClass, dir string) bool {
+	target, result := fsscan.FollowLink(home, homeStorage, dir, bazeliskrcFile, seams.LinkChecks())
+	switch result {
+	case fsscan.LinkAbsent:
+		return true
+	case fsscan.LinkFollowed:
+		file, err := fsscan.OpenBeneath(home, target)
+		if err != nil {
+			return fsscan.IsNotDirectory(err) || fsscan.ClassifyError(err) == fsscan.ClassAbsent
+		}
+		_ = file.Close()
 	}
 	return false
 }
