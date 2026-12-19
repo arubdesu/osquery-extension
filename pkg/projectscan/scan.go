@@ -11,7 +11,9 @@
 // classification of homes and projects, the per-query time budget and cancellation, the project,
 // row and byte caps, and the diagnostic rows that report each place the scan was short. A table
 // supplies a Scanner: the files to read at a project root, how to parse one, and how to turn one
-// project's parsed files into rows.
+// project's parsed files into rows. Optional hooks read more with the same owner, storage and
+// budget checks: Expand reads the files a project's parsed files name before Build, and HomeRows
+// reads fixed paths in each home after the projects.
 //
 // Every diagnostic is a Warning whose code is a closed set. The scan's codes and sentences live
 // here; a table adds its own for what its parser finds and renders both from one catalogue.
@@ -122,6 +124,30 @@ type Scanner[E Entry, P, F any] struct {
 	// when an entry with the name is there, anything but a directory, device or FIFO, a link
 	// included, or when a stop left it unchecked.
 	Stat []string
+	// Expand, when set, reads files a project's parsed files name, such as the member manifests a
+	// workspace manifest lists, after Files, Nearest, Stat and Observe and before Build. It gets a
+	// scope to read in and the values Build would get, and returns the values Build gets instead.
+	// It calls scope.Continue before each listing and read, and once that returns false it stops:
+	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan. A
+	// stop before it, which leaves it unread, such as one before Observe, marks the project's rows
+	// incomplete too.
+	Expand func(scope ProjectScope, values []F) []F
+}
+
+// ProjectScope is what a hook reads in one recorded project with.
+type ProjectScope struct {
+	// Home is the account's home and Owner the account the reads must find as each file's owner,
+	// as for a project's files. A file at a path a tool fixes in the home, such as a package cache
+	// the project's files name a package in, is read relative to Home with the same checks.
+	Home, Owner string
+	// Storage is where the home is stored.
+	Storage fsscan.ErrClass
+	// Project is the recorded project, contained in the home. Every read of a project file is
+	// relative to Home and starts with Project.Rel.
+	Project devclients.Project
+	// Continue reports whether the time budget and the query allow another read, as HomeScope's
+	// does.
+	Continue func() bool
 }
 
 // HomeScope is what HomeRows reads in one home with.

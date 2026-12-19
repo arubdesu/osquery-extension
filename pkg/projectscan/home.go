@@ -222,7 +222,32 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 				observed++
 			}
 		}
-		rows := scan.projectRows(home, project, files, read, nearest, stats)
+		// One budget check for every hook that reads in the project: once it returns false, the
+		// project's reading has stopped.
+		var scope ProjectScope
+		if scan.Expand != nil {
+			scope = ProjectScope{Home: home, Owner: owner, Storage: homeStorage, Project: project,
+				Continue: func() bool {
+					stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
+					return !stopped
+				}}
+		}
+		// Files the parsed files name, such as a workspace's member manifests, are read before
+		// Build. A stop while they are read marks the project's rows incomplete, and so does a stop
+		// before, such as at Observe, that leaves them unread.
+		var expand func(values []F) []F
+		switch {
+		case scan.Expand != nil && stopped:
+			partial = true
+		case scan.Expand != nil:
+			expand = func(values []F) []F { return scan.Expand(scope, values) }
+		}
+		wasStopped := stopped
+		rows := scan.projectRows(home, project, files, read, nearest, stats, expand)
+		if stopped && !wasStopped {
+			note(Warning{Code: budgetCode(ctx)})
+			partial = true
+		}
 		if partial {
 			for index := range rows {
 				rows[index].ScanComplete = false
@@ -372,9 +397,11 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 // One that has a finding, was not followed or not read, or that a stop left unread, is noted.
 // Their findings are not rows: the file may be no file of this project's, and Build marks what
 // depends on it. Each of Nearest.Stat follows, the zero F, noted when it is there or the search
-// ended unread. With Stat, they go on with one value for each name, noted when it is there.
+// ended unread. With Stat, they go on with one value for each name, noted when it is there. With
+// expand, Build gets the values it returns in their place.
 func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project,
-	files []sourceFile[F], read int, nearest []sourceFile[F], stats []bool) []Row[E, P] {
+	files []sourceFile[F], read int, nearest []sourceFile[F], stats []bool,
+	expand func(values []F) []F) []Row[E, P] {
 	values := make([]F, len(files), len(files)+len(nearest))
 	complete, findings := true, 0
 	// sourceComplete maps each file Files names to whether it had no finding.
@@ -411,6 +438,9 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 			value = scan.Noted(value)
 		}
 		values = append(values, value)
+	}
+	if expand != nil {
+		values = expand(values)
 	}
 	listed := scan.Build(project, values)
 	rows := make([]Row[E, P], 0, len(listed)+findings)
