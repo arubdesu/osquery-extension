@@ -1916,18 +1916,19 @@ func TestUVSelectiveRequirementWithSource(t *testing.T) {
 		"git = \"https://example.com/a\" }]\n\n"
 	result := parseUV([]byte(uvLock(manifest, uvGitPackage("demo", "https://example.com/a"),
 		strings.Replace(uvGitPackage("demo", "https://example.com/b"), "1.0", "2.0", 1))))
-	// The requirement withholds attribution, not the locked packages.
+	// The requirement withholds attribution, not the locked packages, and each pin's is withheld
+	// (CodeRabbit).
+	entries := byName(result)
 	for _, pin := range []string{"demo@1.0", "demo@2.0"} {
-		if _, listed := byName(result)[pin]; !listed {
+		entry, listed := entries[pin]
+		if !listed {
 			t.Errorf("%s not listed: %+v", pin, result)
+		} else if entry.Relationship != "" || entry.DependencyType != "" {
+			t.Errorf("%s: relationship %q type %q, want both withheld", pin, entry.Relationship,
+				entry.DependencyType)
 		}
 	}
-	for _, entry := range result.Entries {
-		if entry.Relationship == relationshipDirectRoot {
-			t.Errorf("%s@%s: direct_root from a requirement that may not select it", entry.Name, entry.Version)
-		}
-	}
-	if result.Malformed || result.DroppedValues == 0 {
+	if result.Malformed || result.DroppedValues != 2 {
 		t.Errorf("%+v, want read with the declaration withheld", result)
 	}
 }
