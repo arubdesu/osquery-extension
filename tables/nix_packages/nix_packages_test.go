@@ -1846,9 +1846,9 @@ func TestUserProfileLinksNotReadPastTheCap(t *testing.T) {
 	}
 	var read []string
 	old := userProfileLinks
-	userProfileLinks = func(home string) defaultProfile {
+	userProfileLinks = func(home string, proceed func() bool) (defaultProfile, bool) {
 		read = append(read, home)
-		return old(home)
+		return old(home, proceed)
 	}
 	t.Cleanup(func() { userProfileLinks = old })
 	systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
@@ -1892,5 +1892,50 @@ func TestGenerationNamedFileIsNoEvidence(t *testing.T) {
 	generations := bySource(rows, sourceGeneration)
 	if len(generations) != 1 || generations[0]["name"] != "work" || len(warnings(rows)) != 0 {
 		t.Errorf("rows = %v", rows)
+	}
+}
+
+// TestManifestNixFallbackStopsAtBudget: a budget spent once a generation's manifest.json is found
+// absent stops before manifest.nix is opened, so no row comes from a read past the budget and
+// the directory's rows are incomplete. With the budget left, the manifest.nix row is reported.
+func TestManifestNixFallbackStopsAtBudget(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	envPath := generationIn(t, dir, "channels", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	testutil.WriteFile(t, filepath.Join(envPath, manifestNixFile), "[ ]")
+	// The XDG link is present, so reading the user profile links checks no budget, and the calls
+	// before the fallback are the read, the entry, the generation link and the manifest.json read.
+	symlink(t, filepath.Join(dir, "channels"), filepath.Join(home, homeStateRel, xdgProfileLink))
+	readWith := func(allowed int) (codes []warnCode, stopped bool) {
+		calls := 0
+		reader := profileReader{base: home, rel: homeProfilesRel, dir: dir, readManifests: true, home: home,
+			proceed: func() bool { calls++; return calls <= allowed }}
+		rows, stopped, _ := reader.read()
+		for _, found := range rows {
+			codes = append(codes, found.Warning.Code)
+		}
+		return codes, stopped
+	}
+	if codes, stopped := readWith(4); stopped == false || slices.Contains(codes, warnManifestNixUnmodeled) {
+		t.Errorf("budget spent before manifest.nix: codes %v, stopped %v, want a stop and no %s", codes, stopped,
+			warnManifestNixUnmodeled)
+	}
+	if codes, stopped := readWith(1 << 20); stopped || !slices.Contains(codes, warnManifestNixUnmodeled) {
+		t.Errorf("budget left: codes %v, stopped %v, want %s", codes, stopped, warnManifestNixUnmodeled)
+	}
+}
+
+// TestUserProfileLinksStopAtBudget: a budget spent once ~/.local/state/nix/profile is found
+// absent stops before ~/.nix-profile is read.
+func TestUserProfileLinksStopAtBudget(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, homeProfilesRel)
+	onPath(t, home, dir, "work")
+	if target, halted := defaultProfileTarget(home, func() bool { return false }); !halted || target.name != "" {
+		t.Errorf("spent budget: %+v, halted %v, want a stop", target, halted)
+	}
+	if target, halted := defaultProfileTarget(home, func() bool { return true }); halted || target.name != "work" {
+		t.Errorf("budget left: %+v, halted %v, want work", target, halted)
 	}
 }

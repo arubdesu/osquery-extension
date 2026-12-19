@@ -238,7 +238,12 @@ func (reader profileReader) read() (rows []row, stopped bool, unattributed int) 
 		if !linksRead && !reader.accountless {
 			// Read here, so a read the budget or an output cap stops never opens the links.
 			linksRead = true
-			if target := userProfileLinks(reader.home); target.dir == reader.dir {
+			target, halted := userProfileLinks(reader.home, reader.proceed)
+			if halted {
+				stopped = true
+				break
+			}
+			if target.dir == reader.dir {
 				onPath = target.name
 			}
 		}
@@ -413,14 +418,17 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	if !reader.proceed() {
 		return rows, true
 	}
-	return append(rows, reader.manifestRows(name, storeBase)...), false
+	found, halted := reader.manifestRows(name, storeBase)
+	return append(rows, found...), halted
 }
 
 // manifestRows reads the manifest.json of one generation of profile. Store files are read with hard links
 // allowed, since auto-optimise-store and `nix-store --optimise` hard-link identical files, and
 // with the owner check, which a root-owned store of a multi-user install and a store the account
-// owns in a single-user install both pass.
-func (reader profileReader) manifestRows(profile, storeBase string) []row {
+// owns in a single-user install both pass. The budget is checked again before each read of the
+// manifest.nix fallback, and halted reports a stop there, which leaves the directory's rows
+// incomplete.
+func (reader profileReader) manifestRows(profile, storeBase string) (rows []row, halted bool) {
 	note := func(w projectscan.Warning, file string) []row {
 		return []row{{ProjectPath: reader.dir, SourceFile: file, Warning: w}}
 	}
@@ -438,30 +446,41 @@ func (reader profileReader) manifestRows(profile, storeBase string) []row {
 		// in src/nix/profile.cc follows the link, so a link whose target resolves to an absent
 		// path under the store is no manifest.nix. A link whose target the table does not
 		// establish as absent is reported.
+		if !reader.proceed() {
+			return nil, true
+		}
 		file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile))
 		if openErr == nil {
 			_ = file.Close()
-			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
+			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile), false
+		}
+		if !reader.proceed() {
+			return nil, true
 		}
 		linkTarget, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile)
-		if linkErr == nil && manifestNixAbsent(storeBase, linkTarget) {
-			return nil
+		if linkErr == nil {
+			if !reader.proceed() {
+				return nil, true
+			}
+			if manifestNixAbsent(storeBase, linkTarget) {
+				return nil, false
+			}
 		}
 		if linkErr == nil || fsscan.ClassifyError(openErr) != fsscan.ClassAbsent {
-			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
+			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile), false
 		}
-		return nil
+		return nil, false
 	case fsscan.IsNotDirectory(err):
 		// The store path is a file, so it has no manifest.json or manifest.nix, which
 		// std::filesystem::exists in src/nix/profile.cc reports as absent.
-		return nil
+		return nil, false
 	case class == fsscan.ClassRefusedPath:
-		return note(projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, manifestFile)
+		return note(projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}, manifestFile), false
 	case err != nil:
 		if w, report := projectscan.ReadFailure(err, maxManifestSize); report {
-			return note(w, manifestFile)
+			return note(w, manifestFile), false
 		}
-		return nil
+		return nil, false
 	}
 	result := parseManifest(data, storeDir)
 	var findings []projectscan.Warning
@@ -490,7 +509,7 @@ func (reader profileReader) manifestRows(profile, storeBase string) []row {
 	if result.DroppedValues > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnValuesDropped, Count: result.DroppedValues})
 	}
-	rows := make([]row, 0, len(result.Entries)+len(findings))
+	rows = make([]row, 0, len(result.Entries)+len(findings))
 	for _, entry := range result.Entries {
 		entry.Profile = profile
 		rows = append(rows, row{ProjectPath: reader.dir, SourceFile: manifestFile, Entry: entry,
@@ -499,7 +518,7 @@ func (reader profileReader) manifestRows(profile, storeBase string) []row {
 	for _, finding := range findings {
 		rows = append(rows, note(finding, manifestFile)...)
 	}
-	return rows
+	return rows, false
 }
 
 // defaultProfile is the entry the user profile link on an account's PATH names: name in the
@@ -599,7 +618,8 @@ var userProfileLinks = defaultProfileTarget
 // is a file. A relative target is resolved against the link's directory. A target written in any
 // form other than a clean absolute path or a clean relative path with no `.` or `..` component,
 // an entry that is not a link, a link that cannot be read, and no link at all establish no entry.
-func defaultProfileTarget(home string) defaultProfile {
+// proceed is checked before ~/.nix-profile is read, and halted reports a stop there.
+func defaultProfileTarget(home string, proceed func() bool) (target defaultProfile, halted bool) {
 	read := func(linkDir, rel, name string) (string, bool) {
 		target, err := fsscan.ReadLinkBeneath(home, rel, name)
 		switch {
@@ -615,10 +635,13 @@ func defaultProfileTarget(home string) defaultProfile {
 	}
 	resolved, present := read(filepath.Join(home, homeStateRel), homeStateRel, xdgProfileLink)
 	if !present {
+		if !proceed() {
+			return defaultProfile{}, true
+		}
 		resolved, present = read(home, ".", userProfileLink)
 	}
 	if !present || resolved == "" {
-		return defaultProfile{}
+		return defaultProfile{}, false
 	}
-	return defaultProfile{dir: filepath.Dir(resolved), name: filepath.Base(resolved)}
+	return defaultProfile{dir: filepath.Dir(resolved), name: filepath.Base(resolved)}, false
 }
