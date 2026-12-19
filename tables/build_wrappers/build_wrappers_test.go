@@ -885,8 +885,9 @@ func TestMvndLayouts(t *testing.T) {
 }
 
 // TestMvndNameWithMavenFiles: the jar runs Maven's launcher whatever the name, so a maven-mvnd-
-// directory whose files are Maven's states two tools and lists no tool or version, whether the
-// jar or a script laid it out. An mvnd distribution, whose Maven is in mvn, stays mvnd.
+// directory whose files are Maven's, a maven-core jar or an apache-maven- top directory whatever
+// version it states, states two tools and lists no tool or version, whether the jar or a script
+// laid it out. An mvnd distribution, whose Maven is in mvn, stays mvnd.
 func TestMvndNameWithMavenFiles(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
@@ -898,11 +899,14 @@ func TestMvndNameWithMavenFiles(t *testing.T) {
 		m + "maven-mvnd-1.0.2-bin/3e3e3e3e/maven-mvnd-1.0.2-bin.zip":               "zip",
 		m + "maven-mvnd-1.0.2-bin/3e3e3e3e/maven-mvnd-1.0.2-darwin-aarch64/mvn/lib/maven-core-3.9.9.jar": core(
 			"3.9.9"),
+		m + "maven-mvnd-1.0.2-bin/1a1a1a1a/maven-mvnd-1.0.2-bin.zip": "zip",
+		m + "maven-mvnd-1.0.2-bin/1a1a1a1a/apache-maven-corp/README": "text",
 		m + "maven-mvnd-1.0.2-bin/4f4f4f4f/bin/mvn":                  "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-bin/4f4f4f4f/lib/maven-core-3.9.6.jar": core("3.9.6"),
 	}, "distribution_hash", "tool", "version", "distribution_type", "distribution_version", "installed",
 		"scan_complete")
 	want := []string{
+		"1a1a1a1a     1 0",
 		"1c1c1c1c     1 0",
 		"2d2d2d2d     1 0",
 		"3e3e3e3e mvnd 1.0.2 bin  1 1",
@@ -911,8 +915,8 @@ func TestMvndNameWithMavenFiles(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(warns, warnSentences[warnVersionDiffers]+" [count=3]") {
-		t.Errorf("warnings = %q, want distribution_version_differs counting three distributions", warns)
+	if !strings.Contains(warns, warnSentences[warnVersionDiffers]+" [count=4]") {
+		t.Errorf("warnings = %q, want distribution_version_differs counting four distributions", warns)
 	}
 }
 
