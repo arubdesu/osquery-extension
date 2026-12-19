@@ -161,10 +161,11 @@ type Scanner[E Entry, P, F any] struct {
 	// scan applies the output caps to the listed rows one account at a time, in the order each
 	// account first appears, with what the homes left of them, and reports a cap under each
 	// account it cut that the homes had not already told of a stop. It is not called when there
-	// are no accounts or the query is cancelled. Once the deadline or a cap is spent it is not
+	// are no accounts. Once the query is cancelled, or the deadline or a cap is spent, it is not
 	// called either, and each account the homes had not already told of a stop gets
-	// WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or WarnOutputSizePreShared, since which
-	// accounts the directory has entries for is not known without listing it.
+	// WarnCancelledPreShared, WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or
+	// WarnOutputSizePreShared, since which accounts the directory has entries for is not known
+	// without listing it.
 	SharedRows func(ctx context.Context, accounts []fsscan.UserHome, deadline time.Time) []Row[E, P]
 }
 

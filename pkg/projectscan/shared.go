@@ -10,14 +10,15 @@ import (
 // sharedRows lists the rows Scanner.SharedRows returns, keeping the listed rows within remaining
 // one account at a time, as homeRows does for one home, and reporting a cap under each account
 // that met it. An account that earlier, the rows the homes gave, already says is incomplete, by
-// a cap, the time budget or cancellation, is not told again. When the deadline or a cap is spent
-// before SharedRows is called, it is not called, since every row it listed would be dropped,
-// and each account not yet told gets the before-shared-directory finding, since which accounts
-// the shared directory has entries for is not known without listing it. A cancelled query, or
-// one with no accounts, gets nothing.
+// a cap, the time budget or cancellation, is not told again. When the query is cancelled, or the
+// deadline or a cap is spent, before SharedRows is called, it is not called, since every row it
+// listed would be dropped, and each account not yet told gets the before-shared-directory
+// finding, since which accounts the shared directory has entries for is not known without
+// listing it. A cancellation is checked first, as RowsForHome checks it, and is the one finding
+// then. A query with no accounts gets nothing.
 func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time, remaining, limits Limits, earlier []Row[E, P]) []Row[E, P] {
-	if len(accounts) == 0 || ctx.Err() != nil {
+	if len(accounts) == 0 {
 		return nil
 	}
 	told := map[fsscan.UserHome]bool{}
@@ -30,14 +31,19 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 		}
 	}
 	var stopped []Warning
-	if remaining.Rows <= 0 {
-		stopped = append(stopped, Warning{Code: WarnRowLimitPreShared, Limit: int64(limits.Rows)})
-	}
-	if remaining.Bytes <= 0 {
-		stopped = append(stopped, Warning{Code: WarnOutputSizePreShared, Limit: int64(limits.Bytes)})
-	}
-	if len(stopped) == 0 && !time.Now().Before(deadline) {
-		stopped = append(stopped, Warning{Code: WarnBudgetExhaustedPreShared})
+	if ctx.Err() != nil {
+		stopped = append(stopped, Warning{Code: WarnCancelledPreShared})
+	} else {
+		if remaining.Rows <= 0 {
+			stopped = append(stopped, Warning{Code: WarnRowLimitPreShared, Limit: int64(limits.Rows)})
+		}
+		if remaining.Bytes <= 0 {
+			stopped = append(stopped, Warning{Code: WarnOutputSizePreShared,
+				Limit: int64(limits.Bytes)})
+		}
+		if len(stopped) == 0 && !time.Now().Before(deadline) {
+			stopped = append(stopped, Warning{Code: WarnBudgetExhaustedPreShared})
+		}
 	}
 	if len(stopped) > 0 {
 		var out []Row[E, P]

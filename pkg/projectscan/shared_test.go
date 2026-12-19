@@ -3,6 +3,7 @@ package projectscan
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,9 +77,10 @@ func TestSharedRowsAreCappedPerAccount(t *testing.T) {
 	}
 }
 
-// TestSharedRowsAreNotListedWhenNothingCanBeKept: once a cap or the deadline is spent, SharedRows
-// is not called, an account the homes already told is not told again, and an account they did
-// not tell gets the before-home finding. A cancelled query, or one with no accounts, gets nothing.
+// TestSharedRowsAreNotListedWhenNothingCanBeKept: once the query is cancelled or a cap or the
+// deadline is spent, SharedRows is not called, an account the homes already told is not told
+// again, and an account they did not tell gets the before-shared-directory finding. A query with
+// no accounts gets nothing.
 func TestSharedRowsAreNotListedWhenNothingCanBeKept(t *testing.T) {
 	aliceHome := filepath.Join(t.TempDir(), "alice")
 	bobHome := filepath.Join(t.TempDir(), "bob")
@@ -146,12 +148,50 @@ func TestSharedRowsAreNotListedWhenNothingCanBeKept(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if found = scan.sharedRows(cancelled, accounts, time.Now().Add(time.Minute), room, room,
-		nil); sharedCalls != 0 || len(found) != 0 {
-		t.Errorf("cancelled: SharedRows called %d times, rows %+v", sharedCalls, found)
+	found = scan.sharedRows(cancelled, accounts, time.Now().Add(time.Minute), room, room, nil)
+	if got := codes(found, "bob"); sharedCalls != 0 || len(got) != 1 ||
+		got[0] != string(WarnCancelledPreShared) {
+		t.Errorf("cancelled: SharedRows called %d times, bob told %v", sharedCalls, got)
 	}
 	if found = scan.sharedRows(context.Background(), nil, time.Now().Add(time.Minute), room, room,
 		nil); sharedCalls != 0 || len(found) != 0 {
 		t.Errorf("no accounts: SharedRows called %d times, rows %+v", sharedCalls, found)
+	}
+}
+
+// TestACancellationBeforeSharedRowsIsReported: a query cancelled during the last home leaves the
+// shared directory unlisted, so an earlier account whose home scan finished is told that its
+// rows there are not listed, and the account the cancellation stopped is not told twice.
+func TestACancellationBeforeSharedRowsIsReported(t *testing.T) {
+	aliceHome := filepath.Join(t.TempDir(), "alice")
+	bobHome := filepath.Join(t.TempDir(), "bob")
+	testutil.WriteFile(t, filepath.Join(aliceHome, fixtureFile), "a")
+	testutil.WriteFile(t, filepath.Join(bobHome, fixtureFile), "b")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	called, sharedCalls := 0, 0
+	scan := homeOnlyScanner(&called)
+	homeRows := scan.HomeRows
+	scan.HomeRows = func(scope HomeScope) []Row[testEntry, struct{}] {
+		if scope.Home == bobHome {
+			cancel()
+		}
+		return homeRows(scope)
+	}
+	scan.SharedRows = func(context.Context, []fsscan.UserHome, time.Time) []Row[testEntry, struct{}] {
+		sharedCalls++
+		return nil
+	}
+	found := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": aliceHome,
+		"bob": bobHome}), nil, nil)
+	told := map[string][]Code{}
+	for _, r := range found {
+		if !r.Warning.Empty() {
+			told[r.User] = append(told[r.User], r.Warning.Code)
+		}
+	}
+	want := map[string][]Code{"alice": {WarnCancelledPreShared}, "bob": {WarnCancelledInHome}}
+	if sharedCalls != 0 || !reflect.DeepEqual(told, want) {
+		t.Errorf("SharedRows called %d times, told %v, want none and %v", sharedCalls, told, want)
 	}
 }
