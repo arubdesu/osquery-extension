@@ -636,20 +636,24 @@ func formatURLCredential(format rcValue, config bazelConfig, version string, ver
 // a fixed version or a commit as written, without its fork. A relative version, which Bazelisk
 // resolves from a release list, an oversized one, and a version that is not known are not known,
 // and the placeholder stands for them, so the host and the credential check expand one URL.
-// A version Bazelisk refuses, or a local binary, expands to nothing Bazelisk requests, so the
-// placeholder stands for it. A fixed version this table does not report, which Bazelisk downloads,
+// A version Bazelisk refuses, a fork's last_rc or last_green included, or a local binary, expands
+// to nothing Bazelisk requests, so the placeholder stands for it. A fixed version this table does not report, which Bazelisk downloads,
 // is as written.
 func formatVersion(spec rcValue, specKnown bool) (string, bool) {
 	if !specKnown || spec.oversized {
 		return placeholderVersion, false
 	}
-	value := spec.text
-	if _, after, found := strings.Cut(value, "/"); found {
-		value = after
+	value, fork := spec.text, ""
+	if before, after, found := strings.Cut(value, "/"); found {
+		fork, value = before, after
 	}
-	kind, relative, _, _ := parseBazelVersion(value)
+	kind, relative, candidate, _ := parseBazelVersion(value)
+	isFork := fork != "" && fork != "bazelbuild"
 	switch {
 	case kind == bazelVersionInvalid || strings.HasPrefix(spec.text, "~") || filepath.IsAbs(spec.text):
+		return placeholderVersion, true
+	case isFork && relative && (candidate || kind == bazelVersionCommit):
+		// resolveFork refuses last_rc and last_green before anything is downloaded.
 		return placeholderVersion, true
 	case relative:
 		return placeholderVersion, false

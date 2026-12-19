@@ -752,3 +752,18 @@ func TestBazelFormatURLRelativeVersionOversized(t *testing.T) {
 		}
 	}
 }
+
+// TestBazelFormatURLForkCandidate: a fork's last_rc or last_green, which resolveFork refuses
+// before anything is downloaded, is counted once, from .bazelversion, and %v in the format URL
+// leaves the credential column known, as for other versions Bazelisk refuses.
+func TestBazelFormatURLForkCandidate(t *testing.T) {
+	for _, version := range []string{"myfork/last_rc", "myfork/last_green", "a/b/c"} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: version, "MODULE.bazel": "",
+			bazeliskrcFile: "BAZELISK_FORMAT_URL=https://mirror.example.com/%v"})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_url_credential"] != "0" || rows[0]["distribution_host"] != "" ||
+			rows[0]["scan_complete"] != "0" || warned != ".bazelversion: "+warnSentences[warnValuesDropped]+" [count=1]" {
+			t.Errorf("%s: rows = %v, warnings = %s", version, rows, warned)
+		}
+	}
+}
