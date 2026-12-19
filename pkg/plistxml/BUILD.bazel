@@ -1,0 +1,19 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "plistxml",
+    srcs = ["plistxml.go"],
+    importpath = "github.com/macadmins/osquery-extension/pkg/plistxml",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "plistxml_test",
+    srcs = [
+        "norace_test.go",
+        "plistxml_test.go",
+        "race_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":plistxml"],
+)
