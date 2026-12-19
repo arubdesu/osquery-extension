@@ -4237,22 +4237,26 @@ func TestPipenvHashesObject(t *testing.T) {
 }
 
 // TestPipenvHashesString: pipenv joins an index package's `hashes` with Python's `join`, which
-// reads each character of a string, so an empty string lists the package as an empty list does,
-// and another string lists it with hashes recorded and one dropped value.
+// reads each character of a string, so a string lists the package with hashes recorded and one
+// dropped value. An empty string, list or object is joined as `--hash=` with no value, which pip's
+// `--hash` option refuses, so it lists the package with one dropped value and no hashes recorded
+// (CodeRabbit), while a repository package, whose line has no hashes, counts none for an empty list.
 func TestPipenvHashesString(t *testing.T) {
-	for hashes, recorded := range map[string]bool{`""`: false, `"abc"`: true} {
+	for hashes, recorded := range map[string]bool{`""`: false, `[]`: false, `{}`: false, `"abc"`: true} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
 			`{"version": "==1.0", "hashes": ` + hashes + `}}}`))
 		found, listed := byName(result)["demo@1.0"]
-		dropped := 0
-		if recorded {
-			dropped = 1
-		}
 		if !listed || result.Dropped != 0 || found.HashesRecorded != recorded ||
-			len(found.Hashes) != 0 || result.DroppedValues != dropped {
-			t.Errorf("%s: %+v, want demo with hashes recorded %v and %d dropped values", hashes,
-				result, recorded, dropped)
+			len(found.Hashes) != 0 || result.DroppedValues != 1 {
+			t.Errorf("%s: %+v, want demo with hashes recorded %v and 1 dropped value", hashes,
+				result, recorded)
+		}
+		result = parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": []}, ` +
+			`"default": {"demo": {"version": "==1.0", "git": "https://github.com/o/r.git", "ref": "abc", ` +
+			`"hashes": ` + hashes + `}}}`))
+		if _, listed := byName(result)["demo@1.0"]; hashes == `[]` && (!listed || result.DroppedValues != 0) {
+			t.Errorf("git %s: %+v, want demo with no dropped value", hashes, result)
 		}
 	}
 }

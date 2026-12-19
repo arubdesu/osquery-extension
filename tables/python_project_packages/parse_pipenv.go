@@ -361,10 +361,15 @@ func (hashes *pipenvHashes) strictOK() bool {
 		(hashes.first == '[' && !hashes.nonString)
 }
 
-// strict returns the hashes of an index package whose value strictOK reads.
+// strict returns the hashes of an index package whose value strictOK reads. An empty list,
+// object or string is joined as `--hash=` with no value, which pip's `--hash` option refuses, so
+// it counts as a dropped value.
 func (hashes *pipenvHashes) strict() checkedList {
 	if hashes == nil {
 		return checkedList{}
+	}
+	if !hashes.checked.recorded && !hashes.checked.dropped {
+		return checkedList{dropped: true}
 	}
 	return hashes.checked
 }
