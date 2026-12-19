@@ -197,14 +197,17 @@ func validPerUserName(name string) bool {
 }
 
 // publishedSystemPath is the project_path of a row with no home: one of the system profiles
-// directories this table reads, and "" otherwise.
+// directories this table reads, written as it reports it, and "" otherwise. A per-user path is
+// checked as written, since filepath.Dir cleans `per-user//alice` or `per-user/./alice` to the
+// per-user directory while the per-user pass matches the constraint as written.
 func publishedSystemPath(path string) string {
 	root := systemProfilesDir()
 	switch path {
 	case root, filepath.Join(nixStateDir, systemExtraRel), filepath.Join(nixStateDir, perUserRel):
 		return path
 	}
-	if filepath.Dir(path) == filepath.Join(nixStateDir, perUserRel) && validPerUserName(filepath.Base(path)) {
+	if filepath.Clean(path) == path && filepath.Dir(path) == filepath.Join(nixStateDir, perUserRel) &&
+		validPerUserName(filepath.Base(path)) {
 		return path
 	}
 	return ""

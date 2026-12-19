@@ -769,3 +769,22 @@ func TestSystemProfileHasNoDefaultProfile(t *testing.T) {
 		t.Errorf("generations = %v", generations)
 	}
 }
+
+// TestPerUserPathWrittenAnotherWay: a per-user path written with a doubled separator, a `.` or a
+// `..` is not the directory the table reports, so it goes to the account scan and is reported as
+// a path outside every home rather than returning nothing.
+func TestPerUserPathWrittenAnotherWay(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUser := filepath.Join(nixStateDir, perUserRel)
+	generationIn(t, filepath.Join(perUser, "alice"), "profile", 3, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	for _, path := range []string{perUser + "//alice", perUser + "/./alice", perUser + "/../per-user/alice"} {
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
+		if len(rows) == 0 || len(warnings(rows)) != len(rows) {
+			t.Errorf("project_path %q: rows %v", path, rows)
+		}
+	}
+}
