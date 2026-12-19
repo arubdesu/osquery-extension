@@ -61,9 +61,10 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		// other type or none, which Composer reads as library, NULL when the entry has a type
 		// this table withholds and on composer.phar rows.
 		table.IntegerColumn("composer_plugin"),
-		// On a plugin row, 1 when the merged allow-plugins allows the package, 0 when it denies it
-		// or no pattern matches, NULL when neither settings file sets allow-plugins or it depends
-		// on a file that could not be read or modeled. NULL on every other row.
+		// On a plugin row, 1 when the merged allow-plugins allows the package, 0 when it denies it,
+		// NULL when Composer would ask or stop instead, as when no pattern matches or neither
+		// settings file sets allow-plugins, or when it depends on a file that could not be read
+		// or modeled. NULL on every other row.
 		table.IntegerColumn("plugin_allowed"),
 		// The commit ID the entry pins: the source reference, or the dist reference when there is
 		// no source.
