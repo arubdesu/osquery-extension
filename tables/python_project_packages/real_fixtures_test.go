@@ -122,8 +122,8 @@ var realLockfiles = []realFixture{
 		artifacts:     map[string]int{artifactKindsBoth: 77},
 		artifactSpots: map[string]string{"mypy@2.4.1": artifactKindsBoth}},
 	// 8 default and 83 develop packages. Five are in both with the same version and hashes and
-	// merge, so 86 are listed. A package with an `index` names pypi, whose URL gives the host,
-	// and one without has no host.
+	// merge, so 86 are listed. pypi is the only source, so a package with an `index` naming it
+	// and one without, such as certifi, which installs from the first source, both have its host.
 	{dir: "pipfile-spec-6/pipenv", source: pipenvLockFile, entries: 86,
 		spots: []realSpot{
 			{"virtualenv", "21.15.1", kindRemote, "pypi.org", "", dependencyTypeProd, "default,develop", 2},
