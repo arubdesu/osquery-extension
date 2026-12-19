@@ -81,7 +81,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"carriage return or a NUL byte, so the version it selects is not reported",
 	warnBazeliskrcNotModeled: "the .bazeliskrc settings this project's Bazelisk reads set " +
 		"BAZELISK_HOME, BAZELISK_HOME_<OS>, BAZELISK_WRAPPER_DIRECTORY or BAZELISK_SKIP_WRAPPER, " +
-		"which this table does not follow, so the row describes the default cache and no wrapper",
+		"which this table does not follow, so the home rows describe the default cache, and the " +
+		"wrapper is not reported when BAZELISK_WRAPPER_DIRECTORY or BAZELISK_SKIP_WRAPPER is set",
 	warnBazeliskrcUnread: "the nearest .bazeliskrc or ~/.bazeliskrc, which Bazelisk reads for " +
 		"this project, was not read, so the values it can set are not reported",
 	warnBazelWrapperUndecided: "which tools/bazel wrapper Bazelisk runs for this project is not " +
