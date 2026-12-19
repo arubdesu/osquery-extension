@@ -1420,6 +1420,46 @@ func TestPerUserBudgetStop(t *testing.T) {
 	}
 }
 
+// failingSlowClienter fails to open a client after a time, so the budget runs out while the
+// client is opened. It records whether it was asked before the budget ran out.
+type failingSlowClienter struct {
+	deadline, until time.Time
+	askedInBudget   bool
+}
+
+func (failing *failingSlowClienter) NewOsqueryClient() (utils.OsqueryClient, error) {
+	failing.askedInBudget = time.Now().Before(failing.deadline)
+	time.Sleep(time.Until(failing.until))
+	return nil, os.ErrClosed
+}
+
+// TestPerUserClientFailsAfterBudget: a roster client that fails to open once the budget is spent
+// is a budget stop, reported as one, not an unreachable roster.
+func TestPerUserClientFailsAfterBudget(t *testing.T) {
+	nixRoot(t)
+	if err := os.MkdirAll(filepath.Join(nixStateDir, perUserRel, "bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, margin := range []time.Duration{50 * time.Millisecond, 500 * time.Millisecond, 5 * time.Second} {
+		deadline := time.Now().Add(margin)
+		clienter := &failingSlowClienter{deadline: deadline, until: deadline.Add(20 * time.Millisecond)}
+		rows := systemRows(systemScope{ctx: context.Background(), deadline: deadline, clienter: clienter,
+			room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+		if !clienter.askedInBudget {
+			continue
+		}
+		codes := make([]warnCode, 0, len(rows))
+		for _, found := range rows {
+			codes = append(codes, found.Warning.Code)
+		}
+		if !slices.Contains(codes, warnSystemBudget) || slices.Contains(codes, projectscan.WarnRosterUnreachable) {
+			t.Errorf("codes = %v, want %s and no %s", codes, warnSystemBudget, projectscan.WarnRosterUnreachable)
+		}
+		return
+	}
+	t.Fatal("the budget ran out before the client was opened, with every margin")
+}
+
 // TestScopeDiagnosticsPerUserChild: a diagnostic about a per-user directory whose name is a
 // requested user is copied to that user alone, one about a per-user directory of a user not
 // requested is not copied to another user, and one about no account's directory, such as a

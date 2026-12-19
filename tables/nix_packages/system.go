@@ -173,6 +173,11 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 	}
 	client, clientErr := scope.clienter.NewOsqueryClient()
 	if clientErr != nil {
+		// A client that fails to open once the budget is spent or the query cancelled is a stop,
+		// which systemRows reports, as a failed roster query is.
+		if !inBudget() {
+			return nil
+		}
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterUnreachable}}}
 	}
 	if !inBudget() {
