@@ -866,3 +866,36 @@ func TestRealFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestAnEntryWithMirrorsWithholdsItsLocation: a source or dist that lists mirrors, which
+// Package::getUrls may put before the recorded URL, withholds the location, counted once, and an
+// empty mirrors list does not.
+func TestAnEntryWithMirrorsWithholdsItsLocation(t *testing.T) {
+	dist := `"dist":{"type":"zip","url":"https://origin.example/a.zip"%s}`
+	source := `"source":{"type":"git","url":"https://origin.example/a.git","reference":"` + refA + `"%s}`
+	preferred := `,"mirrors":[{"url":"https://mirror.example/a.zip","preferred":true}]`
+	for name, testCase := range map[string]struct {
+		members  string
+		wantHost string
+		dropped  int
+	}{
+		"dist mirrors":         {fmt.Sprintf(dist, preferred), "", 1},
+		"source mirrors":       {fmt.Sprintf(source, preferred), "", 1},
+		"dist mirrors object":  {fmt.Sprintf(dist, `,"mirrors":{"x":{"url":"https://mirror.example/a.zip","preferred":true}}`), "", 1},
+		"empty mirrors":        {fmt.Sprintf(dist, `,"mirrors":[]`), "origin.example", 0},
+		"no mirrors":           {fmt.Sprintf(dist, ""), "origin.example", 0},
+		"withheld host mirror": {`"dist":{"type":"zip","url":"https://0x7f000001/a.zip","mirrors":[{"url":"https://m.example/a.zip","preferred":true}]}`, "", 1},
+	} {
+		got := parseLock([]byte(`{"packages":[{"name":"a/b","version":"1.0.0",` + testCase.members +
+			`}],"packages-dev":[]}`))
+		if got.Malformed || len(got.Entries) != 1 {
+			t.Errorf("%s: %+v", name, got)
+			continue
+		}
+		entry := got.Entries[0]
+		if entry.Host != testCase.wantHost || got.DroppedValues != testCase.dropped ||
+			testCase.wantHost == "" && entry.Kind != "" {
+			t.Errorf("%s: kind %q host %q dropped %d", name, entry.Kind, entry.Host, got.DroppedValues)
+		}
+	}
+}

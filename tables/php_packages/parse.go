@@ -368,6 +368,16 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		entry.LocationDropped = true
 		result.DroppedValues++
 	}
+	// Package::getUrls puts a preferred mirror before the recorded URL, and the downloaders take
+	// the first URL (Package.php:779-794 and FileDownloader.php:152-182 at 2.11.4). Mirrors are not
+	// modeled, so an entry that lists any has its location withheld, counted once.
+	if entry.Kind != "" && (listsMirrors(members.source) || listsMirrors(members.dist)) {
+		entry.Kind, entry.Host = "", ""
+		if !entry.LocationDropped {
+			entry.LocationDropped = true
+			result.DroppedValues++
+		}
+	}
 	// The source reference is the commit Composer checks out, and the dist reference the one its
 	// archive is built from. Packagist writes the same commit in both.
 	referenceRaw := source[2]
@@ -473,6 +483,16 @@ func checkTypedMembers(members packageMembers) schemaResult {
 		return schemaUndecided
 	}
 	return schemaPassed
+}
+
+// listsMirrors reports whether a `source` or `dist` object has a `mirrors` member that is a
+// PHP array with elements.
+func listsMirrors(location []byte) bool {
+	if len(location) == 0 || location[0] != '{' {
+		return false
+	}
+	mirrors := lastMember(location, "mirrors")
+	return phpArray(mirrors) && !phpEmptyArray(mirrors)
 }
 
 // phpEmpty reports whether a raw value is one PHP's empty() takes as empty: absent, null, a falsy
