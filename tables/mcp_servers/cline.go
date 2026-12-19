@@ -88,7 +88,8 @@ func extractClineSettings(data []byte) ([]Server, error) {
 //     otherwise the declared one
 //
 // An entry in the nested transport form that both readers accept is accepted and not listed, so
-// the caller counts it.
+// the caller counts it. An entry whose transport both readers' nested form refuses, such as a
+// string, is checked as a flat entry, as both readers' unions try the flat forms next.
 //
 // Keys are matched exactly, as zod matches them, so "Command" is a key both readers ignore, not
 // a command. A field the schemas declare is accepted only when it holds the type they require:
@@ -118,7 +119,14 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 		return rawServerEntry{}, false, false
 	}
 	if raw, nested := keys["transport"]; nested {
-		return rawServerEntry{}, false, clineNestedTransportAccepted(raw)
+		switch clineNestedTransport(raw) {
+		case nestedBothAccept:
+			return rawServerEntry{}, false, true
+		case nestedUnconfirmed:
+			return rawServerEntry{}, false, false
+		}
+		// Both readers' nested form refuses it, so their z.union goes on to the flat forms, which
+		// drop the transport key as an undeclared one.
 	}
 	typ, hasType, typeOK := clineString(keys, "type")
 	command, hasCommand, commandOK := clineString(keys, "command")
@@ -233,20 +241,35 @@ func clineOAuthClientAccepted(raw json.RawMessage) bool {
 	return idOK && id != "" && secretOK && (!hasSecret || secret != "")
 }
 
-// clineNestedTransportAccepted checks a nested transport object against the discriminated union
-// both readers apply to it (nestedTransportConfigSchema in the extension,
-// nestedRegistrationBodySchema in the CLI): type stdio with a non-empty command, optional args,
-// a cwd that is absent or non-empty (the CLI requires one character) and string env values, or
-// type sse or streamableHttp with a url clineURLAccepted passes and string header values. Other keys are dropped
-// by both.
-func clineNestedTransportAccepted(raw json.RawMessage) bool {
+// nestedVerdict is what both readers' nested form does with a transport value.
+type nestedVerdict int
+
+const (
+	// nestedBothRefuse: both readers' nested form refuses the value, so both try the flat forms.
+	nestedBothRefuse nestedVerdict = iota
+	// nestedBothAccept: both readers load the entry in the nested form.
+	nestedBothAccept
+	// nestedUnconfirmed: the readers may differ, or the table cannot tell whether they accept it.
+	nestedUnconfirmed
+)
+
+// clineNestedTransport checks a nested transport value against the discriminated union both
+// readers apply to it (nestedTransportConfigSchema in the extension, nestedRegistrationBodySchema
+// in the CLI): type stdio with a non-empty command, optional args, a cwd that is absent or
+// non-empty (the CLI requires one character) and string env values, or type sse or
+// streamableHttp with a url clineURLAccepted passes and string header values. Other keys are
+// dropped by both. Both refuse a value that is not an object, a type outside the three, a
+// missing, empty or non-string command, a missing or non-string url, and a field of another
+// type. An empty cwd, which only the CLI refuses, and a url string clineURLAccepted does not
+// pass, which both may still accept, are unconfirmed.
+func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 	keys, ok := clineObject(raw)
 	if !ok {
-		return false
+		return nestedBothRefuse
 	}
 	typ, _, typeOK := clineString(keys, "type")
 	if !typeOK {
-		return false
+		return nestedBothRefuse
 	}
 	switch typ {
 	case "stdio":
@@ -254,13 +277,25 @@ func clineNestedTransportAccepted(raw json.RawMessage) bool {
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		_, argsOK := clineStrings(keys, "args")
 		_, envOK := clineStringMap(keys, "env")
-		return commandOK && command != "" && cwdOK && (!hasCwd || cwd != "") && argsOK && envOK
+		if !commandOK || command == "" || !cwdOK || !argsOK || !envOK {
+			return nestedBothRefuse
+		}
+		if hasCwd && cwd == "" {
+			return nestedUnconfirmed
+		}
+		return nestedBothAccept
 	case "sse", "streamableHttp":
-		url, _, urlOK := clineString(keys, "url")
+		url, hasURL, urlOK := clineString(keys, "url")
 		_, headersOK := clineStringMap(keys, "headers")
-		return urlOK && clineURLAccepted(url) && headersOK
+		if !hasURL || !urlOK || !headersOK {
+			return nestedBothRefuse
+		}
+		if !clineURLAccepted(url) {
+			return nestedUnconfirmed
+		}
+		return nestedBothAccept
 	default:
-		return false
+		return nestedBothRefuse
 	}
 }
 

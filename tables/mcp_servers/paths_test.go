@@ -229,7 +229,17 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"legacy transportType outside the CLI's", `{"transportType":"websocket","command":"npx"}`, ""},
 		{"legacy transportType not a string", `{"transportType":1,"command":"npx"}`, ""},
 		{"legacy transportType on a nested entry", `{"transport":{"type":"stdio","command":"npx"},"transportType":"x"}`, "counted"},
-		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, ""},
+		// Both readers' nested form refuses a transport that is not a valid nested one, and their
+		// unions go on to the flat forms, which drop the key.
+		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"string transport on a command", `{"transport":"stdio","command":"npx"}`, "stdio"},
+		{"nested type http beside a flat url", `{"transport":{"type":"http"},"type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
+		{"nested without a command beside a flat command", `{"transport":{"type":"stdio"},"command":"npx"}`, "stdio"},
+		{"string transport alone", `{"transport":"sse"}`, ""},
+		// Only the CLI refuses an empty nested cwd, and both may accept a url outside the
+		// confirmed form, so the flat form is not read in place of either.
+		{"nested empty cwd beside a flat url", `{"transport":{"type":"stdio","command":"npx","cwd":""},"url":"https://example.test/mcp"}`, ""},
+		{"nested unconfirmed url beside a flat command", `{"transport":{"type":"sse","url":"sse"},"command":"npx"}`, ""},
 		{"env value not a string", `{"command":"npx","env":{"A":1}}`, ""},
 		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, ""},
 		// No field the schemas declare is nullable, so null fails both readers.
