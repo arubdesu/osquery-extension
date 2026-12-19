@@ -469,6 +469,8 @@ func TestParseLockExtensions(t *testing.T) {
 			`, "generatedRepoSpecs": {"r": {"bzlFile": "@@x//:y.bzl", "ruleClassName": "z", "attributes": {}}}}}}`),
 		"empty":                 lock("28", "{}"),
 		"version 25 no records": lock("25", "{}"),
+		"huge attribute": lock("28", `{"//:e.bzl%e": {"general": {`+fields("28")+
+			`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {"a": 1e400}}}}}}`),
 		"version 11 optional fields": lock("11", `{"//:e.bzl%e": {"general": {`+fields("11")+
 			`, "recordedRepoMappingEntries": [["a~", "b", "b"]], "moduleExtensionMetadata": {"x": 1}, `+
 			`"generatedRepoSpecs": {"r": {"bzlFile": null, "ruleClassName": "z", "attributes": {"a": 1}}}}}}`),
@@ -541,10 +543,11 @@ func TestParseLockFacts(t *testing.T) {
 		}
 	}
 	for name, data := range map[string][]byte{
-		"empty":      lock("28", `{}`),
-		"facts":      lock("28", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"k": [1, "a", null, {"x": 1.5}]}}`),
-		"deepest":    lock("28", `{"//:a.bzl%ext": {"k": `+nested(6)+`}}`),
-		"version 18": lock("18", `{"not_a_label": 1}`),
+		"empty":        lock("28", `{}`),
+		"facts":        lock("28", `{"@@rules_go+//go:extensions.bzl%go_sdk": {"k": [1, "a", null, {"x": 1.5}]}}`),
+		"deepest":      lock("28", `{"//:a.bzl%ext": {"k": `+nested(6)+`}}`),
+		"version 18":   lock("18", `{"not_a_label": 1}`),
+		"huge integer": lock("28", `{"//:a.bzl%ext": {"k": 1`+strings.Repeat("0", 310)+`}}`),
 	} {
 		if result := parseLock(data); result.NotModeled || result.Malformed || len(result.Entries) != 1 {
 			t.Errorf("%s: %+v", name, result)

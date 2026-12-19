@@ -150,6 +150,8 @@ func modeledExtensions(raw json.RawMessage, version int) bool {
 		return false
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	// Numbers are skipped as text, so one past a float64, which Bazel reads, is not an error.
+	decoder.UseNumber()
 	modeledID := extensionIDChecker(version)
 	return eachMember(decoder, func(id string) bool {
 		if !modeledID(id) {
@@ -237,6 +239,8 @@ func modeledFacts(raw json.RawMessage, version int) bool {
 		return true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	// Numbers are skipped as text, so one past a float64, which Bazel reads, is not an error.
+	decoder.UseNumber()
 	modeledID := extensionIDChecker(version)
 	return eachMember(decoder, func(id string) bool {
 		return modeledID(id) && factWithinDepth(decoder)
