@@ -186,7 +186,7 @@ func publish(r row) map[string]string {
 	published["repo"] = check(entry.Repo, publishedRepo(entry.Repo))
 	published["rev"] = check(entry.Rev, revRe.MatchString(entry.Rev))
 	published["ref"] = check(entry.Ref, entry.Ref != "" && validRef(entry.Ref))
-	published["nar_hash"] = check(entry.NarHash, validNarHash(entry.NarHash))
+	published["nar_hash"] = check(entry.NarHash, validNarHash(entry.NarHash) && credentialFree(entry.NarHash))
 	published["last_modified"] = check(entry.LastModified, integerRe.MatchString(entry.LastModified))
 	published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
 	published["is_flake"] = projectscan.ClosedValue(entry.IsFlake, allowedFlags)

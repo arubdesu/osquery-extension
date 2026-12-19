@@ -737,3 +737,16 @@ func TestParseTrailingNUL(t *testing.T) {
 		t.Errorf("manifest.json with a NUL in a string: %+v, want malformed", result)
 	}
 }
+
+// TestPublishCredentialNarHash: publish checks a NAR hash against the credential check again, as
+// it checks every other value, so one that spells a credential format is not reported.
+func TestPublishCredentialNarHash(t *testing.T) {
+	secretHash := "sha256-AKIAABCDEFGHIJKLMNOP" + strings.Repeat("A", 23) + "="
+	published := publish(row{Entry: nixEntry{Source: sourceLockfile, Name: "a", NarHash: secretHash}})
+	if published["nar_hash"] != "" {
+		t.Errorf("nar_hash = %q, want empty", published["nar_hash"])
+	}
+	if published := publish(row{Entry: nixEntry{Source: sourceLockfile, Name: "a", NarHash: narHashA}}); published["nar_hash"] != narHashA {
+		t.Errorf("nar_hash = %q, want %q", published["nar_hash"], narHashA)
+	}
+}
