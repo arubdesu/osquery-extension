@@ -213,6 +213,25 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, ""},
 		{"env value not a string", `{"command":"npx","env":{"A":1}}`, ""},
 		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, ""},
+		// No field the schemas declare is nullable, so null fails both readers.
+		{"null env value", `{"command":"npx","env":{"A":null}}`, ""},
+		{"null args element", `{"command":"npx","args":[null]}`, ""},
+		{"null type", `{"command":"npx","type":null}`, ""},
+		{"null disabled", `{"command":"npx","disabled":null}`, ""},
+		{"null cwd", `{"command":"npx","cwd":null}`, ""},
+		{"null url", `{"url":null,"command":"npx"}`, ""},
+		{"null header value", `{"url":"https://example.test/mcp","headers":{"A":null}}`, ""},
+		// Keys match exactly, as zod matches them.
+		{"capitalised command", `{"Command":"npx"}`, ""},
+		{"capitalised type", `{"url":"https://example.test/mcp","Type":"streamableHttp"}`, "sse"},
+		{"capitalised url beside a command", `{"command":"npx","URL":"https://example.test/mcp"}`, "stdio"},
+		{"capitalised env beside a command", `{"command":"npx","ENV":{"A":1}}`, "stdio"},
+		// An empty string is a present value, not an absent key.
+		{"empty type", `{"command":"npx","type":""}`, ""},
+		{"empty command beside a url", `{"command":"","url":"https://example.test/mcp"}`, ""},
+		{"empty cwd", `{"command":"npx","cwd":""}`, ""},
+		// Neither reader declares cwd on a url entry, so both drop it whatever it holds.
+		{"url with a numeric cwd", `{"url":"https://example.test/mcp","cwd":123}`, "sse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{"flat":{"command":"npx"},` +

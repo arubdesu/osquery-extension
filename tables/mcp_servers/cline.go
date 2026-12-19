@@ -1,6 +1,7 @@
 package mcp_servers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
@@ -61,35 +62,28 @@ func extractClineSettings(data []byte) ([]Server, error) {
 	return append(rows, skippedEntryWarning(skipped)...), nil
 }
 
-// clineEntry is one flat server entry in Cline 4's settings, with the field types both readers'
-// schemas require, so a value of another type fails the decode and the entry is counted rather
-// than listed.
-type clineEntry struct {
-	Type     string            `json:"type"`
-	Command  string            `json:"command"`
-	Args     []string          `json:"args"`
-	Cwd      string            `json:"cwd"`
-	Env      map[string]string `json:"env"`
-	URL      string            `json:"url"`
-	Headers  map[string]string `json:"headers"`
-	Disabled *bool             `json:"disabled"`
-}
-
 // clineServerEntry reads one entry under mcpServers in the two flat forms that the extension's
 // ServerConfigSchema and the CLI's legacy registration schemas both accept, at cline/cline
 // v4.1.26, and reports false for every other entry, which the caller counts:
-//   - a command, with no url and a type that is absent or "stdio": transport stdio
-//   - a url, with no command and a type that is absent, "sse" or "streamableHttp": transport sse
-//     when the type is absent, because both readers try the sse form first, and otherwise the
-//     declared one
+//   - a non-empty command, with no url and a type that is absent or "stdio": transport stdio
+//   - a non-empty url, with no command and a type that is absent, "sse" or "streamableHttp":
+//     transport sse when the type is absent, because both readers try the sse form first, and
+//     otherwise the declared one
+//
+// Keys are matched exactly, as zod matches them, so "Command" is a key both readers ignore, not
+// a command. A field the schemas declare is read only when it holds the type they require: none
+// of them is nullable, so a JSON null in any of them, or in an element of args, env or headers,
+// is a value both readers reject, and so is an empty type, an empty command (the CLI requires
+// one character) and an empty cwd on a stdio entry (the CLI requires one character). cwd is read
+// only on a stdio entry, because neither reader declares it on a url entry and both drop it.
 //
 // An entry with a transport key (the nested form) or a transportType key (the legacy field) is
 // not read. Nor is an entry naming both a command and a url, a type either reader rejects such as
 // "http", or neither a command nor a url, which the CLI rejects. Both readers ignore serverUrl and
-// httpUrl, so clineEntry does not decode them.
+// httpUrl, so they are not read.
 func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(value, &keys); err != nil || keys == nil {
+	keys, ok := clineObject(value)
+	if !ok {
 		return rawServerEntry{}, false
 	}
 	for _, key := range []string{"transport", "transportType"} {
@@ -97,28 +91,123 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 			return rawServerEntry{}, false
 		}
 	}
-	var entry clineEntry
-	if err := json.Unmarshal(value, &entry); err != nil {
+	typ, hasType, typeOK := clineString(keys, "type")
+	command, hasCommand, commandOK := clineString(keys, "command")
+	url, hasURL, urlOK := clineString(keys, "url")
+	args, argsOK := clineStrings(keys, "args")
+	env, envOK := clineStringMap(keys, "env")
+	_, headersOK := clineStringMap(keys, "headers")
+	disabled, disabledOK := clineBool(keys, "disabled")
+	if !typeOK || !commandOK || !urlOK || !argsOK || !envOK || !headersOK || !disabledOK {
 		return rawServerEntry{}, false
 	}
 	var transport string
 	switch {
-	case entry.Command != "" && entry.URL == "" && (entry.Type == "" || entry.Type == "stdio"):
+	case hasCommand && !hasURL && command != "" && (!hasType || typ == "stdio"):
+		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
+		if !cwdOK || (hasCwd && cwd == "") {
+			return rawServerEntry{}, false
+		}
 		transport = "stdio"
-	case entry.URL != "" && entry.Command == "" && (entry.Type == "" || entry.Type == "sse"):
+	case hasURL && !hasCommand && url != "" && (!hasType || typ == "sse"):
 		transport = "sse"
-	case entry.URL != "" && entry.Command == "" && entry.Type == "streamableHttp":
+	case hasURL && !hasCommand && url != "" && typ == "streamableHttp":
 		transport = "streamableHttp"
 	default:
 		return rawServerEntry{}, false
 	}
-	out := rawServerEntry{Command: entry.Command, Args: entry.Args, URL: entry.URL,
-		Type: transport, Disabled: entry.Disabled}
-	if len(entry.Env) > 0 {
-		out.Env = make(map[string]any, len(entry.Env))
-		for envKey, envValue := range entry.Env {
+	out := rawServerEntry{Command: command, Args: args, URL: url, Type: transport,
+		Disabled: disabled}
+	if len(env) > 0 {
+		out.Env = make(map[string]any, len(env))
+		for envKey, envValue := range env {
 			out.Env[envKey] = envValue
 		}
+	}
+	return out, true
+}
+
+// clineObject decodes a JSON object, reporting false for anything else, null included.
+func clineObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
+		return nil, false
+	}
+	return keys, true
+}
+
+// clineIsNull reports whether a raw JSON value is null, which encoding/json would otherwise
+// decode into a Go zero value without an error.
+func clineIsNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// clineString reads an optional string field: present is whether the key exists, and ok is
+// false when it exists and holds anything but a string.
+func clineString(keys map[string]json.RawMessage, key string) (value string, present, ok bool) {
+	raw, present := keys[key]
+	if !present {
+		return "", false, true
+	}
+	if clineIsNull(raw) || json.Unmarshal(raw, &value) != nil {
+		return "", true, false
+	}
+	return value, true, true
+}
+
+// clineBool reads an optional boolean field, with ok false when it holds anything but a boolean.
+func clineBool(keys map[string]json.RawMessage, key string) (*bool, bool) {
+	raw, present := keys[key]
+	if !present {
+		return nil, true
+	}
+	var value bool
+	if clineIsNull(raw) || json.Unmarshal(raw, &value) != nil {
+		return nil, false
+	}
+	return &value, true
+}
+
+// clineStrings reads an optional array of strings, with ok false when it holds anything else,
+// including an array with a null or non-string element.
+func clineStrings(keys map[string]json.RawMessage, key string) ([]string, bool) {
+	raw, present := keys[key]
+	if !present {
+		return nil, true
+	}
+	var items []json.RawMessage
+	if clineIsNull(raw) || json.Unmarshal(raw, &items) != nil {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		var value string
+		if clineIsNull(item) || json.Unmarshal(item, &value) != nil {
+			return nil, false
+		}
+		out = append(out, value)
+	}
+	return out, true
+}
+
+// clineStringMap reads an optional object of strings, with ok false when it holds anything else,
+// including an object with a null or non-string value.
+func clineStringMap(keys map[string]json.RawMessage, key string) (map[string]string, bool) {
+	raw, present := keys[key]
+	if !present {
+		return nil, true
+	}
+	fields, ok := clineObject(raw)
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string]string, len(fields))
+	for name, item := range fields {
+		var value string
+		if clineIsNull(item) || json.Unmarshal(item, &value) != nil {
+			return nil, false
+		}
+		out[name] = value
 	}
 	return out, true
 }
