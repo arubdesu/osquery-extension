@@ -35,19 +35,25 @@ func bazelRows(t *testing.T, home string) ([]map[string]string, string) {
 }
 
 // TestBazeliskProjectRow: a workspace root with .bazelversion and tools/bazel is one row with the
-// version, the default host for a release and the wrapper's SHA-256, complete.
+// version, the default host for a release and the wrapper's SHA-256, complete. On Windows, where
+// Bazelisk refuses to run an extensionless tools/bazel, the wrapper is undecided and the row
+// incomplete, as TestBazelWrapperWindows checks.
 func TestBazeliskProjectRow(t *testing.T) {
 	home, project := projectWith(t, map[string]string{bazelVersionFile: "7.4.1\n", "MODULE.bazel": "",
 		bazelWrapperFile: wrapperScript})
 	executableWrapper(t, project)
 	rows, warned := bazelRows(t, home)
-	if len(rows) != 1 || warned != "" {
+	wantWarned, wrapperHash, complete := "", sha256Hex(wrapperScript), "1"
+	if bazelGOOS == "windows" {
+		wantWarned, wrapperHash, complete = "tools/bazel: "+warnSentences[warnBazelWrapperUndecided], "", "0"
+	}
+	if len(rows) != 1 || warned != wantWarned {
 		t.Fatalf("rows = %v, warnings = %s", rows, warned)
 	}
 	want := map[string]string{"version": "7.4.1", "distribution_host": "releases.bazel.build",
 		"distribution_url_credential": "0", "distribution_sha256_recorded": "0",
-		"distribution_type": "", "wrapper_file_sha256": sha256Hex(wrapperScript), "installed": "",
-		"source": "project", "source_file": ".bazelversion", "scan_complete": "1"}
+		"distribution_type": "", "wrapper_file_sha256": wrapperHash, "installed": "",
+		"source": "project", "source_file": ".bazelversion", "scan_complete": complete}
 	for column, value := range want {
 		if rows[0][column] != value {
 			t.Errorf("%s = %q, want %q", column, rows[0][column], value)
