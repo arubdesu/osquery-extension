@@ -1274,6 +1274,27 @@ func TestAnUndecidedHomeKeepsTheSettingsThatAgree(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeKeepsAnAllowPluginsComposerStopsOn: when one of two undecided homes sets an
+// allow-plugins Composer stops on, such as null, and the other does not, a project that sets none
+// lists every lock row incomplete, as Composer stops when it uses the first.
+func TestAnUndecidedHomeKeepsAnAllowPluginsComposerStopsOn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home, _ := projectWith(t, map[string]string{manifestFile: `{}`,
+		lockFile: lockWith(`{"name":"monolog/monolog","version":"3.5.0","type":"library"}`)})
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile),
+		`{"config":{"allow-plugins":null}}`)
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.5.0 composer.lock plugin=0/ complete=0" {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAnUndecidedHomeReportsEachFinding: each home's own finding about its config.json is
 // reported, so an allow-plugins both homes leave unusable is named, and the vendor-dir that differs
 // between them, which the project sets, does not add php_composer_home_undecided. Two homes'

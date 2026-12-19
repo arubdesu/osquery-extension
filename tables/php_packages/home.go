@@ -312,7 +312,9 @@ func agreeingLayer(first, second settingsLayer) (layer settingsLayer, differ set
 		firstAllow.boolean != secondAllow.boolean || !slices.Equal(firstAllow.rules, secondAllow.rules) {
 		layer.allow, differ = allowLayer{state: layerUnknown}, differ|settingAllow
 	}
+	// Either home's value Composer stops on stops it when that home is the one it uses.
 	layer.allow.integerKey = firstAllow.integerKey || secondAllow.integerKey
+	layer.allow.scalar = firstAllow.scalar || secondAllow.scalar
 	return layer, differ
 }
 
