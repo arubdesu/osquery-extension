@@ -79,7 +79,13 @@ func copyFixture(t *testing.T, path string, parts ...string) {
 func infoPlist(t *testing.T, workspace string) string {
 	t.Helper()
 	data := string(readFixture(t, "synthetic", "derived-data", "info.plist"))
-	return strings.Replace(data, "HOME_PLACEHOLDER/Code/App/App.xcodeproj", workspace, 1)
+	return strings.Replace(data, "HOME_PLACEHOLDER/Code/App/App.xcodeproj", xmlText(workspace), 1)
+}
+
+// xmlText escapes a path as XML text with the named references plistxml reads, so a temporary
+// directory with `&` or `<` in its path still gives an info.plist in Xcode's form.
+func xmlText(text string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
 }
 
 // hash is a DerivedData directory's 28-letter suffix.
@@ -203,18 +209,18 @@ func TestDerivedDataRecordForms(t *testing.T) {
 			return strings.Replace(plist, "<string>/", "<string>", 1)
 		},
 		"a package directory": func(home, plist string) string {
-			return strings.Replace(plist, filepath.Join(home, "Code", "App", "App.xcodeproj"),
-				filepath.Join(home, "Code", "App"), 1)
+			return strings.Replace(plist, xmlText(filepath.Join(home, "Code", "App", "App.xcodeproj")),
+				xmlText(filepath.Join(home, "Code", "App")), 1)
 		},
 		"a path outside the home": func(home, plist string) string {
-			return strings.Replace(plist, home, "/opt/other", 1)
+			return strings.Replace(plist, xmlText(home), "/opt/other", 1)
 		},
 		"a home in another case": func(home, plist string) string {
-			return strings.Replace(plist, home, filepath.Join(filepath.Dir(home), "ALICE"), 1)
+			return strings.Replace(plist, xmlText(home), xmlText(filepath.Join(filepath.Dir(home), "ALICE")), 1)
 		},
 		"a project directory past the path bound": func(home, plist string) string {
-			return strings.Replace(plist, filepath.Join(home, "Code", "App"),
-				filepath.Join(home, strings.Repeat("d/", 520)+"App"), 1)
+			return strings.Replace(plist, xmlText(filepath.Join(home, "Code", "App")),
+				xmlText(filepath.Join(home, strings.Repeat("d/", 520)+"App")), 1)
 		},
 		"a missing date": func(_, plist string) string {
 			return strings.Replace(plist, "<key>LastAccessedDate</key>", "<key>LastOpened</key>", 1)
