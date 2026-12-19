@@ -340,7 +340,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 		locked, lockedForm = inputAttrs(fields["locked"])
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
-		forgeLacksOwnerOrRepo(locked) || forgeLacksOwnerOrRepo(original) || forgeLacksOwnerOrRepo(effective) ||
+		forgeRefused(locked) || forgeRefused(original) || forgeRefused(effective) ||
 		commonAttrsMistyped(effective) {
 		return lockNode{}, formMalformed
 	}
@@ -385,26 +385,33 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 // for `type`. So a missing `locked`, a member jsonToAttrs refuses in either, or no `type` in
 // either, is a file Nix refuses. Any other node with `info` is unmodeled, so it is withheld and
 // counted. Each value is walked once as slices of the document, and only the attributes the
-// checks after it read are kept in effective, so a large `locked` or `info` costs no copy of it.
-// Only object members can name an attribute, since jsonToAttrs keys an array's members by index.
+// checks after it read are kept in effective, plus the first attribute no forge input allows, so
+// forgeRefused finds one, and a large `locked` or `info` costs no copy of it. jsonToAttrs names an
+// array's members by index and any other value, which is one attribute, with an empty name, as
+// items() does.
 func lockedWithInfo(locked, info json.RawMessage) (lockedForm, infoForm form, effective map[string]json.RawMessage) {
 	if len(locked) == 0 {
 		return formMalformed, formModeled, nil
 	}
 	effective = map[string]json.RawMessage{}
-	refused := false
+	refused, foreign := false, false
 	walk := func(raw json.RawMessage) {
-		if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
+		if len(raw) == 0 {
 			return
 		}
-		object := raw[0] == '{'
-		eachJSONItem(raw, func(_ int, key string, value json.RawMessage) bool {
+		eachJSONItem(raw, func(index int, key string, value json.RawMessage) bool {
 			switch value[0] {
 			case '{', '[', 'n':
 				refused = true
 				return false
 			}
-			if _, checked := effectiveAttrs[key]; object && checked {
+			// items() names an array's members by index.
+			if raw[0] == '[' {
+				key = strconv.Itoa(index)
+			}
+			_, checked := effectiveAttrs[key]
+			if checked || (!forgeAllows(key) && !foreign) {
+				foreign = foreign || !checked
 				effective[key] = value
 			}
 			return true
@@ -424,10 +431,10 @@ func lockedWithInfo(locked, info json.RawMessage) (lockedForm, infoForm form, ef
 	return formUnmodeled, formUnmodeled, effective
 }
 
-// effectiveAttrs are the attributes of a node with `info` that forgeLacksOwnerOrRepo and
+// effectiveAttrs are the attributes of a node with `info` that forgeRefused and
 // commonAttrsMistyped check.
-var effectiveAttrs = map[string]struct{}{"type": {}, "owner": {}, "repo": {}, "ref": {}, "dir": {},
-	"revCount": {}, "lastModified": {}}
+var effectiveAttrs = map[string]struct{}{"type": {}, "owner": {}, "repo": {}, "ref": {}, "rev": {},
+	"host": {}, "dir": {}, "revCount": {}, "lastModified": {}}
 
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
 // object whose values are numbers, strings or booleans, any other value refused. One that is
@@ -473,17 +480,48 @@ func commonAttrsMistyped(attrs map[string]json.RawMessage) bool {
 	return false
 }
 
-// forgeLacksOwnerOrRepo reports whether attrs name a github, gitlab or sourcehut input with an
-// `owner` or `repo` that is absent or not a string, which GitArchiveInputScheme::inputFromAttrs in
-// src/libfetchers/github.cc refuses with getStrAttr, so Nix refuses the file.
-func forgeLacksOwnerOrRepo(attrs map[string]json.RawMessage) bool {
+// forgeRefused reports whether attrs name a github, gitlab or sourcehut input Nix refuses, so it
+// refuses the file. Input::fromAttrs in src/libfetchers/fetchers.cc refuses an attribute outside
+// the scheme's allowedAttrs, `type` and `__final`, and FlakeRef::fromAttrs in
+// src/libflake/flakeref.cc removes `dir` before it. GitArchiveInputScheme::inputFromAttrs in
+// src/libfetchers/github.cc then refuses an `owner` or `repo` that is absent or not a string, a
+// `rev` or `host` that is not a string, both a `ref` and a `rev`, a `rev` Hash::parseAny in
+// src/libutil/hash.cc cannot read as SHA-1, and a `host` outside hostRegexS. Only a `rev` with no
+// `:` or `-` algorithm prefix and a length that is no SHA-1 encoding's, 40, 32 or 28, is taken as
+// one parseAny refuses. Any other refusal, such as a ref isLegalRefName refuses, stays unmodeled.
+func forgeRefused(attrs map[string]json.RawMessage) bool {
 	kind, _ := jsonString(attrs["type"])
 	if kind != typeGitHub && kind != typeGitLab && kind != typeSourcehut {
 		return false
 	}
+	for name := range attrs {
+		if !forgeAllows(name) {
+			return true
+		}
+	}
 	_, ownerIsString := jsonString(attrs["owner"])
 	_, repoIsString := jsonString(attrs["repo"])
-	return !ownerIsString || !repoIsString
+	rawRev, hasRev := attrs["rev"]
+	rev, revIsString := jsonString(rawRev)
+	rawHost, hasHost := attrs["host"]
+	host, hostIsString := jsonString(rawHost)
+	_, hasRef := attrs["ref"]
+	switch {
+	case !ownerIsString || !repoIsString, hasRev && !revIsString, hasHost && !hostIsString:
+		return true
+	case hasRef && hasRev, hasHost && !forgeHostRe.MatchString(host):
+		return true
+	case hasRev && !strings.ContainsAny(rev, ":-") && len(rev) != 40 && len(rev) != 32 && len(rev) != 28:
+		return true
+	}
+	return false
+}
+
+// forgeAllows reports whether a forge input may have the attribute name: one in allowedAttrs of
+// GitArchiveInputScheme, `type`, `__final`, or `dir`, which FlakeRef::fromAttrs removes first.
+func forgeAllows(name string) bool {
+	_, allowed := forgeAttrs[name]
+	return allowed || name == "type" || name == "__final"
 }
 
 // inputModel is what this table keeps of an input it models.

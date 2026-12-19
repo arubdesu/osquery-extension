@@ -306,13 +306,13 @@ func TestParseLockMistypedCommonAttrs(t *testing.T) {
 func TestParseLockUncheckedInputs(t *testing.T) {
 	good := githubNode("NixOS", "nixpkgs", "", "")
 	for name, node := range map[string]string{
-		"unknown type":         `{"locked":{"type":"svn","url":"x"},"original":{"type":"svn","url":"x"}}`,
-		"unknown attribute":    githubNode("o", "r", `,"extra":"x"`, ""),
-		"forge without hash":   strings.Replace(good, `"narHash":"`+narHashA+`",`, "", 1),
-		"short rev":            strings.Replace(good, revA, "abc", 1),
-		"bad nar hash":         strings.Replace(good, narHashA, "sha256-x", 1),
-		"ref and rev":          githubNode("o", "r", `,"ref":"main"`, ""),
-		"forge host refused":   githubNode("o", "r", `,"host":"a_b"`, ""),
+		"unknown type":       `{"locked":{"type":"svn","url":"x"},"original":{"type":"svn","url":"x"}}`,
+		"forge without hash": strings.Replace(good, `"narHash":"`+narHashA+`",`, "", 1),
+		"bad nar hash":       strings.Replace(good, narHashA, "sha256-x", 1),
+		// A 32-character revision is a length parseAny reads as nix32, and __final an attribute
+		// every input allows, so neither is taken as refused.
+		"nix32-length rev":     strings.Replace(good, revA, strings.Repeat("0", 32), 1),
+		"final attribute":      githubNode("o", "r", `,"__final":true`, ""),
 		"indirect locked":      `{"locked":{"type":"indirect","id":"nixpkgs","narHash":"` + narHashA + `"},"original":{"type":"indirect","id":"nixpkgs"}}`,
 		"scp git url":          `{"locked":{"type":"git","url":"git@corp.example.com:r","rev":"` + revA + `"},"original":{"type":"git","url":"git@corp.example.com:r"}}`,
 		"null rev":             `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + strings.Repeat("0", 40) + `"},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
@@ -333,6 +333,41 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 			"b|b|direct,n|a/n|indirect" {
 			t.Errorf("%s: %+v", name, result)
 		}
+	}
+}
+
+// TestParseLockForgeRefused: a forge input Nix refuses, in `original`, in `locked`, or in `locked`
+// with `info` laid over it, refuses the file, even when another input is valid.
+func TestParseLockForgeRefused(t *testing.T) {
+	good := `"good":` + githubNode("NixOS", "nixpkgs", "", "")
+	infoNode := func(info string) string {
+		return `{"locked":{"type":"github","owner":"o","repo":"r","rev":"` + revA + `","narHash":"` + narHashA +
+			`"},"info":` + info + `,"original":{"type":"indirect","id":"a"}}`
+	}
+	for name, node := range map[string]string{
+		"locked unknown attribute":   githubNode("o", "r", `,"extra":"x"`, ""),
+		"original unknown attribute": githubNode("o", "r", "", `,"url":"x"`),
+		"locked ref and rev":         githubNode("o", "r", `,"ref":"main"`, ""),
+		"original ref and rev":       githubNode("o", "r", "", `,"ref":"main","rev":"`+revA+`"`),
+		"locked host refused":        githubNode("o", "r", `,"host":"a_b"`, ""),
+		"gitlab original host":       strings.ReplaceAll(githubNode("o", "r", "", `,"host":"a b"`), `"github"`, `"gitlab"`),
+		"host a number":              githubNode("o", "r", `,"host":1`, ""),
+		"rev a number":               githubNode("o", "r", "", `,"rev":1`),
+		"short rev":                  strings.Replace(githubNode("o", "r", "", ""), revA, "abc", 1),
+		"info unknown attribute":     infoNode(`{"extra":"x"}`),
+		"info ref over rev":          infoNode(`{"ref":"main"}`),
+		"info array":                 infoNode(`["x"]`),
+		"info string":                infoNode(`"x"`),
+		"info sets forge type":       `{"locked":{"type":"git","url":"https://corp.example.com/r"},"info":{"type":"github","owner":"o","repo":"r"},"original":{"type":"indirect","id":"a"}}`,
+	} {
+		result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+node, good)))
+		if !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
+		}
+	}
+	result := parseLock([]byte(lockWith(`"a":"a","good":"good"`, `"a":`+infoNode(`{"lastModified":1}`), good)))
+	if result.Malformed || len(result.Entries) != 1 || result.Unchecked != 1 {
+		t.Errorf("forge info Nix reads: %+v, want one listed and one unchecked", result)
 	}
 }
 
