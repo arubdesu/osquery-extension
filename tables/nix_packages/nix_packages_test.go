@@ -478,6 +478,41 @@ func TestNixEnvManifestLinkDangling(t *testing.T) {
 	}
 }
 
+// TestNixEnvManifestLinkDanglingForms: a manifest.nix link whose target, resolved against the
+// generation's store path and cleaned, names an absent path in the store is no manifest.nix, in
+// any spelling. A target with `..` after a named component, which the kernel resolves through that
+// component, and one naming a path that exists, are reported.
+func TestNixEnvManifestLinkDanglingForms(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	envPath := generationIn(t, dir, "profile", 1, "3c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-user-environment", "")
+	absent := "4c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"
+	present := "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-env-manifest.nix"
+	testutil.WriteFile(t, filepath.Join(storeDir, present), "[ ]")
+	clienter := roster(map[string]string{"alice": home})
+	for target, reported := range map[string]bool{
+		absent:                             false,
+		"../" + absent:                     false,
+		storeDir + "/./" + absent:          false,
+		storeDir + "//" + absent:           false,
+		"../" + present:                    true,
+		"missing/../../" + absent:          true,
+		storeDir + "/missing/../" + absent: true,
+	} {
+		link := filepath.Join(envPath, manifestNixFile)
+		symlink(t, target, link)
+		rows := run(t, clienter, table.QueryContext{})
+		got := warnings(rows)
+		if len(bySource(rows, sourceGeneration)) != 1 || (len(got) == 1) != reported || len(got) > 1 {
+			t.Errorf("%s: warnings = %v", target, got)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestUnreadableManifestNix: a manifest.nix that cannot be opened is still present, so the
 // generation gets the nix_manifest_nix_unmodeled row rather than reading as one with no manifest.
 func TestUnreadableManifestNix(t *testing.T) {

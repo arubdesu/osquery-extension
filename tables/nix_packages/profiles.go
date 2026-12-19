@@ -392,15 +392,16 @@ func (reader profileReader) manifestRows(storeBase string) []row {
 		// store path with neither, such as a home-manager generation, is not a manifest's
 		// profile. An open that fails other than for absence, such as a manifest.nix that cannot
 		// be read, finds an entry there too, so it is reported the same way. std::filesystem::exists
-		// in src/nix/profile.cc follows the link, so a link naming a store path that is absent is
-		// no manifest.nix. A link naming anything else is reported.
+		// in src/nix/profile.cc follows the link, so a link whose target resolves to an absent
+		// path under the store is no manifest.nix. A link whose target the table does not
+		// establish as absent is reported.
 		file, openErr := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, storeBase, manifestNixFile))
 		if openErr == nil {
 			_ = file.Close()
 			return note(projectscan.Warning{Code: warnManifestNixUnmodeled}, manifestNixFile)
 		}
 		linkTarget, linkErr := fsscan.ReadLinkBeneath(nixParent, underNixParent(storeDir, storeBase), manifestNixFile)
-		if linkErr == nil && storePathAbsent(linkTarget) {
+		if linkErr == nil && manifestNixAbsent(storeBase, linkTarget) {
 			return nil
 		}
 		if linkErr == nil || fsscan.ClassifyError(openErr) != fsscan.ClassAbsent {
@@ -520,19 +521,32 @@ func componentDepth(rel string) int {
 	return len(strings.Split(rel, "/"))
 }
 
-// storePathAbsent reports whether target is written as storeDir/<base>, with a base that is a
-// store path name, and the store has no entry of that name.
-func storePathAbsent(target string) bool {
-	base := filepath.Base(target)
-	if filepath.Clean(target) != target || filepath.Dir(target) != storeDir || !validStoreBase(base) {
+// manifestNixAbsent reports whether a manifest.nix link target, resolved as the kernel resolves
+// it, names a path under storeDir that is absent, which std::filesystem::exists reports as no
+// manifest.nix. A relative target is resolved against the generation's store path, whose
+// components the link read opened with symbolic links refused, and the path is cleaned. A target
+// the cleaning may resolve differently from the kernel, a path outside the store, the store
+// itself, and a path that opens or fails to open for another reason are not established as
+// absent.
+func manifestNixAbsent(storeBase, target string) bool {
+	generation := filepath.Join(storeDir, storeBase)
+	if linkTargetUnresolved(target, componentDepth(underNixParent(generation))) {
 		return false
 	}
-	file, err := fsscan.OpenBeneath(nixParent, underNixParent(storeDir, base))
+	resolved := filepath.Clean(target)
+	if !filepath.IsAbs(target) {
+		resolved = filepath.Join(generation, target)
+	}
+	rel, err := filepath.Rel(storeDir, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	file, err := fsscan.OpenBeneath(nixParent, underNixParent(resolved))
 	if err == nil {
 		_ = file.Close()
 		return false
 	}
-	return fsscan.ClassifyError(err) == fsscan.ClassAbsent
+	return fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err)
 }
 
 // defaultProfileTarget reads an account's user profile links: ~/.local/state/nix/profile, which
