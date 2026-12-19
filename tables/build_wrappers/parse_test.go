@@ -1261,9 +1261,9 @@ func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 // values_dropped, which names the URL's form, and a Maven row is unaffected. The
 // mode is fixed at startup, so the test runs itself again with it set.
 func TestFIPSOnlyKeepsRows(t *testing.T) {
-	if os.Getenv("JAVA_BUILD_WRAPPERS_FIPS_CHILD") == "" {
+	if os.Getenv("BUILD_WRAPPERS_FIPS_CHILD") == "" {
 		command := exec.Command(os.Args[0], "-test.run=^TestFIPSOnlyKeepsRows$", "-test.count=1")
-		command.Env = append(os.Environ(), "GODEBUG=fips140=only", "JAVA_BUILD_WRAPPERS_FIPS_CHILD=1")
+		command.Env = append(os.Environ(), "GODEBUG=fips140=only", "BUILD_WRAPPERS_FIPS_CHILD=1")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("the FIPS-only run failed: %v\n%s", err, output)
 		}
