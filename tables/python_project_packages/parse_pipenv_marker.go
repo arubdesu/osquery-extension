@@ -38,18 +38,19 @@ const pipMarkerDepth = 100
 // control character other than a tab, a line feed, a carriage return or NUL, which
 // `ast.literal_eval` reads by rules this table does not follow, deep for nesting past
 // pipMarkerDepth, and unevaluated for a condition other than a group one that pip's evaluation
-// may refuse (item).
+// may refuse (item), and grouped for a condition on the variable `dependency_groups`.
 type pipMarkerParser struct {
-	source                             string
-	position                           int
-	depth                              int
-	quotedUndecided, deep, unevaluated bool
+	source                                      string
+	position                                    int
+	depth                                       int
+	quotedUndecided, deep, unevaluated, grouped bool
 }
 
 // pipMarkerGroups reports whether packaging's `Marker` parses a marker, whether `_pip_marker`
 // then returns None, as an `or` branch has only conditions on `dependency_groups`, and whether
-// this table decides both and, for a marker pip keeps, that pip evaluates it.
-func pipMarkerGroups(marker string) (parsed, onlyGroups, decided bool) {
+// this table decides both and, for a marker pip keeps, that pip evaluates it, and whether a
+// condition has the variable `dependency_groups`, rather than a quoted string with that text.
+func pipMarkerGroups(marker string) (parsed, onlyGroups, decided, grouped bool) {
 	parser := pipMarkerParser{source: marker}
 	onlyGroups, parsed = parser.marker()
 	parsed = parsed && parser.position == len(marker)
@@ -57,7 +58,7 @@ func pipMarkerGroups(marker string) (parsed, onlyGroups, decided bool) {
 	// A marker that fails to parse is refused whatever its quoted strings read as, and one of
 	// only group conditions is dropped before pip evaluates it.
 	return parsed, onlyGroups, !parser.deep &&
-		(!parsed || !parser.quotedUndecided && (onlyGroups || !parser.unevaluated))
+		(!parsed || !parser.quotedUndecided && (onlyGroups || !parser.unevaluated)), parser.grouped
 }
 
 // match reads a token at the parser's position and reports whether it was there.
@@ -150,6 +151,7 @@ func (parser *pipMarkerParser) item() (group, ok bool) {
 	parser.match(pipMarkerSpace)
 	right, ok := parser.variable()
 	group = left == "dependency_groups" || right == "dependency_groups"
+	parser.grouped = parser.grouped || (ok && group)
 	if ok && !group && (left == "extras" || right == "extras" || (left == "" && right == "") ||
 		operator == "~=" || operator == "===" ||
 		longDigitRun(parser.source[start:parser.position], maxPythonIntDigits)) {
