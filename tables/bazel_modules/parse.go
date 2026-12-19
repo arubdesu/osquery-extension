@@ -274,9 +274,10 @@ func readRegistryFile(key, hash string, modules map[moduleKey]*moduleEntry, resu
 	// ends in modules, such as a host named so, is not cut short.
 	registry, isModules := strings.CutSuffix(rest[:nameStart+1], "/modules/")
 	// A ? or # before modules puts the module path in a query or fragment, which constructUrl
-	// never does.
-	if !isModules || registry == "" || strings.ContainsAny(registry, "?#") || !validModuleName(name) ||
-		!validVersion(version) {
+	// never does, and modules right after :// is the URL's authority, which only a registry of
+	// <scheme>:// with no authority gives, a URI Bazel refuses.
+	if !isModules || registry == "" || strings.ContainsAny(registry, "?#") ||
+		strings.HasSuffix(rest[:nameStart+1], "://modules/") || !validModuleName(name) || !validVersion(version) {
 		result.Dropped++
 		return
 	}

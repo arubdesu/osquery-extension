@@ -183,6 +183,19 @@ func TestParseLockModulesComponent(t *testing.T) {
 	}
 }
 
+// TestParseLockModulesAuthority: modules as the URL's authority is no module file, and is counted,
+// while a file registry at the root still is one.
+func TestParseLockModulesAuthority(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "file://modules/foo/1.0/MODULE.bazel": "`+sumA+`",
+    "https://modules/bar/1.0/MODULE.bazel": "`+sumA+`",
+    "file:///modules/baz/1.0/MODULE.bazel": "`+sumA+`"`, "")))
+	want := []string{"baz@1.0 false 0  " + sumA + " "}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}
+
 // TestParseLockCredentialModuleName: a module name in VALID_MODULE_NAME with a known credential
 // format is counted, not listed.
 func TestParseLockCredentialModuleName(t *testing.T) {
