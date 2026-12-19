@@ -165,7 +165,8 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 const clineShellMetacharacters = `"&|<>^%!()`
 
 // clineShellSplit reports whether a stdio command or any of its args contains white space or one
-// of clineShellMetacharacters, or the command contains one of cmd.exe's other token delimiters
+// of clineShellMetacharacters, any arg is empty (the unquoted join leaves only a second space,
+// which drops the argument), or the command contains one of cmd.exe's other token delimiters
 // (`;`, `,` or `=`), which end the command name. The extension's StdioClientTransport passes the
 // command and each argument whole (cross-spawn with shell: false), and so does the CLI on macOS
 // and Linux, while the CLI on Windows spawns with shell: true (StdioMcpClient.spawnProcess in
@@ -179,7 +180,7 @@ func clineShellSplit(command string, args []string) bool {
 		return true
 	}
 	for _, value := range append([]string{command}, args...) {
-		if containsWhitespace(value) || strings.ContainsAny(value, clineShellMetacharacters) {
+		if value == "" || containsWhitespace(value) || strings.ContainsAny(value, clineShellMetacharacters) {
 			return true
 		}
 	}

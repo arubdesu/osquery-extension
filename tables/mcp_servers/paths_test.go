@@ -397,6 +397,7 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		// cmd.exe token delimiter, is counted.
 		{"arg with a space", `{"command":"npx","args":["-y","--cache","C:\\My Cache\\npm","example-pkg@1.2.3"]}`, "counted"},
 		{"arg path with a space after the package", `{"command":"npx","args":["-y","pkg@1.0.0","C:\\My Dir\\server.js"]}`, "counted"},
+		{"empty arg", `{"command":"npx","args":["-y","--cache","","good-pkg@1.0.0","other-pkg@2.0.0"]}`, "counted"},
 		{"arg with a tab", `{"command":"npx","args":["-y","example-pkg\t"]}`, "counted"},
 		{"arg with an ampersand", `{"command":"npx","args":["-y","example-pkg@1.2.3&calc"]}`, "counted"},
 		{"arg with a double quote", `{"command":"npx","args":["-y","\"example-pkg\""]}`, "counted"},
