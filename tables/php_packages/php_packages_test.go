@@ -636,6 +636,24 @@ func TestAHomeIntegerKeyStopsUnderAnUnmodeledProjectObject(t *testing.T) {
 	}
 }
 
+// TestAHomeConfigAllowPluginsTheHomeComposerJSONKeepsIsBlamed: a home config.json allow-plugins
+// of null, which a usable home composer.json without allow-plugins keeps, stops Composer in every
+// project, and config.json, not composer.json, is named.
+func TestAHomeConfigAllowPluginsTheHomeComposerJSONKeepsIsBlamed(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"allow-plugins":true}}`,
+		lockFile: lockWith(monologEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{"config":{"allow-plugins":null}}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), `{}`)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || got[0] != "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0" {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if !hasWarning(rows, homeConfigFile, warnSettingsUnusable) || hasWarning(rows, manifestFile, warnSettingsUnusable) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
 // TestAHomeAuthJSONLeavesTheHomeSettingsUnknown: Composer merges a Composer home's auth.json over
 // config.json without a filter, so a present one, which the table never opens, leaves the home's
 // allow-plugins, lock and vendor-dir unknown for the projects and the global install, beside

@@ -379,19 +379,27 @@ func projectLayerOf(dir composerHome) (settingsLayer, []scopedFinding, []scopedF
 	}
 	manifest := dir.manifest
 	global := mergeSettings(dir.config, homeConfigFile, manifest, manifestFile)
-	if !dir.manifestPresent || !global.allow.mayStop() && !manifest.allow.integerKey &&
-		!manifest.refused && !(manifest.opaque && !manifest.unparsed) {
+	manifestStops := manifest.allow.integerKey || manifest.refused || manifest.opaque && !manifest.unparsed
+	if !dir.manifestPresent || !global.allow.mayStop() && !manifestStops {
+		return layer, findings, nil
+	}
+	layer.allow = allowLayer{state: layerUnknown}
+	layer.lock = lockLayer{state: layerUnknown}
+	layer.prefer = preferLayer{state: layerUnknown}
+	layer.opaque = true
+	opaqueSettings := opaqueLayer.unknownSettings() &^ settingVendor
+	if !manifestStops && dir.manifestFinding == nil && global.allowFrom == homeConfigFile &&
+		len(findings) > 0 {
+		// config.json's allow-plugins, which a usable composer.json without one keeps, is the
+		// value Composer stops on, so config.json's finding is the one reported.
+		findings[0].settings |= opaqueSettings
 		return layer, findings, nil
 	}
 	finding := projectscan.Warning{Code: warnSettingsUnusable}
 	if dir.manifestFinding != nil {
 		finding = *dir.manifestFinding
 	}
-	layer.allow = allowLayer{state: layerUnknown}
-	layer.lock = lockLayer{state: layerUnknown}
-	layer.prefer = preferLayer{state: layerUnknown}
-	layer.opaque = true
-	return layer, findings, []scopedFinding{{finding, opaqueLayer.unknownSettings() &^ settingVendor}}
+	return layer, findings, []scopedFinding{{finding, opaqueSettings}}
 }
 
 // readComposerHome probes one Composer home directory as a project's directory is probed, so one
