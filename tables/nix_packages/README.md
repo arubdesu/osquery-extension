@@ -38,7 +38,7 @@ Not read:
 
 ### What the store database adds
 
-The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every valid store path and its references. A buildEnv refers to each package it links, so the references of the environments named `profile` (`nix profile`), `user-environment` (`nix-env` and nix-darwin's per-user packages), `system-path` (nix-darwin and NixOS) and `home-manager-path` (home-manager) list what each one contains, including the ones this table does not list. Read it with automatic table construction, renaming `path`, which ATC reserves:
+The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every valid store path and its references. A buildEnv refers to each package it links, so the references of the environments named `profile` (`nix profile`), `user-environment` (`nix-env` and nix-darwin's per-user packages), `system-path` (nix-darwin and NixOS) and `home-manager-path` (home-manager) list each one's direct store references, including in the environments this table does not list. These are references, not exactly the linked packages: a `nix profile` environment also refers to its inactive elements, which it does not link, and a `nix-env` environment to its manifest's store path. Read it with automatic table construction, renaming `path`, which ATC reserves:
 
 ```json
 {
