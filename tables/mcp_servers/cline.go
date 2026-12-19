@@ -324,13 +324,14 @@ func clineURLAccepted(raw string) bool {
 	if last[0] >= '0' && last[0] <= '9' {
 		// WHATWG reads a host ending in a number as IPv4, octal and hex parts included, and fails
 		// the URL when that read fails; accept only four decimal parts of 0 to 255 with no
-		// leading zero, which both read the same way.
+		// leading zero, which both read the same way. ParseUint rather than Atoi, which takes a
+		// sign: WHATWG fails a host such as -1.0.0.1.
 		if len(labels) != 4 {
 			return false
 		}
 		for _, label := range labels {
-			number, err := strconv.Atoi(label)
-			if err != nil || number > 255 || (len(label) > 1 && label[0] == '0') {
+			_, err := strconv.ParseUint(label, 10, 8)
+			if err != nil || (len(label) > 1 && label[0] == '0') {
 				return false
 			}
 		}

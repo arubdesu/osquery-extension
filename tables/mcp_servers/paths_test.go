@@ -253,6 +253,11 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"url not a url", `{"url":"example.test/mcp"}`, ""},
 		{"url port out of range", `{"url":"https://example.test:99999/mcp"}`, ""},
 		{"url host not an IPv4 address", `{"url":"https://999.1.1.1/mcp"}`, ""},
+		// WHATWG fails an IPv4 part with a sign.
+		{"url IPv4 part negative", `{"url":"http://-1.0.0.1"}`, ""},
+		{"url IPv4 inner part negative", `{"url":"http://1.-2.3.4"}`, ""},
+		{"url IPv4 part negative zero", `{"url":"http://-0.0.0.1"}`, ""},
+		{"nested url IPv4 part negative", `{"transport":{"type":"sse","url":"http://-1.0.0.1"}}`, ""},
 		{"url with a space", `{"url":" https://example.test/mcp"}`, ""},
 		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, ""},
 		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
