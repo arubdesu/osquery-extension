@@ -312,6 +312,9 @@ func TestLocate(t *testing.T) {
 		"no location":   {`"type":"metapackage"`, "", "", true},
 		"an IP host":    {`"dist":{"type":"zip","url":"http://10.0.0.1:8080/x.zip"}`, "remote", "10.0.0.1:8080", true},
 		"a short IP":    {`"dist":{"type":"zip","url":"http://10.1/x.zip"}`, "remote", "", false},
+		"a hex IP":      {`"dist":{"type":"zip","url":"http://0x7f000001/x.zip"}`, "remote", "", false},
+		"a hex label":   {`"dist":{"type":"zip","url":"http://127.0.0.0x1/x.zip"}`, "remote", "", false},
+		"a 0x name":     {`"dist":{"type":"zip","url":"http://0xcafe.example.com/x.zip"}`, "remote", "0xcafe.example.com", true},
 	} {
 		var result parseResult
 		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+testCase.entry+`}`), false, &result)

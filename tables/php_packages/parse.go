@@ -172,8 +172,8 @@ func validPluginAPI(version string) bool { return pluginAPIRe.MatchString(versio
 func validPharSHA256(digest string) bool { return sha256Re.MatchString(digest) }
 
 // validHost reports whether a host can be reported: lowercase DNS labels of 1 to 63 characters
-// with a letter or digit at each end and no `xn--` label, or a dotted-decimal IPv4 address as
-// written, and a port from 1 to 65535 when there is one.
+// with a letter or digit at each end, no `xn--` label and a last label that is not a number, or a
+// dotted-decimal IPv4 address as written, and a port from 1 to 65535 when there is one.
 func validHost(host string) bool {
 	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
 		return false
@@ -189,7 +189,11 @@ func validHost(host string) bool {
 			return false
 		}
 	}
-	if strings.Trim(labels[len(labels)-1], "0123456789") != "" {
+	// A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address for
+	// a URL parser such as curl's, which reads `0x7f000001` and `127.0.0.0x1` as 127.0.0.1.
+	last := labels[len(labels)-1]
+	hexadecimal := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
+	if !hexadecimal && strings.Trim(last, "0123456789") != "" {
 		return true
 	}
 	address, err := netip.ParseAddr(name)
