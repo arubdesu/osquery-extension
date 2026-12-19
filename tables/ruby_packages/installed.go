@@ -459,11 +459,10 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 				} else if value, done := built[fullName]; done {
 					entry.ExtensionBuilt = value
 				} else {
-					var finding *projectscan.Warning
-					entry.ExtensionBuilt, finding, stopped = extensionBuilt(reader, extensionDirs, fullName)
-					if finding != nil {
-						findings = append(findings, *finding)
-					}
+					var more []projectscan.Warning
+					entry.ExtensionBuilt, more, stopped = extensionBuilt(reader, extensionDirs,
+						fullName)
+					findings = append(findings, more...)
 					if !stopped {
 						built[fullName] = entry.ExtensionBuilt
 					}
@@ -644,17 +643,18 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 // pick, so the value is reported only where every directory agrees. It is checksumYes when each
 // `<full name>` directory there has the marker, and checksumNo when none has it, or there is no
 // `<full name>` directory. It is empty, with a values_dropped finding, when some have it and some
-// do not. It is empty, with finding set, when one could not be looked for, as a directory stored
+// do not. It is empty, with that finding, when one could not be looked for, as a directory stored
 // where this scan does not read, a symbolic link this scan does not follow, which RubyGems'
 // File.exist? follows, or an entry that could not be opened, whether or not another has the
 // marker, and empty with stopped set when the budget ran out before every one was looked in, with
-// the values_dropped finding kept when the directories looked in already disagree.
+// the values_dropped finding kept when the directories looked in already disagree, also beside a
+// refusal found by the probe the budget ran out at, which is then the first of two findings.
 func extensionBuilt(reader gemReader, dirs []string, fullName string) (built string,
-	finding *projectscan.Warning, stopped bool) {
+	findings []projectscan.Warning, stopped bool) {
 	marked, unmarked := false, false
-	disagreement := func() *projectscan.Warning {
+	disagreement := func() []projectscan.Warning {
 		if marked && unmarked {
-			return &projectscan.Warning{Code: warnValuesDropped, Count: 1}
+			return []projectscan.Warning{{Code: warnValuesDropped, Count: 1}}
 		}
 		return nil
 	}
@@ -664,8 +664,11 @@ func extensionBuilt(reader gemReader, dirs []string, fullName string) (built str
 		}
 		gemExtensionDir := filepath.Join(dir, fullName)
 		read, refused, halted := fullNameDir(reader, gemExtensionDir)
+		if refused != nil && halted {
+			return "", append([]projectscan.Warning{*refused}, disagreement()...), true
+		}
 		if refused != nil {
-			return "", refused, halted
+			return "", []projectscan.Warning{*refused}, false
 		}
 		if halted {
 			return "", disagreement(), true
@@ -676,8 +679,7 @@ func extensionBuilt(reader gemReader, dirs []string, fullName string) (built str
 		}
 		there, err := entryAt(reader.base, filepath.Join(gemExtensionDir, buildComplete))
 		if err != nil {
-			failure := fileFailure(err)
-			return "", &failure, false
+			return "", []projectscan.Warning{fileFailure(err)}, false
 		}
 		if there {
 			marked = true

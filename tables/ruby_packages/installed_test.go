@@ -853,11 +853,11 @@ func TestABuildMarkerFailureIsKeptWhenTheBudgetRunsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One check before the look and one after the open of `<full name>`.
-	built, finding, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(2)),
+	built, findings, stopped := extensionBuilt(homeReader(home, ownerID(), budgetOf(2)),
 		[]string{first, second}, "sqlite3-2.0.0")
-	if built != "" || stopped || finding == nil || finding.Code != projectscan.WarnSourceLinkRefused {
-		t.Errorf("built %q, finding %+v, stopped %v, want the refused marker, with no stop",
-			built, finding, stopped)
+	if built != "" || stopped || len(findings) != 1 || findings[0].Code != projectscan.WarnSourceLinkRefused {
+		t.Errorf("built %q, findings %+v, stopped %v, want the refused marker, with no stop",
+			built, findings, stopped)
 	}
 }
 
@@ -878,10 +878,45 @@ func TestADisagreementIsKeptWhenTheBudgetRunsOut(t *testing.T) {
 	// runs out before the third.
 	reader := homeReader(home, ownerID(), budgetOf(4))
 	reader.storage = func(string) (bool, *projectscan.Warning) { return true, nil }
-	built, finding, stopped := extensionBuilt(reader, dirs, "sqlite3-2.0.0")
-	if built != "" || !stopped || finding == nil || finding.Code != warnValuesDropped {
-		t.Errorf("built %q, finding %+v, stopped %v, want values_dropped kept with the stop",
-			built, finding, stopped)
+	built, findings, stopped := extensionBuilt(reader, dirs, "sqlite3-2.0.0")
+	if built != "" || !stopped || len(findings) != 1 || findings[0].Code != warnValuesDropped {
+		t.Errorf("built %q, findings %+v, stopped %v, want values_dropped kept with the stop",
+			built, findings, stopped)
+	}
+}
+
+// TestADisagreementIsKeptBesideARefusalAtTheStop: extension directories that already disagree on
+// a gem's build marker leave a values_dropped finding when the budget runs out at the probe of a
+// later `<full name>` directory that is refused, beside that refusal.
+func TestADisagreementIsKeptBesideARefusalAtTheStop(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	var dirs []string
+	for _, version := range []string{"3.2.0", "3.3.0", "3.4.0"} {
+		dir := filepath.Join("ext", "arm64-darwin-24", version)
+		if err := os.MkdirAll(filepath.Join(home, dir, "sqlite3-2.0.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	testutil.WriteFile(t, filepath.Join(home, dirs[0], "sqlite3-2.0.0", buildComplete), "")
+	refused := filepath.Join(dirs[2], "sqlite3-2.0.0")
+	// Two checks for each directory, one before the look and one after the probe, so the budget
+	// runs out after the third probe.
+	reader := homeReader(home, ownerID(), budgetOf(5))
+	reader.storage = func(rel string) (bool, *projectscan.Warning) {
+		if rel == refused {
+			return false, &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+		}
+		return true, nil
+	}
+	built, findings, stopped := extensionBuilt(reader, dirs, "sqlite3-2.0.0")
+	var codes []warnCode
+	for _, finding := range findings {
+		codes = append(codes, finding.Code)
+	}
+	want := []warnCode{projectscan.WarnSourceCloudPlaceholder, warnValuesDropped}
+	if built != "" || !stopped || !reflect.DeepEqual(codes, want) {
+		t.Errorf("built %q, findings %v, stopped %v, want %v with the stop", built, codes, stopped, want)
 	}
 }
 
