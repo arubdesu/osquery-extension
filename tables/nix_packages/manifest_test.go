@@ -276,3 +276,24 @@ func TestParseManifestDuplicateStorePath(t *testing.T) {
 		t.Errorf("%d entries, want 2", len(result.Entries))
 	}
 }
+
+// TestParseFlakeURLPlus: decodeQuery keeps a `+` in a query as `+`, so a ref or a NAR hash with
+// one is read as written, not as a space.
+func TestParseFlakeURLPlus(t *testing.T) {
+	const plusHash = "sha256-+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+	locked := "github:NixOS/nixpkgs/" + revA + "?narHash=" + strings.TrimSuffix(plusHash, "=") + "%3D"
+	data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath},
+		sourced(locked, "github:NixOS/nixpkgs?ref=v1+2")) + `}}`
+	result := parseManifest([]byte(data), testStore)
+	if len(result.Entries) != 1 || result.Unchecked != 0 {
+		t.Fatalf("%+v", result)
+	}
+	if entry := result.Entries[0]; entry.NarHash != plusHash || entry.Ref != "v1+2" {
+		t.Errorf("nar_hash %q ref %q", entry.NarHash, entry.Ref)
+	}
+	missingEquals := "github:NixOS/nixpkgs/" + revA + "?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D&dir"
+	data = `{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(missingEquals, "nixpkgs")) + `}}`
+	if result := parseManifest([]byte(data), testStore); result.Unchecked != 1 {
+		t.Errorf("parameter with no '=': %+v", result)
+	}
+}

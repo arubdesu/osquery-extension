@@ -413,23 +413,26 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 	return modelInput(attrs, locked)
 }
 
-// addQuery adds a flake reference's query parameters to its attributes. A parameter outside rules,
-// one given twice, one that names an attribute the path already set, and a boolean other than 0
-// or 1, which is how Nix writes one in a URL, are unmodeled.
+// addQuery adds a flake reference's query parameters to its attributes, each name and value
+// percent-decoded as decodeQuery in src/libutil/url.cc decodes them, with `+` kept as `+`. A
+// parameter outside rules, one with no `=`, which Nix ignores, one given twice, one that names an
+// attribute the path already set, and a boolean other than 0 or 1, which is how Nix writes one in
+// a URL, are unmodeled.
 func addQuery(attrs map[string]json.RawMessage, rawQuery string, rules map[string]attrRule) bool {
-	if rawQuery == "" {
-		return true
-	}
-	query, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return false
-	}
-	for name, values := range query {
-		rule, allowed := rules[name]
-		if _, set := attrs[name]; !allowed || set || len(values) != 1 {
+	for _, param := range strings.Split(rawQuery, "&") {
+		if param == "" {
+			continue
+		}
+		rawName, rawValue, hasValue := strings.Cut(param, "=")
+		name, nameErr := url.PathUnescape(rawName)
+		value, valueErr := url.PathUnescape(rawValue)
+		if !hasValue || nameErr != nil || valueErr != nil {
 			return false
 		}
-		value := values[0]
+		rule, allowed := rules[name]
+		if _, set := attrs[name]; !allowed || set {
+			return false
+		}
 		switch rule {
 		case attrString:
 			encoded, _ := json.Marshal(value)
