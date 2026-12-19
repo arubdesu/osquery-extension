@@ -6,7 +6,7 @@ Core osquery's `python_packages` reads the metadata of what is installed in `sit
 
 ## What a row establishes
 
-A row records what a lock file states, not what an install resolved. Treat it as a candidate to confirm, and confirm it with `uv tree`, `poetry show --tree` or `pipenv graph` in that project.
+A row records what a lock file states, not what an install resolved. Treat it as a candidate to confirm, and confirm it with `uv tree --frozen --universal`, `poetry show --tree` or `pipenv graph` in that project. Without `--frozen`, `uv tree` locks the project first and can rewrite `uv.lock`, and without `--universal` it shows only this platform's packages.
 
 - A lock file is written by `uv lock`, `poetry lock` or `pipenv lock` and the commands that run them, and can lag `pyproject.toml` or the Pipfile: a dependency added by hand, or one whose range changed, appears only after the next lock. A project can also install from a different lock file than the one at its root.
 - `version` is the version the lock file pins and the project manager will install again. It does not say the package is installed on this host, and a package a lock file lists can be one only a dev group or an extra needs, which `dependency_type` and `dependency_groups` say where the file records them. uv and Poetry lock files are universal: they pin a package for every platform and Python version the project supports, so they can list a package only another platform installs.
@@ -30,7 +30,7 @@ lower(replace(replace(package_name, '_', '-'), '.', '-'))
 
 ## Installed packages with core osquery's `python_packages`
 
-Core `python_packages` reads a project's virtual environment when a query names it in `directory`. It searches the named directory's `site-packages` recursively (`genSiteDirectories` in `osquery/tables/system/python_packages.cpp`), so naming the environment itself lists its packages without naming the Python version, and the row's `directory` is the named path. A join from this table's `project_path` lists what is installed in each project's `.venv`, the environment `uv`, `python -m venv` and Poetry's in-project mode create:
+Core `python_packages` reads a project's virtual environment when a query names it in `directory`. It searches the named directory recursively (`genSiteDirectories` in `osquery/tables/system/python_packages.cpp`), so naming the environment itself lists its packages without naming the Python version, and the row's `directory` is the named path. The search lists every `.dist-info` and `.egg-info` directory anywhere under the named directory, not only those directly in `site-packages`, so a row is a metadata directory found there, which is not proof that the package is installed in the environment. A join from this table's `project_path` lists what is installed in each project's `.venv`, the environment `uv`, `python -m venv` and Poetry's in-project mode create:
 
 ```sql
 SELECT p.user, p.project_path, i.name, i.version, i.path
