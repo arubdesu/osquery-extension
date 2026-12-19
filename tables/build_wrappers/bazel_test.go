@@ -767,3 +767,41 @@ func TestBazelFormatURLForkCandidate(t *testing.T) {
 		}
 	}
 }
+
+// TestBazelFormatURLPlatformExpanded: %o expands to this computer's operating system, as
+// DetermineOperatingSystem gives it, so a URL that looks like a credential only with it counts as
+// one, and when the credential check differs between the architectures %m can expand to, the
+// column is NULL and counted.
+func TestBazelFormatURLPlatformExpanded(t *testing.T) {
+	osCredential := "1"
+	if runtime.GOOS == "linux" {
+		osCredential = "0"
+	}
+	for _, test := range []struct{ format, credential, complete string }{
+		{"https://mirror.example.com/ghp_" + strings.Repeat("A", 14) + "%o", osCredential, "1"},
+		{"https://mirror.example.com/ghp_" + strings.Repeat("A", 14) + "%m", "0", "1"},
+		{"https://mirror.example.com/ghp_" + strings.Repeat("A", 15) + "%m", "", "0"},
+		{"https://mirror.example.com/ghp_" + strings.Repeat("A", 17) + "%m", "1", "1"},
+		{"https://mirror.example.com/bazel-%v-%o-%m%e", "0", "1"},
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			bazeliskrcFile: "BAZELISK_FORMAT_URL=" + test.format})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_url_credential"] != test.credential ||
+			rows[0]["scan_complete"] != test.complete || rows[0]["distribution_host"] != "mirror.example.com" ||
+			(test.complete == "0") != (warned == ".bazeliskrc: "+warnSentences[warnValuesDropped]+" [count=1]") {
+			t.Errorf("%s: rows = %v, warnings = %s", test.format, rows, warned)
+		}
+	}
+}
+
+// TestFormatPlatforms: %e is .exe only on Windows, and %m is either architecture.
+func TestFormatPlatforms(t *testing.T) {
+	for goos, suffix := range map[string]string{"darwin": "", "linux": "", "windows": ".exe"} {
+		got := platformsFor(goos)
+		if len(got) != 2 || got[0] != (formatPlatform{goos, "x86_64", suffix}) ||
+			got[1] != (formatPlatform{goos, "arm64", suffix}) {
+			t.Errorf("%s: %v", goos, got)
+		}
+	}
+}

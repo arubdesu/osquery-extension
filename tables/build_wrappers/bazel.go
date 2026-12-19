@@ -377,11 +377,12 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		// Both URL settings are known and the base URL is not set, so every layer was read and
 		// BAZELISK_VERIFY_SHA256 is known.
 		checksum, _ := config.get(keyVerifySHA256)
-		host, _, ok := formatURLHostWith(format, checksum, expansion)
+		host, _, _, ok := formatURLHostWith(format, checksum, expansion)
 		entry.URLCredential = formatCredential
 		entry.URLCredentialUnknown = formatCredentialUnknown
 		if formatCredentialUnknown {
-			// Every layer was read, so only %v with a relative version leaves it unknown.
+			// Every layer was read, so only %v with a relative version, or %m when the architectures
+			// give different results, leaves it unknown.
 			result.droppedSettings++
 		}
 		if ok {
@@ -584,30 +585,71 @@ func baseURLHost(value rcValue) (string, bool) {
 // text depends on the computer and the version, and net/url parses the expanded URL. The
 // credential check does not depend on the host.
 func formatURLHost(value, checksum rcValue) (host string, credential, ok bool) {
-	return formatURLHostWith(value, checksum, placeholderVersion)
+	host, credential, _, ok = formatURLHostWith(value, checksum, placeholderVersion)
+	return host, credential, ok
 }
 
 // placeholderVersion is the text %v expands to when the version Bazelisk passes is not known.
 const placeholderVersion = "0.0.0"
 
-// formatURLHostWith is formatURLHost with version for %v.
-func formatURLHostWith(value, checksum rcValue, version string) (host string, credential, ok bool) {
+// formatURLHostWith is formatURLHost with version for %v, expanded for each of formatPlatforms.
+// The host is read only when it is read from every expansion, a URL oversized in any expansion
+// counts as a credential, and credentialVaries is set when the credential check otherwise gives
+// different results for them, credential being false then.
+func formatURLHostWith(value, checksum rcValue, version string) (host string, credential, credentialVaries, ok bool) {
 	if value.oversized {
-		return "", true, false
+		return "", true, false, false
 	}
 	text := value.text
-	expanded := expandFormatURL(text, checksum.text, version)
-	credential = urlCredential(text) || (expanded.usesChecksum && checksum.oversized) ||
-		expanded.oversized || (expanded.ok && urlCredential(expanded.text))
-	if !expanded.ok || expanded.oversized || expanded.escapeVaries ||
-		(expanded.usesChecksum && checksum.oversized) || strings.Contains(urlAuthority(text), "%") {
-		return "", credential, false
-	}
 	host, ok = urlAuthorityHost(text)
-	if !ok || !parsesWithHost(expanded.text, host) {
-		return "", credential, false
+	if strings.Contains(urlAuthority(text), "%") {
+		ok = false
 	}
-	return host, credential, true
+	oversized, writtenCredential := false, urlCredential(text)
+	for index, platform := range formatPlatforms {
+		expanded := expandFormatURL(text, checksum.text, version, platform)
+		expandedCredential := writtenCredential || (expanded.usesChecksum && checksum.oversized) ||
+			expanded.oversized || (expanded.ok && urlCredential(expanded.text))
+		oversized = oversized || expanded.oversized
+		if index == 0 {
+			credential = expandedCredential
+		} else if expandedCredential != credential {
+			credentialVaries = true
+		}
+		if !expanded.ok || expanded.oversized || expanded.escapeVaries ||
+			(expanded.usesChecksum && checksum.oversized) || (ok && !parsesWithHost(expanded.text, host)) {
+			ok = false
+		}
+	}
+	switch {
+	case oversized:
+		credential, credentialVaries = true, false
+	case credentialVaries:
+		credential = false
+	}
+	if !ok {
+		return "", credential, credentialVaries, false
+	}
+	return host, credential, credentialVaries, true
+}
+
+// formatPlatform is the text BuildURLFromFormat puts for %o, %m and %e.
+type formatPlatform struct{ os, arch, suffix string }
+
+// formatPlatforms are the expansions of %o, %m and %e that Bazelisk on this computer can make:
+// this operating system (DetermineOperatingSystem), .exe for %e on Windows
+// (DetermineExecutableFilenameSuffix), and either architecture for %m (DetermineArchitecture), as
+// an x86_64 Bazelisk runs on an arm64 Mac and DarwinFallback gives x86_64 for a version before
+// 4.1.0.
+var formatPlatforms = platformsFor(runtime.GOOS)
+
+// platformsFor is formatPlatforms for the operating system goos.
+func platformsFor(goos string) []formatPlatform {
+	suffix := ""
+	if goos == "windows" {
+		suffix = ".exe"
+	}
+	return []formatPlatform{{goos, "x86_64", suffix}, {goos, "arm64", suffix}}
 }
 
 // formatURLCredential reports whether a format URL setting looks like a credential, as written
@@ -615,7 +657,8 @@ func formatURLHostWith(value, checksum rcValue, version string) (host string, cr
 // checks it, and unknown when the URL does not look like a credential and either %h is in it and
 // BAZELISK_VERIFY_SHA256 comes from a layer that was not read, or %v is in it and versionKnown is
 // false, as Bazelisk resolves a relative version from a release list this table does not read,
-// version being the placeholder then.
+// version being the placeholder then. It is also unknown when the credential check gives different
+// results for the architectures %m can expand to.
 func formatURLCredential(format rcValue, config bazelConfig, version string, versionKnown bool) (credential, unknown bool) {
 	if !format.set() {
 		return false, false
@@ -624,11 +667,14 @@ func formatURLCredential(format rcValue, config bazelConfig, version string, ver
 	if !checksumKnown {
 		checksum = rcValue{}
 	}
-	_, credential, _ = formatURLHostWith(format, checksum, version)
+	_, credential, credentialVaries, _ := formatURLHostWith(format, checksum, version)
+	if credentialVaries {
+		return false, true
+	}
 	if credential || format.oversized {
 		return credential, false
 	}
-	expanded := expandFormatURL(format.text, "", version)
+	expanded := expandFormatURL(format.text, "", version, formatPlatforms[0])
 	return false, (!checksumKnown && expanded.usesChecksum) || (!versionKnown && expanded.usesVersion)
 }
 
@@ -676,9 +722,9 @@ type expandedFormat struct {
 	escapeVaries bool
 }
 
-// expandFormatURL is BuildURLFromFormat with checksum for %h, version for %v and fixed text for
-// the other placeholders.
-func expandFormatURL(text, checksum, version string) expandedFormat {
+// expandFormatURL is BuildURLFromFormat with checksum for %h, version for %v and platform for %o,
+// %m and %e.
+func expandFormatURL(text, checksum, version string, platform formatPlatform) expandedFormat {
 	result := expandedFormat{ok: true}
 	length := 0
 	for index := 0; index < len(text); index++ {
@@ -694,8 +740,12 @@ func expandFormatURL(text, checksum, version string) expandedFormat {
 		case 'v':
 			result.usesVersion = true
 			length += len(version)
-		case 'e', 'm', 'o':
-			length += len("x86_64")
+		case 'e':
+			length += len(platform.suffix)
+		case 'm':
+			length += len(platform.arch)
+		case 'o':
+			length += len(platform.os)
 		case '%':
 			length++
 		}
@@ -721,13 +771,14 @@ func expandFormatURL(text, checksum, version string) expandedFormat {
 		start := builder.Len()
 		switch text[index] {
 		case 'e':
+			builder.WriteString(platform.suffix)
 		case 'h':
 			builder.WriteString(checksum)
 			start = -1
 		case 'm':
-			builder.WriteString("x86_64")
+			builder.WriteString(platform.arch)
 		case 'o':
-			builder.WriteString("linux")
+			builder.WriteString(platform.os)
 		case 'v':
 			builder.WriteString(version)
 		case '%':
