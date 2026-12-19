@@ -468,7 +468,8 @@ func bazelVersionSpec(config bazelConfig, line bazelVersionLine) (spec rcValue, 
 		return rcValue{}, false, false
 	}
 	if fallback.oversized {
-		return rcValue{}, true, true
+		// Kept oversized, so formatVersion leaves %v unknown, and readBazelVersionSpec drops it.
+		return rcValue{oversized: true}, true, false
 	}
 	// USE_BAZEL_FALLBACK_VERSION is <mode>:<version>, or a version alone in silent mode, and an
 	// empty version is latest. error refuses to run, and only warn and silent are modes.

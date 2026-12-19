@@ -768,6 +768,27 @@ func TestBazelFormatURLForkCandidate(t *testing.T) {
 	}
 }
 
+// TestBazelFormatURLFallbackOversized: a USE_BAZEL_FALLBACK_VERSION longer than 2,048 bytes, which
+// Bazelisk passes to %v as written, leaves the credential column NULL and counted, as the same
+// value in USE_BAZEL_VERSION does.
+func TestBazelFormatURLFallbackOversized(t *testing.T) {
+	fallback := "7.4.1-ghp_" + strings.Repeat("a", maxSettingLen)
+	for name, test := range map[string]struct{ rc, count string }{
+		"alone":    {"USE_BAZEL_FALLBACK_VERSION=" + fallback, "2"},
+		"silent":   {"USE_BAZEL_FALLBACK_VERSION=silent:" + fallback, "2"},
+		"base URL": {"USE_BAZEL_FALLBACK_VERSION=" + fallback + "\nBAZELISK_BASE_URL=https://base.example.com", "2"},
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "", "MODULE.bazel": "",
+			bazeliskrcFile: test.rc + "\nBAZELISK_FORMAT_URL=https://mirror.example.com/%v"})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_url_credential"] != "" || rows[0]["distribution_host"] != "" ||
+			rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+			warned != ".bazeliskrc: "+warnSentences[warnValuesDropped]+" [count="+test.count+"]" {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+}
+
 // TestBazelFormatURLPlatformExpanded: %o expands to this computer's operating system, as
 // DetermineOperatingSystem gives it, so a URL that looks like a credential only with it counts as
 // one, and when the credential check differs between the architectures %m can expand to, the
