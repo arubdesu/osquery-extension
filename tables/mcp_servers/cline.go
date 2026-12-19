@@ -18,19 +18,19 @@ import (
 // It carries no input, so parseWarning reports it with shape=unrecognised.
 var errClineNoMCPServers = errors.New("cline settings document has no mcpServers")
 
-// errClineEntryUnconfirmed means an entry under mcpServers in Cline 4's settings is not in a form
-// clineServerEntry confirms both of Cline 4's readers accept. Both validate the whole mcpServers
-// record and load no server when one entry fails (McpHub's readAndValidateMcpSettingsFile returns
-// undefined, the CLI's loadMcpSettingsFile throws), so no sibling is listed from such a file.
-// It carries no input, so parseWarning reports it with shape=unrecognised.
-var errClineEntryUnconfirmed = errors.New("cline settings entry outside the forms both readers accept")
-
 // extractClineSettings reads Cline 4's ~/.cline/data/settings/cline_mcp_settings.json. Both of
 // Cline 4's readers accept only the mcpServers envelope: McpSettingsSchema in
 // apps/vscode/src/services/mcp/schemas.ts, which McpHub's readAndValidateMcpSettingsFile applies,
 // and mcpSettingsSchema in sdk/packages/core/src/extensions/mcp/config-loader.ts, at cline/cline
 // v4.1.26. Neither reads a servers envelope or a flat document, which extractEnvelopeSimple falls
 // back to for other clients. A document that is {} declares no server, as McpHub treats it.
+//
+// Within mcpServers, an entry clineServerEntry does not list is counted in entries_skipped, which
+// reads its siblings scan_complete = 0, whatever the readers would do with it. Both readers load
+// no server when one entry fails their schemas, so a counted entry may mean Cline loads none of
+// the listed siblings; scan_complete = 0 says the table did not confirm the file loads. No entry
+// fails the file: the table does not decide that both readers refuse an entry, which would need
+// a model of every field both schemas declare.
 func extractClineSettings(data []byte) ([]Server, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
@@ -55,10 +55,7 @@ func extractClineSettings(data []byte) ([]Server, error) {
 	servers := make(map[string]rawServerEntry, len(entries))
 	skipped := 0
 	for name, entryValue := range entries {
-		entry, listed, accepted := clineServerEntry(entryValue)
-		if !accepted {
-			return nil, errClineEntryUnconfirmed
-		}
+		entry, listed := clineServerEntry(entryValue)
 		// An empty name is counted, not listed, for the reason decodeInto gives.
 		if !listed || name == "" {
 			skipped++
@@ -76,66 +73,38 @@ func extractClineSettings(data []byte) ([]Server, error) {
 	return append(rows, skippedEntryWarning(skipped)...), nil
 }
 
-// clineServerEntry checks one entry under mcpServers against the forms it confirms both the
-// extension's ServerConfigSchema and the CLI's mcpRegistrationBodySchema accept, at cline/cline
-// v4.1.26. accepted is false for every other entry, which makes the whole file one Cline may load
-// nothing from. listed is true for the two flat forms the table reads:
-//   - a non-empty command, with a type that is absent or "stdio": transport stdio. A url beside
-//     it must be a string and is ignored, as both readers ignore it on a stdio entry.
-//   - a url clineURLAccepted passes, with a type of "sse" or "streamableHttp", or with no type
-//     and no command: transport sse when the type is absent, because both readers try the sse
-//     form first, and otherwise the declared one. A command string beside a typed url, empty or
-//     not, is ignored: the stdio form of both readers refuses the type, the extension's url forms
-//     declare command as an optional string and the CLI's drop it. A url with leading or
-//     trailing whitespace that both readers trim is accepted and not listed.
+// clineServerEntry reports whether one entry under mcpServers is in a form it confirms both the
+// extension's ServerConfigSchema and the CLI's mcpRegistrationBodySchema load the same way, at
+// cline/cline v4.1.26, and if so returns it. listed is true only for the two flat forms the table
+// reads:
+//   - a non-empty command, with a type that is absent or "stdio", no transportType other than
+//     "stdio", and a cwd that is absent or a non-empty string: transport stdio. A url beside it
+//     must be a string and is ignored, as both readers ignore it on a stdio entry.
+//   - a url clineURLAccepted passes with nothing for JS trim to remove, with a type of "sse" or
+//     "streamableHttp", or with no type and no command: transport sse when the type is absent,
+//     because both readers try the sse form first, and otherwise the declared one. Where the type
+//     is absent, transportType must be absent or "sse". A command string beside a typed url, empty
+//     or not, is ignored: the stdio form of both readers refuses the type, the extension's url
+//     forms declare command as an optional string and the CLI's drop it.
 //
-// An entry in the nested transport form that both readers accept is accepted and not listed, so
-// the caller counts it. An entry whose transport both readers' nested form refuses, such as a
-// string, is checked as a flat entry, as both readers' unions try the flat forms next.
-//
-// Keys are matched exactly, as zod matches them, so "Command" is a key both readers ignore, not
-// a command. A field the schemas declare is accepted only when it holds the type they require:
-// none of them is nullable, so a JSON null in any of them, or in an element of args, env or
-// headers, is a value both readers reject, and so is an empty type. An empty command, or an empty
-// cwd on a stdio entry, which only the CLI refuses (it requires one character), is not accepted
-// unless the entry is one the two readers read differently, as below.
-// cwd is read only on a stdio entry, because neither reader declares it on a url entry and both
-// drop it. timeout is not checked, because both readers turn any value into a number. autoApprove
-// must be an array of strings and remoteConfigured a boolean, as the extension requires (the CLI
-// drops both), and metadata an object, as the CLI requires. oauth and oauthClient must pass
-// clineOAuthAccepted and clineOAuthClientAccepted (the extension reads oauth as unknown and drops
-// oauthClient). On a flat entry, the legacy transportType must be absent or one of the CLI's
-// stdio, sse, http and streamableHttp (the extension takes any string). It changes nothing where
-// a type is present, since both readers let the type decide. Where the type is absent the two
-// readers can differ: the extension's stdio form takes any command entry and its sse form any url
-// entry whatever transportType says, while the CLI maps http to streamableHttp and fails a
-// command entry whose transportType is not stdio unless its url passes. So a command entry with
-// a transportType other than stdio, beside a url clineURLAccepted passes, and a url entry with
-// transportType http or streamableHttp, are accepted and not listed. A url entry with
-// transportType stdio, or a command entry with a transportType other than stdio and no such url,
-// is not accepted. The two readers also differ on a command entry with no type and no
-// transportType other than stdio whose command or cwd is empty, or whose cwd is not a string:
-// the extension reads it as stdio, or as sse for a non-string cwd, while the CLI's stdio form
-// refuses it and its url form loads it when the url passes. Such an entry beside a url
-// clineURLAccepted passes is accepted and not listed, and with transportType stdio, a type, or
-// no such url, it is not accepted. Nor is an entry with a type outside stdio, sse and
-// streamableHttp, a type of stdio with no non-empty command, a type of sse or streamableHttp
-// with no url, or neither a command nor a url, such as one with only serverUrl or httpUrl, which
-// both readers ignore.
-func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, accepted bool) {
+// In both forms transportType must be absent or one of the CLI's stdio, sse, http and
+// streamableHttp, as the CLI's enum requires even beside a type. Every field either schema declares must also hold the type that schema requires, so a field
+// only one reader declares, such as autoApprove, args or env on a url entry, is checked as if
+// both did: keys match exactly, a JSON null is refused in any declared field or element,
+// autoApprove must be an array of strings, remoteConfigured and disabled booleans, metadata an
+// object, and oauth and oauthClient must pass clineOAuthAccepted and clineOAuthClientAccepted.
+// cwd is not read on a url entry and timeout not at all, because both readers drop the first and
+// turn any value of the second into a number. An entry in the nested transport form is not
+// listed, unless both readers' nested form refuses its transport, such as a string, in which case
+// it is checked as a flat entry, as both readers' unions try the flat forms next and drop the
+// transport key. Every other entry is not listed, and extractClineSettings counts it.
+func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	keys, ok := clineObject(value)
 	if !ok || !clineCommonFieldsAccepted(keys) {
-		return rawServerEntry{}, false, false
+		return rawServerEntry{}, false
 	}
-	if raw, nested := keys["transport"]; nested {
-		switch clineNestedTransport(raw) {
-		case nestedBothAccept:
-			return rawServerEntry{}, false, true
-		case nestedUnconfirmed:
-			return rawServerEntry{}, false, false
-		}
-		// Both readers' nested form refuses it, so their z.union goes on to the flat forms, which
-		// drop the transport key as an undeclared one.
+	if raw, nested := keys["transport"]; nested && clineNestedTransport(raw) != nestedBothRefuse {
+		return rawServerEntry{}, false
 	}
 	typ, hasType, typeOK := clineString(keys, "type")
 	command, hasCommand, commandOK := clineString(keys, "command")
@@ -144,48 +113,32 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 	env, envOK := clineStringMap(keys, "env")
 	_, headersOK := clineStringMap(keys, "headers")
 	legacy, hasLegacy, legacyOK := clineString(keys, "transportType")
-	disabled, _ := clineBool(keys, "disabled")
 	if !typeOK || !commandOK || !urlOK || !argsOK || !envOK || !headersOK || !legacyOK ||
 		(hasLegacy && legacy != "stdio" && legacy != "sse" && legacy != "http" &&
 			legacy != "streamableHttp") {
-		return rawServerEntry{}, false, false
+		return rawServerEntry{}, false
 	}
-	// Where the readers differ on a transportType, as clineServerEntry describes.
+	// transportType changes nothing beside a type; without one the readers can differ on it.
 	legacyDecides := !hasType && hasLegacy
+	disabled, _ := clineBool(keys, "disabled")
 	out := rawServerEntry{Args: args, Disabled: disabled}
 	switch {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
-		urlAccepted := hasURL && clineURLAccepted(url)
-		if legacyDecides && legacy != "stdio" {
-			return rawServerEntry{}, false, urlAccepted
-		}
-		// The CLI's stdio form refuses an empty or non-string cwd. With no type and no
-		// transportType, its url form then loads the entry when the url passes, while the
-		// extension reads it as stdio or, for a non-string cwd, as sse.
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
-		if !cwdOK || (hasCwd && cwd == "") {
-			return rawServerEntry{}, false, !hasType && !hasLegacy && urlAccepted
+		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") {
+			return rawServerEntry{}, false
 		}
 		out.Command, out.Type = command, "stdio"
-	case hasURL && clineURLAccepted(url) && (typ == "sse" || (!hasType && !hasCommand)):
+	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) &&
+		(typ == "sse" || (!hasType && !hasCommand)):
 		if legacyDecides && legacy != "sse" {
-			return rawServerEntry{}, false, legacy != "stdio"
-		}
-		if clineURLTrimmed(url) {
-			return rawServerEntry{}, false, true
+			return rawServerEntry{}, false
 		}
 		out.URL, out.Type = url, "sse"
-	case hasURL && clineURLAccepted(url) && typ == "streamableHttp":
-		if clineURLTrimmed(url) {
-			return rawServerEntry{}, false, true
-		}
+	case hasURL && clineURLAccepted(url) && !clineURLTrimmed(url) && typ == "streamableHttp":
 		out.URL, out.Type = url, "streamableHttp"
-	case hasCommand && command == "" && !hasType && hasURL && clineURLAccepted(url):
-		// The extension's forms take an empty command, the CLI's stdio form refuses it and its url
-		// form loads the entry unless transportType is stdio.
-		return rawServerEntry{}, false, legacy != "stdio"
 	default:
-		return rawServerEntry{}, false, false
+		return rawServerEntry{}, false
 	}
 	if len(env) > 0 {
 		out.Env = make(map[string]any, len(env))
@@ -193,7 +146,7 @@ func clineServerEntry(value json.RawMessage) (entry rawServerEntry, listed, acce
 			out.Env[envKey] = envValue
 		}
 	}
-	return out, true, true
+	return out, true
 }
 
 // clineCommonFieldsAccepted checks the fields both entry forms share, as clineServerEntry

@@ -144,7 +144,8 @@ func TestGeneratedProfileConfigsAreFound(t *testing.T) {
 // ~/.cline/data/settings/cline_mcp_settings.json on every platform, with JSON.parse. A server in
 // the flat form is listed as client cline. A server in the nested transport form Cline 4 also
 // accepts is not read, and is counted as a skipped entry, so its siblings read scan_complete = 0.
-// An entry both readers reject makes them load nothing, so the file is parse_failed.
+// An entry outside the listed forms is counted, even one both readers reject, which makes them
+// load nothing: its siblings read scan_complete = 0.
 // A comment makes the file one Cline cannot parse, so it lists nothing. Cline 4 requires the
 // mcpServers envelope, so a servers envelope or a flat document is parse_failed and lists nothing.
 // Both readers pass the text as read to JSON.parse, which refuses a leading byte-order mark, so a
@@ -161,7 +162,7 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 		{"nested beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
 			`"nested":{"transport":{"type":"stdio","command":"npx"}}}}`, false, 1, true},
 		{"rejected entry beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
-			`"bad":{"type":"http","url":"https://example.test/mcp"}}}`, false, 0, false},
+			`"bad":{"type":"http","url":"https://example.test/mcp"}}}`, false, 1, true},
 		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"byte-order mark", "\ufeff" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
 		{"servers envelope", `{"servers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
@@ -217,11 +218,10 @@ func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
 }
 
 // TestClineSharedSettingsTransports: a Cline 4 server is listed with the transport both of
-// Cline 4's readers give it. Both readers validate the whole mcpServers record and load nothing
-// when one entry fails, so an entry outside the forms they both accept makes the file
-// parse_failed and its sibling is not listed. A nested entry both accept is counted and its
-// sibling listed with scan_complete = 0. A url with no type is sse, because both readers try the
-// sse form first, whatever the url's path.
+// Cline 4's readers give it. Every entry outside the forms the table confirms both readers load
+// the same way, nested entries included, is counted and its sibling listed with
+// scan_complete = 0, even where both readers refuse it and so load nothing from the file. A url
+// with no type is sse, because both readers try the sse form first, whatever the url's path.
 func TestClineSharedSettingsTransports(t *testing.T) {
 	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
 	for _, tc := range []struct {
@@ -231,7 +231,7 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"url with type sse", `{"type":"sse","url":"https://example.test/mcp"}`, "sse"},
 		{"url with type streamableHttp", `{"type":"streamableHttp","url":"https://example.test/sse"}`, "http"},
 		{"command without a type", `{"command":"npx","args":["y"]}`, "stdio"},
-		{"type http", `{"type":"http","url":"https://example.test/mcp"}`, ""},
+		{"type http", `{"type":"http","url":"https://example.test/mcp"}`, "counted"},
 		{"command and url", `{"command":"npx","url":"https://example.test/mcp"}`, "stdio"},
 		// The legacy transportType: both readers let a type decide; without one, the extension
 		// reads a url entry as sse and a command entry as stdio whatever it says, and the CLI maps
@@ -239,14 +239,14 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"legacy transportType http on a url", `{"transportType":"http","url":"https://example.test/mcp"}`, "counted"},
 		{"legacy transportType streamableHttp on a url", `{"transportType":"streamableHttp","url":"https://example.test/mcp"}`, "counted"},
 		{"legacy transportType sse on a url", `{"transportType":"sse","url":"https://example.test/mcp"}`, "sse"},
-		{"legacy transportType stdio on a url", `{"transportType":"stdio","url":"https://example.test/mcp"}`, ""},
+		{"legacy transportType stdio on a url", `{"transportType":"stdio","url":"https://example.test/mcp"}`, "counted"},
 		{"legacy transportType stdio on a command", `{"transportType":"stdio","command":"npx"}`, "stdio"},
-		{"legacy transportType sse on a command", `{"transportType":"sse","command":"npx"}`, ""},
+		{"legacy transportType sse on a command", `{"transportType":"sse","command":"npx"}`, "counted"},
 		{"legacy transportType http on a command and url", `{"transportType":"http","command":"npx","url":"https://example.test/mcp"}`, "counted"},
 		{"legacy transportType beside a type", `{"type":"streamableHttp","transportType":"sse","url":"https://example.test/mcp"}`, "http"},
 		{"legacy transportType beside type stdio", `{"type":"stdio","transportType":"http","command":"npx"}`, "stdio"},
-		{"legacy transportType outside the CLI's", `{"transportType":"websocket","command":"npx"}`, ""},
-		{"legacy transportType not a string", `{"transportType":1,"command":"npx"}`, ""},
+		{"legacy transportType outside the CLI's", `{"transportType":"websocket","command":"npx"}`, "counted"},
+		{"legacy transportType not a string", `{"transportType":1,"command":"npx"}`, "counted"},
 		{"legacy transportType on a nested entry", `{"transport":{"type":"stdio","command":"npx"},"transportType":"x"}`, "counted"},
 		// Both readers' nested form refuses a transport that is not a valid nested one, and their
 		// unions go on to the flat forms, which drop the key.
@@ -254,103 +254,111 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"string transport on a command", `{"transport":"stdio","command":"npx"}`, "stdio"},
 		{"nested type http beside a flat url", `{"transport":{"type":"http"},"type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
 		{"nested without a command beside a flat command", `{"transport":{"type":"stdio"},"command":"npx"}`, "stdio"},
-		{"string transport alone", `{"transport":"sse"}`, ""},
+		{"string transport alone", `{"transport":"sse"}`, "counted"},
 		// Only the CLI refuses an empty nested cwd, and both may accept a url outside the
 		// confirmed form, so the flat form is not read in place of either.
-		{"nested empty cwd beside a flat url", `{"transport":{"type":"stdio","command":"npx","cwd":""},"url":"https://example.test/mcp"}`, ""},
-		{"nested unconfirmed url beside a flat command", `{"transport":{"type":"sse","url":"sse"},"command":"npx"}`, ""},
-		{"env value not a string", `{"command":"npx","env":{"A":1}}`, ""},
-		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, ""},
+		{"nested empty cwd beside a flat url", `{"transport":{"type":"stdio","command":"npx","cwd":""},"url":"https://example.test/mcp"}`, "counted"},
+		{"nested unconfirmed url beside a flat command", `{"transport":{"type":"sse","url":"sse"},"command":"npx"}`, "counted"},
+		{"env value not a string", `{"command":"npx","env":{"A":1}}`, "counted"},
+		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, "counted"},
 		// No field the schemas declare is nullable, so null fails both readers.
-		{"null env value", `{"command":"npx","env":{"A":null}}`, ""},
-		{"null args element", `{"command":"npx","args":[null]}`, ""},
-		{"null type", `{"command":"npx","type":null}`, ""},
-		{"null disabled", `{"command":"npx","disabled":null}`, ""},
-		{"null cwd", `{"command":"npx","cwd":null}`, ""},
-		{"null url", `{"url":null,"command":"npx"}`, ""},
-		{"null header value", `{"url":"https://example.test/mcp","headers":{"A":null}}`, ""},
+		{"null env value", `{"command":"npx","env":{"A":null}}`, "counted"},
+		{"null args element", `{"command":"npx","args":[null]}`, "counted"},
+		{"null type", `{"command":"npx","type":null}`, "counted"},
+		{"null disabled", `{"command":"npx","disabled":null}`, "counted"},
+		{"null cwd", `{"command":"npx","cwd":null}`, "counted"},
+		{"null url", `{"url":null,"command":"npx"}`, "counted"},
+		{"null header value", `{"url":"https://example.test/mcp","headers":{"A":null}}`, "counted"},
 		// Keys match exactly, as zod matches them.
-		{"capitalised command", `{"Command":"npx"}`, ""},
+		{"capitalised command", `{"Command":"npx"}`, "counted"},
 		{"capitalised type", `{"url":"https://example.test/mcp","Type":"streamableHttp"}`, "sse"},
 		{"capitalised url beside a command", `{"command":"npx","URL":"https://example.test/mcp"}`, "stdio"},
 		{"capitalised env beside a command", `{"command":"npx","ENV":{"A":1}}`, "stdio"},
 		// An empty string is a present value, not an absent key.
-		{"empty type", `{"command":"npx","type":""}`, ""},
+		{"empty type", `{"command":"npx","type":""}`, "counted"},
 		// The CLI's stdio form refuses an empty command or cwd and a non-string cwd, and its url
 		// form then loads the entry, which the extension reads as stdio (or sse for a non-string
 		// cwd), so the entry is counted, unless transportType stdio or a type makes the CLI's url
 		// form refuse it too.
 		{"empty command beside a url", `{"command":"","url":"https://example.test/mcp"}`, "counted"},
 		{"empty command beside a url with transportType sse", `{"command":"","transportType":"sse","url":"https://example.test/mcp"}`, "counted"},
-		{"empty command beside a url with transportType stdio", `{"command":"","transportType":"stdio","url":"https://example.test/mcp"}`, ""},
-		{"empty command beside a url with type stdio", `{"command":"","type":"stdio","url":"https://example.test/mcp"}`, ""},
-		{"empty command beside an unconfirmed url", `{"command":"","url":"sse"}`, ""},
-		{"empty cwd", `{"command":"npx","cwd":""}`, ""},
+		{"empty command beside a url with transportType stdio", `{"command":"","transportType":"stdio","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with type stdio", `{"command":"","type":"stdio","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside an unconfirmed url", `{"command":"","url":"sse"}`, "counted"},
+		{"empty cwd", `{"command":"npx","cwd":""}`, "counted"},
 		{"empty cwd beside a url", `{"command":"npx","cwd":"","url":"https://example.test/mcp"}`, "counted"},
 		{"numeric cwd beside a url", `{"command":"npx","cwd":1,"url":"https://example.test/mcp"}`, "counted"},
 		{"empty cwd beside a url with transportType sse", `{"command":"npx","transportType":"sse","cwd":"","url":"https://example.test/mcp"}`, "counted"},
-		{"empty cwd beside a url with transportType stdio", `{"command":"npx","transportType":"stdio","cwd":"","url":"https://example.test/mcp"}`, ""},
-		{"empty cwd beside a url with type stdio", `{"command":"npx","type":"stdio","cwd":"","url":"https://example.test/mcp"}`, ""},
-		{"numeric cwd without a url", `{"command":"npx","cwd":1}`, ""},
+		{"empty cwd beside a url with transportType stdio", `{"command":"npx","transportType":"stdio","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with type stdio", `{"command":"npx","type":"stdio","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"numeric cwd without a url", `{"command":"npx","cwd":1}`, "counted"},
 		// Neither reader declares cwd on a url entry, so both drop it whatever it holds.
 		{"url with a numeric cwd", `{"url":"https://example.test/mcp","cwd":123}`, "sse"},
 		// Both readers load a nested entry they accept, so it is counted and its sibling listed.
 		{"nested stdio", `{"transport":{"type":"stdio","command":"npx"},"autoApprove":[],"timeout":"x"}`, "counted"},
-		{"nested without a command", `{"transport":{"type":"stdio"}}`, ""},
-		{"nested type http", `{"transport":{"type":"http","url":"https://example.test/mcp"}}`, ""},
-		{"autoApprove not an array", `{"command":"npx","autoApprove":"all"}`, ""},
-		{"remoteConfigured not a boolean", `{"command":"npx","remoteConfigured":1}`, ""},
-		{"metadata not an object", `{"command":"npx","metadata":[]}`, ""},
+		{"nested without a command", `{"transport":{"type":"stdio"}}`, "counted"},
+		{"nested type http", `{"transport":{"type":"http","url":"https://example.test/mcp"}}`, "counted"},
+		{"autoApprove not an array", `{"command":"npx","autoApprove":"all"}`, "counted"},
+		{"remoteConfigured not a boolean", `{"command":"npx","remoteConfigured":1}`, "counted"},
+		{"metadata not an object", `{"command":"npx","metadata":[]}`, "counted"},
 		// oauth and oauthClient as the CLI's schemas check them; the extension accepts any.
 		{"empty oauth", `{"url":"https://example.test/mcp","oauth":{}}`, "sse"},
 		{"oauth as the CLI writes it", `{"type":"streamableHttp","url":"https://example.test/mcp",` +
 			`"oauth":{"tokens":{"access_token":"x"},"clientInformation":{},"codeVerifier":"v",` +
 			`"redirectUrl":"http://127.0.0.1:1456/callback","lastAuthenticatedAt":1760000000000,` +
 			`"authorizationRequired":false,"other":null},"oauthClient":{"clientId":"id","clientSecret":"s"}}`, "http"},
-		{"oauth not an object", `{"url":"https://example.test/mcp","oauth":"x"}`, ""},
-		{"null oauth", `{"url":"https://example.test/mcp","oauth":null}`, ""},
-		{"oauth tokens not an object", `{"url":"https://example.test/mcp","oauth":{"tokens":[]}}`, ""},
-		{"oauth redirectUrl not a url", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"cb"}}`, ""},
-		{"oauth lastAuthenticatedAt fractional", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":1.5}}`, ""},
-		{"oauth lastAuthenticatedAt zero", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":0}}`, ""},
-		{"oauth lastAuthenticatedAt unsafe", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":9007199254740992}}`, ""},
-		{"oauth authorizationRequired not a boolean", `{"url":"https://example.test/mcp","oauth":{"authorizationRequired":"yes"}}`, ""},
-		{"oauthClient without a clientId", `{"url":"https://example.test/mcp","oauthClient":{}}`, ""},
-		{"oauthClient empty clientSecret", `{"url":"https://example.test/mcp","oauthClient":{"clientId":"a","clientSecret":""}}`, ""},
+		{"oauth not an object", `{"url":"https://example.test/mcp","oauth":"x"}`, "counted"},
+		{"null oauth", `{"url":"https://example.test/mcp","oauth":null}`, "counted"},
+		{"oauth tokens not an object", `{"url":"https://example.test/mcp","oauth":{"tokens":[]}}`, "counted"},
+		{"oauth redirectUrl not a url", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"cb"}}`, "counted"},
+		{"oauth lastAuthenticatedAt fractional", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":1.5}}`, "counted"},
+		{"oauth lastAuthenticatedAt zero", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":0}}`, "counted"},
+		{"oauth lastAuthenticatedAt unsafe", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":9007199254740992}}`, "counted"},
+		{"oauth authorizationRequired not a boolean", `{"url":"https://example.test/mcp","oauth":{"authorizationRequired":"yes"}}`, "counted"},
+		{"oauthClient without a clientId", `{"url":"https://example.test/mcp","oauthClient":{}}`, "counted"},
+		{"oauthClient empty clientSecret", `{"url":"https://example.test/mcp","oauthClient":{"clientId":"a","clientSecret":""}}`, "counted"},
 		{"oauth on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauth":{"lastError":"e"}}`, "counted"},
-		{"invalid oauthClient on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauthClient":{"clientId":1}}`, ""},
-		{"null entry", `null`, ""},
+		{"invalid oauthClient on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauthClient":{"clientId":1}}`, "counted"},
+		{"null entry", `null`, "counted"},
 		// The stdio form of both readers refuses a type of sse or streamableHttp, and their url
 		// forms ignore a command string beside it.
 		{"command with type sse", `{"command":"npx","type":"sse","url":"https://example.test/mcp"}`, "sse"},
 		{"command with type streamableHttp", `{"command":"npx","type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
 		{"empty command with type sse", `{"command":"","type":"sse","url":"https://example.test/mcp"}`, "sse"},
-		{"command not a string with type sse", `{"command":1,"type":"sse","url":"https://example.test/mcp"}`, ""},
-		{"command with type sse and no url", `{"command":"npx","type":"sse"}`, ""},
+		{"command not a string with type sse", `{"command":1,"type":"sse","url":"https://example.test/mcp"}`, "counted"},
+		{"command with type sse and no url", `{"command":"npx","type":"sse"}`, "counted"},
+		// A field only one reader declares, with a type that reader refuses: one reader loads the
+		// file and the other does not, so the entry is counted and its sibling listed.
+		{"url entry with a numeric command", `{"type":"sse","url":"https://example.test/mcp","command":1}`, "counted"},
+		{"url entry with a null args element", `{"url":"https://example.test/mcp","args":[null]}`, "counted"},
+		{"url entry with a numeric env value", `{"url":"https://example.test/mcp","env":{"A":1}}`, "counted"},
+		{"url entry with a numeric autoApprove element", `{"url":"https://example.test/mcp","autoApprove":[1]}`, "counted"},
+		{"url entry with remoteConfigured a string", `{"url":"https://example.test/mcp","remoteConfigured":"yes"}`, "counted"},
+		{"stdio entry with a numeric url", `{"type":"stdio","command":"npx","url":1}`, "counted"},
 		{"empty name", "", "counted"},
 		// Both readers require a url the WHATWG URL constructor accepts; only a small form of
 		// one is confirmed.
-		{"url not a url", `{"url":"example.test/mcp"}`, ""},
-		{"url port out of range", `{"url":"https://example.test:99999/mcp"}`, ""},
-		{"url host not an IPv4 address", `{"url":"https://999.1.1.1/mcp"}`, ""},
+		{"url not a url", `{"url":"example.test/mcp"}`, "counted"},
+		{"url port out of range", `{"url":"https://example.test:99999/mcp"}`, "counted"},
+		{"url host not an IPv4 address", `{"url":"https://999.1.1.1/mcp"}`, "counted"},
 		// WHATWG fails an IPv4 part with a sign.
-		{"url IPv4 part negative", `{"url":"http://-1.0.0.1"}`, ""},
-		{"url IPv4 inner part negative", `{"url":"http://1.-2.3.4"}`, ""},
-		{"url IPv4 part negative zero", `{"url":"http://-0.0.0.1"}`, ""},
-		{"nested url IPv4 part negative", `{"transport":{"type":"sse","url":"http://-1.0.0.1"}}`, ""},
+		{"url IPv4 part negative", `{"url":"http://-1.0.0.1"}`, "counted"},
+		{"url IPv4 inner part negative", `{"url":"http://1.-2.3.4"}`, "counted"},
+		{"url IPv4 part negative zero", `{"url":"http://-0.0.0.1"}`, "counted"},
+		{"nested url IPv4 part negative", `{"transport":{"type":"sse","url":"http://-1.0.0.1"}}`, "counted"},
 		// zod 4.3.6's url() trims the value before the WHATWG URL constructor reads it, so both
 		// readers load a url with leading or trailing whitespace. A flat one is counted, not
 		// listed, and a nested one is counted as any accepted nested entry.
 		{"url with a leading space", `{"url":" https://example.test/mcp"}`, "counted"},
 		{"url with a trailing newline and a type", `{"type":"streamableHttp","url":"https://example.test/mcp\n"}`, "counted"},
 		{"url with a leading space and transportType http", `{"transportType":"http","url":" https://example.test/mcp"}`, "counted"},
-		{"url with an inner space", `{"url":"https://example .test/mcp"}`, ""},
+		{"url with an inner space", `{"url":"https://example .test/mcp"}`, "counted"},
 		{"url with a leading no-break space", `{"url":"\u00a0https://example.test/mcp"}`, "counted"},
-		{"url with a trailing next line", `{"url":"https://example.test/mcp\u0085"}`, ""},
-		{"url that is only spaces", `{"url":"  "}`, ""},
+		{"url with a trailing next line", `{"url":"https://example.test/mcp\u0085"}`, "counted"},
+		{"url that is only spaces", `{"url":"  "}`, "counted"},
 		{"nested url with a leading space", `{"transport":{"type":"sse","url":" https://example.test/mcp"}}`, "counted"},
 		{"oauth redirectUrl with a trailing space", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"http://127.0.0.1:1456/callback "}}`, "sse"},
-		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, ""},
+		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, "counted"},
 		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
 		{"url with a single-label host", `{"type":"streamableHttp","url":"http://localhost/mcp"}`, "http"},
 		{"url on a command entry is not checked", `{"command":"npx","url":"not a url"}`, "stdio"},
@@ -381,12 +389,6 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 				}
 			}
 			switch tc.transport {
-			case "":
-				if server != nil || flat != nil || skipped != 0 || parseFailed != 1 {
-					t.Errorf("server listed = %v, flat listed = %v, skipped = %d, parse_failed = %d; "+
-						"want nothing listed, 0 skipped and one parse_failed", server != nil, flat != nil,
-						skipped, parseFailed)
-				}
 			case "counted":
 				if server != nil || flat == nil || flat.ScanComplete || skipped != 1 || parseFailed != 0 {
 					t.Errorf("server listed = %v, flat = %+v, skipped = %d, parse_failed = %d; "+
