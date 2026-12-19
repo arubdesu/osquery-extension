@@ -18,7 +18,7 @@ A query for an advisory can therefore give a false positive for a package that i
 
 ### Package names
 
-`package_name` is the name as the lock file writes it, never rewritten. uv writes every name normalized, as PEP 503 defines it: lowercase, with each run of `-`, `_` and `.` replaced by one `-`. Poetry writes the name as the package's metadata declares it, and pipenv writes it as it resolved it, usually normalized. Core `python_packages` reports the name a package's own metadata declares, such as `PyYAML` or `typing_extensions`, so compare names normalized on both sides. osquery's SQLite has no regular expressions, and this form matches every name that has no run of two separators, such as `a._b`:
+`package_name` is the name as the lock file writes it, never rewritten. uv writes every name normalized, as PEP 503 defines it: lowercase, with each run of `-`, `_` and `.` replaced by one `-`. Poetry writes the name as the package's metadata declares it, and pipenv writes it as it resolved it, usually normalized. Core `python_packages` reports the name a package's own metadata declares, such as `PyYAML` or `typing_extensions`, so compare names normalized on both sides. osquery's SQLite has no regular expressions, and this form normalizes a name only when it has no run of two or more separators. It writes `a._b` as `a--b`, where PEP 503 gives `a-b`, so a name with such a run, which Poetry and pipenv may write, is compared with a PEP 503 implementation such as `packaging.utils.canonicalize_name` instead:
 
 ```sql
 lower(replace(replace(package_name, '_', '-'), '.', '-'))
