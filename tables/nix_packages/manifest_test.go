@@ -86,23 +86,36 @@ func TestParseManifestVersions1And2(t *testing.T) {
 	}
 }
 
+// TestParseManifestFractionalVersion: json.value("version", 0) converts a double with get<int>,
+// which truncates it toward zero, so 2.0, 2.9 and 20e-1 are read as version 2.
+func TestParseManifestFractionalVersion(t *testing.T) {
+	for _, version := range []string{"2.0", "2.9", "20e-1"} {
+		data := `{"version":` + version + `,"elements":[` + element([]string{ripgrepPath}, "") + `]}`
+		result := parseManifest([]byte(data), testStore)
+		if len(result.Entries) != 1 || result.VersionUnmodeled || result.Entries[0].FormatVersion != "2" {
+			t.Errorf("version %s: %+v", version, result)
+		}
+	}
+}
+
 // TestParseManifestRefusals: each manifest the ProfileManifest constructor refuses lists nothing.
 func TestParseManifestRefusals(t *testing.T) {
 	good := element([]string{ripgrepPath}, "")
 	for name, test := range map[string]struct{ data, want string }{
-		"version 4":            {`{"version":4,"elements":[]}`, "unsupported"},
-		"no version":           {`{"elements":[]}`, "unsupported"},
-		"version string":       {`{"version":"3"}`, "malformed"},
-		"version float":        {`{"version":3.0}`, "version_unmodeled"},
-		"not json":             {`{"version":3`, "malformed"},
-		"element not object":   {`{"version":3,"elements":{"a":1}}`, "malformed"},
-		"no active":            {`{"version":3,"elements":{"a":{"storePaths":[]}}}`, "malformed"},
-		"active a number":      {`{"version":3,"elements":{"a":{"active":1,"storePaths":[]}}}`, "malformed"},
-		"priority a string":    {`{"version":3,"elements":{"a":{"active":true,"priority":"5"}}}`, "malformed"},
-		"version past 32 bits": {`{"version":4294967299,"elements":[]}`, "version_unmodeled"},
-		"store path invalid":   {`{"version":3,"elements":{"a":` + element([]string{testStore + "/e-x"}, "") + `}}`, "malformed"},
-		"store path not text":  {`{"version":3,"elements":{"a":{"active":true,"storePaths":[1]}}}`, "malformed"},
-		"other store":          {`{"version":3,"elements":{"a":` + element([]string{"/opt/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
+		"version 4":                  {`{"version":4,"elements":[]}`, "unsupported"},
+		"no version":                 {`{"elements":[]}`, "unsupported"},
+		"version string":             {`{"version":"3"}`, "malformed"},
+		"version float past 32 bits": {`{"version":3e10}`, "version_unmodeled"},
+		"version float 0.9":          {`{"version":0.9}`, "unsupported"},
+		"not json":                   {`{"version":3`, "malformed"},
+		"element not object":         {`{"version":3,"elements":{"a":1}}`, "malformed"},
+		"no active":                  {`{"version":3,"elements":{"a":{"storePaths":[]}}}`, "malformed"},
+		"active a number":            {`{"version":3,"elements":{"a":{"active":1,"storePaths":[]}}}`, "malformed"},
+		"priority a string":          {`{"version":3,"elements":{"a":{"active":true,"priority":"5"}}}`, "malformed"},
+		"version past 32 bits":       {`{"version":4294967299,"elements":[]}`, "version_unmodeled"},
+		"store path invalid":         {`{"version":3,"elements":{"a":` + element([]string{testStore + "/e-x"}, "") + `}}`, "malformed"},
+		"store path not text":        {`{"version":3,"elements":{"a":{"active":true,"storePaths":[1]}}}`, "malformed"},
+		"other store":                {`{"version":3,"elements":{"a":` + element([]string{"/opt/store/0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-x"}, "") + `}}`, "unmodeled"},
 		// parseStorePath refuses a path whose canonical form's last component is not a store path
 		// name, and an empty or relative one, whatever the store directory.
 		"store directory":            {`{"version":3,"elements":{"a":` + element([]string{ripgrepPath, testStore + "/"}, "") + `}}`, "malformed"},

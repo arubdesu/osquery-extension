@@ -99,8 +99,13 @@ func TestParseLockRealFixtures(t *testing.T) {
 func TestParseLockVersions(t *testing.T) {
 	body := `"nodes":{"root":{}},"root":"root"`
 	for version, want := range map[string]string{
-		`7`: "ok", `5`: "unmodeled", `6`: "unmodeled", `7.0`: "unmodeled", `true`: "unmodeled",
-		`1e1`: "unmodeled", `8`: "unsupported", `4`: "unsupported", `-7`: "unsupported", ``: "unsupported",
+		`7`: "ok", `5`: "unmodeled", `6`: "unmodeled", `true`: "unmodeled",
+		// get<int> truncates a double toward zero, so these read as 7, 10, 6, 5 or 0.
+		`7.0`: "ok", `7.9`: "ok", `0.7e1`: "ok", `70e-1`: "ok", `7E0`: "ok", `1e1`: "unsupported",
+		`6.9`: "unmodeled", `5.1`: "unmodeled", `-0.5`: "unsupported", `1e-400`: "unsupported",
+		// static_cast<int> of a double whose truncation is outside 32 bits is undefined.
+		`2147483648.0`: "unmodeled", `-2147483649.5`: "unmodeled", `1e10`: "unmodeled",
+		`2147483647.9`: "unsupported", `8`: "unsupported", `4`: "unsupported", `-7`: "unsupported", ``: "unsupported",
 		`"7"`: "malformed", `null`: "malformed", `[7]`: "malformed", `{}`: "malformed",
 		// get<int> wraps an integer outside 32 bits, so 2^32+7 and -(2^32)+7 read as 7.
 		`4294967303`: "unmodeled", `-4294967289`: "unmodeled", `2147483647`: "unsupported",

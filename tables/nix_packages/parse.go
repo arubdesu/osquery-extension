@@ -115,6 +115,9 @@ var (
 	attrPathRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 	// integerRe is a JSON number written as a non-negative integer that fits in 63 bits.
 	integerRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,17})$`)
+	// jsonFractionRe is a JSON number written with a fraction, an exponent or both, which
+	// nlohmann::json reads as a double.
+	jsonFractionRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)$`)
 	// nix32Alphabet is the alphabet of a store path's hash part (StorePath in
 	// src/libstore/path.cc): digits and lowercase letters other than e, o, u and t.
 	nix32Alphabet = "0123456789abcdfghijklmnpqrsvwxyz"

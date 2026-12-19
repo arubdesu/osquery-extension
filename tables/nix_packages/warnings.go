@@ -58,8 +58,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockUnsupported: "this flake.lock declares a version outside 5 to 7, which Nix refuses, so " +
 		"none of its inputs are listed",
 	warnLockVersionUnmodeled: "this flake.lock declares version 5 or 6, or writes its version as a " +
-		"number with a fraction or an exponent, a boolean or an integer outside 32 bits, which " +
-		"Nix converts and this table does not, so none of its inputs are listed",
+		"boolean, an integer outside 32 bits or a number with a fraction or an exponent that " +
+		"truncates outside 32 bits, which Nix converts and this table does not, so none of its " +
+		"inputs are listed",
 	warnLockUnmodeled: "this flake.lock nests deeper than this table reads, so whether Nix " +
 		"reads it the same way is not established and none of its inputs are listed",
 	warnValuesUnchecked: "inputs in this flake.lock have a type, attribute or value this table " +
@@ -93,9 +94,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"are listed",
 	warnManifestUnsupported: "this manifest.json declares a version outside 1 to 3, which Nix " +
 		"refuses, so none of this profile's packages are listed",
-	warnManifestVersionUnmodeled: "this manifest.json writes its version as a number with a " +
-		"fraction or an exponent, a boolean or an integer outside 32 bits, which Nix converts and " +
-		"this table does not, so none of this profile's packages are listed",
+	warnManifestVersionUnmodeled: "this manifest.json writes its version as a boolean, an integer " +
+		"outside 32 bits or a number with a fraction or an exponent that truncates outside 32 " +
+		"bits, which Nix converts and this table does not, so none of this profile's packages " +
+		"are listed",
 	warnManifestUnmodeled: "this manifest.json is in a form this table does not read as Nix reads " +
 		"it, such as a store path in another store, so none of this profile's packages are listed",
 	warnManifestSourceUnchecked: "elements of this manifest.json name a flake reference or " +

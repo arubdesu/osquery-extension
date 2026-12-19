@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"slices"
 	"sort"
@@ -16,9 +17,10 @@ import (
 //   - The file is parsed with nlohmann::json, and `version` is read with json.value("version", 0),
 //     so a file that is not an object, or whose version is a string, null, an array or an object,
 //     is refused, a missing version is 0, and only 5 to 7 are read. Version 7 is the only one
-//     LockFile::toJSON writes and the only one this table lists. 5 and 6, and a version written as
-//     a non-integer number, a boolean or an integer outside 32 bits, which nlohmann converts to an
-//     int, are counted and list nothing.
+//     LockFile::toJSON writes and the only one this table lists. A version written with a fraction
+//     or an exponent is truncated toward zero, as get<int> does. 5 and 6, and a version written as
+//     a boolean, an integer outside 32 bits or a double whose truncation is outside 32 bits, are
+//     counted and list nothing.
 //   - `root` names the root node and must be a string. The root node's `inputs` are followed, and
 //     each input's node is read, and its own inputs followed, the first time a string reference
 //     reaches it. A node only `follows` arrays name, or that no input reaches, is never read.
@@ -78,13 +80,12 @@ func parseLock(data []byte) lockResult {
 	if !isObject {
 		return lockResult{Malformed: true}
 	}
-	switch versionForm(top["version"], 7) {
+	switch kind, number := versionForm(top["version"], 7); kind {
 	case versionMalformed:
 		return lockResult{Malformed: true}
 	case versionUnmodeled:
 		return lockResult{VersionUnmodeled: true}
 	case versionOther:
-		number := versionNumber(top["version"])
 		if number >= 5 && number <= 7 {
 			return lockResult{VersionUnmodeled: true}
 		}
@@ -798,29 +799,32 @@ const (
 	versionMalformed
 )
 
-// versionForm classifies a `version` member as json.value("version", 0) reads it: absent is 0, a
-// number or boolean is converted to an int, and anything else throws. A version written as an
-// integer that fits in 32 bits is compared with want. A boolean, a number written with a fraction
-// or an exponent, and an integer outside 32 bits, which the conversion wraps, are unmodeled.
-func versionForm(raw json.RawMessage, want int64) versionKind {
+// versionForm classifies a `version` member as json.value("version", 0) reads it, and returns the
+// int it reads: absent is 0, a number or boolean is converted to an int by get<int>, and anything
+// else throws. get<int> in nlohmann::json 3.12.0 (from_json in detail/conversions/from_json.hpp)
+// converts with static_cast, so a number written with a fraction or an exponent, which nlohmann
+// reads as a double, is truncated toward zero, and is read when that fits in 32 bits, where the
+// conversion is defined. A boolean, a double whose truncation does not fit in 32 bits, and an
+// integer outside 32 bits, which the conversion wraps, are unmodeled.
+func versionForm(raw json.RawMessage, want int64) (versionKind, int64) {
 	text := string(bytes.TrimSpace(raw))
-	_, fits := int32Value(text)
+	value, fits := int32Value(text)
+	if !fits {
+		value, fits = truncatedInt32(text)
+	}
 	switch {
 	case text == "":
-		return versionOther
+		return versionOther, 0
 	case text == "true" || text == "false":
-		return versionUnmodeled
-	case fits && strings.HasPrefix(text, "-"):
-		return versionOther
+		return versionUnmodeled, 0
+	case fits && value == want:
+		return versionWanted, value
 	case fits:
-		if versionNumber(raw) == want {
-			return versionWanted
-		}
-		return versionOther
+		return versionOther, value
 	case text[0] == '-' || (text[0] >= '0' && text[0] <= '9'):
-		return versionUnmodeled
+		return versionUnmodeled, 0
 	default:
-		return versionMalformed
+		return versionMalformed, 0
 	}
 }
 
@@ -835,21 +839,24 @@ func int32Value(text string) (int64, bool) {
 	return value, err == nil
 }
 
-// versionNumber is the value of a version versionForm reports as versionWanted or versionOther,
-// with an absent version as 0 and a negative one as -1.
-func versionNumber(raw json.RawMessage) int64 {
-	text := string(bytes.TrimSpace(raw))
-	if !integerRe.MatchString(text) {
-		if text == "" {
-			return 0
-		}
-		return -1
+// truncatedInt32 is the value static_cast<int> gives a JSON number written with a fraction or an
+// exponent, which nlohmann::json parses with strtod into a double, and reports whether it is one
+// whose truncation toward zero fits in 32 bits. strconv.ParseFloat rounds as strtod does, and a
+// number so small it rounds to zero is zero, as strtod gives. A number too large for a double is
+// refused before this, by classifyJSON.
+func truncatedInt32(text string) (int64, bool) {
+	if !jsonFractionRe.MatchString(text) {
+		return 0, false
 	}
-	var number int64
-	for _, digit := range text {
-		number = number*10 + int64(digit-'0')
+	number, err := strconv.ParseFloat(text, 64)
+	if err != nil && !(errors.Is(err, strconv.ErrRange) && number == 0) {
+		return 0, false
 	}
-	return number
+	truncated := math.Trunc(number)
+	if truncated < math.MinInt32 || truncated > math.MaxInt32 {
+		return 0, false
+	}
+	return int64(truncated), true
 }
 
 // jsonString decodes raw as a JSON string, and reports whether it is one.

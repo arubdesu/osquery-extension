@@ -74,13 +74,13 @@ func parseManifest(data []byte, storeDir string) manifestResult {
 	if !isObject {
 		return manifestResult{Malformed: true}
 	}
-	switch versionForm(top["version"], 0) {
+	kind, version := versionForm(top["version"], 0)
+	switch kind {
 	case versionMalformed:
 		return manifestResult{Malformed: true}
 	case versionUnmodeled:
 		return manifestResult{VersionUnmodeled: true}
 	}
-	version := versionNumber(top["version"])
 	if version < 1 || version > 3 {
 		return manifestResult{Unsupported: true}
 	}
