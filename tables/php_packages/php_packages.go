@@ -52,8 +52,9 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("source_file"),
 		// The Plugin API version of the Composer that wrote a lock file.
 		table.TextColumn("plugin_api_version"),
-		// remote, git or local, and the host Composer fetches the package from: the dist URL's,
-		// else the source URL's. The URL itself is never reported.
+		// remote, git or local, and the host of the recorded URL a fresh install with the merged
+		// settings takes first: the dist URL's, else the source URL's. The URL itself is never
+		// reported.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
 		// 1 when package_type is composer-plugin or composer-installer, in any case, 0 for any
