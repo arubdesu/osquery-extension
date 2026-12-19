@@ -72,10 +72,13 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		}
 		// GitHub-flavored Markdown recognizes a table only when the header is followed at once by
 		// a delimiter row with as many cells, so a header with a missing or narrower delimiter
-		// renders as a paragraph, not as a catalog.
+		// renders as a paragraph, not as a catalog. cmark-gfm's try_opening_table_block opens no
+		// table at a delimiter row indented four columns or more.
 		if wantDelimiter {
 			wantDelimiter = false
-			if cells := catalogCells(line); len(cells) != 3 || !delimiterRow(cells) {
+			delimiterColumns, _ := indentation(line)
+			if cells := catalogCells(line); delimiterColumns >= 4 || len(cells) != 3 ||
+				!delimiterRow(cells) {
 				t.Errorf("%s: catalog header is not followed by a three-cell delimiter row: %s",
 					readme, line)
 				paragraph = strings.TrimSpace(line) != ""

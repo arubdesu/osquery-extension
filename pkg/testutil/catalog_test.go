@@ -38,7 +38,7 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
 // end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
 // a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block, an indented code block or an HTML block, such as a comment, a <pre>
-// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row is not
+// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -49,6 +49,10 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	}{
 		{"outer pipes", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"no outer pipes", header + "`one` | the first sentence | none\n`two` | the second sentence | none\n", false},
+		// cmark-gfm opens no table at a delimiter row indented four columns or more.
+		{"delimiter indented four spaces", catalogHeader + "\n    | --- | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"delimiter indented a tab", catalogHeader + "\n\t| --- | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
+		{"delimiter indented three spaces", catalogHeader + "\n   | --- | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"delimiter without outer pipes", catalogHeader + "\n:--- | --- | ---:\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", false},
 		{"ended by a heading", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n## Next\n", false},
 		{"duplicate row without a leading pipe", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n`one` | a wrong sentence | none |\n", true},
