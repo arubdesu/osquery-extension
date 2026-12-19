@@ -132,7 +132,7 @@ One time budget covers every account, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` 
 
 ## Narrowing by user and project
 
-`WHERE user = 'alice'` reads only that account, including its `per-user` directory, and skips the system profiles, whose rows have no user. `WHERE project_path = '/nix/var/nix/profiles'` reads only that system directory, and a `project_path` in a home reads only that directory, as in [go_modules](../go_modules/README.md#narrowing-by-project).
+`WHERE user = 'alice'` reads only that account, including its `per-user` directory, and skips the system profiles, whose rows have no user. `WHERE project_path = '/nix/var/nix/profiles'` reads only that system directory, with no account or `per-user` directory. A `project_path` in a home reads only that directory, as in [go_modules](../go_modules/README.md#narrowing-by-project). A `project_path` inside a system profiles directory that the table does not report as a directory of its own, such as `/nix/var/nix/profiles/default`, or one written another way, is reported as a path outside every home.
 
 ## Example queries
 

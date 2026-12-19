@@ -111,7 +111,11 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 			}
 		}
 	}
-	found := scanner.DiscoverAll(ctx, clienter, userFilter, homePaths)
+	// A constraint that names only system directories reads no account.
+	var found []row
+	if pathFilter == nil || len(homePaths) > 0 {
+		found = scanner.DiscoverAll(ctx, clienter, userFilter, homePaths)
+	}
 	if pathFilter == nil || len(systemPaths) > 0 {
 		room := projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}
 		for _, r := range found {

@@ -38,11 +38,27 @@ type systemScope struct {
 // systemProfilesDir is the absolute system profiles directory.
 func systemProfilesDir() string { return filepath.Join(nixStateDir, systemProfilesRel) }
 
-// isSystemPath reports whether a path is the system profiles directory or inside it.
+// isSystemPath reports whether a path is one of the system profiles directories this table
+// reports as a project_path, written as it reports it. Any other path, one inside those
+// directories or written another way included, is left to the account scan, which reports it as
+// it reports a path outside every home.
 func isSystemPath(path string) bool {
-	root := systemProfilesDir()
-	rel, err := filepath.Rel(root, path)
-	return err == nil && filepath.IsLocal(rel) || path == root
+	return publishedSystemPath(path) != ""
+}
+
+// wantsPerUser reports whether the per-user directories are read: with no project_path
+// constraint, or with one that names the per-user directory or one inside it.
+func wantsPerUser(wanted map[string]struct{}) bool {
+	if wanted == nil {
+		return true
+	}
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	for path := range wanted {
+		if path == perUserDir || filepath.Dir(path) == perUserDir {
+			return true
+		}
+	}
+	return false
 }
 
 // systemRows lists the system profiles, then reports a stop for the budget or a cancellation.
@@ -71,7 +87,7 @@ func systemRows(scope systemScope) []row {
 			}
 		}
 	}
-	if !stopped {
+	if !stopped && wantsPerUser(scope.wanted) {
 		rows = append(rows, perUserRows(scope, want, proceed)...)
 	}
 	if stopped {

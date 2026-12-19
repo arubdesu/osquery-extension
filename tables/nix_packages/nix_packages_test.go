@@ -505,3 +505,39 @@ func TestProfilesTruncatedLimit(t *testing.T) {
 		t.Errorf("warnings = %s", got)
 	}
 }
+
+// countingClienter counts the osquery clients a query opens.
+type countingClienter struct {
+	inner utils.OsqueryClienter
+	opens int
+}
+
+func (counting *countingClienter) NewOsqueryClient() (utils.OsqueryClient, error) {
+	counting.opens++
+	return counting.inner.NewOsqueryClient()
+}
+
+// TestSystemPathConstraintSplit: a project_path inside a system profiles directory, or written
+// another way, is reported as the account scan reports a path outside every home, and one naming
+// only the system profiles directory reads no account and no per-user directory.
+func TestSystemPathConstraintSplit(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profiles := filepath.Join(nixStateDir, systemProfilesRel)
+	generationIn(t, profiles, "system", 42, "4y1x0nvzh0wd3vl5kq2bf7wxa1pnm6qs-darwin-system-26.11.4748a9b", "")
+	generationIn(t, filepath.Join(profiles, "per-user", "alice"), "profile", 3, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", "")
+	for _, path := range []string{filepath.Join(profiles, "default"), profiles + "/"} {
+		rows := run(t, roster(map[string]string{"alice": home}), constrained("project_path", path))
+		if len(rows) == 0 || len(warnings(rows)) != len(rows) {
+			t.Errorf("project_path %q: rows %v", path, rows)
+		}
+	}
+	counting := &countingClienter{inner: roster(map[string]string{"alice": home})}
+	rows := run(t, counting, constrained("project_path", profiles))
+	if generations := bySource(rows, sourceGeneration); len(generations) != 1 || counting.opens != 0 {
+		t.Errorf("%d osquery clients opened, rows %v", counting.opens, rows)
+	}
+}
