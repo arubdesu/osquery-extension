@@ -251,7 +251,9 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 	if json.Unmarshal(raw, &list) != nil {
 		return nil, formMalformed
 	}
+	// ProfileElement::storePaths is a StorePathSet, so a path listed twice is one path.
 	bases := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
 	for _, member := range list {
 		path, isString := jsonString(member)
 		if !isString {
@@ -264,6 +266,10 @@ func elementStorePaths(raw json.RawMessage, storeDir string) ([]string, form) {
 		if !validStoreBase(base) {
 			return nil, formMalformed
 		}
+		if seen[base] {
+			continue
+		}
+		seen[base] = true
 		bases = append(bases, base)
 	}
 	return bases, formModeled

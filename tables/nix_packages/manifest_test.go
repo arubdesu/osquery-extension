@@ -267,3 +267,12 @@ func TestParseManifestRefAndLastModified(t *testing.T) {
 		}
 	}
 }
+
+// TestParseManifestDuplicateStorePath: a store path an element lists twice is one row, as
+// ProfileElement::storePaths is a set.
+func TestParseManifestDuplicateStorePath(t *testing.T) {
+	data := `{"version":3,"elements":{"x":` + element([]string{ripgrepPath, ripgrepManPath, ripgrepPath}, "") + `}}`
+	if result := parseManifest([]byte(data), testStore); len(result.Entries) != 2 {
+		t.Errorf("%d entries, want 2", len(result.Entries))
+	}
+}
