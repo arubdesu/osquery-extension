@@ -15,7 +15,9 @@ const catalogHeader = "| Code | Sentence | Details |"
 // the table's warnSentences, disagree. Every row's Sentence cell must be byte-identical to that
 // code's sentence, because the README tells operators to match the sentence with LIKE, and
 // every code in sentences must have a row, so a new code cannot go undocumented. unreachable
-// names the codes the table can never emit, which need no row.
+// names the codes the table can never emit, which need no row. A catalog inside a fenced code
+// block, an indented code block or an HTML comment is literal text, not a table, and is not
+// checked.
 func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[K]string,
 	unreachable ...K) {
 	t.Helper()
@@ -25,9 +27,42 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	}
 	documented := make(map[K]bool)
 	tables := 0
+	// checkRow checks one row of a catalog table against sentences.
+	checkRow := func(line string) {
+		cells := catalogCells(line)
+		if len(cells) != 3 {
+			t.Errorf("%s: catalog row does not have three cells: %s", readme, line)
+			return
+		}
+		code := K(strings.Trim(cells[0], "`"))
+		want, known := sentences[code]
+		switch {
+		case documented[code]:
+			t.Errorf("%s: catalog documents %q more than once", readme, code)
+		case !known:
+			t.Errorf("%s: catalog documents %q, which has no sentence", readme, code)
+		case cells[1] != want:
+			t.Errorf("%s: catalog sentence for %q differs from warnSentences\n README: %s\n   code: %s",
+				readme, code, cells[1], want)
+		}
+		documented[code] = true
+	}
 	inTable, wantDelimiter := false, false
+	// fence is the opening run of an open fenced code block, and inComment is set inside an HTML
+	// comment. Both are literal text, so a header or row in them is not a table.
+	fence, inComment := "", false
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if inComment {
+			inComment = !strings.Contains(line, "-->")
+			continue
+		}
 		// GitHub-flavored Markdown recognizes a table only when the header is followed at once by
 		// a delimiter row with as many cells, so a header with a missing or narrower delimiter
 		// renders as a paragraph, not as a catalog.
@@ -42,37 +77,32 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			tables++
 			continue
 		}
-		// The header is matched by its cells, as the rows are, so a header without outer pipes
-		// or with other spacing still starts a checked table.
-		if !inTable {
-			wantDelimiter = strings.Contains(line, "|") &&
-				slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
-			continue
-		}
 		// A GitHub-flavored Markdown table ends at a blank line or at the start of another
 		// block. Its rows need no leading or trailing pipe, so every other line is a row and
 		// is checked, rather than only the lines that start with a pipe.
-		if strings.TrimSpace(line) == "" || startsBlock(line) {
+		if inTable {
+			if strings.TrimSpace(line) != "" && !startsBlock(line) {
+				checkRow(line)
+				continue
+			}
 			inTable = false
-			continue
 		}
-		cells := catalogCells(line)
-		if len(cells) != 3 {
-			t.Errorf("%s: catalog row does not have three cells: %s", readme, line)
-			continue
+		columns, trimmed := indentation(line)
+		if columns < 4 {
+			if opening := openingFence(trimmed); opening != "" {
+				fence = opening
+				continue
+			}
+			if strings.HasPrefix(trimmed, "<!--") {
+				inComment = !strings.Contains(trimmed, "-->")
+				continue
+			}
 		}
-		code := K(strings.Trim(cells[0], "`"))
-		want, known := sentences[code]
-		switch {
-		case documented[code]:
-			t.Errorf("%s: catalog documents %q more than once", readme, code)
-		case !known:
-			t.Errorf("%s: catalog documents %q, which has no sentence", readme, code)
-		case cells[1] != want:
-			t.Errorf("%s: catalog sentence for %q differs from warnSentences\n README: %s\n   code: %s",
-				readme, code, cells[1], want)
-		}
-		documented[code] = true
+		// The header is matched by its cells, as the rows are, so a header without outer pipes
+		// or with other spacing still starts a checked table. A line indented four columns or
+		// more is code, not a header.
+		wantDelimiter = columns < 4 && strings.Contains(line, "|") &&
+			slices.Equal(catalogCells(line), []string{"Code", "Sentence", "Details"})
 	}
 	if wantDelimiter {
 		t.Errorf("%s: catalog header is not followed by a three-cell delimiter row", readme)
@@ -131,18 +161,10 @@ func delimiterRow(cells []string) bool {
 // number, an empty item and a line holding one whole tag. A # that is not an ATX heading, such
 // as #5, and an inline tag, such as <code>, start no block, so a row may begin with either.
 func startsBlock(line string) bool {
-	columns, index := 0, 0
-	for ; index < len(line) && (line[index] == ' ' || line[index] == '\t'); index++ {
-		if line[index] == '\t' {
-			columns += 4 - columns%4
-		} else {
-			columns++
-		}
-	}
+	columns, trimmed := indentation(line)
 	if columns >= 4 {
 		return true
 	}
-	trimmed := line[index:]
 	for _, prefix := range []string{">", "```", "~~~"} {
 		if strings.HasPrefix(trimmed, prefix) {
 			return true
@@ -167,6 +189,42 @@ func startsBlock(line string) bool {
 	rest := trimmed[digits:]
 	return digits >= 1 && digits <= 9 && rest != "" && (rest[0] == '.' || rest[0] == ')') &&
 		markerEnds(rest[1:])
+}
+
+// indentation returns the columns line is indented by, with a tab advancing to the next multiple
+// of four as in CommonMark, and line without its indentation.
+func indentation(line string) (int, string) {
+	columns, index := 0, 0
+	for ; index < len(line) && (line[index] == ' ' || line[index] == '\t'); index++ {
+		if line[index] == '\t' {
+			columns += 4 - columns%4
+		} else {
+			columns++
+		}
+	}
+	return columns, line[index:]
+}
+
+// openingFence returns the run of three or more backticks or tildes that opens a fenced code
+// block on a line without its indentation, or "" when the line opens none. A backtick fence's
+// info string cannot contain a backtick.
+func openingFence(trimmed string) string {
+	for _, char := range "`~" {
+		run := len(trimmed) - len(strings.TrimLeft(trimmed, string(char)))
+		if run >= 3 && (char == '~' || !strings.ContainsRune(trimmed[run:], '`')) {
+			return trimmed[:run]
+		}
+	}
+	return ""
+}
+
+// closesFence reports whether line closes the fenced code block opened by fence: indented less
+// than four columns, a run of the same character at least as long, and nothing after it but
+// spaces or tabs.
+func closesFence(line, fence string) bool {
+	columns, trimmed := indentation(line)
+	run := len(trimmed) - len(strings.TrimLeft(trimmed, fence[:1]))
+	return columns < 4 && run >= len(fence) && strings.Trim(trimmed[run:], " \t") == ""
 }
 
 // thematicBreak matches a line of three or more *, - or _ characters of one kind, with spaces or

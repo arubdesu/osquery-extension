@@ -37,7 +37,8 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // still ends at a blank line or at another block, as cmark-gfm ends it: a line indented four
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
 // end it. A row may start with an inline tag, a # that is not a heading, or ten digits and a
-// period. A header not followed at once by a three-cell delimiter row is not
+// period. A fenced code block, an indented code block or an HTML comment is literal text, so a
+// catalog in one is not a table and is not checked, and a README with only such a copy fails. A header not followed at once by a three-cell delimiter row is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -69,6 +70,12 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"ended by an ordered item not starting at one", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n2. `one` | a wrong sentence | none\n", false},
 		{"row starting with ten digits and a period", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n1234567890. | a wrong sentence | none\n", true},
 		{"row indented three spaces", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n   `one` | a wrong sentence | none\n", true},
+		{"only a fenced copy", "```markdown\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n```\n", true},
+		{"fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n```\n" + header + "| `one` | a wrong sentence | none |\n```\n", false},
+		{"tilde-fenced example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n~~~~\n" + header + "~~~\n| `one` | a wrong sentence | none |\n~~~~\n", false},
+		{"commented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<!--\n" + header + "| `one` | a wrong sentence | none |\n-->\n", false},
+		{"indented example beside the catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n    " + catalogHeader + "\n    | --- | --- | --- |\n    | `one` | a wrong sentence | none |\n", false},
+		{"catalog after a closed fence", "```\ncode\n```\n\n" + header + "| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"two-cell delimiter", catalogHeader + "\n| --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},
