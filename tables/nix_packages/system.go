@@ -159,8 +159,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 	}
 	if !needed {
 		if truncated {
-			return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{
-				Code: warnProfilesTruncated, Limit: maxProfileEntries}}}
+			return truncatedRows(scope, names, perUserDir)
 		}
 		return nil
 	}
@@ -256,8 +255,39 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 			Code: warnProfilesUnattributed, Count: unattributed}})
 	}
 	if truncated {
-		rows = append(rows, row{ProjectPath: perUserDir, Warning: projectscan.Warning{
-			Code: warnProfilesTruncated, Limit: maxProfileEntries}})
+		rows = append(rows, truncatedRows(scope, names, perUserDir)...)
+	}
+	return rows
+}
+
+// truncatedRows reports a per-user listing that stopped at the cap under the per-user directory.
+// When the query names that directory, scopeDiagnostics keeps the row there, so it is also
+// reported under each named directory in it that the listing did not reach, within the user
+// constraint, since that directory may be past the cap. A named directory the listing reached
+// was read, so it gets no copy.
+func truncatedRows(scope systemScope, names []string, perUserDir string) []row {
+	truncation := projectscan.Warning{Code: warnProfilesTruncated, Limit: maxProfileEntries}
+	rows := []row{{ProjectPath: perUserDir, Warning: truncation}}
+	if _, named := scope.wanted[perUserDir]; !named {
+		return rows
+	}
+	listed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		listed[name] = struct{}{}
+	}
+	paths := make([]string, 0, len(scope.wanted))
+	for path := range scope.wanted {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		name := perUserChild(path)
+		_, reached := listed[name]
+		_, asked := scope.userFilter[name]
+		if name == "" || reached || (scope.userFilter != nil && !asked) {
+			continue
+		}
+		rows = append(rows, row{ProjectPath: path, Warning: truncation})
 	}
 	return rows
 }

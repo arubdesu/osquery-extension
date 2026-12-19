@@ -1597,6 +1597,38 @@ func TestPerUserTruncatedWithNoNamedEntry(t *testing.T) {
 	}
 }
 
+// TestPerUserTruncatedWithParentNamed: a per-user listing that stops at the cap reports the cap
+// under the per-user directory and, when the query names that directory too, under each named
+// directory the listing did not reach, but not under one it read.
+func TestPerUserTruncatedWithParentNamed(t *testing.T) {
+	nixRoot(t)
+	perUserDir := filepath.Join(nixStateDir, perUserRel)
+	for number := 0; number <= maxProfileEntries; number++ {
+		if err := os.MkdirAll(filepath.Join(perUserDir, fmt.Sprintf("a%04d", number)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, _, err := fsscan.ListDirNamesCapped(nixParent, underNixParent(nixStateDir, perUserRel), maxProfileEntries)
+	if err != nil || len(names) == 0 {
+		t.Fatalf("listing: %v, %d names", err, len(names))
+	}
+	zoe, read := filepath.Join(perUserDir, "zoe"), filepath.Join(perUserDir, names[0])
+	wanted := map[string]struct{}{perUserDir: {}, zoe: {}, read: {}}
+	rows := systemRows(systemScope{ctx: context.Background(), deadline: time.Now().Add(time.Minute),
+		clienter: roster(map[string]string{"alice": t.TempDir()}), wanted: wanted,
+		room: projectscan.Limits{Rows: maxRows, Bytes: maxOutputBytes}})
+	var truncatedUnder []string
+	for _, scoped := range scopeDiagnostics(rows, nil, wanted) {
+		if scoped.Warning.Code == warnProfilesTruncated {
+			truncatedUnder = append(truncatedUnder, scoped.ProjectPath)
+		}
+	}
+	sort.Strings(truncatedUnder)
+	if want := []string{perUserDir, zoe}; !slices.Equal(truncatedUnder, want) {
+		t.Errorf("%s under %q, want %q", warnProfilesTruncated, truncatedUnder, want)
+	}
+}
+
 // TestPerUserRosterNotAskedPastBudget: a budget that runs out while the roster client opens
 // stops the per-user pass before the roster is asked for, and the stop is reported.
 func TestPerUserRosterNotAskedPastBudget(t *testing.T) {
