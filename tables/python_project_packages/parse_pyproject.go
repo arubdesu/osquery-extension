@@ -8,16 +8,18 @@ import (
 // Poetry 2.5.3 installs a package whose poetry.lock source type is `legacy` from the repository
 // its source `reference` names in the pool (`Chooser._get_repository`), which `Factory.create_pool`
 // builds from the `[[tool.poetry.source]]` tables of the project's pyproject.toml, never from the
-// lock file's `url`. The lock file's host is reported only when pyproject.toml names that source
-// with a URL of the same host. `tool.poetry.source` is part of the lock file's content hash, so the
-// two differ only in a lock file edited by hand.
+// lock file's `url`. `LegacyRepository` fetches from its source's URL with `/` trimmed from the
+// end. The lock file's host is reported only when pyproject.toml lists its sources in a strict
+// form Poetry reads, exactly one of them is named by the lock file's reference, and that source's
+// URL is the lock file's url, each with `/` trimmed from the end. `tool.poetry.source` is part of
+// the lock file's content hash, so the two differ only in a lock file edited by hand.
 
-// pyprojectSources is what pyproject.toml says about Poetry's sources: whether the file was read
-// as one Poetry reads, and the host of each source's URL by its name in lowercase, empty for a
-// source whose host this table does not report, such as PyPI or a URL outside the allowlist.
+// pyprojectSources is what pyproject.toml says about Poetry's sources: whether its source list
+// was read in the strict form, and the URL of each source by its name in lowercase, empty for
+// PyPI.
 type pyprojectSources struct {
-	read  bool
-	hosts map[string]string
+	read bool
+	urls map[string]string
 }
 
 // pyprojectSourceKeys are the keys Poetry's schema for a source allows (`repository` in
@@ -31,12 +33,15 @@ var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {},
 // parsePyproject reads the sources of a pyproject.toml as Poetry 2.5.3 does. poetry-core 2.5.0's
 // `PyProjectTOML.data` opens the file in binary mode for `tomllib.load`, which refuses a byte
 // order mark and a carriage return outside CRLF, and decodeTOML refuses the second. Poetry
-// validates `tool.poetry` against its schema (`Factory.validate`), so `source` must be an array of
-// tables with a string `name`, an optional string `url`, a `priority` the schema lists and boolean
-// `links` and `indexed`, and no other key. `create_pool` then fails on a source with no `url`
-// other than PyPI, on PyPI with one, and on two names alike in lowercase (`add_repository`). A file
-// that breaks any of these, or that this table does not decode, is not read, so no host is
-// reported from its sources. A file with no `tool.poetry.source` has no sources.
+// validates `tool.poetry` against its schema (`Factory.validate`), and `create_pool` fails on a
+// source with no `url` other than PyPI, on PyPI with one, on two names alike in lowercase
+// (`add_repository`), and on PyPI named with every source `explicit`. Only a strict form of
+// what these accept is read: `tool.poetry.source` absent, or an array of tables, each with a
+// non-empty `name` of ASCII characters, as Python's `lower` folds other characters in ways this
+// table does not follow, a string `url` on every source but PyPI and none on PyPI, a `priority`
+// the schema lists, boolean `links` and `indexed`, no other key, no two names alike in
+// lowercase, and a source other than `explicit` when PyPI is named. Any other file, or one this
+// table does not decode, is not read, so no host is reported from its sources.
 func parsePyproject(data []byte) pyprojectSources {
 	if bytes.HasPrefix(data, utf8BOM) {
 		return pyprojectSources{}
@@ -45,7 +50,7 @@ func parsePyproject(data []byte) pyprojectSources {
 	if !ok {
 		return pyprojectSources{}
 	}
-	sources := pyprojectSources{read: true, hosts: map[string]string{}}
+	sources := pyprojectSources{read: true, urls: map[string]string{}}
 	tool, present := document["tool"]
 	if !present {
 		return sources
@@ -70,7 +75,9 @@ func parsePyproject(data []byte) pyprojectSources {
 	if !isList || value == nil {
 		return pyprojectSources{}
 	}
+	pypi, usable := false, false
 	for _, table := range tables {
+		priority := "primary"
 		for key, field := range table {
 			if _, known := pyprojectSourceKeys[key]; !known {
 				return pyprojectSources{}
@@ -81,6 +88,7 @@ func parsePyproject(data []byte) pyprojectSources {
 				if _, listed := pyprojectPriorities[text]; !isText || !listed {
 					return pyprojectSources{}
 				}
+				priority = text
 			case "links", "indexed":
 				if _, isBool := field.(bool); !isBool {
 					return pyprojectSources{}
@@ -88,43 +96,24 @@ func parsePyproject(data []byte) pyprojectSources {
 			}
 		}
 		name, isText := table["name"].(string)
-		if !isText {
+		lowered, plain := asciiLower(name)
+		if !isText || !plain || name == "" {
 			return pyprojectSources{}
 		}
 		location, hasURL := table["url"]
 		url, urlIsText := location.(string)
-		if hasURL && !urlIsText {
+		if _, repeated := sources.urls[lowered]; repeated || (hasURL && !urlIsText) ||
+			(lowered == "pypi") == hasURL {
 			return pyprojectSources{}
 		}
-		// Python's `lower` also folds letters past ASCII, which this table does not follow, so a
-		// name with one is kept under no key and matches no reference.
-		lowered, plain := asciiLower(name)
-		if !plain {
-			continue
-		}
-		if _, repeated := sources.hosts[lowered]; repeated || (lowered == "pypi") == hasURL {
-			return pyprojectSources{}
-		}
-		sources.hosts[lowered] = pyprojectHost(url)
+		sources.urls[lowered] = url
+		pypi = pypi || lowered == "pypi"
+		usable = usable || priority != "explicit"
+	}
+	if pypi && !usable {
+		return pyprojectSources{}
 	}
 	return sources
-}
-
-// pyprojectHost returns the host of a source URL that `LegacyRepository` fetches from, when this
-// table reports it: an http or https URL in the allowlist with no credential, read as the lock
-// file's `legacy` url is.
-func pyprojectHost(url string) string {
-	if url == "" {
-		return ""
-	}
-	if scheme, _, plain := plainURL(url, false); !plain || (scheme != "http" && scheme != "https") {
-		return ""
-	}
-	location, ok := remoteLocation(url, nil)
-	if !ok {
-		return ""
-	}
-	return location.Host
 }
 
 // asciiLower returns text in lowercase and reports whether it is all ASCII.
@@ -137,13 +126,20 @@ func asciiLower(text string) (string, bool) {
 	return strings.ToLower(text), true
 }
 
+// poetryLegacyCheck is one poetry.lock record of a `legacy` source whose host is reported: its
+// `reference`, valid only as a non-empty string, and its url.
+type poetryLegacyCheck struct {
+	reference, url string
+	valid          bool
+}
+
 // poetryLegacySources are, for each listed poetry.lock package with a `legacy` source whose host
-// is reported, the source names its records' `reference` gives, by poetryLegacyKey, and whether a
-// record already had its location counted. A key may cover more than one entry, which only
+// is reported, its records' checks by poetryLegacyKey, and how many of the entries of each key
+// already had their location counted as dropped. A key may cover more than one entry, which only
 // withholds more.
 type poetryLegacySources struct {
-	references map[string][]string
-	counted    map[string]bool
+	checks  map[string][]poetryLegacyCheck
+	counted map[string]int
 }
 
 // poetryLegacyKey is the key of a listed package with a remote host.
@@ -151,52 +147,79 @@ func poetryLegacyKey(name, version, host string) string {
 	return name + "\x00" + version + "\x00" + host
 }
 
-// note records a package's `legacy` source reference when its host is reported. Poetry reads
-// `source.get("reference")`, and a reference that is missing or not a string is kept as empty,
-// which names no source.
+// note records a package's `legacy` source reference and url when its host is reported. Poetry
+// reads `source.get("reference")`, and fails on a reference that is missing or not a string, and
+// an empty one names no source, so none of these is valid.
 func (legacy *poetryLegacySources) note(table map[string]any, found candidate) {
 	source, _ := table["source"].(map[string]any)
 	if source == nil || source["type"] != "legacy" || found.location.Host == "" {
 		return
 	}
-	reference, _ := source["reference"].(string)
+	reference, isText := source["reference"].(string)
+	url, _ := source["url"].(string)
 	key := poetryLegacyKey(found.name, found.version, found.location.Host)
-	if legacy.references == nil {
-		legacy.references, legacy.counted = map[string][]string{}, map[string]bool{}
+	if legacy.checks == nil {
+		legacy.checks = map[string][]poetryLegacyCheck{}
 	}
-	legacy.references[key] = append(legacy.references[key], reference)
-	legacy.counted[key] = legacy.counted[key] || !found.locationOK
+	legacy.checks[key] = append(legacy.checks[key],
+		poetryLegacyCheck{reference: reference, url: url, valid: isText && reference != ""})
 }
 
-// withhold clears the host of each listed package with a `legacy` source unless pyproject.toml
-// was read and every reference its records give names a source there whose URL has the same host,
-// and returns the entries and how many more values are counted as dropped.
+// countLocations records, for each key with a check, how many of the collector's entries of that
+// key already had their location counted as dropped. It runs before the collector sorts its
+// entries, while they still match its counts.
+func (legacy *poetryLegacySources) countLocations(gathered *collector) {
+	for index, entry := range gathered.result.Entries {
+		key := poetryLegacyKey(entry.Name, entry.Version, entry.Host)
+		if _, checked := legacy.checks[key]; !checked || !gathered.counted[index][droppedLocation] {
+			continue
+		}
+		if legacy.counted == nil {
+			legacy.counted = map[string]int{}
+		}
+		legacy.counted[key]++
+	}
+}
+
+// confirms reports whether pyproject.toml's sources confirm a record: its reference is valid, the
+// one source of that name in lowercase is not PyPI, and its URL is the record's url, each with
+// `/` trimmed from the end as `LegacyRepository` trims it.
+func (check poetryLegacyCheck) confirms(sources pyprojectSources) bool {
+	lowered, plain := asciiLower(check.reference)
+	url, named := sources.urls[lowered]
+	return sources.read && check.valid && plain && named && url != "" &&
+		strings.TrimRight(url, "/") == strings.TrimRight(check.url, "/")
+}
+
+// withhold clears the host of each listed package with a `legacy` source unless pyproject.toml's
+// sources confirm every record of its key, and returns the entries and how many more values are
+// counted as dropped: one for each entry whose host it clears, less those whose location was
+// already counted.
 func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojectSources) (
 	[]lockEntry, int) {
-	if len(legacy.references) == 0 {
+	if len(legacy.checks) == 0 {
 		return entries, 0
 	}
 	entries = append([]lockEntry(nil), entries...)
-	dropped := 0
+	cleared := map[string]int{}
 	for index, entry := range entries {
 		key := poetryLegacyKey(entry.Name, entry.Version, entry.Host)
-		references := legacy.references[key]
-		if entry.Host == "" || len(references) == 0 {
+		checks := legacy.checks[key]
+		if entry.Host == "" || len(checks) == 0 {
 			continue
 		}
-		matched := sources.read
-		for _, reference := range references {
-			lowered, plain := asciiLower(reference)
-			host, named := sources.hosts[lowered]
-			matched = matched && plain && named && host != "" && host == entry.Host
+		confirmed := true
+		for _, check := range checks {
+			confirmed = confirmed && check.confirms(sources)
 		}
-		if matched {
-			continue
+		if !confirmed {
+			entries[index].Host = ""
+			cleared[key]++
 		}
-		entries[index].Host = ""
-		if !legacy.counted[key] {
-			dropped++
-		}
+	}
+	dropped := 0
+	for key, count := range cleared {
+		dropped += max(0, count-legacy.counted[key])
 	}
 	return entries, dropped
 }

@@ -164,6 +164,7 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 		gathered.add(found)
 	}
 	budget.mark(&gathered.result)
+	legacy.countLocations(gathered)
 	result := gathered.finish()
 	result.Unchecked = unchecked
 	return result, legacy

@@ -733,15 +733,53 @@ func TestPipfileSearchAllTruncation(t *testing.T) {
 	}
 }
 
+// TestPoetryLegacyHostCountedPerRow: two rows of one name, version and host, kept apart by their
+// hashes, each have their withheld host counted, one of them already for the credential in its
+// url (Gemini).
+func TestPoetryLegacyHostCountedPerRow(t *testing.T) {
+	record := func(url, digit string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+			"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = [{file = \"demo-1.0.tar.gz\", " +
+			"hash = \"sha256:" + strings.Repeat(digit, 64) + "\"}]\n\n[package.source]\ntype = \"legacy\"\n" +
+			"url = \"" + url + "\"\nreference = \"corp\"\n\n"
+	}
+	lock := record("https://alice@pypi.corp.example.com/simple", "a") +
+		record("https://pypi.corp.example.com/simple", "b") +
+		"[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	home, _ := projectWith(t, map[string]string{poetryLockFile: lock})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := poetryLockFile + ": " + warnSentences[warnValuesDropped] + " [count=2]"
+	if got := warnings(rows); len(got) != 1 || got[0] != want {
+		t.Errorf("warnings = %v, want %q", got, want)
+	}
+	listed := 0
+	for _, r := range rows {
+		if r["package_name"] == "demo" {
+			listed++
+			if r["resolved_host"] != "" {
+				t.Errorf("row = %v, want the host withheld", r)
+			}
+		}
+	}
+	if listed != 2 {
+		t.Errorf("%d demo rows, want two", listed)
+	}
+}
+
 // TestPoetryLegacyHostFromPyproject: Poetry 2.5.3 installs a `legacy` package from the source its
 // `reference` names in pyproject.toml's `[[tool.poetry.source]]`, so the lock file's host is
-// reported only when that source's URL has the same host, and is otherwise withheld and counted
-// (CodeRabbit).
+// reported only when pyproject.toml lists its sources in a strict form Poetry reads and the one
+// source the reference names has the lock file's URL, with `/` trimmed from the end, and is
+// otherwise withheld and counted (CodeRabbit, Grok, Gemini).
 func TestPoetryLegacyHostFromPyproject(t *testing.T) {
-	lock := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
-		"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = []\n\n[package.source]\n" +
-		"type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\"\n\n" +
-		"[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	lockWith := func(source string) string {
+		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+			"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = []\n\n[package.source]\n" +
+			source + "\n\n" +
+			"[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	}
+	corpSource := "type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\""
+	lock := lockWith(corpSource)
 	source := func(fields string) string {
 		return "[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" + fields + "\n"
 	}
@@ -765,8 +803,22 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"not TOML":             {"[tool.poetry\n", ""},
 		"source as one table":  {"[tool.poetry.source]\nname = \"corp\"\nurl = \"https://pypi.corp.example.com/simple\"\n", ""},
 		"url with credentials": {source(`name = "corp"` + "\n" + `url = "https://user:pass@pypi.corp.example.com/simple"`), ""},
+		"another path":         {source(`name = "corp"` + "\n" + `url = "https://pypi.corp.example.com/other"`), ""},
+		"another scheme":       {source(`name = "corp"` + "\n" + `url = "http://pypi.corp.example.com/simple"`), ""},
+		"slashes trimmed":      {source(`name = "corp"` + "\n" + `url = "https://pypi.corp.example.com/simple///"`), "pypi.corp.example.com"},
+		"empty name":           {source(corp) + "\n[[tool.poetry.source]]\nname = \"\"\nurl = \"https://x.example.com/simple\"\n", ""},
+		"name past ASCII":      {source(corp) + "\n[[tool.poetry.source]]\nname = \"caf\u00e9\"\n", ""},
+		"pypi with a url":      {source(corp) + "\n[[tool.poetry.source]]\nname = \"PyPI\"\nurl = \"https://x.example.com/simple\"\n", ""},
+		"pypi and corp explicit": {source(corp+"\npriority = \"explicit\"") +
+			"\n[[tool.poetry.source]]\nname = \"pypi\"\npriority = \"explicit\"\n", ""},
+		"corp explicit only": {source(corp + "\npriority = \"explicit\""), "pypi.corp.example.com"},
+		"pypi primary":       {source(corp+"\npriority = \"explicit\"") + "\n[[tool.poetry.source]]\nname = \"pypi\"\n", "pypi.corp.example.com"},
+		"no reference":       {source(`name = ""` + "\n" + `url = "https://pypi.corp.example.com/simple"`), ""},
 	} {
 		files := map[string]string{poetryLockFile: lock}
+		if name == "no reference" {
+			files[poetryLockFile] = lockWith("type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"")
+		}
 		if testCase.pyproject != "" {
 			files["pyproject.toml"] = testCase.pyproject
 		}
