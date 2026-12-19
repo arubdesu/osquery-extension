@@ -1899,7 +1899,10 @@ func pipenvJoinedFields(fields map[string]json.RawMessage, local bool) (ok, unch
 			unchecked = true
 			continue
 		}
-		if parsed, _, decided := pipMarkerGroups(text); !parsed || !decided {
+		// `_pip_marker` reads only `markers`, so a group condition in `os_markers` reaches pip,
+		// whose evaluation has no `dependency_groups` and raises.
+		if parsed, _, decided := pipMarkerGroups(text); !parsed || !decided ||
+			strings.Contains(text, "dependency_groups") {
 			unchecked = true
 		}
 	}

@@ -36,24 +36,28 @@ const pipMarkerDepth = 100
 
 // pipMarkerParser reads one marker. quotedUndecided is set for a quoted string with a `\` or a
 // control character other than a tab, a line feed, a carriage return or NUL, which
-// `ast.literal_eval` reads by rules this table does not follow, and deep for nesting past
-// pipMarkerDepth.
+// `ast.literal_eval` reads by rules this table does not follow, deep for nesting past
+// pipMarkerDepth, and unevaluated for a condition other than a group one that pip's evaluation
+// may refuse (item).
 type pipMarkerParser struct {
-	source                string
-	position              int
-	depth                 int
-	quotedUndecided, deep bool
+	source                             string
+	position                           int
+	depth                              int
+	quotedUndecided, deep, unevaluated bool
 }
 
 // pipMarkerGroups reports whether packaging's `Marker` parses a marker, whether `_pip_marker`
 // then returns None, as an `or` branch has only conditions on `dependency_groups`, and whether
-// this table decides both.
+// this table decides both and, for a marker pip keeps, that pip evaluates it.
 func pipMarkerGroups(marker string) (parsed, onlyGroups, decided bool) {
 	parser := pipMarkerParser{source: marker}
 	onlyGroups, parsed = parser.marker()
 	parsed = parsed && parser.position == len(marker)
-	// A marker that fails to parse is refused whatever its quoted strings read as.
-	return parsed, parsed && onlyGroups, !parser.deep && (!parsed || !parser.quotedUndecided)
+	onlyGroups = parsed && onlyGroups
+	// A marker that fails to parse is refused whatever its quoted strings read as, and one of
+	// only group conditions is dropped before pip evaluates it.
+	return parsed, onlyGroups, !parser.deep &&
+		(!parsed || !parser.quotedUndecided && (onlyGroups || !parser.unevaluated))
 }
 
 // match reads a token at the parser's position and reports whether it was there.
@@ -115,26 +119,38 @@ func (parser *pipMarkerParser) atom() (dropped, ok bool) {
 }
 
 // item reads `marker_var WS? marker_op WS? marker_var` and reports whether either variable is
-// `dependency_groups`.
+// `dependency_groups`. pip evaluates a kept marker (`InstallRequirement.match_markers`) in
+// packaging's "metadata" context, where `_evaluate_markers` reads every condition and raises for
+// `extras` or a second quoted string, which it looks up as an environment name, and `_eval_op`
+// raises for `~=` or `===` unless the variable takes a version and the right side is a valid
+// specifier. Rather than follow those rules, such a condition other than a group one, which
+// `_pip_marker` drops, sets unevaluated.
 func (parser *pipMarkerParser) item() (group, ok bool) {
 	left, ok := parser.variable()
 	if !ok {
 		return false, false
 	}
 	parser.match(pipMarkerSpace)
+	operator := ""
 	switch {
 	case parser.matched(pipMarkerIn):
 	case parser.matched(pipMarkerNot):
 		if !parser.matched(pipMarkerSpace) || !parser.matched(pipMarkerIn) {
 			return false, false
 		}
-	case parser.matched(pipMarkerOperator):
 	default:
-		return false, false
+		if operator, ok = parser.match(pipMarkerOperator); !ok {
+			return false, false
+		}
 	}
 	parser.match(pipMarkerSpace)
 	right, ok := parser.variable()
-	return left == "dependency_groups" || right == "dependency_groups", ok
+	group = left == "dependency_groups" || right == "dependency_groups"
+	if ok && !group && (left == "extras" || right == "extras" || (left == "" && right == "") ||
+		operator == "~=" || operator == "===") {
+		parser.unevaluated = true
+	}
+	return group, ok
 }
 
 // matched reads a token and reports whether it was there.

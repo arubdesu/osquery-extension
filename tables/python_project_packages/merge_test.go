@@ -2008,6 +2008,8 @@ func TestPipenvDependencyGroupsMarker(t *testing.T) {
 		`"markers": "os_name == 'a -b' and 'dev' in dependency_groups"`: "unchecked",
 		`"markers": "os_name == 'dependency_groups -b'"`:                "unchecked",
 		`"markers": "'a -b' in dependency_groups"`:                      "listed",
+		`"markers": "'x' in extras and 'dev' in dependency_groups"`:     "unchecked",
+		`"markers": "'x' in extras or 'dev' in dependency_groups"`:      "listed",
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"demo": ` +
@@ -3424,6 +3426,15 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 		`"markers": "os_name == 'posix'", "os_markers": true`:                                   {true, true},
 		`"markers": [1], "os_markers": "os_name == 'posix'"`:                                    {true, true},
 		`"markers": ""`: {true, false},
+		// pip evaluates a kept marker in packaging's "metadata" context, which raises for `extras`,
+		// `dependency_groups`, a second quoted string and `~=` or `===` outside a version (Gemini).
+		`"markers": "'dev' in extras"`:               {true, true},
+		`"os_markers": "'dev' in dependency_groups"`: {true, true},
+		`"markers": "'a' == 'b'"`:                    {true, true},
+		`"markers": "os_name ~= 'posix'"`:            {true, true},
+		`"markers": "python_version === '3.8'"`:      {true, true},
+		`"markers": "extra == 'dev'"`:                {true, false},
+		`"markers": "'linux' in sys_platform"`:       {true, false},
 	} {
 		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
 			`{"name": "pypi", "url": "https://pypi.org/simple"}]}, "default": {"foo": {"version": "==1.0", ` +
