@@ -29,6 +29,7 @@ go_test(
         "norace_test.go",
         "parse_test.go",
         "php_packages_test.go",
+        "php_packages_windows_test.go",
         "race_test.go",
     ],
     data = glob(["testdata/**"]),

@@ -53,6 +53,15 @@ func run(t *testing.T, clienter utils.OsqueryClienter, qc table.QueryContext) []
 	return rows
 }
 
+// composerHomeRel is the Composer home this platform reads when only one exists, relative to the
+// home: the roaming one on Windows and .composer elsewhere.
+func composerHomeRel() string {
+	if runtime.GOOS == "windows" {
+		return windowsComposerDir
+	}
+	return dotComposerDir
+}
+
 // withSystemXDG substitutes whether /etc/xdg is a directory for one test.
 func withSystemXDG(t *testing.T, present bool) {
 	saved := systemXDGDir
@@ -237,7 +246,7 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
 				lockFile: lockWith(installersEntry)})
 			if testCase.home != "" {
-				testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), testCase.home)
+				testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.home)
 			}
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 			var got []string
@@ -258,7 +267,7 @@ func TestPluginAllowedFollowsTheMergedSettings(t *testing.T) {
 // config.json, and the lock file's rows incomplete.
 func TestAnUnusableSettingsFileIsReported(t *testing.T) {
 	home, _ := projectWith(t, map[string]string{manifestFile: `{}`, lockFile: lockWith(installersEntry)})
-	testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile),
+	testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile),
 		`{"config":{"allow-plugins":["composer/installers"]}}`)
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if got := packages(rows); len(got) != 1 || got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/ complete=0" {
@@ -294,7 +303,7 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 			home, _ := projectWith(t, map[string]string{manifestFile: testCase.project,
 				testCase.recordAt + "/composer/installed.json": record})
 			if testCase.home != "" {
-				testutil.WriteFile(t, filepath.Join(home, ".composer", homeConfigFile), testCase.home)
+				testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), homeConfigFile), testCase.home)
 			}
 			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 			got := packages(rows)
@@ -365,7 +374,7 @@ func TestACommittedPharIsHashed(t *testing.T) {
 func TestGlobalRowsComeFromEachComposerHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	claudeList(t, home)
-	composerHome := filepath.Join(home, ".composer")
+	composerHome := filepath.Join(home, composerHomeRel())
 	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
 	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
@@ -395,11 +404,8 @@ func TestGlobalRowsComeFromEachComposerHome(t *testing.T) {
 // TestAComposerHomeNamedAsAProjectIsListedOnce: a project_path naming the Composer home lists its
 // global install once, with the global rule that no composer.json in the home loads no plugin.
 func TestAComposerHomeNamedAsAProjectIsListedOnce(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Windows Composer home is tested by GOOS=windows vet only")
-	}
 	home := filepath.Join(t.TempDir(), "alice")
-	composerHome := filepath.Join(home, dotComposerDir)
+	composerHome := filepath.Join(home, composerHomeRel())
 	testutil.WriteFile(t, filepath.Join(composerHome, homeConfigFile), `{"config":{"allow-plugins":true}}`)
 	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
