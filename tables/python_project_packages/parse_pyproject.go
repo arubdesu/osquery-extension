@@ -40,7 +40,8 @@ var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {},
 // non-empty `name` of ASCII characters, as Python's `lower` folds other characters in ways this
 // table does not follow, a string `url` on every source but PyPI and none on PyPI, a `priority`
 // the schema lists, boolean `links` and `indexed`, no other key, no two names alike in
-// lowercase, and a source other than `explicit` when PyPI is named. Any other file, or one this
+// lowercase, and a source other than `explicit` when PyPI is named, in a project whose package
+// mode `Factory.validate` accepts (pyprojectPackageMode). Any other file, or one this
 // table does not decode, is not read, so no host is reported from its sources.
 func parsePyproject(data []byte) pyprojectSources {
 	if bytes.HasPrefix(data, utf8BOM) {
@@ -51,20 +52,19 @@ func parsePyproject(data []byte) pyprojectSources {
 		return pyprojectSources{}
 	}
 	sources := pyprojectSources{read: true, urls: map[string]string{}}
-	tool, present := document["tool"]
-	if !present {
-		return sources
+	var poetryTable map[string]any
+	if tool, present := document["tool"]; present {
+		toolTable, isTable := tool.(map[string]any)
+		if !isTable {
+			return pyprojectSources{}
+		}
+		if poetry, present := toolTable["poetry"]; present {
+			if poetryTable, isTable = poetry.(map[string]any); !isTable {
+				return pyprojectSources{}
+			}
+		}
 	}
-	toolTable, isTable := tool.(map[string]any)
-	if !isTable {
-		return pyprojectSources{}
-	}
-	poetry, present := toolTable["poetry"]
-	if !present {
-		return sources
-	}
-	poetryTable, isTable := poetry.(map[string]any)
-	if !isTable {
+	if !pyprojectPackageMode(document, poetryTable) {
 		return pyprojectSources{}
 	}
 	value, present := poetryTable["source"]
@@ -114,6 +114,46 @@ func parsePyproject(data []byte) pyprojectSources {
 		return pyprojectSources{}
 	}
 	return sources
+}
+
+// pyprojectPackageMode reports whether a project is in a strict form of what poetry-core 2.5.0's
+// `Factory.validate` accepts for package mode, as `create_poetry` refuses a project it reports an
+// error for: a `[project]` that is absent or a table, and `tool.poetry.package-mode` false, or
+// absent or true with a non-empty `name` and `version`, each from `[project]` or `[tool.poetry]`,
+// where every `name` and `version` present in either is a string.
+func pyprojectPackageMode(document, poetry map[string]any) bool {
+	project, hasProject := document["project"]
+	projectTable, isTable := project.(map[string]any)
+	if hasProject && !isTable {
+		return false
+	}
+	if mode, present := poetry["package-mode"]; present {
+		enabled, isBool := mode.(bool)
+		if !isBool {
+			return false
+		}
+		if !enabled {
+			return true
+		}
+	}
+	for _, key := range []string{"name", "version"} {
+		found := false
+		for _, table := range []map[string]any{projectTable, poetry} {
+			value, present := table[key]
+			if !present {
+				continue
+			}
+			text, isText := value.(string)
+			if !isText {
+				return false
+			}
+			found = found || text != ""
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // asciiLower returns text in lowercase and reports whether it is all ASCII.
