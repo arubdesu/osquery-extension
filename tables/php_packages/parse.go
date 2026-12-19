@@ -669,7 +669,10 @@ func phpFalsyScalar(raw []byte) bool {
 // `packages-dev` as anything but a list, are merged with array_merge, which renumbers integer keys
 // and appends `packages-dev`, so whether Composer reads them depends on both lists and the run:
 // both are unsupported. A scalar `packages` that PHP's empty() takes as empty is read as no
-// packages by a run without dev requirements, so it is unsupported too.
+// packages by a run without dev requirements, so it is unsupported too. Once a package is loaded,
+// Locker iterates `aliases` with foreach, which warns on a scalar, and Composer's ErrorHandler
+// throws the warning, so a non-null scalar `aliases` beside any package is malformed. An alias
+// aliasesModeled does not take is counted in DroppedValues.
 func parseLock(data []byte) parseResult {
 	if !phpJSONValid(data) {
 		resolved, found := resolveContentHashConflict(data)
@@ -682,13 +685,15 @@ func parseLock(data []byte) parseResult {
 	if len(top) == 0 || top[0] != '{' {
 		return parseResult{Malformed: true}
 	}
-	var packages, packagesDev, pluginAPI []byte
+	var packages, packagesDev, pluginAPI, aliases []byte
 	jsonMembers(top, func(key string, value []byte) bool {
 		switch key {
 		case "packages":
 			packages = value
 		case "packages-dev":
 			packagesDev = value
+		case "aliases":
+			aliases = value
 		case "plugin-api-version":
 			pluginAPI = value
 		}
@@ -709,7 +714,14 @@ func parseLock(data []byte) parseResult {
 	if !jsonNull(packagesDev) && (packagesDev[0] != '[' && !phpEmptyArray(packagesDev)) {
 		return parseResult{Unsupported: true}
 	}
+	hasEntries := !phpEmptyArray(packages) || !jsonNull(packagesDev) && !phpEmptyArray(packagesDev)
+	if hasEntries && !jsonNull(aliases) && !phpArray(aliases) {
+		return parseResult{Malformed: true}
+	}
 	var result parseResult
+	if hasEntries && phpArray(aliases) && !aliasesModeled(aliases) {
+		result.DroppedValues++
+	}
 	var version string
 	if !jsonNull(pluginAPI) {
 		if text, ok := jsonString(pluginAPI); ok && validPluginAPI(text) {
@@ -748,6 +760,31 @@ func parseLock(data []byte) parseResult {
 		}
 	}
 	return result
+}
+
+// aliasesModeled reports whether every alias of a lock file's `aliases` array is one
+// Locker::getLockedRepository reads without a TypeError or a warning: a value that is not an
+// array, whose `package` isset reads as null, or an array with no `package`, or with a string
+// `package`, `alias` and `alias_normalized`, which CompleteAliasPackage takes as strings. Any
+// other alias, and an `aliases` past maxEntriesPerFile values, is not modeled.
+func aliasesModeled(aliases []byte) bool {
+	modeled, visited := true, 0
+	phpValues(aliases, maxEntriesPerFile+1, func(alias []byte) bool {
+		if visited++; visited > maxEntriesPerFile {
+			modeled = false
+			return false
+		}
+		if alias[0] != '{' {
+			// A scalar's or a list's `package` reads as null.
+			return true
+		}
+		if target := lastMember(alias, "package"); !jsonNull(target) {
+			modeled = jsonIsString(target) && jsonIsString(lastMember(alias, "alias")) &&
+				jsonIsString(lastMember(alias, "alias_normalized"))
+		}
+		return modeled
+	})
+	return modeled
 }
 
 // parseInstalled reads an install record as FilesystemRepository::initialize does at 2.11.4:
