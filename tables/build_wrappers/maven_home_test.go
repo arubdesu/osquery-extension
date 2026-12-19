@@ -114,7 +114,14 @@ func TestMavenInstalledTable(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	got := map[string]string{}
 	for _, r := range listed(rows) {
-		got[r["distribution_hash"]] = r["installed"] + " " + r["scan_complete"]
+		hash := r["distribution_hash"]
+		if _, seen := got[hash]; seen {
+			t.Errorf("distribution_hash %q listed twice", hash)
+		}
+		if _, expected := want[hash]; !expected {
+			t.Errorf("unexpected row with distribution_hash %q", hash)
+		}
+		got[hash] = r["installed"] + " " + r["scan_complete"]
 	}
 	for index, test := range cases {
 		hash := fmt.Sprintf("%08x", 0x10000000+index)
