@@ -2,6 +2,7 @@ package projectscan
 
 import (
 	"context"
+	"io/fs"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -347,5 +348,34 @@ func TestAnAccountListedTwiceIsToldOfAStopBeforeSharedRowsOnce(t *testing.T) {
 	found := scan.sharedRows(ctx, accounts, time.Now().Add(time.Hour), limits, limits, nil)
 	if len(found) != 1 || found[0].Warning.Code != WarnCancelledPreShared {
 		t.Errorf("rows = %+v, want one cancelled_before_shared_directory row", found)
+	}
+}
+
+// TestAScannerWithOnlySharedRowsOpensNoHome: a Scanner that reads nothing in a home, with only
+// SharedRows, does not probe the home, so an unreadable home gives no home_unreadable row and the
+// shared rows are its only rows.
+func TestAScannerWithOnlySharedRowsOpensNoHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, fixtureFile), "")
+	scan := fixtureScanner()
+	scan.Files, scan.Parse, scan.Build = nil, nil, nil
+	probes := 0
+	scan.Seams = func() Seams {
+		seams := DefaultSeams()
+		seams.ProbeProject = func(string, string) error {
+			probes++
+			return fs.ErrPermission
+		}
+		return seams
+	}
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		_ time.Time) []Row[testEntry, struct{}] {
+		return []Row[testEntry, struct{}]{{User: accounts[0].Name, UID: accounts[0].UID,
+			UserID: accounts[0].ID, Entry: testEntry{Name: "tool"}, ScanComplete: true}}
+	}
+	found := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		nil, nil)
+	if probes != 0 || len(found) != 1 || found[0].Entry.Name != "tool" {
+		t.Errorf("probes %d, rows = %+v, want no probe and the one shared row", probes, found)
 	}
 }

@@ -38,6 +38,12 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		sort.Strings(named)
 	}
 
+	// A Scanner that reads nothing in a home, such as one with only SharedRows, opens nothing
+	// there, so an unreadable home is not reported for it.
+	if !scan.readsProjects() && scan.HomeRows == nil {
+		return nil
+	}
+
 	// The home is opened once, by the same probe as a project, with symlinks refused. A home this
 	// process cannot open, such as root's when osqueryi runs as a user, would otherwise produce
 	// one row per client list, each saying the list could not be read; one row says what an
@@ -57,9 +63,6 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	// A Scanner that reads nothing in a project reads no project list either: what HomeRows reads
 	// at fixed paths in the home is its whole listing.
 	if !scan.readsProjects() {
-		if scan.HomeRows == nil {
-			return out
-		}
 		return append(out, scan.homeRows(ctx, account, homeStorage, deadline, remaining, Limits{},
 			limits, pathFilter)...)
 	}
