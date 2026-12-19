@@ -4657,3 +4657,20 @@ func TestLocationNUL(t *testing.T) {
 		}
 	}
 }
+
+// TestUVLeapSecondKeepsMarks: uv's TOML lexer skips one leading byte order mark and refuses a
+// second, and the copy that reads a second of 60 as 59 keeps the first mark, so the second is
+// still refused (CodeRabbit).
+func TestUVLeapSecondKeepsMarks(t *testing.T) {
+	lock := uvLock(uvRegistry("idna", "3.10"))
+	for _, value := range []string{"07:32:59", "07:32:60"} {
+		if result := parseUV([]byte("\xef\xbb\xbf\xef\xbb\xbf" + lock + "note = " + value + "\n")); !result.Malformed ||
+			len(result.Entries) != 0 {
+			t.Errorf("two marks with %s: %+v, want malformed", value, result)
+		}
+		if result := parseUV([]byte("\xef\xbb\xbf" + lock + "note = " + value + "\n")); result.Malformed ||
+			len(result.Entries) != 1 {
+			t.Errorf("one mark with %s: %+v, want idna listed", value, result)
+		}
+	}
+}
