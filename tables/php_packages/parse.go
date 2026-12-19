@@ -360,15 +360,17 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // perforce, and any other form, is not modeled and reports false with no kind.
 // Package::setDistType and setDistUrl store an empty string as null, so a dist with an empty type
 // is no dist and the source decides, and one with an empty URL, like a source with one, is not
-// modeled. DownloadManager::getDownloader lowercases a dist type, so `PATH` picks the path
-// downloader, and a dist type with an uppercase letter or a byte outside printable ASCII is not
-// modeled. A URL with a user name, password or query is reported as its host, and reports false
+// modeled. A dist type is modeled only as one of the eight dist downloaders
+// Factory::createDownloadManager registers, written in lowercase: getDownloader lowercases a type,
+// so `PATH` picks the path downloader, getAvailableSources skips a falsy type such as `0` for the
+// source, a source downloader's type such as `git` is refused for a dist install, and a plugin
+// can register another type, so any other type is not modeled. A URL with a user name, password or query is reported as its host, and reports false
 // when that part contains a credential format, as a local location does when any of it does.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	if dist[0] != nil && (!typeOK || distType != "") {
 		location, urlOK := jsonString(dist[1])
-		if !typeOK || !urlOK || location == "" || !lowercaseASCII(distType) {
+		if !typeOK || !urlOK || location == "" || !distDownloader(distType) {
 			return false
 		}
 		if distType == "path" {
@@ -455,9 +457,14 @@ func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 	return false
 }
 
-// lowercaseASCII reports whether text is printable ASCII with no uppercase letter.
-func lowercaseASCII(text string) bool {
-	return printableASCII(text) && strings.ToLower(text) == text
+// distDownloader reports whether a dist type names one of the dist downloaders
+// Factory::createDownloadManager registers at 2.11.4, as written in lowercase.
+func distDownloader(distType string) bool {
+	switch distType {
+	case "path", "zip", "rar", "tar", "gzip", "xz", "phar", "file":
+		return true
+	}
+	return false
 }
 
 // hostOf sets the kind and the host of a URL location, and reports false when the host fails its
