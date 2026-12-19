@@ -183,7 +183,7 @@ func publish(r row) map[string]string {
 	published["store_path"] = check(entry.StorePath, publishedStorePath(entry.StorePath))
 	published["active"] = projectscan.ClosedValue(entry.Active, allowedFlags)
 	published["priority"] = check(entry.Priority, priorityRe.MatchString(entry.Priority))
-	published["generation"] = check(entry.Generation, integerRe.MatchString(entry.Generation))
+	published["generation"] = check(entry.Generation, generationFits(entry.Generation))
 	published["default_profile"] = projectscan.ClosedValue(entry.DefaultProfile, allowedFlags)
 	published["input_type"] = projectscan.ClosedValue(entry.InputType, allowedTypes)
 	published["source_host"] = check(entry.SourceHost, entry.SourceHost != "" &&

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -78,8 +79,8 @@ const (
 
 var (
 	// generationLinkRe is a generation link's name: parseName in profiles.cc reads the number
-	// before `-link` with string2Int. A profile link is modeled only when it names a number with
-	// no leading zero that fits integerRe, the form createGeneration writes.
+	// before `-link` with string2Int<uint64_t>. A profile link is modeled only when it names a
+	// number with no leading zero that fits in 64 unsigned bits, the form makeName writes.
 	generationLinkRe = regexp.MustCompile(`^(.+)-([0-9]+)-link$`)
 	// profileNameRe is the form of a profile name this table reports.
 	profileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
@@ -366,6 +367,13 @@ func (reader profileReader) readProfileLink(name string) (string, bool, error) {
 	return target, owner != reader.linkOwner, nil
 }
 
+// generationNumber reports whether a generation link's number is one makeName in profiles.cc
+// writes: a uint64 written with no leading zero.
+func generationNumber(text string) bool {
+	_, err := strconv.ParseUint(text, 10, 64)
+	return err == nil && (text == "0" || text[0] != '0')
+}
+
 // profile reads one profile whose link names target: its generation row, then its packages.
 func (reader profileReader) profile(name, target string, tally *profileTally) ([]row, bool) {
 	if !profileNameRe.MatchString(name) || !credentialFree(name) {
@@ -373,7 +381,7 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 		return nil, false
 	}
 	match := generationLinkRe.FindStringSubmatch(target)
-	if match == nil || match[1] != name || !integerRe.MatchString(match[2]) {
+	if match == nil || match[1] != name || !generationNumber(match[2]) {
 		tally.unmodeledLinks++
 		return nil, false
 	}
@@ -402,6 +410,12 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	generation := row{ProjectPath: reader.dir, ScanComplete: true, Entry: nixEntry{
 		Name: name, Profile: name, Source: sourceGeneration, StorePath: generationTarget,
 		Generation: match[2], DefaultProfile: "0"}}
+	// The generation column is a BIGINT, so a number past the largest int64, which Nix's uint64
+	// generations can reach, is left out and counted, and the row is incomplete.
+	if !generationFits(match[2]) {
+		generation.Entry.Generation, generation.ScanComplete = "", false
+		tally.droppedValues++
+	}
 	// The row's name is the profile's, so the version is kept even when the store path's package
 	// name is empty, as DrvName splits `-1.0` into an empty name and version 1.0. storeBase passed
 	// the credential check above.

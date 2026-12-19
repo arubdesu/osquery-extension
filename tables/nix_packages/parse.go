@@ -120,6 +120,14 @@ var (
 	nix32Alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
 )
 
+// generationFits reports whether a generation number is one the BIGINT generation column holds:
+// a non-negative integer written with no leading zero, up to 9223372036854775807, the largest
+// int64.
+func generationFits(text string) bool {
+	_, err := strconv.ParseInt(text, 10, 64)
+	return err == nil && text != "" && text[0] != '-' && text[0] != '+' && (text == "0" || text[0] != '0')
+}
+
 // credentialFree reports whether no value contains a known credential format. A value that
 // matches is dropped and counted, never reported rewritten.
 func credentialFree(values ...string) bool {

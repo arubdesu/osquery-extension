@@ -65,7 +65,7 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `attr_path` | TEXT | profile, lockfile | the element's `attrPath`, or the input's path from the root with its names joined by `/` |
 | `store_path` | TEXT | profile, generation | the store path |
 | `active`, `priority` | INTEGER | profile | the element's `active` and `priority` |
-| `generation` | BIGINT | generation | the current generation's number |
+| `generation` | BIGINT | generation | the current generation's number, left out and counted in `values_dropped`, with the row incomplete, when it is past 9223372036854775807, which Nix's 64-bit unsigned generation numbers can reach and a BIGINT cannot hold |
 | `default_profile` | INTEGER | generation | `1` for the profile the user profile links put on `PATH` and `0` for the account's other profiles in its directory, left out when the link on `PATH` does not name, in one hop, a profile in the row's directory whose generation link and store path the table reads, and empty on a row from `/nix/var/nix/profiles` or `system-profiles`, which belongs to no account |
 | `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |
 | `source_host` | TEXT | profile, lockfile | the host the input is fetched from, never the URL, and the default host Nix uses for a `github`, `gitlab` or `sourcehut` input that names none |
@@ -100,11 +100,11 @@ Every rule is taken from Nix 2.36.1.
 | `nix_lockfile_unmodeled` | nesting deeper than 16 in a file that is otherwise valid UTF-8 |
 | `values_unchecked` | inputs outside the modeled subset, withheld |
 | `entries_dropped` | names that are outside their form or contain a credential format, manifest store paths in `/nix/store` written other than as `/nix/store/<name>`, and generations whose store path contains a credential format, withheld |
-| `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `nar_hash`, `priority` or `default_profile` |
+| `values_dropped` | values left out of listed rows: an element name, attrPath, input path, host, repository, `ref`, `nar_hash`, `priority`, `generation` or `default_profile` |
 | `entries_truncated` | more than 5,000 inputs, elements or store paths in one file. The inputs of a `flake.lock` past the cap are not listed but are still read, so one Nix refuses makes the file `nix_lockfile_malformed` |
 | `nix_profile_dir_unreadable` | a profiles directory that could not be read or is stored on a filesystem the home is not on, so none of its profiles is listed, or a link in it that could not be read, so the profile that link belongs to is not listed |
 | `nix_profile_link_malformed` | a generation link that is missing or does not name a store path |
-| `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, with `N` an integer of at most 18 digits and no leading zero, such as `default` naming `per-user/root/profile` |
+| `nix_profile_link_unmodeled` | a profile link that does not name `<profile>-<N>-link` beside it, with `N` an integer that fits in 64 unsigned bits and has no leading zero, such as `default` naming `per-user/root/profile` |
 | `nix_store_dir_unmodeled` | a generation in a store other than `/nix/store` |
 | `nix_profiles_truncated` | more than 4,096 entries or 64 profiles in one directory |
 | `nix_profiles_unattributed` | per-user profiles whose directory is not a rostered account whose home the scan reads, including an account that cannot log in or whose home is missing, or whose link another account owns, which is reported under that account and its directory |
