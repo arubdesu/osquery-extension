@@ -130,9 +130,19 @@ func TestListsTheFilesOfEachDirectory(t *testing.T) {
 		warnSentences[warnEntriesDropped]) || !strings.Contains(warning, "count=2") {
 		t.Errorf("go/bin warning = %q, want %s with count=2", warning, warnEntriesDropped)
 	}
-	// A command name that shares redact.String's gitlab-<word>- format has no assignment.
+	// A command name that shares redact.String's gitlab-<word>- format has no assignment. A
+	// credential-named assignment whose value is a bare sk- or gitlab-<word>- key, which
+	// redact.Secret and redact.String both rewrite to the same text, and a bare sk- key as the
+	// whole name, are withheld.
 	for name, want := range map[string]bool{"tool.--api-key=example-value": false,
-		"tool.--token=x": false, "gitlab-ci-multi-runner-darwin-arm64": true, "a=b": true} {
+		"tool.--token=x": false, "gitlab-ci-multi-runner-darwin-arm64": true, "a=b": true,
+		"tool.--api-key=sk-12345678901234567890":        false,
+		"tool,--token=sk-12345678901234567890":          false,
+		"tool.--api-key=gitlab-ci-12345678901234567890": false,
+		"tool.--out=gitlab-ci-12345678901234567890":     false,
+		"sk-12345678901234567890":                       false,
+		"gitlab-sk-12345678901234567890":                false,
+		"tool.--verbose=x":                              true} {
 		if validName(name) != want || (publish(row{Entry: binaryEntry{Name: name}})["name"] == name) != want {
 			t.Errorf("name %s reported = %v, want %v", name, !want, want)
 		}
