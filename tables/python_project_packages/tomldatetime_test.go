@@ -147,3 +147,40 @@ func TestTOMLYearZeroPerTool(t *testing.T) {
 		}
 	}
 }
+
+// TestTOMLTimeRefusedAfterAnUnreadableNumber: the decoder stops at a number past its range and
+// never reaches a time after it, so a second of 60 or 61, an hour of 24 or a minute of 60 that the
+// tool refuses after `1e999` makes the file malformed with no line, as a refused offset does,
+// rather than a number the tool may accept. uv takes a second of 60, so that uv.lock stays a
+// number the decoder does not read (Grok).
+func TestTOMLTimeRefusedAfterAnUnreadableNumber(t *testing.T) {
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	numberLine := strings.Count(poetry, "\n") + 1
+	for _, value := range []string{"1979-05-27T07:32:60Z", "07:32:60", "1979-05-27T07:32:61Z", "07:32:61.5",
+		"1979-05-27 24:32:00", "07:60:00", "[1, { at = 1979-05-27T07:32:60+09:00 }]"} {
+		tail := "n = 1e999\nbad = " + value + "\n"
+		if result := parsePoetry([]byte(poetry + tail)); !result.Malformed || result.NumberUnreadable || result.ErrorLine != 0 {
+			t.Errorf("poetry.lock with %q: %+v, want malformed with no line", value, result)
+		}
+		if got := parsePipfile([]byte(tail + "[pipenv]\ninstall_search_all_sources = true\n")); got != pipfileUnusable {
+			t.Errorf("Pipfile with %q: %v, want unusable", value, got)
+		}
+		leap := strings.Contains(value, ":60") && !strings.Contains(value, "24:") && !strings.Contains(value, ":60:")
+		result := parseUV([]byte(uv + tail))
+		if leap && (!result.NumberUnreadable || result.ErrorLine != strings.Count(uv, "\n")+1) {
+			t.Errorf("uv.lock with %q: %+v, want the number unread at line %d", value, result, strings.Count(uv, "\n")+1)
+		}
+		if !leap && (!result.Malformed || result.NumberUnreadable || result.ErrorLine != 0) {
+			t.Errorf("uv.lock with %q: %+v, want malformed with no line", value, result)
+		}
+	}
+	// A refused second before the number is the line the decoder stops at, and a second the
+	// tools take after it leaves the number unread at its line.
+	if result := parsePoetry([]byte(poetry + "bad = 07:32:60\nn = 1e999\n")); !result.Malformed || result.ErrorLine != numberLine {
+		t.Errorf("poetry.lock with the second first: %+v, want malformed at line %d", result, numberLine)
+	}
+	if result := parsePoetry([]byte(poetry + "n = 1e999\nok = 07:32:59\n")); !result.NumberUnreadable || result.ErrorLine != numberLine {
+		t.Errorf("poetry.lock with a second of 59: %+v, want the number unread at line %d", result, numberLine)
+	}
+}

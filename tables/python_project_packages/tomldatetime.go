@@ -4,8 +4,9 @@ import "bytes"
 
 // tomlDatetimes reads a TOML document key by key and value by value, as tomlValueScan follows it,
 // and returns the offset of the first bare date-time value whose offset the tools refuse
-// (tomlOffsetRefused), or, when leapSeconds is not set, the first bare date or date-time in year
-// 0000 (tomlYearZero), or -1, and, when leapSeconds is set, a copy of data in which each bare
+// (tomlOffsetRefused), or the first bare time or date-time whose hour, minute or second they
+// refuse (tomlTimeRefused), or, when leapSeconds is not set, the first bare date or date-time in
+// year 0000 (tomlYearZero), or -1, and, when leapSeconds is set, a copy of data in which each bare
 // local time or date-time with seconds 60 has seconds 59 (tomlLeapSecond), or nil when there is
 // none.
 //
@@ -20,6 +21,12 @@ import "bytes"
 // toml_datetime take a year of 0000, but tomllib, tomli and tomlkit build a Python `date` or
 // `datetime`, whose MINYEAR is 1, so a local or offset date or date-time in year 0000 is refused
 // in poetry.lock and the Pipfile, where leapSeconds is not set.
+//
+// The decoder refuses an hour past 23, a minute past 59 and a second past 59 itself, but it stops
+// at the first number past its range, which the tool may read, and never reaches a time after it.
+// Such a time is recorded as refused, as an offset is, so that a file with one after such a number
+// is reported as one the tool refuses: every tool refuses an hour past 23, a minute past 59 and a
+// second past 60, and tomllib, tomli and tomlkit a second of 60 too.
 //
 // It runs after tomlLimits, reads the document once and copies it at most once. Only a value,
 // never a string, comment, key or header, is read or changed. It stops at the first expression it
@@ -187,7 +194,9 @@ func (scan *tomlValueScan) value() bool {
 		return false
 	}
 	token := scan.data[start:end]
-	if scan.refused < 0 && (tomlOffsetRefused(token) || scan.yearZero && tomlYearZero(token)) {
+	// The tools that refuse a year of 0000 are the Python ones, which also refuse a leap second.
+	if scan.refused < 0 && (tomlOffsetRefused(token) || tomlTimeRefused(token, !scan.yearZero) ||
+		scan.yearZero && tomlYearZero(token)) {
 		scan.refused = start
 	}
 	if scan.leapSeconds {
@@ -256,9 +265,32 @@ func tomlYearZero(token []byte) bool {
 }
 
 // tomlLeapSecond returns the offset in token of the seconds of a bare local time or date-time
-// whose seconds are 60, or -1: `HH:MM:60` or `YYYY-MM-DD` and `T`, `t` or a space and then
-// `HH:MM:60`, each followed by nothing, a fraction or an offset.
+// whose seconds are 60 (tomlSeconds), or -1.
 func tomlLeapSecond(token []byte) int {
+	at := tomlSeconds(token)
+	if at < 0 || string(token[at:at+2]) != "60" {
+		return -1
+	}
+	return at
+}
+
+// tomlTimeRefused reports whether a bare local time or date-time (tomlSeconds) has an hour past
+// 23, a minute past 59 or a second past 60, which toml_datetime 1.1.3 (`Datetime::from_str`),
+// tomllib, tomli and tomlkit refuse, or, unless leapSecond is set, a second of 60, which the
+// Python ones refuse too.
+func tomlTimeRefused(token []byte, leapSecond bool) bool {
+	at := tomlSeconds(token)
+	if at < 0 {
+		return false
+	}
+	hours, minutes, seconds := string(token[at-6:at-4]), string(token[at-3:at-1]), string(token[at:at+2])
+	return hours > "23" || minutes > "59" || seconds > "60" || seconds == "60" && !leapSecond
+}
+
+// tomlSeconds returns the offset in token of the seconds of a bare local time or date-time, or
+// -1: `HH:MM:SS` or `YYYY-MM-DD` and `T`, `t` or a space and then `HH:MM:SS`, each followed by
+// nothing, a fraction or an offset.
+func tomlSeconds(token []byte) int {
 	token = bytes.TrimRight(token, " ")
 	seconds := 6
 	if len(token) > 10 && token[4] == '-' {
@@ -269,7 +301,7 @@ func tomlLeapSecond(token []byte) int {
 		token, seconds = token[11:], 17
 	}
 	if len(token) < 8 || token[2] != ':' || token[5] != ':' || !tomlDigits(token[:2]) ||
-		!tomlDigits(token[3:5]) || string(token[6:8]) != "60" ||
+		!tomlDigits(token[3:5]) || !tomlDigits(token[6:8]) ||
 		len(token) > 8 && bytes.IndexByte([]byte(".Zz+-"), token[8]) < 0 {
 		return -1
 	}
