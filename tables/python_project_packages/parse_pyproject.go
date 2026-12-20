@@ -17,7 +17,7 @@ import (
 
 // pyprojectSources is what pyproject.toml says about Poetry's sources: whether the scan read the
 // file, whether its source list was read in the strict form, and the URL of each source by its
-// name in lowercase, empty for PyPI.
+// name in lowercase, with `/` trimmed from the end once when it is read, empty for PyPI.
 type pyprojectSources struct {
 	present, read bool
 	urls          map[string]string
@@ -124,7 +124,7 @@ func readPyprojectSources(data []byte) pyprojectSources {
 			(lowered == "pypi") == hasURL {
 			return pyprojectSources{}
 		}
-		sources.urls[lowered] = url
+		sources.urls[lowered] = strings.TrimRight(url, "/")
 		pypi = pypi || lowered == "pypi"
 		usable = usable || priority != "explicit"
 	}
@@ -303,12 +303,13 @@ func (legacy *poetryLegacySources) countLocations(gathered *collector) {
 
 // confirms reports whether pyproject.toml's sources confirm a record: its reference is valid, the
 // one source of that name in lowercase is not PyPI, and its URL is the record's url, each with
-// `/` trimmed from the end as `LegacyRepository` trims it.
+// `/` trimmed from the end as `LegacyRepository` trims it. The source's URL was trimmed when it
+// was read, so a long run of `/` is not scanned again for each record.
 func (check poetryLegacyCheck) confirms(sources pyprojectSources) bool {
 	lowered, plain := asciiLower(check.reference)
 	url, named := sources.urls[lowered]
 	return sources.read && check.valid && plain && named && url != "" &&
-		strings.TrimRight(url, "/") == strings.TrimRight(check.url, "/")
+		url == strings.TrimRight(check.url, "/")
 }
 
 // withhold clears the host of each listed remote package with a `legacy` source unless

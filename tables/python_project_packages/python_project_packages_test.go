@@ -955,6 +955,22 @@ func TestPoetryLegacyConfirmedOncePerKey(t *testing.T) {
 	}
 }
 
+// TestPyprojectSourceURLTrimmedOnce: a source URL's final `/` are removed when pyproject.toml is
+// read, so confirming each of many packages against a URL ending in a long run of `/` does not
+// scan the run again per package (Sol).
+func TestPyprojectSourceURLTrimmedOnce(t *testing.T) {
+	url := "https://pypi.corp.example.com/simple"
+	sources := parsePyproject([]byte("[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" +
+		"name = \"corp\"\nurl = \"" + url + strings.Repeat("/", 4096) + "\"\n"))
+	if !sources.read || sources.urls["corp"] != url {
+		t.Fatalf("read %v, corp url of %d bytes, want %q", sources.read, len(sources.urls["corp"]), url)
+	}
+	check := poetryLegacyCheck{reference: "corp", url: url + "/", valid: true}
+	if !check.confirms(sources) {
+		t.Errorf("%+v does not confirm %q", check, url)
+	}
+}
+
 // TestPoetryLegacyHostOnlyOnRemoteRows: a git record with the name, version and host of an
 // unconfirmed `legacy` record keeps its host, as Poetry looks up no pyproject.toml source for it,
 // and a git row whose url credential was already counted does not offset the legacy row's count
