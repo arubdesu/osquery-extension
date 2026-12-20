@@ -149,6 +149,48 @@ func TestListsTheFilesOfEachDirectory(t *testing.T) {
 	}
 }
 
+// TestEveryValueGetsTheNameCredentialCheck: a signing identifier, module version, directory or nvm version with a bare sk- key, which redact.Secret rewrites and
+// ContainsDistinctiveToken does not match, is dropped and counted as a name with one is, and one
+// whose only credential format is gitlab- and a word is kept as such a name is.
+func TestEveryValueGetsTheNameCredentialCheck(t *testing.T) {
+	const key = "sk-12345678901234567890"
+	entry := binaryEntry{Name: "tool", SigningID: "com.example." + key,
+		Version: "v1.2.3-" + key, Directory: ".nvm/versions/node/v1.2.3-" + key + "/bin"}
+	if dropped := checkValues(&entry); dropped != 2 || entry.SigningID != "" || entry.Version != "" {
+		t.Errorf("dropped %d, entry %+v, want signing_id and version dropped", dropped, entry)
+	}
+	published := publish(row{Entry: binaryEntry{Name: "tool", SigningID: "com.example." + key,
+		Version: "v1.2.3-" + key, Directory: ".nvm/versions/node/v1.2.3-" + key + "/bin"}})
+	for _, column := range []string{"signing_id", "version", "directory"} {
+		if published[column] != "" {
+			t.Errorf("%s = %q, want it withheld", column, published[column])
+		}
+	}
+	for value, valid := range map[string]func(string) bool{
+		"gitlab-ci-multi-runner-darwin-arm64":        validSigningID,
+		"v1.2.3-gitlab-ci-multi-runner-darwin-arm64": validVersion,
+		"go/bin": func(value string) bool {
+			return publish(row{Entry: binaryEntry{Directory: value}})["directory"] == value
+		},
+	} {
+		if !valid(value) {
+			t.Errorf("%s withheld, want it kept", value)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	versions := filepath.Join(home, ".nvm", "versions", "node")
+	for _, name := range []string{"v22.11.0", "v1.2.3-" + key} {
+		testutil.WriteFile(t, filepath.Join(versions, name, "bin", "node"), "x")
+	}
+	dirs, finding := nodeVersionDirs(home)
+	if len(dirs) != 1 || dirs[0] != ".nvm/versions/node/v22.11.0/bin" || finding.Count != 1 {
+		t.Errorf("dirs = %v, finding = %+v, want v22.11.0 and 1 counted", dirs, finding)
+	}
+}
+
 // TestANameConstraintLimitsTheFilesRead: with `name =`, only that name is listed.
 func TestANameConstraintLimitsTheFilesRead(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")

@@ -11,7 +11,6 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
-	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // Discovery lists a fixed set of directories in each home, the ones toolchain installers and
@@ -145,7 +144,7 @@ func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
 	dropped, older := 0, 0
 	for _, name := range names {
 		switch {
-		case !nodeVersion.MatchString(name) || redact.ContainsDistinctiveToken(name):
+		case !nodeVersion.MatchString(name) || !credentialFree(name):
 			dropped++
 		case len(dirs) == maxNodeVersions:
 			older++

@@ -218,20 +218,27 @@ var (
 // maxLinkTargetLength bounds a link's text: macOS's PATH_MAX.
 const maxLinkTargetLength = 1024
 
-// validName reports whether a listed file name can be reported: only a name redact.Secret leaves
-// unchanged, so a name with a credential-named assignment, such as tool.--api-key=value, or with
-// any of its credential formats, such as a bare sk- key, is not. The one exception is the
-// gitlab-<word>- format in a name with no equals sign, which command names such as
-// gitlab-ci-multi-runner-darwin-arm64 share: there gitlab- is read as gitlab. before the check,
-// so every other format still withholds the name. A name with an equals sign gets no exception,
-// so tool.--api-key=gitlab-ci-<token> and tool.--api-key=sk-<token> are withheld.
+// validName reports whether a listed file name can be reported: one in its grammar that passes
+// credentialFree.
 func validName(name string) bool {
-	if !fileName.MatchString(name) || redact.ContainsDistinctiveToken(name) {
+	return fileName.MatchString(name) && credentialFree(name)
+}
+
+// credentialFree is the credential check of every published value with a grammar but
+// module_path: only a value redact.Secret leaves unchanged, so a value with a credential-named
+// assignment, such as tool.--api-key=value, or with any of its credential formats, such as a
+// bare sk- key, is not. The one exception is the gitlab-<word>- format in a value with no
+// equals sign, which command names such as gitlab-ci-multi-runner-darwin-arm64, and the
+// identifiers linkers derive from them, share: there gitlab- is read as gitlab. before the
+// check, so every other format still withholds the value. A value with an equals sign gets no
+// exception, so tool.--api-key=gitlab-ci-<token> and tool.--api-key=sk-<token> are withheld.
+func credentialFree(value string) bool {
+	if redact.ContainsDistinctiveToken(value) {
 		return false
 	}
-	checked := name
-	if !strings.Contains(name, "=") {
-		checked = strings.ReplaceAll(name, "gitlab-", "gitlab.")
+	checked := value
+	if !strings.Contains(value, "=") {
+		checked = strings.ReplaceAll(value, "gitlab-", "gitlab.")
 	}
 	return redact.Secret(checked) == checked
 }
@@ -269,7 +276,7 @@ func checkValues(entry *binaryEntry) int {
 }
 
 func validSigningID(value string) bool {
-	return signingID.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+	return signingID.MatchString(value) && credentialFree(value)
 }
 
 // validVersion also asks for a valid semantic version, as golang.org/x/mod/semver checks, since
@@ -279,7 +286,7 @@ func validSigningID(value string) bool {
 // for an uncommitted checkout of a +incompatible version, so that suffix is accepted on a valid
 // +incompatible version.
 func validVersion(value string) bool {
-	if !moduleVersion.MatchString(value) || redact.ContainsDistinctiveToken(value) {
+	if !moduleVersion.MatchString(value) || !credentialFree(value) {
 		return false
 	}
 	incompatible, dirty := strings.CutSuffix(value, "+dirty")
@@ -300,7 +307,7 @@ func validModulePath(value string) bool {
 // validGoVersion checks the experiment list too, which a crafted binary can fill with anything
 // its grammar admits.
 func validGoVersion(value string) bool {
-	return goToolchain.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+	return goToolchain.MatchString(value) && credentialFree(value)
 }
 
 // The closed sets of the type, link_status, format and signing_status columns.
@@ -327,7 +334,7 @@ func publish(r row) map[string]string {
 	}
 	published["name"] = checked(entry.Name, validName)
 	published["directory"] = checked(entry.Directory, func(value string) bool {
-		return directory.MatchString(value) && !redact.ContainsDistinctiveToken(value)
+		return directory.MatchString(value) && credentialFree(value)
 	})
 	published["type"] = projectscan.ClosedValue(entry.Type, allowedTypes)
 	published["link_target"] = checked(entry.LinkTarget, validLinkTarget)
