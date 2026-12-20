@@ -28,6 +28,7 @@ package build_wrappers
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -182,31 +183,56 @@ func settleBazelRows(found []row, homes map[string]*bazelHome) []row {
 		r.Entry = entry
 		r.ScanComplete = r.ScanComplete && result.complete
 		out = append(out, r)
-		note := func(file string, w projectscan.Warning) {
-			out = append(out, row{User: r.User, UID: r.UID, UserID: r.UserID, Home: r.Home,
-				ProjectPath: r.ProjectPath, NamedPath: r.NamedPath, SourceFile: file, Warning: w})
-		}
-		if result.readersDiffer {
-			note(bazelVersionFile, projectscan.Warning{Code: warnBazelReadersDiffer})
-		}
-		if result.dropped > 0 {
-			note(bazelVersionFile, projectscan.Warning{Code: warnValuesDropped, Count: result.dropped})
-		}
-		if result.droppedSettings > 0 {
-			note(bazeliskrcFile, projectscan.Warning{Code: warnValuesDropped, Count: result.droppedSettings})
-		}
-		if result.notModeled > 0 {
-			note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcNotModeled, Count: result.notModeled})
-		}
-		if result.wrapperUndecided {
-			note(bazelWrapperFile, projectscan.Warning{Code: warnBazelWrapperUndecided})
-		}
-		if result.configUnread {
-			note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcUnread})
+		for _, finding := range bazelFindings(result) {
+			out = append(out, findingRow(r, finding))
 		}
 	}
 	return out
 }
+
+// bazelFinding is a finding settling adds after a Bazelisk project row, and the file it is about.
+type bazelFinding struct {
+	file    string
+	warning projectscan.Warning
+}
+
+// bazelFindings are the findings about a settled Bazelisk project row, in order.
+func bazelFindings(result bazelResolution) []bazelFinding {
+	var findings []bazelFinding
+	note := func(file string, w projectscan.Warning) {
+		findings = append(findings, bazelFinding{file: file, warning: w})
+	}
+	if result.readersDiffer {
+		note(bazelVersionFile, projectscan.Warning{Code: warnBazelReadersDiffer})
+	}
+	if result.dropped > 0 {
+		note(bazelVersionFile, projectscan.Warning{Code: warnValuesDropped, Count: result.dropped})
+	}
+	if result.droppedSettings > 0 {
+		note(bazeliskrcFile, projectscan.Warning{Code: warnValuesDropped, Count: result.droppedSettings})
+	}
+	if result.notModeled > 0 {
+		note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcNotModeled, Count: result.notModeled})
+	}
+	if result.wrapperUndecided {
+		note(bazelWrapperFile, projectscan.Warning{Code: warnBazelWrapperUndecided})
+	}
+	if result.configUnread {
+		note(bazeliskrcFile, projectscan.Warning{Code: warnBazeliskrcUnread})
+	}
+	return findings
+}
+
+// findingRow is the diagnostic row of a finding about the Bazelisk project row r.
+func findingRow(r row, finding bazelFinding) row {
+	return row{User: r.User, UID: r.UID, UserID: r.UserID, Home: r.Home, ProjectPath: r.ProjectPath,
+		NamedPath: r.NamedPath, SourceFile: finding.file, Warning: finding.warning}
+}
+
+// widestBazelFindings is every finding settling can add, each count at its widest, for the output
+// cap: the cap counts no diagnostic row, and these are added after it is applied.
+var widestBazelFindings = bazelFindings(bazelResolution{readersDiffer: true, dropped: math.MaxInt,
+	droppedSettings: math.MaxInt, notModeled: math.MaxInt, wrapperUndecided: true, configUnread: true})
 
 // The widest value of each column a Bazelisk project row's settings can fill: a version, a host
 // and port, a SHA-256 and a distribution type.
@@ -217,7 +243,8 @@ var bazelMeasureWidths = map[string]int{"version": maxBazelVersionLen,
 
 // measured is publish for the output cap. A Bazelisk project row is settled after the cap is
 // applied, so each column its settings fill is measured at its widest, and the settled row is
-// never longer than the one measured.
+// never longer than the one measured. Its warning column is lengthened by every finding settling
+// can add after it, each as a JSON object with a comma, so those rows count against the cap too.
 func measured(r row) map[string]string {
 	columns := publish(r)
 	if r.Entry.Bazel != nil {
@@ -226,8 +253,23 @@ func measured(r row) map[string]string {
 				columns[column] = strings.Repeat("0", width)
 			}
 		}
+		findings := 0
+		for _, finding := range widestBazelFindings {
+			findings += jsonObjectBytes(publish(findingRow(r, finding))) + 1
+		}
+		columns["warning"] += strings.Repeat("0", findings)
 	}
 	return columns
+}
+
+// jsonObjectBytes is the most bytes columns can take as a JSON object, as projectscan's RowBytes
+// counts them.
+func jsonObjectBytes(columns map[string]string) int {
+	total := 2 + max(len(columns)-1, 0)
+	for column, value := range columns {
+		total += projectscan.JSONWidth(column) + projectscan.JSONWidth(value) + 5
+	}
+	return total
 }
 
 // The closed sets checked before a row is reported. Every value comes from a constant in this

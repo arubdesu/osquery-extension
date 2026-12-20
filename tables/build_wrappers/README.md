@@ -242,7 +242,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | --- | --- | --- |
 | each project file | 1 MiB. A properties file is under 1 KiB and a wrapper jar under 100 KiB | `source_too_large` |
 | rows per scan | 50,000 | `row_limit_reached_during_home` |
-| bytes per scan | 64 MiB | `output_size_reached_during_home` |
+| bytes per scan | 64 MiB. A Bazel project row is settled after the cap is applied, so it is measured with every column its settings fill at its widest and with the bytes of every finding settling can add after it, `bazel_version_readers_differ`, two `values_dropped`, `bazeliskrc_setting_not_modeled`, `bazel_wrapper_undecided` and `bazeliskrc_unread`, so those rows fit in the cap. Other diagnostic rows are not counted against it | `output_size_reached_during_home` |
 | distribution names in a folder, directories under one name | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
 | Bazelisk origin directories, mapping files in one | 1,000 each | `entries_truncated`, and every row of the folder is `0` |
 | legacy Bazelisk origin directories, binary directories in one | 1,000 each | `bazelisk_legacy_downloads_truncated`, descriptive like the `bazelisk_legacy_downloads` count it cuts short, so the folder's rows stay complete |

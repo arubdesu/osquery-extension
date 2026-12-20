@@ -366,6 +366,32 @@ func TestBazelMeasuredIsNotShorter(t *testing.T) {
 	}
 }
 
+// TestBazelMeasuredCoversFindings: the row the output cap measures for a Bazelisk project row is
+// at least as long as the settled row and every finding settling adds after it, so the findings
+// cannot take the output past maxOutputBytes.
+func TestBazelMeasuredCoversFindings(t *testing.T) {
+	project := &bazelProject{version: bazelVersionLine{text: "not a version"}, readersDiffer: true,
+		wrapperUndecided: true, nearest: bazeliskrc{keyBazeliskHome: {text: "x"},
+			keyBaseURL: {text: "ftp://mirror.example.com"}}}
+	pending := row{User: "alice", UID: "501", UserID: "501", Home: "/Users/alice",
+		ProjectPath: "/Users/alice/" + strings.Repeat("p", 1000),
+		Entry:       wrapperEntry{Tool: toolBazel, Source: sourceProject, SourceFile: bazelVersionFile, Bazel: project}}
+	homes := map[string]*bazelHome{homeKey(fsscan.UserHome{ID: pending.UserID}.OwnerID(), pending.Home): {}}
+	settled := settleBazelRows([]row{pending}, homes)
+	if len(settled) < 5 {
+		t.Fatalf("settling gave %d rows, want the row and at least 4 findings: %+v", len(settled), settled)
+	}
+	output := 0
+	for _, r := range settled {
+		published, _ := json.Marshal(publish(r))
+		output += len(published) + 1
+	}
+	measuredJSON, _ := json.Marshal(measured(pending))
+	if len(measuredJSON) < output {
+		t.Errorf("measured %d < settled output %d over %d rows", len(measuredJSON), output, len(settled))
+	}
+}
+
 // TestBazeliskCacheRows: each mapping file is one home row, installed when the binary it names is
 // a regular file, the origin directory never reported, and the legacy layout counted.
 func TestBazeliskCacheRows(t *testing.T) {
