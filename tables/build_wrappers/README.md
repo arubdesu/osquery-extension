@@ -44,7 +44,7 @@ It also looks for `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel`, `WORKSPACE` a
 
 One of these files that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home, and a followed jar's SHA-256 is its target's, the file Java runs. A link in the home whose target does not exist counts as an absent file. Any other link, such as one out of the home, one to another link, a symbolic link in place of a directory on the way, or any link on Windows, is not followed and is a `source_link_refused` row, under the rules in [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads).
 
-A project with neither properties file is silent. A jar without its properties file is not listed, because neither wrapper runs without one.
+A Gradle or Maven project with neither properties file is silent, and a project with `.bazelversion` has a Bazel row, described under [Bazelisk](#bazelisk). A jar without its properties file is not listed, because neither wrapper runs without one.
 
 ### How a properties file is read
 
