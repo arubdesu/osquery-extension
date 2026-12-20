@@ -2581,3 +2581,37 @@ func TestAHomeAuthJSONSeenByTheHomesScanLeavesLaterSettingsUnknown(t *testing.T)
 		t.Errorf("rows %+v", rows)
 	}
 }
+
+// TestAHomeComposerJSONUnreadByTheHomesScanIsReportedLater: a Composer home's composer.json its
+// own read parsed but its scan as a project could not read leaves the home unsure for later
+// projects, and each reports php_settings_changed about it beside the install record rows it left
+// incomplete.
+func TestAHomeComposerJSONUnreadByTheHomesScanIsReportedLater(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(home, "z", filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	states := homeStates{}
+	always := func() bool { return true }
+	scan := projectRows(states, func(string) bool { return true })
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
+	scanAt := func(rel string, values parseResult) []row {
+		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+			Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+			[]parseResult{values, {}, {}})
+	}
+	scanAt("a", manifest)
+	scanAt(composerHomeRel(), parseResult{Noted: true})
+	rows := scanAt("z", manifest)
+	allowed, complete := "unset", true
+	for _, r := range rows {
+		if r.Entry.Name == "composer/installers" {
+			allowed, complete = r.Entry.PluginAllowed, r.ScanComplete
+		}
+	}
+	if allowed != "" || complete || !hasWarningRow(rows, manifestFile, warnSettingsChanged) {
+		t.Errorf("plugin_allowed %q, complete %v, rows %+v", allowed, complete, rows)
+	}
+}

@@ -307,6 +307,11 @@ func (dir *composerHome) withManifest(manifest parseResult, auth bool) {
 		}
 	case manifest.Noted:
 		dir.manifest, dir.manifestPresent = opaqueLayer, true
+		if dir.manifestFinding == nil {
+			// The home's own read found no fault with it, so the composer.json changed between
+			// the two reads, and later projects, which take the home as unsure, report why.
+			dir.manifestFinding = &projectscan.Warning{Code: warnSettingsChanged}
+		}
 	default:
 		dir.manifestChanged = dir.manifestChanged || dir.manifestPresent
 		dir.manifest, dir.manifestPresent, dir.manifestFinding = settingsLayer{}, false, nil
