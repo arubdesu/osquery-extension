@@ -255,11 +255,8 @@ func (state *homeState) useManifest(rel string, manifest parseResult, auth bool)
 		if state.dirs[index].rel != rel {
 			continue
 		}
-		if auth && !state.dirs[index].auth && !state.dirs[index].unread {
-			// The project's scan cannot tell the home's own auth.json from one beside a linked
-			// composer.json's target, so the vendor-dir is taken as one it may move.
-			state.dirs[index].authOpaque(true)
-			state.relayer()
+		if auth {
+			state.homeAuthSeen(rel)
 		}
 		state.dirs[index].withManifest(manifest, auth)
 		if !state.dirs[index].unsure() {
@@ -272,6 +269,36 @@ func (state *homeState) useManifest(rel string, manifest parseResult, auth bool)
 			}
 		}
 	}
+}
+
+// homeAuthSeen records that a project's scan of the Composer home rel found an auth.json beside
+// its composer.json, or could not rule one out, and returns the home as it then is. When the
+// home's own read found none, the home's config.json layer becomes opaque, as Factory::createConfig
+// merges the home's auth.json whole over it (Factory.php:210-217 at 2.11.4), the account's
+// config.json layer is recomputed, and the account's homes become unsure with the home's
+// findings, so the home's own lock file and install record and every later project's rows read
+// the same settings. The project's scan cannot tell the home's own auth.json from one beside a
+// linked composer.json's target, so the vendor-dir is taken as one it may move.
+func (state *homeState) homeAuthSeen(rel string) composerHome {
+	for index := range state.dirs {
+		dir := &state.dirs[index]
+		if dir.rel != rel {
+			continue
+		}
+		if !dir.auth && !dir.unread {
+			dir.authOpaque(true)
+			dir.auth = true
+			state.relayer()
+			state.unsure = true
+			for _, finding := range dir.findings() {
+				if !slices.Contains(state.findings, finding) {
+					state.findings = append(state.findings, finding)
+				}
+			}
+		}
+		return *dir
+	}
+	return composerHome{}
 }
 
 // relayer recomputes the config.json layer the projects merge from the homes' layers, as

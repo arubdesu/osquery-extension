@@ -2634,6 +2634,52 @@ func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
 	}
 }
 
+// TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown: an auth.json the Composer
+// home's own read did not find but its scan as a project did is the home's auth.json, which
+// Factory::createConfig merges whole over config.json, so the home's own lock file withholds a
+// location preferred-install decides, its absent install record leaves the lock unchecked, and in
+// another letter case its absent install record is reported as one auth.json may move, each beside
+// php_composer_auth_unread alone.
+func TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown(t *testing.T) {
+	for _, otherCase := range []bool{false, true} {
+		home := filepath.Join(t.TempDir(), "alice")
+		composerHome := filepath.Join(home, composerHomeRel())
+		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+		withSystemXDG(t, false)
+		saved := sameDirectory
+		sameDirectory = func(string, string, string) bool { return true }
+		t.Cleanup(func() { sameDirectory = saved })
+		states := homeStates{}
+		always := func() bool { return true }
+		scan := projectRows(states, func(dir string) bool { return !otherCase })
+		manifest := parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)}
+		scanAt := func(rel string, lock parseResult) []row {
+			return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+				Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+				[]parseResult{manifest, lock, {}})
+		}
+		scanAt("a", parseResult{})
+		testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{"preferred-install":"source","vendor-dir":"alt"}`)
+		lock := parseLock([]byte(lockWith(monologEntry)))
+		lock.Present = true
+		rel := composerHomeRel()
+		if otherCase {
+			rel = strings.ToUpper(rel)
+		}
+		rows := scanAt(rel, lock)
+		for _, r := range rows {
+			if r.Entry.Name == "monolog/monolog" && (r.Entry.Kind != "" || r.Entry.Host != "") {
+				t.Errorf("other case %v: location kept: %+v", otherCase, r.Entry)
+			}
+		}
+		if !hasWarningRow(rows, authFile, warnHomeAuthUnread) || hasWarningRow(rows, authFile, warnProjectAuthUnread) ||
+			!hasWarningRow(rows, lockFile, warnLockfileRecordUnchecked) ||
+			otherCase && !hasWarningRow(rows, installedOtherFile, warnVendorDirUnread) {
+			t.Errorf("other case %v: rows %+v", otherCase, rows)
+		}
+	}
+}
+
 // TestAHomeAuthJSONBesideItsLockIsReportedOnce: a Composer home with an auth.json recorded as a
 // project reports the auth.json once, as the home's, not again as a project auth.json.
 func TestAHomeAuthJSONBesideItsLockIsReportedOnce(t *testing.T) {

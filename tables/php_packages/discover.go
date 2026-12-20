@@ -143,6 +143,20 @@ func projectRows(states homeStates,
 				report.now(finding.file, finding.warning)
 			}
 		}
+		notSelected := !manifest.Present && !manifest.Noted
+		// Composer stops on a project auth.json it cannot read or decode before it reads the lock
+		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
+		// are incomplete and plugin_allowed is withheld. A stop before the look leaves it
+		// not ruled out, and the scan marks the project's rows incomplete.
+		projectAuth := !notSelected &&
+			(!scope.Continue() || projectAuthPresent(scope.Home, scope.Project.Rel))
+		// A project that is a Composer home has the home's auth.json, which Composer merges whole
+		// over config.json, so one the home's own read did not find makes the home's settings
+		// unknown for this project's rows too, and it is reported as the home's.
+		homeAuth := isHome && projectAuth && !dir.unread
+		if homeAuth {
+			dir = state.homeAuthSeen(dir.rel)
+		}
 		project := settingsLayer{}
 		switch {
 		case manifest.Present:
@@ -157,24 +171,16 @@ func projectRows(states homeStates,
 		}
 		settings := mergeSettings(state.layer, homeConfigFile, project, manifestFile)
 		settings.homeUnsure = state.unsure
-		notSelected := !manifest.Present && !manifest.Noted
 		if notSelected {
 			// Without a composer.json, createComposer throws before it loads the install record
 			// or any plugin (Factory.php:303-311 at 2.11.4), so no plugin here runs.
 			settings.allow = allowLayer{state: layerSet, isBoolean: true, boolean: false}
 			settings.allowFrom = ""
 		}
-		// Composer stops on a project auth.json it cannot read or decode before it reads the lock
-		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
-		// are incomplete and plugin_allowed is withheld. A stop before the look leaves it
-		// not ruled out, and the scan marks the project's rows incomplete.
-		projectAuth := !notSelected &&
-			(!scope.Continue() || projectAuthPresent(scope.Home, scope.Project.Rel))
 		if projectAuth {
-			// A project that is a Composer home whose own read found an auth.json has the home's
-			// auth.json, which reportHome reports as the home's, so it is not reported twice.
+			// A Composer home's auth.json is reported as the home's, by reportHome too, once.
 			authFinding := projectscan.Warning{Code: warnProjectAuthUnread}
-			if isHome && dir.auth && !dir.unread {
+			if homeAuth {
 				authFinding = authWarning
 			}
 			report.note(authFile, authFinding, settingAllow|settingLock)
