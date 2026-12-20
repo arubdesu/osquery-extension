@@ -522,8 +522,9 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 		return "", "", true
 	case isFork && !bazelForkRe.MatchString(fork):
 		// Bazelisk puts the fork in a GitHub URL, which DownloadBinary and the release list
-		// request refuse when net/url cannot parse it, so a fork outside the characters of a
-		// GitHub account name is not modeled.
+		// request take when net/url parses it, such as with a space or +, and refuse otherwise,
+		// such as with an invalid % escape. A fork outside the characters of a GitHub account
+		// name is not modeled, counted with no version or host.
 		return "", "", true
 	case isFork:
 		host = "github.com"
