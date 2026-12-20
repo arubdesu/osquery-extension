@@ -415,7 +415,7 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		// resolveFork lists a fork's releases from a GitHub URL with the fork in it before any
 		// download, and DownloadFromBaseURL and the default repositories put the version, and the
 		// default fork repository the fork, in the URL they request, so either can make the
-		// request a credential. A relative version is resolved from a response before any
+		// request a credential. A fork's relative version is resolved from a response before any
 		// download whatever URL setting is set, so the URLs it requests are not all known.
 		downloads := baseKnown && formatKnown && !format.set()
 		credential, credentialUnknown := versionURLCredential(spec, downloads, !base.set())
@@ -479,10 +479,13 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 // BAZELISK_BASE_URL or its default repositories, the fixed version or commit, which every such
 // download URL contains, and the fork, when fromFork is set as no base URL replaces the GitHub
 // download URL. It is unknown, whatever URL setting is set, for a version longer than
-// maxSettingLen, which the table does not keep, and for a relative version, which ResolveVersion
-// resolves with requests that take text from a response (the GitHub Link header, the GCS page
-// token) before any download, and which a download URL then contains as resolved. A version
-// Bazelisk refuses before it downloads, or a local binary, requests no URL.
+// maxSettingLen, which the table does not keep, and for a fork's relative version, which
+// resolveFork resolves with requests that take text from a response (the GitHub Link header)
+// before any download, and which a download URL then contains as resolved. A relative version
+// with no fork is known: resolveLTS, resolveCommit and resolveRolling take it from bazelbuild's
+// own lists (GCS, or github.com/bazelbuild/bazel), whose release versions and commits hold no
+// text from this computer, and the URL settings are checked on their own. A version Bazelisk
+// refuses before it downloads, or a local binary, requests no URL.
 func versionURLCredential(spec rcValue, downloads, fromFork bool) (credential, unknown bool) {
 	if spec.oversized {
 		return false, true
@@ -501,7 +504,7 @@ func versionURLCredential(spec rcValue, downloads, fromFork bool) (credential, u
 		return false, false
 	}
 	forkInURL := isFork && (relative || (downloads && fromFork))
-	return (forkInURL && urlCredential(fork)) || (downloads && !relative && urlCredential(value)), relative
+	return (forkInURL && urlCredential(fork)) || (downloads && !relative && urlCredential(value)), isFork && relative
 }
 
 // versionFromFile reports whether Bazelisk takes the version from .bazelversion, as

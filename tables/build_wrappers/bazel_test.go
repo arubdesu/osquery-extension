@@ -930,13 +930,13 @@ func TestBazeliskLegacyTruncated(t *testing.T) {
 
 // TestBazelFormatURLVersionExpanded: %v expands to the fixed version Bazelisk passes, so a URL
 // that looks like a credential only with it counts as one, and with a relative version, which
-// Bazelisk resolves from a release list, the column is NULL and counted, with or without %v, as
-// resolving it requests URLs with text from a response.
+// Bazelisk resolves from a release list, the column is NULL and counted when %v takes it. Without
+// %v, a relative version with no fork leaves the URL known.
 func TestBazelFormatURLVersionExpanded(t *testing.T) {
 	for _, test := range []struct{ version, format, credential, complete, counted string }{
 		{"7.4.1-token", "https://mirror.example.com/%v=opaque", "1", "1", ""},
 		{"latest", "https://mirror.example.com/%v=opaque", "", "0", ".bazeliskrc: "},
-		{"latest", "https://mirror.example.com/bazel-%o", "", "0", ".bazelversion: "},
+		{"latest", "https://mirror.example.com/bazel-%o", "0", "1", ""},
 		{"7.4.1", "https://mirror.example.com/%v=opaque", "0", "1", ""},
 	} {
 		home, _ := projectWith(t, map[string]string{bazelVersionFile: test.version, "MODULE.bazel": "",
@@ -1099,10 +1099,11 @@ func TestBazeliskrcProbeStopsWithTheBudget(t *testing.T) {
 // TestBazelVersionURLCredential: Bazelisk puts the fixed version in the URL it downloads from
 // BAZELISK_BASE_URL or its default repositories, the fork in the default GitHub download URL, and
 // a relative version's fork in the GitHub release list URL, so a fork or version that looks like a
-// credential sets the credential column even though neither is reported, and a relative version,
-// resolved from a response, or a version longer than the setting bound leaves it NULL whatever URL
-// setting is set. A version Bazelisk refuses requests no URL, and a base URL replaces the fork's
-// download URL.
+// credential sets the credential column even though neither is reported, and a fork's relative
+// version, resolved from a response, or a version longer than the setting bound leaves it NULL
+// whatever URL setting is set. A relative version with no fork comes from bazelbuild's own release
+// list and leaves it known. A version Bazelisk refuses requests no URL, and a base URL replaces
+// the fork's download URL.
 func TestBazelVersionURLCredential(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
 	base := bazeliskrc{keyBaseURL: {text: "https://mirror.example.com/bazel"}}
@@ -1129,8 +1130,13 @@ func TestBazelVersionURLCredential(t *testing.T) {
 		"plain version, base URL": {bazelVersionLine{text: "7.4.1"}, base, "0"},
 		"relative fork, default":  {bazelVersionLine{text: "corp/latest"}, nil, ""},
 		"relative fork, base URL": {bazelVersionLine{text: "corp/latest"}, base, ""},
-		"latest, default":         {bazelVersionLine{text: "latest"}, nil, ""},
+		"latest, default":         {bazelVersionLine{text: "latest"}, nil, "0"},
+		"bazelbuild latest":       {bazelVersionLine{text: "bazelbuild/latest"}, nil, "0"},
+		"rolling, base URL":       {bazelVersionLine{text: "rolling"}, base, "0"},
+		"last_rc, default":        {bazelVersionLine{text: "last_rc"}, nil, "0"},
 		"track, format URL without %v": {bazelVersionLine{text: "7.x"},
+			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, "0"},
+		"relative fork, format URL without %v": {bazelVersionLine{text: "corp/7.x"},
 			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, ""},
 		"oversized, format URL without %v": {bazelVersionLine{oversized: true},
 			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, ""},
@@ -1162,5 +1168,17 @@ func TestBazelUnknownVersionURLCredential(t *testing.T) {
 	published := publish(row{Entry: entry})
 	if published["distribution_url_credential"] != "" || result.complete {
 		t.Errorf("row = %v, complete = %v", published, result.complete)
+	}
+}
+
+// TestBazelLatestNoForkComplete: `latest` with no fork, which Bazelisk resolves from bazelbuild's
+// own release list, with no URL setting gives a credential column of 0 and a complete row, as the
+// default Bazelisk setup requests no URL with text from this computer.
+func TestBazelLatestNoForkComplete(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{bazelVersionFile: "latest", "MODULE.bazel": ""})
+	rows, warned := bazelRows(t, home)
+	if len(rows) != 1 || rows[0]["distribution_url_credential"] != "0" || rows[0]["scan_complete"] != "1" ||
+		strings.Contains(warned, warnSentences[warnValuesDropped]) {
+		t.Errorf("rows = %v, warnings = %s", rows, warned)
 	}
 }
