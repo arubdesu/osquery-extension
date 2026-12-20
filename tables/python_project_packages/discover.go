@@ -176,7 +176,8 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // poetry.lock package with a `legacy` source keeps its host only when the pyproject.toml beside it
 // was read and names its source with a URL of that host, and is otherwise withheld and counted
 // with the poetry.lock's other dropped values. A pyproject.toml the scan read and this table did
-// not read in the form it checks is a `source_unusable` row of its own when that withheld a host.
+// not read in the form it checks is a `source_unusable` row of its own when that withheld a host
+// whose poetry.lock records a pyproject.toml could confirm.
 func buildRows(_ devclients.Project, files []projectFile) []row {
 	var rows, notes []row
 	pipfile := files[slices.Index(projectFiles, pipfileFile)]
@@ -192,7 +193,7 @@ func buildRows(_ devclients.Project, files []projectFile) []row {
 	for index, read := range files {
 		file := read.parseResult
 		if projectFiles[index] == poetryLockFile {
-			entries, withheld := read.legacy.withhold(file.Entries, pyproject)
+			entries, withheld, confirmable := read.legacy.withhold(file.Entries, pyproject)
 			dropped := file.DroppedValues + withheld
 			for _, entry := range entries {
 				rows = append(rows, row{Entry: entry, SourceFile: entry.SourceFile,
@@ -203,16 +204,11 @@ func buildRows(_ devclients.Project, files []projectFile) []row {
 					Warning: projectscan.Warning{Code: warnValuesDropped, Count: dropped}})
 			}
 			// A pyproject.toml the scan read and this table did not read in the form it
-			// checks is reported when that withheld a host. withhold keeps the entries in
-			// order, so a host it cleared is one that differs.
-			if pyproject.present && !pyproject.read {
-				for index := range entries {
-					if entries[index].Host != file.Entries[index].Host {
-						notes = append(notes, row{SourceFile: pyprojectFile,
-							Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
-						break
-					}
-				}
+			// checks is reported when that withheld a host a pyproject.toml could have
+			// confirmed, and not when the poetry.lock record alone withholds it.
+			if pyproject.present && !pyproject.read && confirmable {
+				notes = append(notes, row{SourceFile: pyprojectFile,
+					Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
 			}
 			continue
 		}

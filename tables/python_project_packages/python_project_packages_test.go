@@ -862,8 +862,10 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"pypi primary":       {source(corp+"\npriority = \"explicit\"") + "\n[[tool.poetry.source]]\nname = \"pypi\"\n", "pypi.corp.example.com"},
 		"no reference":       {source(`name = ""` + "\n" + `url = "https://pypi.corp.example.com/simple"`), ""},
 	} {
+		// The lock record with no reference is withheld whatever pyproject.toml says, so it
+		// has no pyproject.toml row either.
 		readUnconfirmed := map[string]struct{}{"no sources": {}, "another host": {}, "another name": {},
-			"url with credentials": {}, "another path": {}, "another scheme": {}}
+			"url with credentials": {}, "another path": {}, "another scheme": {}, "no reference": {}}
 		files := map[string]string{poetryLockFile: lock}
 		if name == "no reference" {
 			files[poetryLockFile] = lockWith("type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"")
@@ -925,6 +927,52 @@ func TestPyprojectUnusableOnlyWhenItWithholds(t *testing.T) {
 	}
 }
 
+// TestPyprojectUnusableOnlyWhenItCouldConfirm: a pyproject.toml this table does not read is
+// reported only when a pyproject.toml could have confirmed a host it withholds, so a poetry.lock
+// `legacy` record that no pyproject.toml confirms, one with no, an empty, a non-ASCII or a PyPI
+// reference, or two records of one name, version and host whose one source has two urls, has
+// only its values_dropped row (Gemini).
+func TestPyprojectUnusableOnlyWhenItCouldConfirm(t *testing.T) {
+	lockWith := func(sources ...string) string {
+		var packages string
+		for index, source := range sources {
+			packages += "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+				"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = [{file = \"demo-1.0-py3-none-any.whl\", " +
+				"hash = \"sha256:" + strings.Repeat(strconv.Itoa(index+1), 64) + "\"}]\n\n[package.source]\n" +
+				"type = \"legacy\"\n" + source + "\n\n"
+		}
+		return packages + "[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	}
+	corp := "url = \"https://pypi.corp.example.com/simple\"\nreference = \"corp\""
+	for name, testCase := range map[string]struct {
+		lock   string
+		report bool
+	}{
+		"confirmable":                {lockWith(corp), true},
+		"no reference":               {lockWith("url = \"https://pypi.corp.example.com/simple\""), false},
+		"empty reference":            {lockWith("url = \"https://pypi.corp.example.com/simple\"\nreference = \"\""), false},
+		"reference not a string":     {lockWith("url = \"https://pypi.corp.example.com/simple\"\nreference = 1"), false},
+		"reference past ASCII":       {lockWith("url = \"https://pypi.corp.example.com/simple\"\nreference = \"caf\u00e9\""), false},
+		"PyPI reference":             {lockWith("url = \"https://pypi.corp.example.com/simple\"\nreference = \"PyPI\""), false},
+		"one source, two urls":       {lockWith(corp, "url = \"https://pypi.corp.example.com/other\"\nreference = \"CORP\""), false},
+		"one source, slashes differ": {lockWith(corp, "url = \"https://pypi.corp.example.com/simple//\"\nreference = \"CORP\""), true},
+	} {
+		home, _ := projectWith(t, map[string]string{poetryLockFile: testCase.lock, pyprojectFile: "[tool.poetry\n"})
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got := warnings(rows)
+		reported := slices.ContainsFunc(got, func(warning string) bool {
+			return strings.HasPrefix(warning, pyprojectFile+": ")
+		})
+		dropped := slices.ContainsFunc(got, func(warning string) bool {
+			return strings.HasPrefix(warning, poetryLockFile+": "+warnSentences[warnValuesDropped])
+		})
+		if reported != testCase.report || !dropped {
+			t.Errorf("%s: warnings = %v, want the pyproject.toml row %v and values_dropped", name, got,
+				testCase.report)
+		}
+	}
+}
+
 // TestPoetryLegacyConfirmedOncePerKey: rows of one name, version and host, kept apart by their
 // hashes, have each key's records confirmed once, so 2,000 records whose uppercase reference
 // each confirmation lowers allocate in proportion to the records, not their square (Sol).
@@ -945,7 +993,7 @@ func TestPoetryLegacyConfirmedOncePerKey(t *testing.T) {
 	}
 	sources := pyprojectSources{read: true, urls: map[string]string{strings.Repeat("a", 200): url}}
 	allocations := testing.AllocsPerRun(1, func() {
-		kept, dropped := legacy.withhold(entries, sources)
+		kept, dropped, _ := legacy.withhold(entries, sources)
 		if dropped != 0 || kept[0].Host == "" {
 			t.Fatalf("dropped %d, host %q, want the host confirmed", dropped, kept[0].Host)
 		}

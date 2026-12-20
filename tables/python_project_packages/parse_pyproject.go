@@ -312,17 +312,36 @@ func (check poetryLegacyCheck) confirms(sources pyprojectSources) bool {
 		url == strings.TrimRight(check.url, "/")
 }
 
+// confirmable reports whether some pyproject.toml could confirm every one of a key's records:
+// each reference is valid, ASCII and not PyPI in lowercase, and the records that name one source
+// in lowercase share one url with `/` trimmed from the end. A key that fails this is withheld
+// whatever pyproject.toml says.
+func confirmable(checks []poetryLegacyCheck) bool {
+	urls := map[string]string{}
+	for _, check := range checks {
+		lowered, plain := asciiLower(check.reference)
+		url := strings.TrimRight(check.url, "/")
+		if known, named := urls[lowered]; !check.valid || !plain || lowered == "pypi" || url == "" ||
+			named && known != url {
+			return false
+		}
+		urls[lowered] = url
+	}
+	return true
+}
+
 // withhold clears the host of each listed remote package with a `legacy` source unless
 // pyproject.toml's sources confirm every record of its key, and leaves a git entry of the same
 // name, version and host alone, as Poetry reads no pyproject.toml source for it. A remote `url`
-// entry of that key is cleared too, which only withholds more. It returns the entries and how
-// many more values are counted as dropped: one for each entry whose host it clears, less those
-// whose location was already counted. Each key's records are confirmed once, as many entries can
+// entry of that key is cleared too, which only withholds more. It returns the entries, how many
+// more values are counted as dropped: one for each entry whose host it clears, less those whose
+// location was already counted, and whether a key it clears is confirmable, which another
+// pyproject.toml might have confirmed. Each key's records are confirmed once, as many entries can
 // share a key.
 func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojectSources) (
-	[]lockEntry, int) {
+	[]lockEntry, int, bool) {
 	if len(legacy.checks) == 0 {
-		return entries, 0
+		return entries, 0, false
 	}
 	entries = append([]lockEntry(nil), entries...)
 	cleared := map[string]int{}
@@ -346,9 +365,10 @@ func (legacy poetryLegacySources) withhold(entries []lockEntry, sources pyprojec
 			cleared[key]++
 		}
 	}
-	dropped := 0
+	dropped, pyprojectCould := 0, false
 	for key, count := range cleared {
 		dropped += max(0, count-legacy.counted[key])
+		pyprojectCould = pyprojectCould || confirmable(legacy.checks[key])
 	}
-	return entries, dropped
+	return entries, dropped, pyprojectCould
 }
