@@ -572,7 +572,7 @@ func validBazelHost(host string) bool {
 
 // baseURLHost is the host net/url reads from BAZELISK_BASE_URL followed by /<version>/<file>, as
 // DownloadFromBaseURL requests it: the authority after http:// or https:// up to the first /, ?
-// or #, without any user information. Only lowercase schemes, and hosts in validBazelHost, are
+// or #, without any user information. Schemes in any case, and hosts in validBazelHost, are
 // read, and only from a URL net/url parses, as DownloadBinary refuses one it cannot.
 func baseURLHost(value rcValue) (string, bool) {
 	if value.oversized {
@@ -828,26 +828,29 @@ func parsesWithHost(text, host string) bool {
 // urlAuthority is the authority of an http or https URL: the text after the scheme up to the first
 // /, ? or #, user information included.
 func urlAuthority(text string) string {
-	rest, found := strings.CutPrefix(text, "https://")
-	if !found {
-		rest, _ = strings.CutPrefix(text, "http://")
-	}
+	rest, _ := cutHTTPScheme(text)
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		rest = rest[:end]
 	}
 	return rest
 }
 
+// cutHTTPScheme returns text after an http:// or https:// prefix in any case, as net/url
+// lowercases the scheme, and whether text has one. Otherwise it returns text unchanged.
+func cutHTTPScheme(text string) (string, bool) {
+	for _, scheme := range []string{"https://", "http://"} {
+		if len(text) >= len(scheme) && strings.EqualFold(text[:len(scheme)], scheme) {
+			return text[len(scheme):], true
+		}
+	}
+	return text, false
+}
+
 // urlAuthorityHost reads the host of an http or https URL as net/url does for the forms
 // validBazelHost accepts.
 func urlAuthorityHost(text string) (string, bool) {
-	var rest string
-	switch {
-	case strings.HasPrefix(text, "https://"):
-		rest = text[len("https://"):]
-	case strings.HasPrefix(text, "http://"):
-		rest = text[len("http://"):]
-	default:
+	rest, found := cutHTTPScheme(text)
+	if !found {
 		return "", false
 	}
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {

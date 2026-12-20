@@ -229,7 +229,7 @@ func TestBazelDownloadURLs(t *testing.T) {
 		t.Errorf("format host = %q %v", host, ok)
 	}
 	for _, format := range []string{"https://%o.example.com/x", "https://mirror.example.com/%q", "https://x/%",
-		"ftp://mirror.example.com/x", "HTTPS://mirror.example.com/x", "https://[::1]/x"} {
+		"ftp://mirror.example.com/x", "https://[::1]/x"} {
 		if host, _, ok := formatURLHost(rcValue{text: format}, rcValue{}); ok {
 			t.Errorf("%q = %q", format, host)
 		}
@@ -246,6 +246,27 @@ func TestBazelDownloadURLs(t *testing.T) {
 			!strings.Contains(warned, ".bazeliskrc: values in this file") {
 			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
 		}
+	}
+}
+
+// TestBazelURLSchemeCase: an http or https scheme in any case gives the host, as net/url
+// lowercases the scheme before Bazelisk requests the URL.
+func TestBazelURLSchemeCase(t *testing.T) {
+	for name, rc := range map[string]string{
+		"base":   "BAZELISK_BASE_URL=HTTPS://mirror.example.com",
+		"mixed":  "BAZELISK_BASE_URL=HtTp://mirror.example.com",
+		"format": "BAZELISK_FORMAT_URL=HTTPS://mirror.example.com/%v/bazel-%v-%o-%m%e",
+	} {
+		home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": "",
+			bazeliskrcFile: rc})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_host"] != "mirror.example.com" ||
+			rows[0]["version"] != "7.4.1" || rows[0]["scan_complete"] != "1" || warned != "" {
+			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
+		}
+	}
+	if authority := urlAuthority("HTTPS://%h@mirror.example.com/x"); authority != "%h@mirror.example.com" {
+		t.Errorf("authority = %q", authority)
 	}
 }
 
