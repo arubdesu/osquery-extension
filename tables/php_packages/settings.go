@@ -509,10 +509,12 @@ func newAllowMatcher(allow allowLayer) allowMatcher {
 // composer/package-versions-deprecated without asking, which is "0", and asks an interactive user
 // about any other plugin or stops (PluginManager.php:820-882), which is NULL and unknown. An empty
 // array, which is also what Composer has when neither file sets allow-plugins, is NULL and
-// unknown: Composer then asks an interactive user, or stops when the lock file's
-// plugin-api-version is below 2.2.0 and the run is not interactive (PluginManager.php:749-751,
-// 801-822). unknown is set whenever the column is NULL, so the value is counted and the row's
-// file is incomplete.
+// unknown for every plugin: Composer stops when the lock file's plugin-api-version is below 2.2.0
+// and the run is not interactive (PluginManager.php:749-751, 800-811), and otherwise refuses
+// composer/package-versions-deprecated without asking and asks an interactive user about any
+// other plugin. plugin-api-version is not read here, so that plugin's NULL is a false incomplete
+// for a lock file from Composer 2.2 or later. unknown is set whenever the column is NULL, so the
+// value is counted and the row's file is incomplete.
 func (matcher allowMatcher) pluginAllowed(name string) (value string, unknown bool) {
 	allow := matcher.allow
 	if allow.isBoolean {
