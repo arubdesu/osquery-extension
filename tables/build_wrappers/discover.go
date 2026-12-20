@@ -177,8 +177,8 @@ type wrapperStats struct {
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
 	// such as a FIFO, which projectscan's upward search walks past.
 	rcNotFile bool
-	// rcAtHome is set when that .bazeliskrc is a regular file in the home itself, ~/.bazeliskrc,
-	// which the home scan reads again.
+	// rcAtHome is set when that .bazeliskrc is a regular file or a symbolic link in the home
+	// itself, ~/.bazeliskrc, which the home scan reads again.
 	rcAtHome bool
 	// launcherElsewhere is set when the project root has none of bazelLauncherMarkers, in any
 	// form, so Bazel's launcher reads the .bazelversion of a workspace above it, or none.
@@ -266,7 +266,7 @@ func wrapperStat(home string, homeStorage fsscan.ErrClass, projectRel string) (t
 // upward search makes, and one they refuse ends the search unopened, as projectscan reports the
 // settings unread there. A search the budget stops before a directory reports true, as what
 // Bazelisk reads is then not known, and the settings are reported unread. atHome reports whether
-// the search stopped at a regular file in the home itself.
+// the search stopped at a regular file or a symbolic link in the home itself.
 func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel string, budget func() bool) (notFile, atHome bool) {
 	for _, dir := range bazelAncestorDirs(projectRel) {
 		if !budget() {
@@ -282,7 +282,8 @@ func nearestRcNotFile(home string, homeStorage fsscan.ErrClass, projectRel strin
 				(class == fsscan.ClassRefusedPath && danglingLink(home, homeStorage, dir)) {
 				continue
 			}
-			return false, false
+			// ~/.bazeliskrc as a symbolic link the two scans each follow is read twice too.
+			return false, class == fsscan.ClassRefusedPath && dir == "."
 		}
 		info, err := file.Stat()
 		_ = file.Close()

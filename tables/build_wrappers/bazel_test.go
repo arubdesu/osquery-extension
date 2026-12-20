@@ -303,6 +303,27 @@ func TestHomeBazeliskrcReadTwice(t *testing.T) {
 	}
 }
 
+// TestHomeBazeliskrcLinkReadTwice: ~/.bazeliskrc as a symbolic link to a file in the home, which
+// the project scan and the home scan each follow and read, gets the two-read check too.
+func TestHomeBazeliskrcLinkReadTwice(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{filepath.Join("src", "app"), "dotfiles"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "dotfiles", "bazeliskrc"), []byte("USE_BAZEL_VERSION=7.4.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("dotfiles", "bazeliskrc"), filepath.Join(home, bazeliskrcFile)); err != nil {
+		t.Fatal(err)
+	}
+	always := func() bool { return true }
+	if notFile, atHome := nearestRcNotFile(home, fsscan.ClassNone, filepath.Join("src", "app"), always); notFile || !atHome {
+		t.Errorf("home rc link: notFile = %v, atHome = %v", notFile, atHome)
+	}
+}
+
 // TestBazelMeasuredIsNotShorter: the row the output cap measures is at least as long as any row
 // settling can give.
 func TestBazelMeasuredIsNotShorter(t *testing.T) {
