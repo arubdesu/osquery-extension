@@ -3122,19 +3122,20 @@ func TestANamedPixiEnvironmentIsNotReadAsAProject(t *testing.T) {
 // conda_environments_truncated finding, not one per directory, and once the output caps are
 // reached in .pixi/envs, .pixi/solve-group-envs is not listed, so a link there adds no finding.
 func TestAProjectReportsTheEnvironmentCapOnceAndStopsAtTheOutputCap(t *testing.T) {
-	scope := func(home string) projectscan.HomeScope {
-		return projectscan.HomeScope{Home: home, Storage: fsscan.ClassNone,
-			Wanted: func(string) bool { return true }, Continue: func() bool { return true }}
+	scope := func(home, project string) projectscan.ProjectScope {
+		return projectscan.ProjectScope{Home: home, Storage: fsscan.ClassNone,
+			Project:  devclients.Project{Abs: project, Rel: "app"},
+			Continue: func() bool { return true }}
 	}
 	home := filepath.Join(t.TempDir(), "alice")
 	project := filepath.Join(home, "app")
 	writeRecord(t, filepath.Join(project, ".pixi", "envs", "a"), "zlib", "1.3.1", "0")
 	writeRecord(t, filepath.Join(project, ".pixi", "solve-group-envs", "g"), "zlib", "1.3.1", "0")
 	q := newQuery(nil)
-	q.identities(scope(home))
+	q.identities(home, "")
 	q.environments = maxEnvironmentsPerHome
 	var capped []projectscan.Warning
-	for _, r := range q.projectRows(scope(home), devclients.Project{Abs: project, Rel: "app"}) {
+	for _, r := range q.projectRows(scope(home, project), nil) {
 		if r.Warning.Code == warnEnvironmentsTruncated {
 			capped = append(capped, r.Warning)
 		}
@@ -3160,7 +3161,7 @@ func TestAProjectReportsTheEnvironmentCapOnceAndStopsAtTheOutputCap(t *testing.T
 	q = newQuery(nil)
 	q.out = budget{rows: 1, bytes: maxOutputBytes}
 	var findings []projectscan.Code
-	for _, r := range q.projectRows(scope(home), devclients.Project{Abs: project, Rel: "app"}) {
+	for _, r := range q.projectRows(scope(home, project), nil) {
 		if r.Warning.Code != "" {
 			findings = append(findings, r.Warning.Code)
 		}
@@ -3269,7 +3270,7 @@ func TestAStopAfterProbingTheListDirectoryIsTheStop(t *testing.T) {
 	q := newQuery(map[string]struct{}{base: {}})
 	scope := projectscan.HomeScope{Home: home, Owner: strconv.Itoa(os.Getuid()), Storage: fsscan.ClassNone,
 		Wanted: func(dir string) bool { return dir == base }, Continue: func() bool { return !stopped }}
-	q.identities(scope)
+	q.identities(scope.Home, scope.Owner)
 	q.environments = maxEnvironmentsPerHome
 	var got []string
 	for _, r := range q.homeRows(scope) {

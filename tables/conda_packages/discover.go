@@ -279,10 +279,10 @@ func publishableNamedPath(path string) bool {
 		redact.Secret(redact.Path(path)) == path
 }
 
-// identities returns the environments read for the account scope is about, starting a new set
-// when the scan moved on to another account.
-func (q *query) identities(scope projectscan.HomeScope) *identities {
-	if key := scope.Home + "\x00" + scope.Owner; key != q.account {
+// identities returns the environments read for the account whose home and owner are given,
+// starting a new set when the scan moved on to another account.
+func (q *query) identities(home, owner string) *identities {
+	if key := home + "\x00" + owner; key != q.account {
 		q.account, q.read, q.environments = key, identities{shared: &q.accountsRead}, 0
 	}
 	return &q.read
@@ -448,7 +448,7 @@ func (b *budget) charge(r row, owner string) {
 // budget or a cancellation is reported at each named path it left unread, see namedStops.
 func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
-	read := q.identities(scope)
+	read := q.identities(scope.Home, scope.Owner)
 	// The scan moves on to another account after its home, so the next account starts afresh.
 	defer func() { q.account, q.read, q.environments = "", identities{}, 0 }()
 	var rows []row
@@ -816,12 +816,13 @@ func inPixiEnvironmentsDir(rel string) bool {
 // constraint names that is itself in a pixi environments directory is no project: homeRows reads
 // it as an environment, see namedPixiDirs, so it lists nothing here, and a `.pixi/envs` inside it,
 // which a scan with no constraint does not read, is not read either.
-func (q *query) projectRows(scope projectscan.HomeScope, project devclients.Project) []row {
+func (q *query) projectRows(scope projectscan.ProjectScope, _ []struct{}) []row {
+	project := scope.Project
 	if q.pathFilter != nil && inPixiEnvironmentsDir(project.Rel) {
 		return nil
 	}
 	home := scope.Home
-	read := q.identities(scope)
+	read := q.identities(scope.Home, scope.Owner)
 	var rows []row
 	note := func(_, sourceFile string, w projectscan.Warning) {
 		rows = append(rows, row{SourceFile: sourceFile, Warning: w})
