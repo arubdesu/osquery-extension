@@ -255,6 +255,12 @@ func (state *homeState) useManifest(rel string, manifest parseResult, auth bool)
 		if state.dirs[index].rel != rel {
 			continue
 		}
+		if auth && !state.dirs[index].auth && !state.dirs[index].unread {
+			// The project's scan cannot tell the home's own auth.json from one beside a linked
+			// composer.json's target, so the vendor-dir is taken as one it may move.
+			state.dirs[index].authOpaque(true)
+			state.relayer()
+		}
 		state.dirs[index].withManifest(manifest, auth)
 		if !state.dirs[index].unsure() {
 			continue
@@ -265,6 +271,20 @@ func (state *homeState) useManifest(rel string, manifest parseResult, auth bool)
 				state.findings = append(state.findings, finding)
 			}
 		}
+	}
+}
+
+// relayer recomputes the config.json layer the projects merge from the homes' layers, as
+// readHomeState decides it: the one home's when which home Composer uses is decided, and the
+// values the two agree on when it is undecided.
+func (state *homeState) relayer() {
+	switch {
+	case state.undecided && len(state.dirs) == 2:
+		state.layer = agreeingLayer(homeLayerOf(state.dirs[0]), homeLayerOf(state.dirs[1]))
+	case !state.undecided && len(state.dirs) == 1:
+		state.layer = homeLayerOf(state.dirs[0])
+	default:
+		state.layer = opaqueLayer
 	}
 }
 
@@ -531,16 +551,24 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 	// filtered out, so it cannot move the vendor-dir.
 	dir.auth = ownAuth || dir.manifestPresent && (manifestReadLinked || manifestLinked(home, rel))
 	if dir.auth {
-		// The vendor-dir config.json gives, or the default, is still followed, so the install
-		// record there is listed, and php_vendor_dir_unread is reported when there is none and
-		// the home's own auth.json may move it.
-		dir.config.vendorUnsure = dir.config.vendorUnsure || ownAuth
-		dir.config.allow = allowLayer{state: layerUnknown}
-		dir.config.lock = lockLayer{state: layerUnknown}
-		dir.config.prefer = preferLayer{state: layerUnknown}
-		dir.config.opaque = true
+		dir.authOpaque(ownAuth)
 	}
 	return dir, false
+}
+
+// authOpaque makes the Composer home's config.json layer opaque for an auth.json that is or may
+// be there, as Factory::createConfig merges the home's auth.json whole into the config
+// (Factory.php:210-218 at 2.11.4), so it can set allow-plugins, lock and preferred-install. The
+// vendor-dir config.json gives, or the default, is still followed, so the install record there is
+// listed, and with ownAuth, an auth.json that may be the home's own rather than one beside a
+// linked composer.json's target, whose non-credential keys are filtered out,
+// php_vendor_dir_unread is reported when there is none, as that auth.json may move it.
+func (dir *composerHome) authOpaque(ownAuth bool) {
+	dir.config.vendorUnsure = dir.config.vendorUnsure || ownAuth
+	dir.config.allow = allowLayer{state: layerUnknown}
+	dir.config.lock = lockLayer{state: layerUnknown}
+	dir.config.prefer = preferLayer{state: layerUnknown}
+	dir.config.opaque = true
 }
 
 // authPresent reports whether the Composer home rel has an auth.json, or one may be there: it is

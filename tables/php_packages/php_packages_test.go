@@ -2542,3 +2542,42 @@ func TestAHomeAuthJSONSeenByTheHomesScanWithholdsLaterInstalledPlugins(t *testin
 		t.Errorf("plugin_allowed %q, complete %v, rows %+v", allowed, complete, rows)
 	}
 }
+
+// TestAHomeAuthJSONSeenByTheHomesScanLeavesLaterSettingsUnknown: an auth.json the Composer home's
+// own read did not find but its scan as a project did makes the home's config.json layer opaque
+// for later projects too, as Factory::createConfig merges it whole, so a later project's location
+// preferred-install decides is withheld and counted, and an absent install record the auth.json
+// may move is reported.
+func TestAHomeAuthJSONSeenByTheHomesScanLeavesLaterSettingsUnknown(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	withSystemXDG(t, false)
+	states := homeStates{}
+	always := func() bool { return true }
+	scan := projectRows(states, func(string) bool { return true })
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
+	scanAt := func(rel string, lock parseResult) []row {
+		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+			Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+			[]parseResult{manifest, lock, {}})
+	}
+	scanAt("a", parseResult{})
+	testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{"preferred-install":"source","vendor-dir":"alt"}`)
+	scanAt(composerHomeRel(), parseResult{})
+	lock := parseLock([]byte(lockWith(monologEntry)))
+	lock.Present = true
+	rows := scanAt("z", lock)
+	found := false
+	for _, r := range rows {
+		if r.Entry.Name == "monolog/monolog" {
+			found = true
+			if r.Entry.Kind != "" || r.Entry.Host != "" || !r.Entry.ByPreference {
+				t.Errorf("location kept: %+v", r.Entry)
+			}
+		}
+	}
+	if !found || !hasWarningRow(rows, installedOtherFile, warnVendorDirUnread) {
+		t.Errorf("rows %+v", rows)
+	}
+}
