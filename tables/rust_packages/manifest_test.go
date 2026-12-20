@@ -2096,7 +2096,8 @@ func TestPathDependencyCycles(t *testing.T) {
 // TestAProjectBesidePackageMustBeATable: Cargo 0.101.0 deserializes both `package` and `project`
 // as TomlPackage, so a `project` that is not a table is refused even beside a valid [package],
 // while a table there, or an array or date/time, which structTable leaves unresolved, keeps the
-// manifest unresolved.
+// manifest unresolved. A top-level table outside the subset does not lower a refused project to
+// unresolved.
 func TestAProjectBesidePackageMustBeATable(t *testing.T) {
 	pkg := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
 	for text, want := range map[string]manifestVerdict{
@@ -2106,6 +2107,8 @@ func TestAProjectBesidePackageMustBeATable(t *testing.T) {
 		"project = 1979-05-27\n" + pkg:           manifestUnresolved,
 		pkg + "[project]\nname = \"app\"\n":      manifestUnresolved,
 		pkg + "[project]\ndescription = \"x\"\n": manifestUnresolved,
+		// A top-level table outside the subset keeps a refused project malformed.
+		"project = false\n" + pkg + "[lints.rust]\nunsafe_code = \"forbid\"\n": manifestMalformed,
 	} {
 		if _, verdict := parseManifest([]byte(text)); verdict != want {
 			t.Errorf("%q: verdict %v, want %v", text, verdict, want)

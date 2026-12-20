@@ -180,7 +180,7 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	// read, so a value Cargo refuses in one makes it malformed, whatever else it has.
 	for key := range document {
 		if !topLevelTables[key] {
-			verdict = manifestUnresolved
+			verdict = worse(verdict, manifestUnresolved)
 		}
 	}
 	if hasPackage {
