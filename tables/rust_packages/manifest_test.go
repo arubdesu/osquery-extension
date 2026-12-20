@@ -2037,3 +2037,58 @@ func TestLongNumericPrereleaseIdentifiers(t *testing.T) {
 		t.Errorf("rows = %v, findings = %v, want serde direct", got, lock.manifestFindings)
 	}
 }
+
+// TestPathDependencyCycles: Cargo refuses a resolve in which a package depends on itself through
+// normal or build dependencies, in [target] tables too ("cyclic package dependency", check_cycles
+// in src/resolver/mod.rs), so such a project leaves relationships unresolved. A dev dependency
+// is not followed there (Dependency::is_transitive), so a dev cycle between two packages is read,
+// while any path dependency of a package on itself is not.
+func TestPathDependencyCycles(t *testing.T) {
+	pkg := func(name, deps string) string {
+		return "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n" + deps
+	}
+	self := "selfalias = { package = \"app\", path = \"src/..\" }\n"
+	for name, want := range map[string]manifestVerdict{
+		"normal":   manifestUnresolved,
+		"build":    manifestUnresolved,
+		"target":   manifestUnresolved,
+		"dev":      manifestUnresolved,
+		"no cycle": manifestRead,
+	} {
+		table := map[string]string{"normal": "", "build": "[build-dependencies]\n",
+			"target": "[target.'cfg(unix)'.dependencies]\n", "dev": "[dev-dependencies]\n"}[name]
+		deps := table + self
+		if name == "no cycle" {
+			deps = ""
+		}
+		files := map[string]string{"leaf/Cargo.toml": pkg("leaf", "")}
+		for _, workspace := range []string{"", "[workspace]\n"} {
+			root, _ := parseManifest([]byte(workspace + pkg("app", "[dependencies]\nleaf = { path = \"leaf\" }\n"+deps)))
+			if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != want {
+				t.Errorf("%s self-dependency, %q: verdict = %d, want %d", name, workspace, found.verdict, want)
+			}
+		}
+	}
+	for name, want := range map[string]manifestVerdict{
+		"[dependencies]\n":                    manifestUnresolved,
+		"[build-dependencies]\n":              manifestUnresolved,
+		"[target.'cfg(unix)'.dependencies]\n": manifestUnresolved,
+		"[dev-dependencies]\n":                manifestRead,
+	} {
+		files := map[string]string{"leaf/Cargo.toml": pkg("leaf", name+"app = { path = \"..\" }\n")}
+		for _, workspace := range []string{"", "[workspace]\n"} {
+			root, _ := parseManifest([]byte(workspace + pkg("app", "[dependencies]\nleaf = { path = \"leaf\" }\n")))
+			if found := findMembers(root, memoryReader(files, nil, 100)); found.verdict != want {
+				t.Errorf("%q back to the root, %q: verdict = %d, want %d", name, workspace, found.verdict, want)
+			}
+		}
+	}
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "app", "leaf"), lockPackage("leaf", "0.1.0", ""))
+	lock, got := related(t, lockData, memoryReader(map[string]string{
+		cargoManifestFile: pkg("app", "[dependencies]\n"+self+"leaf = { path = \"leaf\" }\n"),
+		"leaf/Cargo.toml": pkg("leaf", ""),
+	}, nil, 100))
+	if lock.related || got["leaf@0.1.0"] != "/" {
+		t.Errorf("a project Cargo refuses: rows = %v, related = %v, want relationships withheld", got, lock.related)
+	}
+}

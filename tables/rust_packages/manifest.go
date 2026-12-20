@@ -96,6 +96,9 @@ type manifestDep struct {
 	// targetVersion is the version of the package a path dependency names, and libName its
 	// library's name (libNameOf), from the manifest in its directory, set by findMembers.
 	targetVersion, libName string
+	// targetDir is a path dependency's directory relative to the project root (resolvePath), set
+	// by findMembers.
+	targetDir string
 }
 
 // cargoManifest is what this table reads of a Cargo.toml.
@@ -674,10 +677,31 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 				slices.ContainsFunc(found.deps, func(child manifestDep) bool { return child.inherited }) {
 				return workspaceResult{verdict: manifestUnresolved}
 			}
-			dep.targetVersion, dep.libName = found.version, libNameOf(found)
+			dep.targetVersion, dep.libName, dep.targetDir = found.version, libNameOf(found), target
 			root.deps[index] = dep
 		}
 		if !packageResolved(root, cargoManifest{}) {
+			return workspaceResult{verdict: manifestUnresolved}
+		}
+		// Cargo resolves the normal and build dependencies of the root's path dependencies, which
+		// are not members, so their own path dependencies that this table read are edges too.
+		graph := map[string][]string{".": pathEdges(".", root.deps)}
+		for dir, found := range targets {
+			if dir == "." {
+				continue
+			}
+			for _, dep := range found.deps {
+				if !dep.hasPath || dep.kind == dependencyTypeDev {
+					continue
+				}
+				if next, outside, ok := resolvePath(reader.root, dir, dep.path); ok && !outside {
+					if _, read := targets[next]; read {
+						graph[dir] = append(graph[dir], next)
+					}
+				}
+			}
+		}
+		if pathCycle(graph) {
 			return workspaceResult{verdict: manifestUnresolved}
 		}
 		return workspaceResult{members: []member{{dir: ".", manifest: root}}}
@@ -701,7 +725,68 @@ func findMembers(root cargoManifest, reader workspaceReader) workspaceResult {
 		}
 	}
 	finder.add(".", false)
+	if !finder.stopped && finder.verdict == manifestRead {
+		graph := make(map[string][]string, len(finder.members))
+		for _, workspaceMember := range finder.members {
+			graph[workspaceMember.dir] = pathEdges(workspaceMember.dir, workspaceMember.manifest.deps)
+		}
+		if pathCycle(graph) {
+			finder.verdict = manifestUnresolved
+		}
+	}
 	return finder.result()
+}
+
+// pathEdges returns the directories of the path dependencies in deps, declared in dir, that
+// Cargo's check_cycles (src/resolver/mod.rs) follows: normal and build dependencies, in
+// [target] tables too (Dependency::is_transitive), and any path dependency on dir itself, a dev
+// dependency included, which this table does not read further.
+func pathEdges(dir string, deps []manifestDep) []string {
+	var edges []string
+	for _, dep := range deps {
+		if dep.hasPath && (dep.kind != dependencyTypeDev || dep.targetDir == dir) {
+			edges = append(edges, dep.targetDir)
+		}
+	}
+	return edges
+}
+
+// pathCycle reports whether graph, from a directory to the directories of its path
+// dependencies, has a cycle, a directory's edge to itself included. Cargo refuses a resolve with
+// one ("cyclic package dependency", check_cycles in src/resolver/mod.rs). Each directory and edge
+// is visited once.
+func pathCycle(graph map[string][]string) bool {
+	const onPath, finished = 1, 2
+	state := make(map[string]int, len(graph))
+	type frame struct {
+		dir  string
+		next int
+	}
+	for start := range graph {
+		if state[start] != 0 {
+			continue
+		}
+		state[start] = onPath
+		stack := []frame{{dir: start}}
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if top.next == len(graph[top.dir]) {
+				state[top.dir] = finished
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			child := graph[top.dir][top.next]
+			top.next++
+			switch state[child] {
+			case onPath:
+				return true
+			case 0:
+				state[child] = onPath
+				stack = append(stack, frame{dir: child})
+			}
+		}
+	}
+	return false
 }
 
 // memberFinder is the state of one findMembers.
@@ -889,7 +974,7 @@ func (finder *memberFinder) add(dir string, pathDep bool) bool {
 			finder.verdict = manifestUnresolved
 			return false
 		}
-		dep.targetVersion, dep.libName = found.version, libNameOf(found)
+		dep.targetVersion, dep.libName, dep.targetDir = found.version, libNameOf(found), target
 		if found.versionInherited {
 			dep.targetVersion = finder.root.workspaceVersion
 		}
