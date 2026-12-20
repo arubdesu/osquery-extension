@@ -47,8 +47,8 @@ var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {},
 // table does not follow, a string `url` in the schema's `uri` format (pyprojectURIRe) on every
 // source but PyPI and none on PyPI, a `priority`
 // the schema lists, boolean `links` and `indexed`, no other key, no two names alike in
-// lowercase, and a source other than `explicit` when PyPI is named, in a project whose package
-// mode `Factory.validate` accepts (pyprojectPackageMode). Any other file, or one this
+// lowercase, and a source other than `explicit` when PyPI is named, in a project in the form
+// pyprojectPackageMode checks. Any other file, or one this
 // table does not decode, is not read, so no host is reported from its sources.
 func parsePyproject(data []byte) pyprojectSources {
 	if bytes.HasPrefix(data, utf8BOM) {
@@ -133,20 +133,57 @@ var (
 	pyprojectVersionRe = regexp.MustCompile(`^v?((([0-9]+)!)?([0-9]+(\.[0-9]+)*)([-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?([0-9]+)?)?((-([0-9]+))|([-_.]?(post|rev|r)[-_.]?([0-9]+)?))?([-_.]?(dev)[-_.]?([0-9]+)?)?)(\+([a-zA-Z0-9]+([-_.][a-zA-Z0-9]+)*))?$`)
 )
 
-// pyprojectPackageMode reports whether a project is in a strict form of what poetry-core 2.5.0's
-// `Factory.validate` and `create_poetry` accept, as Poetry refuses the whole project otherwise:
-// a `[project]` that is absent or a table with a `name` matching pyprojectNameRe and any
-// `version` matching pyprojectVersionRe, a `[tool.poetry]` whose `name` and `version`, if
-// present, are strings, the name not empty, and a `package-mode` that is absent or a boolean.
-// Unless `package-mode` is false, a `name` and `version` other than empty are required in
-// `[project]` or `[tool.poetry]`. In either mode, the version `create_poetry` parses, which is
-// `[project]`'s, or else `[tool.poetry]`'s, or else `0`, matches pyprojectVersionRe. The other
-// keys the schemas cover are not checked.
+// pyprojectProjectKeys and pyprojectPoetryKeys are the only `[project]` and `[tool.poetry]` keys
+// a project whose sources are read may have. poetry-core 2.5.0's `Factory.validate` checks every
+// key of both tables against its schemas, and `create_poetry` then parses more of them, such as
+// each dependency, `requires-python` and `readme`, and refuses the whole project when one fails.
+// This table checks only these keys, so a project with any other key, a dependency list
+// included, has its sources unread rather than read on a guess.
+var (
+	pyprojectProjectKeys = map[string]struct{}{"name": {}, "version": {}, "description": {}}
+	pyprojectPoetryKeys  = map[string]struct{}{"name": {}, "version": {}, "description": {},
+		"package-mode": {}, "source": {}}
+)
+
+// pyprojectPackageMode reports whether a project is in a form this table fully checks against
+// what poetry-core 2.5.0's `Factory.validate` and `create_poetry` accept, as Poetry refuses the
+// whole project otherwise: no top-level `dependency-groups`, which `Factory.validate` and
+// `configure_package` also read, a `[project]` that is absent or a table of keys in
+// pyprojectProjectKeys with a `name` matching pyprojectNameRe, any `version` matching
+// pyprojectVersionRe and any `description` a string, and a `[tool.poetry]` of keys in
+// pyprojectPoetryKeys whose `name` and `version`, if present, are strings, the name not empty,
+// whose `description`, if present, is a string with no line feed, as its schema's
+// `\A[^\n]*\Z` requires, and whose `package-mode` is absent or a boolean. Unless `package-mode`
+// is false, a `name` and `version` other than empty are required in `[project]` or
+// `[tool.poetry]`. In either mode, the version `create_poetry` parses, which is `[project]`'s, or
+// else `[tool.poetry]`'s, or else `0`, matches pyprojectVersionRe and has no run of digits
+// poetryLongNumber flags, as `Version.parse` converts each number with Python's `int`.
 func pyprojectPackageMode(document, poetry map[string]any) bool {
+	if _, present := document["dependency-groups"]; present {
+		return false
+	}
 	project, hasProject := document["project"]
 	projectTable, isTable := project.(map[string]any)
 	if hasProject && !isTable {
 		return false
+	}
+	description := func(table map[string]any) bool {
+		value, present := table["description"]
+		text, isText := value.(string)
+		return !present || (isText && !strings.Contains(text, "\n"))
+	}
+	for _, checked := range []struct {
+		table map[string]any
+		keys  map[string]struct{}
+	}{{projectTable, pyprojectProjectKeys}, {poetry, pyprojectPoetryKeys}} {
+		for key := range checked.table {
+			if _, known := checked.keys[key]; !known {
+				return false
+			}
+		}
+		if !description(checked.table) {
+			return false
+		}
 	}
 	text := func(table map[string]any, key string) (string, bool, bool) {
 		value, present := table[key]
@@ -183,7 +220,7 @@ func pyprojectPackageMode(document, poetry map[string]any) bool {
 			version = poetryVersion
 		}
 	}
-	return pyprojectVersionRe.MatchString(version)
+	return pyprojectVersionRe.MatchString(version) && !poetryLongNumber(version)
 }
 
 // asciiLower returns text in lowercase and reports whether it is all ASCII.
