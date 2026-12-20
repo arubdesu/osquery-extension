@@ -27,12 +27,14 @@ import (
 // in a parent of root is still followed. The handle is therefore also refused, the same way, when
 // the path GetFinalPathNameByHandle states for it, which resolves every reparse point on the way,
 // differs from root with only its short 8.3 names expanded by GetLongPathName, which keeps each
-// component's own name. A reparse point in any parent, whether it was there before the open or
-// was swapped in just before it, makes the two differ, so the directory opened is the one root
-// names with no reparse point on the way. A root on a substituted drive, a mapped network drive or
-// a volume mounted in a folder states another path too, and is refused. pkg/fsscan opens the base
-// of the files it reads beneath by path, with os.Lstat and os.OpenRoot, so this check covers the
-// identity handle only, not the reads that follow.
+// component's own name, compared as sameFinalPath does: a component in another case is accepted
+// only in a directory that does not distinguish case. A reparse point in any parent, whether it
+// was there before the open or was swapped in just before it, makes the two differ, so the
+// directory opened is the one root names with no reparse point on the way. A root on a
+// substituted drive, a mapped network drive or a volume mounted in a folder states another path
+// too, and is refused. pkg/fsscan opens the base of the files it reads beneath by path, with
+// os.Lstat and os.OpenRoot, so this check covers the identity handle only, not the reads that
+// follow.
 func openRootDir(root string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(root)
 	if err != nil {
@@ -72,8 +74,9 @@ const (
 
 // openedAt reports whether the directory open at handle is at root with no reparse point on the
 // way: the path GetFinalPathNameByHandle states for it, without its `\\?\` prefix, is root with
-// its short names expanded, compared without case, as NTFS compares names. Either call failing is
-// a mismatch.
+// its short names expanded, as sameFinalPath compares them, so a component written in another
+// case than the directory's own name is accepted only in a directory that does not distinguish
+// case. Either call failing is a mismatch.
 func openedAt(handle windows.Handle, root string) bool {
 	want, err := pathByCall(filepath.Clean(root), func(name *uint16, buffer []uint16) (uint32, error) {
 		return windows.GetLongPathName(name, &buffer[0], uint32(len(buffer)))
@@ -93,7 +96,45 @@ func openedAt(handle windows.Handle, root string) bool {
 	} else {
 		got = strings.TrimPrefix(got, `\\?\`)
 	}
-	return strings.EqualFold(filepath.Clean(got), filepath.Clean(want))
+	got, want = filepath.Clean(got), filepath.Clean(want)
+	return sameFinalPath(got, want, len(filepath.VolumeName(want)), distinguishesCase)
+}
+
+// fileCaseSensitiveInfo is FILE_CASE_SENSITIVE_INFO (winbase.h), which states in Flags whether a
+// directory distinguishes the case of the names in it.
+type fileCaseSensitiveInfo struct {
+	Flags uint32
+}
+
+// distinguishesCase reports whether the directory at dir, opened without following a reparse
+// point at it, has case sensitivity enabled: FILE_CS_FLAG_CASE_SENSITIVE_DIR in the
+// FILE_CASE_SENSITIVE_INFO GetFileInformationByHandleEx states with FileCaseSensitiveInfo, which
+// Windows 10 1803 and later state on NTFS. A directory that cannot be opened, is a reparse point,
+// or whose file system states no such information, such as FAT, is reported as distinguishing
+// case, so a path written in another case there is refused rather than taken for the same name.
+func distinguishesCase(dir string) bool {
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return true
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	var attributes windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &attributes); err != nil ||
+		attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return true
+	}
+	var information fileCaseSensitiveInfo
+	if err := windows.GetFileInformationByHandleEx(handle, windows.FileCaseSensitiveInfo,
+		(*byte)(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information))); err != nil {
+		return true
+	}
+	return information.Flags&windows.FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0
 }
 
 // pathByCall returns the path call writes for path, growing the buffer when call reports, as

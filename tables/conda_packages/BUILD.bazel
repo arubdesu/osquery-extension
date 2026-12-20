@@ -7,6 +7,7 @@ go_library(
         "descriptor_unix.go",
         "descriptor_windows.go",
         "discover.go",
+        "finalpath.go",
         "identity_unix.go",
         "identity_windows.go",
         "owner_unix.go",
@@ -43,6 +44,7 @@ go_test(
     srcs = [
         "conda_packages_test.go",
         "discover_test.go",
+        "finalpath_test.go",
         "identity_windows_test.go",
         "norace_test.go",
         "parse_test.go",
@@ -58,5 +60,10 @@ go_test(
         "//pkg/testutil",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
-    ],
+    ] + select({
+        "@io_bazel_rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
 )

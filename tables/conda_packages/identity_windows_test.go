@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"golang.org/x/sys/windows"
 )
 
 // TestIdentityKeyIsTheFileIDInfo: the key of an open directory is the volume serial number and the
@@ -141,4 +143,61 @@ func TestOpenRootDirRefusesAJunctionInAParent(t *testing.T) {
 		t.Fatalf("the same directory by its own path: %v", err)
 	}
 	_ = dir.Close()
+}
+
+// TestOpenRootDirRefusesACaseDistinctJunction: in a directory with case sensitivity enabled, a
+// junction `env` to its sibling `ENV` states a path that differs from the one opened only in case,
+// which is refused, while a root written in another case in a directory that does not distinguish
+// case is opened. A host that cannot enable case sensitivity skips the first case.
+func TestOpenRootDirRefusesACaseDistinctJunction(t *testing.T) {
+	parent := t.TempDir()
+	mixed := filepath.Join(parent, "Mixed")
+	if err := os.Mkdir(mixed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := openRootDir(filepath.Join(parent, "mixed"))
+	if err != nil {
+		t.Fatalf("a root in another case in a case-insensitive directory: %v", err)
+	}
+	_ = dir.Close()
+	t.Run("case-sensitive parent", func(t *testing.T) {
+		scan := filepath.Join(parent, "scan")
+		if err := os.Mkdir(scan, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		name, err := windows.UTF16PtrFromString(scan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, err := windows.CreateFile(name, windows.FILE_WRITE_ATTRIBUTES|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+			windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		information := fileCaseSensitiveInfo{Flags: windows.FILE_CS_FLAG_CASE_SENSITIVE_DIR}
+		err = windows.SetFileInformationByHandle(handle, windows.FileCaseSensitiveInfo,
+			(*byte)(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information)))
+		_ = windows.CloseHandle(handle)
+		if err != nil {
+			t.Skipf("no case-sensitive directory: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(scan, "ENV", "prefix"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testutil.Junction(t, filepath.Join(scan, "env"), filepath.Join(scan, "ENV"))
+		dir, err := openRootDir(filepath.Join(scan, "env", "prefix"))
+		if err == nil {
+			_ = dir.Close()
+			t.Fatal("a root below a junction to a case-distinct sibling was opened")
+		}
+		if fsscan.ClassifyError(err) != fsscan.ClassRefusedPath {
+			t.Errorf("a root below a case-distinct junction: %v, want a refused path", err)
+		}
+		dir, err = openRootDir(filepath.Join(scan, "ENV", "prefix"))
+		if err != nil {
+			t.Fatalf("the same directory by its own path: %v", err)
+		}
+		_ = dir.Close()
+	})
 }
