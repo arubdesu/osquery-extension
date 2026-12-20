@@ -1563,7 +1563,7 @@ func TestAnUnreadComposerHomeIsNotLookedAtInAnotherCase(t *testing.T) {
 	}
 	saved := sameDirectory
 	looked := 0
-	sameDirectory = func(string, string, string) bool { looked++; return true }
+	sameDirectory = func(string, string, string, func() bool) bool { looked++; return true }
 	t.Cleanup(func() { sameDirectory = saved })
 	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true, unread: true}}}
 	if _, found := state.composerHomeOf(t.TempDir(), strings.ToUpper(dotComposerDir), reading); found || looked != 0 {
@@ -1586,7 +1586,7 @@ func TestAStoppedScanComparesTheComposerHomeByPathKeyOnly(t *testing.T) {
 	}
 	saved := sameDirectory
 	looked := 0
-	sameDirectory = func(string, string, string) bool { looked++; return true }
+	sameDirectory = func(string, string, string, func() bool) bool { looked++; return true }
 	t.Cleanup(func() { sameDirectory = saved })
 	stopped := func() bool { return false }
 	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true}}}
@@ -1667,7 +1667,8 @@ func TestHomeMetadataChecksStayBelowTheHome(t *testing.T) {
 	if !authPresent(home, filepath.Join("first", "composer")) {
 		t.Error("a Composer home path that leaves the home is taken as having no auth.json")
 	}
-	if sameDirectory(home, filepath.Join("first", "composer"), filepath.Join("second", "composer")) {
+	if sameDirectory(home, filepath.Join("first", "composer"), filepath.Join("second", "composer"),
+		func() bool { return true }) {
 		t.Error("two paths that leave the home are taken as one directory")
 	}
 }
@@ -2477,7 +2478,7 @@ func TestAChangedHomeInAnotherCaseLeavesLaterLocksUnchecked(t *testing.T) {
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, false)
 	saved := sameDirectory
-	sameDirectory = func(string, string, string) bool { return true }
+	sameDirectory = func(string, string, string, func() bool) bool { return true }
 	t.Cleanup(func() { sameDirectory = saved })
 	states := homeStates{}
 	always := func() bool { return true }
@@ -2645,7 +2646,7 @@ func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
 func TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown(t *testing.T) {
 	savedSame, savedLstat := sameDirectory, lstatBelow
 	t.Cleanup(func() { sameDirectory, lstatBelow = savedSame, savedLstat })
-	sameDirectory = func(string, string, string) bool { return true }
+	sameDirectory = func(string, string, string, func() bool) bool { return true }
 	own := composerHomeRel()
 	lstatBelow = func(home, rel string) (os.FileInfo, error) {
 		if len(rel) >= len(own) && strings.EqualFold(rel[:len(own)], own) {
@@ -2701,5 +2702,78 @@ func TestAHomeAuthJSONBesideItsLockIsReportedOnce(t *testing.T) {
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, authFile, warnProjectAuthUnread) {
 		t.Errorf("warnings = %v", warnings(rows))
+	}
+}
+
+// countingLstat substitutes lstatBelow with one that counts its looks and calls look with each
+// path below the home before it looks, the other spelling of dotComposerDir taken as its own.
+func countingLstat(t *testing.T, look func(rel string)) {
+	t.Helper()
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	lstatBelow = func(home, rel string) (os.FileInfo, error) {
+		look(rel)
+		if len(rel) >= len(dotComposerDir) && strings.EqualFold(rel[:len(dotComposerDir)], dotComposerDir) {
+			rel = dotComposerDir + rel[len(dotComposerDir):]
+		}
+		return original(home, rel)
+	}
+}
+
+// TestAComposerHomeReadStopsBeforeTheLinkLook: a stop after the home's auth.json look stops the
+// home's read before it looks at whether composer.json is a symbolic link.
+func TestAComposerHomeReadStopsBeforeTheLinkLook(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, manifestFile), `{}`)
+	looks := 0
+	countingLstat(t, func(string) { looks++ })
+	_, stopped := readComposerHome(home, ownerID(), fsscan.ErrClass(""), dotComposerDir,
+		func() bool { return looks == 0 })
+	if !stopped || looks != 1 {
+		t.Errorf("stopped = %v after %d looks", stopped, looks)
+	}
+}
+
+// TestTheSameDirectoryCheckStopsBetweenItsLooks: a stop after the first spelling's look ends the
+// comparison before the second spelling is looked at, and the two are not taken as one.
+func TestTheSameDirectoryCheckStopsBetweenItsLooks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows folds letter case in the path key, which needs no look")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
+	looks := 0
+	countingLstat(t, func(string) { looks++ })
+	state := &homeState{dirs: []composerHome{{rel: dotComposerDir, exists: true}}}
+	_, found := state.composerHomeOf(home, strings.ToUpper(dotComposerDir), func() bool { return looks == 0 })
+	if found || looks != 1 {
+		t.Errorf("found = %v after %d looks", found, looks)
+	}
+}
+
+// TestAProjectAuthLookStopsAfterTheComposerJSONLook: a stop after a project's composer.json look
+// leaves its auth.json not ruled out without looking at it, so the lock file's rows are incomplete
+// beside php_project_auth_unread.
+func TestAProjectAuthLookStopsAfterTheComposerJSONLook(t *testing.T) {
+	withSystemXDG(t, false)
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, "a", manifestFile), `{}`)
+	stopped, authLooked := false, false
+	countingLstat(t, func(rel string) {
+		switch rel {
+		case filepath.Join("a", manifestFile):
+			stopped = true
+		case filepath.Join("a", authFile):
+			authLooked = true
+		}
+	})
+	lock := parseLock([]byte(lockWith(monologEntry)))
+	lock.Present = true
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{}`), true)}
+	rows := projectRows(homeStates{}, func(string) bool { return false })(projectscan.ProjectScope{Home: home,
+		Owner: ownerID(), Project: devclients.Project{Rel: "a", Abs: filepath.Join(home, "a")},
+		Continue: func() bool { return !stopped }}, []parseResult{manifest, lock, {}})
+	if authLooked || !hasWarningRow(rows, authFile, warnProjectAuthUnread) {
+		t.Errorf("auth.json looked at: %v, rows %+v", authLooked, rows)
 	}
 }

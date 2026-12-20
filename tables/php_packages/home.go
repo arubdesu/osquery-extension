@@ -197,11 +197,15 @@ func (state *homeState) markReported(reported *map[string]bool, rel string) {
 var samePathKey = fsscan.SamePathKey
 
 // sameDirectory reports whether two directories below the home, neither a symbolic link, are one
-// directory, as two spellings that differ in letter case are on a case-insensitive volume. Tests
-// substitute it.
-var sameDirectory = func(home, first, second string) bool {
+// directory, as two spellings that differ in letter case are on a case-insensitive volume.
+// continueReads is checked before each look, and a stop leaves the two not taken as one, as after
+// a stop composerHomeOf compares only by the path key. Tests substitute it.
+var sameDirectory = func(home, first, second string, continueReads func() bool) bool {
+	if !continueReads() {
+		return false
+	}
 	firstInfo, err := lstatBelow(home, first)
-	if err != nil || !firstInfo.IsDir() {
+	if err != nil || !firstInfo.IsDir() || !continueReads() {
 		return false
 	}
 	secondInfo, err := lstatBelow(home, second)
@@ -237,7 +241,7 @@ func (state *homeState) composerHomeOf(home, rel string,
 		dirRel, projectRel := filepath.Clean(dir.rel), filepath.Clean(rel)
 		if samePathKey(dirRel) == samePathKey(projectRel) ||
 			(!dir.unread && strings.EqualFold(dirRel, projectRel) && continueReads() &&
-				sameDirectory(home, dirRel, projectRel)) {
+				sameDirectory(home, dirRel, projectRel, continueReads)) {
 			return dir, true
 		}
 	}
@@ -573,6 +577,10 @@ func readComposerHome(home, owner string, storage fsscan.ErrClass, rel string,
 		return dir, true
 	}
 	ownAuth := authPresent(home, rel)
+	// The composer.json link look is a read like any other, so a stop before it stops the read.
+	if !ownAuth && dir.manifestPresent && !manifestReadLinked && !continueReads() {
+		return dir, true
+	}
 	// Factory::createComposer reads the auth.json beside the realpath of the global install's
 	// composer.json (Factory.php:341-346 at 2.11.4), so a composer.json read through a symbolic
 	// link, as the read or a later lstat finds it, or one whose kind could not be looked at, may
@@ -626,8 +634,12 @@ func manifestLinked(home, rel string) bool {
 // 205-215 at 2.11.4). auth.json is looked at as authPresent looks at a Composer home's, never
 // opened, and a composer.json that is a symbolic link, whose target's directory is not looked
 // at, counts as one that may have an auth.json beside it, and so does one whose kind could not be
-// looked at for any reason but its absence.
-func projectAuthPresent(home, rel string) bool {
+// looked at for any reason but its absence. continueReads is checked before each look, and a stop
+// leaves the auth.json not ruled out.
+func projectAuthPresent(home, rel string, continueReads func() bool) bool {
+	if !continueReads() {
+		return true
+	}
 	info, err := lstatBelow(home, filepath.Join(rel, manifestFile))
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:
@@ -635,7 +647,7 @@ func projectAuthPresent(home, rel string) bool {
 	case err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err):
 		return true
 	}
-	return authPresent(home, rel)
+	return !continueReads() || authPresent(home, rel)
 }
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent

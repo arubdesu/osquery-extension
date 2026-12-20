@@ -148,8 +148,7 @@ func projectRows(states homeStates,
 		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
 		// are incomplete and plugin_allowed is withheld. A stop before the look leaves it
 		// not ruled out, and the scan marks the project's rows incomplete.
-		projectAuth := !notSelected &&
-			(!scope.Continue() || projectAuthPresent(scope.Home, scope.Project.Rel))
+		projectAuth := !notSelected && projectAuthPresent(scope.Home, scope.Project.Rel, scope.Continue)
 		// A project that is a Composer home has the home's auth.json, which Composer merges whole
 		// over config.json, so one the home's own read did not find makes the home's settings
 		// unknown for this project's rows too, and it is reported as the home's.
