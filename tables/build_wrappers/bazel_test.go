@@ -379,13 +379,13 @@ func TestBazeliskCacheRows(t *testing.T) {
 	origin := "https---mirror-corp-example-com-bazel"
 	home := filepath.Join(t.TempDir(), "alice")
 	homeLayout(t, home, map[string]string{
-		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                  present,
-		folder + "/" + origin + "/bazel_nojdk-8.0.0-" + runtime.GOOS + "-x86_64":       missing,
-		folder + "/bazelbuild/bazel-" + strings.Repeat("c", 40) + "-linux-arm64":       present,
-		folder + "/bazelbuild/bazel-7.0.0-" + runtime.GOOS + "-arm64":                  present + "\n",
-		folder + "/bazelbuild/notes.txt":                                               "x",
-		downloads + "/sha256/" + present + "/bin/" + binary:                            "binary",
-		downloads + "/bazelbuild/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/" + binary: "old",
+		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                           present,
+		folder + "/" + origin + "/bazel_nojdk-8.0.0-" + runtime.GOOS + "-x86_64":                missing,
+		folder + "/bazelbuild/bazel-" + strings.Repeat("c", 40) + "-" + runtime.GOOS + "-arm64": present,
+		folder + "/bazelbuild/bazel-7.0.0-" + runtime.GOOS + "-arm64":                           present + "\n",
+		folder + "/bazelbuild/notes.txt":                                                        "x",
+		downloads + "/sha256/" + present + "/bin/" + binary:                                     "binary",
+		downloads + "/bazelbuild/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/" + binary:          "old",
 		downloads + "/_tmp": "/",
 	})
 	rows, warned := bazelRows(t, home)
@@ -397,7 +397,7 @@ func TestBazeliskCacheRows(t *testing.T) {
 	slices.Sort(got)
 	name := func(prefix string) string { return prefix + "-" + runtime.GOOS }
 	want := []string{
-		"bazel-" + strings.Repeat("c", 40) + "-linux-arm64  " + " " + present + " 1 " + folder + " 1",
+		name("bazel-"+strings.Repeat("c", 40)) + "-arm64   " + present + " 1 " + folder + " 1",
 		name("bazel-7.0.0") + "-arm64 7.0.0    " + folder + " 0",
 		name("bazel-7.4.1") + "-arm64 7.4.1  " + present + " 1 " + folder + " 1",
 		name("bazel_nojdk-8.0.0") + "-x86_64 8.0.0 nojdk " + missing + " 0 " + folder + " 1",
