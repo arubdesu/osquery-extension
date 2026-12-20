@@ -1051,7 +1051,8 @@ func readFetchHead(home, owner, cloneRel string) (fetchRecord, *projectscan.Warn
 // only the text after the last, which is compared with the other such lines and must end each
 // clear line's location. git writes the note as `branch '<name>' of `,
 // `tag '<name>' of ` or `'<name>' of ` for a commit or another ref, and writes none for HEAD, which pre-commit fetches
-// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). The locations are compared and not
+// for `rev: HEAD` (store_updated_refs in builtin/fetch.c). A for-merge line with no note gives
+// `HEAD` only when its location has no `'`, space or tab. The locations are compared and not
 // reported, as a later fetch can name another one (readOrigin).
 func parseFetchHead(data []byte) (fetchRecord, bool) {
 	// git ends every line with a line feed (append_fetch_head in builtin/fetch.c), so a file
@@ -1084,7 +1085,14 @@ func parseFetchHead(data []byte) (fetchRecord, bool) {
 			record.rev, mergeAmbiguous = rev, !clear
 			record.mergeObject, record.mergeBranch = match[1], ""
 			if clear && location == match[3] {
-				record.rev = "HEAD"
+				// git writes no note for HEAD, so the text is the location alone. A text with a
+				// `'`, a space or a tab can be a note git never writes, such as `tag 'v1'` with no
+				// location, so its revision is withheld and counted.
+				if strings.ContainsAny(location, "' \t") {
+					mergeAmbiguous = true
+				} else {
+					record.rev = "HEAD"
+				}
 			}
 			if clear && strings.HasPrefix(match[3], "branch '") {
 				record.mergeBranch = rev

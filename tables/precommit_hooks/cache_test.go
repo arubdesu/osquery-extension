@@ -834,11 +834,18 @@ func TestParseFetchHead(t *testing.T) {
 		{commitA + "\tnot-for-merge\tbranch 'main' of /tmp/a' of b\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/c' of d\n",
 			"", 0, false},
 		// A clear location and an unclear line that ends in the same text, as a shallow fetch of
-		// HEAD with tags from a location with `' of ` in it writes, are one location.
+		// HEAD with tags from a location with `' of ` in it writes, are one location. The `'`
+		// withholds the revision.
 		{commitA + "\t\t/tmp/hooks' of backup\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n",
-			"HEAD", 0, true},
+			"", 1, true},
 		{commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of backup\n" + commitA + "\t\t/tmp/hooks' of backup\n",
-			"HEAD", 0, true},
+			"", 1, true},
+		// A for-merge text with a `'`, a space or a tab can be a note git never writes, so it
+		// gives no HEAD and is counted.
+		{commitA + "\t\tx' of https://github.com/example/hooks\n", "", 1, true},
+		{commitA + "\t\ttag 'v1'\n", "", 1, true},
+		{commitA + "\t\tHEAD https://example.com/x\n", "", 1, true},
+		{commitA + "\t\tHEAD\thttps://example.com/x\n", "", 1, true},
 		// A clear location that does not end in an unclear line's text is another location.
 		{commitA + "\t\t/tmp/hooks' of a\n" + commitB + "\tnot-for-merge\ttag 'v1' of /tmp/hooks' of b\n",
 			"", 0, false},
