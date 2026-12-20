@@ -2639,16 +2639,25 @@ func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
 // Factory::createConfig merges whole over config.json, so the home's own lock file withholds a
 // location preferred-install decides, its absent install record leaves the lock unchecked, and in
 // another letter case its absent install record is reported as one auth.json may move, each beside
-// php_composer_auth_unread alone.
+// php_composer_auth_unread alone. The other spelling is made one directory with the home's, for
+// the directory comparison and for every lstat below the home, as on a case-insensitive volume, so
+// the test reads the same on the case-sensitive Linux volume.
 func TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown(t *testing.T) {
+	savedSame, savedLstat := sameDirectory, lstatBelow
+	t.Cleanup(func() { sameDirectory, lstatBelow = savedSame, savedLstat })
+	sameDirectory = func(string, string, string) bool { return true }
+	own := composerHomeRel()
+	lstatBelow = func(home, rel string) (os.FileInfo, error) {
+		if len(rel) >= len(own) && strings.EqualFold(rel[:len(own)], own) {
+			rel = own + rel[len(own):]
+		}
+		return savedLstat(home, rel)
+	}
 	for _, otherCase := range []bool{false, true} {
 		home := filepath.Join(t.TempDir(), "alice")
-		composerHome := filepath.Join(home, composerHomeRel())
+		composerHome := filepath.Join(home, own)
 		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
 		withSystemXDG(t, false)
-		saved := sameDirectory
-		sameDirectory = func(string, string, string) bool { return true }
-		t.Cleanup(func() { sameDirectory = saved })
 		states := homeStates{}
 		always := func() bool { return true }
 		scan := projectRows(states, func(dir string) bool { return !otherCase })
@@ -2662,7 +2671,7 @@ func TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown(t *testi
 		testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{"preferred-install":"source","vendor-dir":"alt"}`)
 		lock := parseLock([]byte(lockWith(monologEntry)))
 		lock.Present = true
-		rel := composerHomeRel()
+		rel := own
 		if otherCase {
 			rel = strings.ToUpper(rel)
 		}
