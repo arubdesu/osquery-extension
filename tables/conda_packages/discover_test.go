@@ -1966,6 +1966,51 @@ func TestANamedProjectAStopInterruptsGetsTheStop(t *testing.T) {
 	}
 }
 
+// TestAStopDuringAProjectsLastProbeGetsTheStopAtThePath: a cancellation during the probe of an
+// absent .pixi/solve-group-envs, the last read projectRows makes, gives a named pixi project its
+// incomplete row and the cancellation at its path, and a named home environment, which
+// pkg/projectscan probes as a project and then ends the account's scan before homeRows reads it,
+// the cancellation rather than project_path_without_rows.
+func TestAStopDuringAProjectsLastProbeGetsTheStopAtThePath(t *testing.T) {
+	noSystem(t)
+	for _, named := range []string{"app", "miniforge3"} {
+		home := filepath.Join(t.TempDir(), "alice")
+		path := filepath.Join(home, named)
+		want := []string{"zlib0:"}
+		if named == "app" {
+			writeRecord(t, filepath.Join(path, ".pixi", "envs", "default"), "zlib", "1.3.1", "0")
+			writeClaudeProjects(t, home, path)
+		} else {
+			writeRecord(t, path, "zlib", "1.3.1", "0")
+			want = []string{}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		probeWith(t, func(root, rel string) error {
+			if rel == filepath.Join(named, ".pixi", "solve-group-envs") {
+				cancel()
+			}
+			return fsscan.ProbeProjectDir(root, rel)
+		})
+		rows, err := generate(ctx, constrained("project_path", path),
+			roster(map[string]string{"alice": home}))
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var at []string
+		for _, r := range rows {
+			if r["project_path"] == path {
+				at = append(at, r["package_name"]+r["scan_complete"]+":"+r["warning"])
+			}
+		}
+		cancelled := "0:the query was cancelled part way through this account"
+		if len(at) != len(want)+1 || !reflect.DeepEqual(at[:len(at)-1], want) ||
+			!strings.HasPrefix(at[len(at)-1], cancelled) {
+			t.Errorf("%s: rows at the path %q, want %q and the cancellation", named, at, want)
+		}
+	}
+}
+
 // TestProgramDataLocations: the all-users installations are read below the ProgramData known
 // folder on whichever drive it is, and a folder that is not on a drive is not read.
 func TestProgramDataLocations(t *testing.T) {

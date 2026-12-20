@@ -871,6 +871,15 @@ func (q *query) projectRows(scope projectscan.ProjectScope, _ []struct{}) []row 
 			return stop()
 		}
 	}
+	// pkg/projectscan checks the budget once more after ProjectRows returns, marks the project's
+	// rows incomplete and ends the account's scan, with its stop finding at no project_path. A
+	// stop during the last read above, such as the probe of an absent .pixi/solve-group-envs,
+	// which no check above saw, is checked here, so the project gets the stop finding at its own
+	// path too, and a named home environment probed as a project is not left with
+	// project_path_without_rows when the stop keeps homeRows from reading it.
+	if !scope.Continue() {
+		return stop()
+	}
 	return rows
 }
 
