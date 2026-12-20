@@ -411,6 +411,23 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 	case !specKnown:
 		unknown()
 	}
+	if specKnown {
+		// resolveFork lists a fork's releases from a GitHub URL with the fork in it before any
+		// download, and DownloadFromBaseURL and the default repositories put the version, and the
+		// default fork repository the fork, in the URL they request, so either can make the
+		// request a credential.
+		downloads := baseKnown && formatKnown && !format.set()
+		credential, credentialUnknown := versionURLCredential(spec, downloads, !base.set())
+		entry.URLCredential = entry.URLCredential || credential
+		if downloads && credentialUnknown && !entry.URLCredential && !entry.URLCredentialUnknown {
+			entry.URLCredentialUnknown = true
+			if versionFromFile(config, project.version) {
+				result.dropped++
+			} else {
+				result.droppedSettings++
+			}
+		}
+	}
 	if !specKnown || versionFailed {
 		// Bazelisk downloads nothing for a version it refuses or a local binary, and a version
 		// that is not known can be either.
@@ -449,6 +466,35 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 		result.complete = false
 	}
 	return entry, result
+}
+
+// versionURLCredential reports whether the text Bazelisk puts in a URL it requests looks like a
+// credential: the fork of a relative version, which resolveFork puts in the GitHub release list
+// URL whatever URL setting is set, and, when downloads is set, so that Bazelisk downloads from
+// BAZELISK_BASE_URL or its default repositories, the fixed version or commit, which every such
+// download URL contains, and the fork, when fromFork is set as no base URL replaces the GitHub
+// download URL. It is unknown when downloads is set and the version is longer than maxSettingLen,
+// as the table does not keep it. A version Bazelisk refuses before it downloads, or a local
+// binary, requests no URL.
+func versionURLCredential(spec rcValue, downloads, fromFork bool) (credential, unknown bool) {
+	if spec.oversized {
+		return false, downloads
+	}
+	text := spec.text
+	if text == "" || strings.HasPrefix(text, "~") || filepath.IsAbs(text) {
+		return false, false
+	}
+	fork, value := "", text
+	if before, after, found := strings.Cut(text, "/"); found {
+		fork, value = before, after
+	}
+	kind, relative, candidate, _ := parseBazelVersion(value)
+	isFork := fork != "" && fork != "bazelbuild"
+	if kind == bazelVersionInvalid || (isFork && relative && (candidate || kind == bazelVersionCommit)) {
+		return false, false
+	}
+	forkInURL := isFork && (relative || (downloads && fromFork))
+	return (forkInURL && urlCredential(fork)) || (downloads && !relative && urlCredential(value)), false
 }
 
 // versionFromFile reports whether Bazelisk takes the version from .bazelversion, as
