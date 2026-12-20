@@ -2633,3 +2633,18 @@ func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
 		}
 	}
 }
+
+// TestAHomeAuthJSONBesideItsLockIsReportedOnce: a Composer home with an auth.json recorded as a
+// project reports the auth.json once, as the home's, not again as a project auth.json.
+func TestAHomeAuthJSONBesideItsLockIsReportedOnce(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{}`)
+	claudeList(t, home, composerHome)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if !hasWarning(rows, authFile, warnHomeAuthUnread) || hasWarning(rows, authFile, warnProjectAuthUnread) {
+		t.Errorf("warnings = %v", warnings(rows))
+	}
+}

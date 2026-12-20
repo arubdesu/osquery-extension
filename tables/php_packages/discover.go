@@ -171,8 +171,13 @@ func projectRows(states homeStates,
 		projectAuth := !notSelected &&
 			(!scope.Continue() || projectAuthPresent(scope.Home, scope.Project.Rel))
 		if projectAuth {
-			report.note(authFile, projectscan.Warning{Code: warnProjectAuthUnread},
-				settingAllow|settingLock)
+			// A project that is a Composer home whose own read found an auth.json has the home's
+			// auth.json, which reportHome reports as the home's, so it is not reported twice.
+			authFinding := projectscan.Warning{Code: warnProjectAuthUnread}
+			if isHome && dir.auth && !dir.unread {
+				authFinding = authWarning
+			}
+			report.note(authFile, authFinding, settingAllow|settingLock)
 			settings.allow, settings.allowFrom = allowLayer{state: layerUnknown}, authFile
 		}
 		// A project that is a Composer home whose scan read a different composer.json from the
