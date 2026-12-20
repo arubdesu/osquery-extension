@@ -59,7 +59,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"a package whose type is not reported, that no allow-plugins value or rule allows or " +
 		"denies, a plugin without the extra.class or, for a composer-plugin, the " +
 		"composer-plugin-api requirement Composer needs to load it, or a package with a " +
-		"dependency constraint in a form this table does not check, where Composer may ask an " +
+		"version that is not a string or a dependency constraint in a form this table does not " +
+		"check, where Composer may ask an " +
 		"interactive user or stop before it reads this composer.lock; its packages are listed as " +
 		"incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +

@@ -1041,6 +1041,25 @@ func TestLinkConstraintForms(t *testing.T) {
 	}
 }
 
+// TestInstalledScalarVersionLeavesTheRecordUnconfirmed: an install record's entry whose version
+// is not a string leaves the record unconfirmed, as createObject may fail to normalize the cast
+// version and Composer then stops before it reads composer.lock; a lock file's entry is still
+// listed with the version withheld.
+func TestInstalledScalarVersionLeavesTheRecordUnconfirmed(t *testing.T) {
+	for _, version := range []string{`false`, `-1`, `true`, `1`} {
+		document := `{"packages":[{"name":"a/b","version":` + version + `}],"dev":true,"dev-package-names":[]}`
+		result := parseInstalled([]byte(document), installedDefaultFile)
+		if len(result.Entries) != 1 || !result.Entries[0].LinksUnconfirmed {
+			t.Errorf("version %s: entries %+v", version, result.Entries)
+		}
+	}
+	result := parseInstalled([]byte(`{"packages":[{"name":"a/b","version":"1.0.0"}],"dev":true,"dev-package-names":[]}`),
+		installedDefaultFile)
+	if len(result.Entries) != 1 || result.Entries[0].LinksUnconfirmed {
+		t.Errorf("string version: entries %+v", result.Entries)
+	}
+}
+
 // TestEveryArrayLoaderFieldType: each member ArrayLoader::load reads from a lock file's or an
 // install record's package entry at 2.11.4, in each JSON type. A type Composer refuses, with a
 // TypeError, a thrown warning or notice, or an UnexpectedValueException, refuses the file, one it

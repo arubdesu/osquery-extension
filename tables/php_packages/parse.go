@@ -48,7 +48,8 @@ type phpEntry struct {
 	// the extra.class registerPackage checks after it, as pluginRegistrable confirms them.
 	APIConfirmed, ClassConfirmed bool
 	// LinksUnconfirmed is set on an install record's entry with a link constraint linksConfirmed
-	// does not confirm, which may make Composer refuse the record.
+	// does not confirm, or a version that is not a string, either of which may make Composer
+	// refuse the record.
 	LinksUnconfirmed bool
 }
 
@@ -379,8 +380,12 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	}
 	entry = phpEntry{Name: name, Version: version}
 	entry.APIConfirmed, entry.ClassConfirmed = pluginRegistrable(members)
+	// createObject normalizes the cast version, which throws for false or "-1" unless a string
+	// version_normalized is there, and FilesystemRepository::initialize loads each entry outside
+	// its try (ArrayLoader.php:122-145 and FilesystemRepository.php:117-119 at 2.11.4), so a
+	// withheld version leaves the record unconfirmed whatever version_normalized says.
 	if installed {
-		entry.LinksUnconfirmed = !linksConfirmed(members, members.version)
+		entry.LinksUnconfirmed = versionWithheld || !linksConfirmed(members, members.version)
 	}
 	if !jsonNull(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
