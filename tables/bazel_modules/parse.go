@@ -416,16 +416,23 @@ func opaqueFileRegistry(registry string) bool {
 
 // registryHost is the host of a registry URL, the authority after https:// or http:// up to the
 // first /, and whether it is reported: a file: registry with no authority, or the authority
-// localhost, has no host and counts as reported. User information, a file:// authority other than
-// localhost, which the JDK's file handler that HttpConnector uses fetches from that host over FTP,
-// any other scheme, and a host outside hostRe are not reported.
+// localhost, has no host and counts as reported, unless its path can name a network share.
+// User information, a file:// authority other than localhost, which the JDK's file handler that
+// HttpConnector uses fetches from that host over FTP, any other scheme, and a host outside hostRe
+// are not reported.
 func registryHost(registry string) (string, bool) {
-	if rest, isFile := strings.CutPrefix(registry, "file:"); isFile {
-		authority, hasAuthority := strings.CutPrefix(rest, "//")
-		if end := strings.IndexByte(authority, '/'); end >= 0 {
-			authority = authority[:end]
+	if path, isFile := strings.CutPrefix(registry, "file:"); isFile {
+		if rest, hasAuthority := strings.CutPrefix(path, "//"); hasAuthority {
+			authority := rest
+			path = ""
+			if end := strings.IndexByte(rest, '/'); end >= 0 {
+				authority, path = rest[:end], rest[end:]
+			}
+			if authority != "" && !strings.EqualFold(authority, "localhost") {
+				return "", false
+			}
 		}
-		return "", !hasAuthority || authority == "" || strings.EqualFold(authority, "localhost")
+		return "", !sharePath(path)
 	}
 	var rest string
 	switch {
@@ -443,6 +450,16 @@ func registryHost(registry string) (string, bool) {
 		return "", false
 	}
 	return rest, true
+}
+
+// sharePath reports whether the path of a file: registry with no authority, or the authority
+// localhost, can start with two separators once IndexRegistry.constructUrl appends /modules/...:
+// the path / itself, or a / followed by /, \ or a % escape, such as %2F or %5C. On Windows, the
+// JDK's file handler decodes such a path and turns / into \, and the result is a UNC path to the
+// host after the two separators. The rule is the same on every operating system, as a lock file
+// can be copied between them, so the host is withheld everywhere.
+func sharePath(path string) bool {
+	return path == "/" || (len(path) >= 2 && path[0] == '/' && strings.IndexByte(`/\%`, path[1]) >= 0)
 }
 
 // validHost reports whether host is in hostRe, at most maxHostLen bytes before its port, with a

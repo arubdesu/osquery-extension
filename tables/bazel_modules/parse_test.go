@@ -251,6 +251,24 @@ func TestParseLockFileRegistryAuthority(t *testing.T) {
 	}
 }
 
+// TestParseLockFileRegistryShare: a file: registry with no authority, or localhost, whose path
+// starts with two separators, written or as a % escape, names a network share on Windows, so it
+// has no host and is counted on every operating system.
+func TestParseLockFileRegistryShare(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "file:////share.example/s/modules/a/1.0/source.json": "`+sumA+`",
+    "file://localhost//share.example/s/modules/b/1.0/source.json": "`+sumA+`",
+    "file:////modules/c/1.0/source.json": "`+sumA+`",
+    "file:///%2Fshare.example/s/modules/d/1.0/source.json": "`+sumA+`",
+    "file:/%5Cshare.example/s/modules/e/1.0/source.json": "`+sumA+`",
+    "file:///reg/modules/f/1.0/source.json": "`+sumA+`"`, "")))
+	want := []string{"a@1.0 true 0   " + sumA, "b@1.0 true 0   " + sumA, "c@1.0 true 0   " + sumA,
+		"d@1.0 true 0   " + sumA, "e@1.0 true 0   " + sumA, "f@1.0 true 0   " + sumA}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 5 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}
+
 // TestParseLockRegistryScheme: a registry with no scheme, or one other than https://, http:// and
 // file:, which RegistryFactoryImpl refuses, is no module file, and is counted.
 func TestParseLockRegistryScheme(t *testing.T) {
