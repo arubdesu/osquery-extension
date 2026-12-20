@@ -823,6 +823,7 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"project requires-python not a string":   {"[project]\nname = \"app\"\nversion = \"1.0\"\nrequires-python = 42\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"project description not a string":       {"[project]\nname = \"app\"\nversion = \"1.0\"\ndescription = 42\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"project description":                    {"[project]\nname = \"app\"\nversion = \"1.0\"\ndescription = \"An app\"\n\n[[tool.poetry.source]]\n" + corp + "\n", "pypi.corp.example.com"},
+		"project description with a line feed":   {"[project]\nname = \"app\"\nversion = \"1.0\"\ndescription = \"a\\nb\"\n\n[[tool.poetry.source]]\n" + corp + "\n", "pypi.corp.example.com"},
 		"poetry description with a line feed":    {"[tool.poetry]\nname = \"app\"\nversion = \"1.0\"\ndescription = \"a\\nb\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"poetry dependencies":                    {"[tool.poetry]\nname = \"app\"\nversion = \"1.0\"\n\n[tool.poetry.dependencies]\npython = \"^3.9\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"dependency groups":                      {"dependency-groups = {}\n\n[tool.poetry]\nname = \"app\"\nversion = \"1.0\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},

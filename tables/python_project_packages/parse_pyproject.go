@@ -177,21 +177,21 @@ func pyprojectPackageMode(document, poetry map[string]any) bool {
 	if hasProject && !isTable {
 		return false
 	}
-	description := func(table map[string]any) bool {
-		value, present := table["description"]
-		text, isText := value.(string)
-		return !present || (isText && !strings.Contains(text, "\n"))
-	}
+	// Only poetry-schema.json gives `description` the pattern `\A[^\n]*\Z`, and project-schema.json
+	// takes any string.
 	for _, checked := range []struct {
-		table map[string]any
-		keys  map[string]struct{}
-	}{{projectTable, pyprojectProjectKeys}, {poetry, pyprojectPoetryKeys}} {
+		table    map[string]any
+		keys     map[string]struct{}
+		lineFeed bool
+	}{{projectTable, pyprojectProjectKeys, true}, {poetry, pyprojectPoetryKeys, false}} {
 		for key := range checked.table {
 			if _, known := checked.keys[key]; !known {
 				return false
 			}
 		}
-		if !description(checked.table) {
+		value, present := checked.table["description"]
+		text, isText := value.(string)
+		if present && (!isText || !checked.lineFeed && strings.Contains(text, "\n")) {
 			return false
 		}
 	}
