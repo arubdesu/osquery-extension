@@ -173,7 +173,9 @@ func cargoHomeReadable(scope projectscan.ProjectScope) (readable, absent bool) {
 // Every lookup but the last, of a copy read or of one found absent, is checked again after the
 // budget check when a verdict would be given, so the verdicts compared, and the absences they
 // rely on, were on disk together: a copy whose `.cargo-ok` is no longer the same file, or one
-// found absent that has since appeared, makes the package buildWithheld. A package with no copy
+// found absent that has since appeared, makes the package buildWithheld. When an earlier absence
+// is checked again, the last copy's `.cargo-ok` is checked once more after it, after another
+// budget check, and a change there makes the package buildWithheld too. A package with no copy
 // in dirs is buildWithheld when any of older, the directories older Cargo versions extract in, has
 // a directory for it or one whose storage is not established, after a budget check before each
 // probe, as a toolchain pinned to one of those versions builds from a copy this table does not
@@ -211,6 +213,7 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs, older []string, n
 		}
 		return result, false
 	}
+	absenceRechecked := false
 	for _, earlier := range lookups[:len(lookups)-1] {
 		if !scope.Continue() {
 			return buildUnknown, true
@@ -225,6 +228,18 @@ func packageBuildVerdict(scope projectscan.ProjectScope, dirs, older []string, n
 		case stopped:
 			return buildUnknown, true
 		case !absent:
+			return buildWithheld, false
+		}
+		absenceRechecked = true
+	}
+	// An earlier absence checked again is the last observation, so the last copy's `.cargo-ok`,
+	// checked before it, is checked once more: a copy that appeared and went again while the last
+	// one was read leaves no moment its verdict and that absence held together otherwise.
+	if last := lookups[len(lookups)-1]; absenceRechecked && last.marker != nil {
+		if !scope.Continue() {
+			return buildUnknown, true
+		}
+		if !markerUnchanged(scope.Home, last.base, last.marker) {
 			return buildWithheld, false
 		}
 	}

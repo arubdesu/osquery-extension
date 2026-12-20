@@ -450,9 +450,10 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 		t.Errorf("no budget: %+v, findings = %v, want both counted", lock.Entries, lock.manifestFindings)
 	}
 	// A budget that runs out on the last package the cap allows reads one package fewer than the
-	// cap, so the count has no limit. With only git copies each package takes seven budget checks:
+	// cap, so the count has no limit. With only git copies each package takes eight budget checks:
 	// the sparse directory probe, the git directory probe, its `.cargo-ok` identity, its bytes,
-	// Cargo.toml and the identity again, and the sparse copy's absence checked again.
+	// Cargo.toml and the identity again, the sparse copy's absence checked again, and the git
+	// copy's identity checked once more after it.
 	gitHome := t.TempDir()
 	for index := range maxPackageManifests {
 		name := fmt.Sprintf("p%03d", index)
@@ -460,7 +461,7 @@ func TestPackageManifestsAreCapped(t *testing.T) {
 			cargoManifestFile: generated("[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\nbuild = false\n")})
 	}
 	lock = parseCargo([]byte(cargoLock(records[:maxPackageManifests]...)))
-	readBuildManifests(testScope(gitHome, 1+7*(maxPackageManifests-1)), &lock)
+	readBuildManifests(testScope(gitHome, 1+8*(maxPackageManifests-1)), &lock)
 	if len(lock.manifestFindings) != 1 ||
 		lock.manifestFindings[0] != (projectscan.Warning{Code: warnBuildManifestsUnread, Count: 1}) {
 		t.Errorf("a budget out on the last package: findings = %v, want one counted with no limit",
@@ -1074,6 +1075,63 @@ func TestACancellationDuringTheLastAbsenceCheckWithholds(t *testing.T) {
 			len(lock.manifestFindings) != map[bool]int{false: 0, true: 1}[cancel] {
 			t.Errorf("cancelled %v: probes = %d, entry = %+v, findings = %v, want withheld %v", cancel, probes,
 				entry, lock.manifestFindings, cancel)
+		}
+	}
+}
+
+// TestALaterCopyChangedBeforeAnAbsenceRecheckWithholds: the sparse copy is absent when it is
+// looked up and the git copy says no build script. A sparse copy with a build script appears while
+// the git copy is read, and when the sparse directory is probed again before the verdict, the git
+// copy is extracted again with a build script and the sparse copy is removed. The git copy's
+// `.cargo-ok` is checked once more after that absence check, so the package is withheld and
+// counted, while copies left as they are keep the git copy's verdict.
+func TestALaterCopyChangedBeforeAnAbsenceRecheckWithholds(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		home := t.TempDir()
+		git := extracted(t, home, 1, "demo", "1.0.0", cargoOKContent, map[string]string{
+			cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+		sparseBase := extractionBase(cratesIOSourceDirs[0], "demo", "1.0.0")
+		saved := seams
+		t.Cleanup(func() { seams = saved })
+		appeared, swapped := false, false
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			gitManifest := filepath.Join(cratesIOSourceDirs[1], "demo-1.0.0", cargoManifestFile)
+			if change && !appeared && strings.HasSuffix(file.Name(), gitManifest) {
+				appeared = true
+				extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+					cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"),
+					buildScriptFile:   "fn main() {}\n"})
+			}
+			return false, nil
+		}
+		probes := 0
+		seams.ProbeProject = func(base, rel string) error {
+			if strings.HasSuffix(rel, sparseBase) {
+				if probes++; probes == 2 && change {
+					swapped = true
+					testutil.WriteFile(t, filepath.Join(git, cargoManifestFile),
+						generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n"))
+					testutil.WriteFile(t, filepath.Join(git, buildScriptFile), "fn main() {}\n")
+					marker := filepath.Join(git, cargoOKFile)
+					testutil.WriteFile(t, marker+".new", cargoOKContent)
+					if err := os.Rename(marker+".new", marker); err != nil {
+						t.Error(err)
+					}
+					if err := os.RemoveAll(filepath.Join(home, sparseBase)); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		lock := parseCargo([]byte(cargoLock(registryPackage("demo", "1.0.0"))))
+		readBuildManifests(testScope(home, 100), &lock)
+		seams = saved
+		entry := lock.Entries[0]
+		if swapped != change || probes != 2 || entry.BuildKnown == change || entry.buildWithheld != change ||
+			entry.RunsAtBuild || len(lock.manifestFindings) != map[bool]int{false: 0, true: 1}[change] {
+			t.Errorf("changed %v: probes = %d, entry = %+v, findings = %v, want withheld %v", change, probes,
+				entry, lock.manifestFindings, change)
 		}
 	}
 }
