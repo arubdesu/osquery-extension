@@ -6,6 +6,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // Bazelisk v1.18.0 and later keep each downloaded Bazel binary in their cache by content, and
@@ -61,6 +62,24 @@ const maxMappingFileSize = 4096
 // bazeliskMappingRe is the name of a mapping file: the flavor, the version, the operating system
 // and the architecture.
 var bazeliskMappingRe = regexp.MustCompile(`^(bazel|bazel_nojdk)-(.+)-(darwin|linux|windows)-(x86_64|arm64)$`)
+
+// validBazelMappingName reports whether a mapping file name is reported as distribution_name: a
+// name validDistributionName accepts, or one Bazelisk names from the flavor, OS and architecture,
+// which bazeliskMappingRe allows only as fixed words, and a version checked as the version column
+// is, a fixed version validBazelVersion accepts or a commit, with no known credential format in
+// the name. That second form is not checked for the credential words a name taken from a URL is,
+// as a patched release Bazelisk accepts, such as 7.4.1-monkey, can contain one.
+func validBazelMappingName(name string) bool {
+	if validDistributionName(name) {
+		return true
+	}
+	match := bazeliskMappingRe.FindStringSubmatch(name)
+	if match == nil || !distributionNameRe.MatchString(name) || redact.Secret(name) != name ||
+		redact.ContainsDistinctiveToken(name) {
+		return false
+	}
+	return validBazelVersion(match[2]) || bazelCommitRe.MatchString(match[2])
+}
 
 // bazeliskInstallerRe is the name of the mapping file Bazelisk writes for the installer script it
 // downloads for `bazel completion` (downloadCompletionScriptIfNecessary,
@@ -188,7 +207,7 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 	}
 	// A value counted in values_dropped leaves the row incomplete, as on a Gradle or Maven row.
 	partial := false
-	if validDistributionName(name) {
+	if validBazelMappingName(name) {
 		entry.DistributionName = name
 	} else {
 		scan.dropped++

@@ -609,6 +609,39 @@ func TestBazeliskCacheRelativeMapping(t *testing.T) {
 	}
 }
 
+// TestBazeliskCacheMappingWord: a mapping file name whose patched release has a word the URL
+// credential check looks for, such as key in monkey, is a name Bazelisk writes, so it is reported
+// and the row is complete, while one with a known credential format is still withheld.
+func TestBazeliskCacheMappingWord(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.ToSlash(filepath.Dir(folder))
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	present := strings.Repeat("1", 64)
+	for _, test := range []struct{ version, name, complete string }{
+		{"7.4.1-monkey", "bazel-7.4.1-monkey-" + runtime.GOOS + "-arm64", "1"},
+		{"7.4.1rc1-turkey", "bazel_nojdk-7.4.1rc1-turkey-" + runtime.GOOS + "-arm64", "1"},
+		{"7.4.1-ghp_" + strings.Repeat("a", 36), "", "0"},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		file := "bazel-" + test.version + "-" + runtime.GOOS + "-arm64"
+		if test.name != "" {
+			file = test.name
+		}
+		homeLayout(t, home, map[string]string{
+			folder + "/bazelbuild/" + file:                      present,
+			downloads + "/sha256/" + present + "/bin/" + binary: "binary",
+		})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_name"] != test.name ||
+			rows[0]["scan_complete"] != test.complete || (test.complete == "1") != (warned == "") {
+			t.Errorf("%s: rows = %v, warnings = %s", test.version, rows, warned)
+		}
+	}
+}
+
 // TestBazeliskCacheForeignMapping: a mapping file another OS's Bazelisk wrote names a binary
 // with that OS's name, bazel.exe on Windows and bazel elsewhere, so installed is NULL and counted.
 func TestBazeliskCacheForeignMapping(t *testing.T) {

@@ -305,7 +305,8 @@ func publish(r row) map[string]string {
 	}
 	columns["distribution_type"] = projectscan.ClosedValue(entry.DistributionType, allowedTypes)
 	columns["distribution_name"] = ""
-	if validDistributionName(entry.DistributionName) {
+	if validDistributionName(entry.DistributionName) ||
+		(entry.Tool == toolBazel && entry.Source == sourceHome && validBazelMappingName(entry.DistributionName)) {
 		columns["distribution_name"] = entry.DistributionName
 	}
 	columns["distribution_host"] = ""
