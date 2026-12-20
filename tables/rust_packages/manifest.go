@@ -169,7 +169,10 @@ func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 			}
 		}
 	case hasPackage && hasProject:
-		verdict = manifestUnresolved
+		// Cargo deserializes both as TomlPackage, so a [project] that is not a table, such as
+		// `project = false`, is refused even though [package] is the one read.
+		_, projectVerdict := structTable(document["project"])
+		verdict = worse(manifestUnresolved, projectVerdict)
 	case hasProject:
 		packageValue, hasPackage = document["project"], true
 	}

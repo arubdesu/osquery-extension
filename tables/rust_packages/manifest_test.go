@@ -2092,3 +2092,23 @@ func TestPathDependencyCycles(t *testing.T) {
 		t.Errorf("a project Cargo refuses: rows = %v, related = %v, want relationships withheld", got, lock.related)
 	}
 }
+
+// TestAProjectBesidePackageMustBeATable: Cargo 0.101.0 deserializes both `package` and `project`
+// as TomlPackage, so a `project` that is not a table is refused even beside a valid [package],
+// while a table there, or an array or date/time, which structTable leaves unresolved, keeps the
+// manifest unresolved.
+func TestAProjectBesidePackageMustBeATable(t *testing.T) {
+	pkg := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+	for text, want := range map[string]manifestVerdict{
+		"project = false\n" + pkg:                manifestMalformed,
+		"project = \"app\"\n" + pkg:              manifestMalformed,
+		"project = []\n" + pkg:                   manifestUnresolved,
+		"project = 1979-05-27\n" + pkg:           manifestUnresolved,
+		pkg + "[project]\nname = \"app\"\n":      manifestUnresolved,
+		pkg + "[project]\ndescription = \"x\"\n": manifestUnresolved,
+	} {
+		if _, verdict := parseManifest([]byte(text)); verdict != want {
+			t.Errorf("%q: verdict %v, want %v", text, verdict, want)
+		}
+	}
+}
