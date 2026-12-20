@@ -50,11 +50,16 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		return nil
 	}
 	// Root and an account with no POSIX uid are never attributed an entry, so neither gets a row
-	// about the prefix, and with only them it is not probed.
+	// about the prefix, and with only them it is not probed. An account the roster lists twice,
+	// with two homes, is one account here, as projectscan groups its rows, so it is told each
+	// entry and finding once. Its home is not kept, since the prefix stands in for it.
 	eligible := make([]fsscan.UserHome, 0, len(accounts))
+	seen := make(map[fsscan.UserHome]bool, len(accounts))
 	for _, account := range accounts {
-		if account.ID != "" && account.ID != rootOwner {
-			eligible = append(eligible, account)
+		key := fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}
+		if key.ID != "" && key.ID != rootOwner && !seen[key] {
+			seen[key] = true
+			eligible = append(eligible, key)
 		}
 	}
 	if len(eligible) == 0 {

@@ -15,6 +15,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/machosig"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
+	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
 // homebrewFixture writes a prefix laid out as Homebrew's: a formula's file in Cellar, linked from
@@ -25,6 +26,11 @@ import (
 func homebrewFixture(t *testing.T) string {
 	t.Helper()
 	base := t.TempDir()
+	for _, home := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(base, home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !directory.MatchString(filepath.ToSlash(filepath.Join(base, "homebrew", "bin", "x"))) {
 		var err error
 		if base, err = os.MkdirTemp("/tmp", "htb"); err != nil {
@@ -125,6 +131,49 @@ func TestThePrefixIsAttributedToTheOwnerOfEachEntry(t *testing.T) {
 	}
 	if got := len(prefixQuery(t, home, "", filepath.Join(t.TempDir(), "absent"))); got != 1 {
 		t.Errorf("an absent prefix gave %d rows, want only the home's", got)
+	}
+}
+
+// TestAnAccountListedTwiceGetsEachPrefixRowOnce: a roster that lists alice twice, with two homes,
+// gives her one row for each prefix entry and one entries_dropped row.
+func TestAnAccountListedTwiceGetsEachPrefixRowOnce(t *testing.T) {
+	prefix := homebrewFixture(t)
+	if testutil.PrivilegedOwner(filepath.Join(prefix, "bin", "brew")) {
+		t.Skip("root owns the fixture, and root's entries are not attributed")
+	}
+	bad := filepath.Join(prefix, "bin", "bad name")
+	testutil.WriteFile(t, bad, "#!/bin/sh\n")
+	makeExecutable(t, bad)
+	uid, uuid := testutil.Account()
+	base := t.TempDir()
+	for _, home := range []string{"one", "two"} {
+		if err := os.Mkdir(filepath.Join(base, home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {
+		{"uid": uid, "uuid": uuid, "username": "alice", "directory": filepath.Join(base, "one"),
+			"shell": "/bin/zsh"},
+		{"uid": uid, "uuid": uuid, "username": "alice", "directory": filepath.Join(base, "two"),
+			"shell": "/bin/zsh"},
+	}}}
+	rows, err := generate(t.Context(), emptyQuery(), clienter, testSeams(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.ToSlash(filepath.Join(prefix, "bin"))
+	brews, dropped := 0, 0
+	for _, published := range rows {
+		switch {
+		case published["directory"] == bin && published["name"] == "brew":
+			brews++
+		case published["directory"] == bin && strings.HasPrefix(published["warning"],
+			warnSentences[warnEntriesDropped]):
+			dropped++
+		}
+	}
+	if brews != 1 || dropped != 1 {
+		t.Errorf("brew rows %d, entries_dropped rows %d, want 1 and 1: rows = %v", brews, dropped, rows)
 	}
 }
 
