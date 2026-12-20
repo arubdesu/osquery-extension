@@ -429,12 +429,17 @@ func TestBazeliskCacheRows(t *testing.T) {
 // read of ~/.bazeliskrc, so the account that does not own it does not mark the owner's rows
 // unread, or lend them its settings.
 func TestBazeliskSharedHome(t *testing.T) {
-	if os.Getuid() == 0 {
-		// A file root owns passes the owner check for any account, so Bob would read it.
-		t.Skip("the fixture is owned by root, which passes the owner check for every account")
-	}
 	home, _ := projectWith(t, map[string]string{bazelVersionFile: "7.4.1", "MODULE.bazel": ""})
-	testutil.WriteFile(t, filepath.Join(home, bazeliskrcFile), "BAZELISK_BASE_URL=https://mirror.example.com\n")
+	rcPath := filepath.Join(home, bazeliskrcFile)
+	testutil.WriteFile(t, rcPath, "BAZELISK_BASE_URL=https://mirror.example.com\n")
+	// An elevated administrator's files on Windows belong to the Administrators group, and a file
+	// root owns on Unix, both of which pass the owner check for any account, so Bob would read it.
+	if err := testutil.OwnAsTestAccount(home); err != nil {
+		t.Logf("the fixture keeps the owner Windows gave it: %v", err)
+	}
+	if testutil.PrivilegedOwner(rcPath) {
+		t.Skip("a privileged account owns the fixture, and a privileged owner passes the check")
+	}
 	uid, uuid := testutil.Account()
 	var accounts []map[string]string
 	// Bob's uid and uuid both differ from Alice's, as the uuid is the owner on Windows.
