@@ -277,14 +277,30 @@ func tomlLeapSecond(token []byte) int {
 // tomlTimeRefused reports whether a bare local time or date-time (tomlSeconds) has an hour past
 // 23, a minute past 59 or a second past 60, which toml_datetime 1.1.3 (`Datetime::from_str`),
 // tomllib, tomli and tomlkit refuse, or, unless leapSecond is set, a second of 60, which the
-// Python ones refuse too.
+// Python ones refuse too. A TOML 1.1 time with no seconds (tomlMinutes) is refused for an hour
+// past 23 or a minute past 59: toml_datetime 1.1.3, tomlkit 0.15.0 and a TOML 1.1 tomllib or tomli
+// check those ranges, and a TOML 1.0 tomllib or tomli refuses any time with no seconds.
 func tomlTimeRefused(token []byte, leapSecond bool) bool {
-	at := tomlSeconds(token)
-	if at < 0 {
-		return false
+	if at := tomlSeconds(token); at >= 0 {
+		hours, minutes, seconds := string(token[at-6:at-4]), string(token[at-3:at-1]), string(token[at:at+2])
+		return hours > "23" || minutes > "59" || seconds > "60" || seconds == "60" && !leapSecond
 	}
-	hours, minutes, seconds := string(token[at-6:at-4]), string(token[at-3:at-1]), string(token[at:at+2])
-	return hours > "23" || minutes > "59" || seconds > "60" || seconds == "60" && !leapSecond
+	at := tomlMinutes(token)
+	return at >= 0 && (string(token[at-3:at-1]) > "23" || string(token[at:at+2]) > "59")
+}
+
+// tomlClock returns the offset in token of the time of a bare local time or date-time: 0, or 11
+// after `YYYY-MM-DD` and `T`, `t` or a space, or -1 when the date is not in that form. token has
+// no trailing spaces.
+func tomlClock(token []byte) int {
+	if len(token) <= 10 || token[4] != '-' {
+		return 0
+	}
+	if token[7] != '-' || bytes.IndexByte([]byte("Tt "), token[10]) < 0 ||
+		!tomlDigits(token[:4]) || !tomlDigits(token[5:7]) || !tomlDigits(token[8:10]) {
+		return -1
+	}
+	return 11
 }
 
 // tomlSeconds returns the offset in token of the seconds of a bare local time or date-time, or
@@ -292,20 +308,34 @@ func tomlTimeRefused(token []byte, leapSecond bool) bool {
 // nothing, a fraction or an offset.
 func tomlSeconds(token []byte) int {
 	token = bytes.TrimRight(token, " ")
-	seconds := 6
-	if len(token) > 10 && token[4] == '-' {
-		if token[7] != '-' || bytes.IndexByte([]byte("Tt "), token[10]) < 0 ||
-			!tomlDigits(token[:4]) || !tomlDigits(token[5:7]) || !tomlDigits(token[8:10]) {
-			return -1
-		}
-		token, seconds = token[11:], 17
-	}
-	if len(token) < 8 || token[2] != ':' || token[5] != ':' || !tomlDigits(token[:2]) ||
-		!tomlDigits(token[3:5]) || !tomlDigits(token[6:8]) ||
-		len(token) > 8 && bytes.IndexByte([]byte(".Zz+-"), token[8]) < 0 {
+	clock := tomlClock(token)
+	if clock < 0 {
 		return -1
 	}
-	return seconds
+	time := token[clock:]
+	if len(time) < 8 || time[2] != ':' || time[5] != ':' || !tomlDigits(time[:2]) ||
+		!tomlDigits(time[3:5]) || !tomlDigits(time[6:8]) ||
+		len(time) > 8 && bytes.IndexByte([]byte(".Zz+-"), time[8]) < 0 {
+		return -1
+	}
+	return clock + 6
+}
+
+// tomlMinutes returns the offset in token of the minutes of a bare local time or date-time with
+// no seconds, a TOML 1.1 form, or -1: `HH:MM` or `YYYY-MM-DD` and `T`, `t` or a space and then
+// `HH:MM`, each followed by nothing or an offset.
+func tomlMinutes(token []byte) int {
+	token = bytes.TrimRight(token, " ")
+	clock := tomlClock(token)
+	if clock < 0 {
+		return -1
+	}
+	time := token[clock:]
+	if len(time) < 5 || time[2] != ':' || !tomlDigits(time[:2]) || !tomlDigits(time[3:5]) ||
+		len(time) > 5 && bytes.IndexByte([]byte("Zz+-"), time[5]) < 0 {
+		return -1
+	}
+	return clock + 3
 }
 
 // tomlDigits reports whether every byte of field is an ASCII digit.

@@ -152,13 +152,23 @@ func TestTOMLYearZeroPerTool(t *testing.T) {
 // never reaches a time after it, so a second of 60 or 61, an hour of 24 or a minute of 60 that the
 // tool refuses after `1e999` makes the file malformed with no line, as a refused offset does,
 // rather than a number the tool may accept. uv takes a second of 60, so that uv.lock stays a
-// number the decoder does not read (Grok).
+// number the decoder does not read (Grok). A TOML 1.1 time with no seconds is refused the same way
+// for an hour or minute out of range.
 func TestTOMLTimeRefusedAfterAnUnreadableNumber(t *testing.T) {
 	uv := uvLock(uvRegistry("idna", "3.10"))
 	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
 	numberLine := strings.Count(poetry, "\n") + 1
-	for _, value := range []string{"1979-05-27T07:32:60Z", "07:32:60", "1979-05-27T07:32:61Z", "07:32:61.5",
-		"1979-05-27 24:32:00", "07:60:00", "[1, { at = 1979-05-27T07:32:60+09:00 }]"} {
+	for _, testCase := range []struct {
+		value string
+		leap  bool
+	}{
+		{"1979-05-27T07:32:60Z", true}, {"07:32:60", true}, {"1979-05-27T07:32:61Z", false}, {"07:32:61.5", false},
+		{"1979-05-27 24:32:00", false}, {"07:60:00", false}, {"[1, { at = 1979-05-27T07:32:60+09:00 }]", true},
+		// TOML 1.1 times with no seconds (Gemini).
+		{"24:00", false}, {"07:60", false}, {"1979-05-27T24:00Z", false}, {"1979-05-27T07:60+09:00", false},
+		{"1979-05-27 24:32", false},
+	} {
+		value, leap := testCase.value, testCase.leap
 		tail := "n = 1e999\nbad = " + value + "\n"
 		if result := parsePoetry([]byte(poetry + tail)); !result.Malformed || result.NumberUnreadable || result.ErrorLine != 0 {
 			t.Errorf("poetry.lock with %q: %+v, want malformed with no line", value, result)
@@ -166,7 +176,6 @@ func TestTOMLTimeRefusedAfterAnUnreadableNumber(t *testing.T) {
 		if got := parsePipfile([]byte(tail + "[pipenv]\ninstall_search_all_sources = true\n")); got != pipfileUnusable {
 			t.Errorf("Pipfile with %q: %v, want unusable", value, got)
 		}
-		leap := strings.Contains(value, ":60") && !strings.Contains(value, "24:") && !strings.Contains(value, ":60:")
 		result := parseUV([]byte(uv + tail))
 		if leap && (!result.NumberUnreadable || result.ErrorLine != strings.Count(uv, "\n")+1) {
 			t.Errorf("uv.lock with %q: %+v, want the number unread at line %d", value, result, strings.Count(uv, "\n")+1)
@@ -182,5 +191,10 @@ func TestTOMLTimeRefusedAfterAnUnreadableNumber(t *testing.T) {
 	}
 	if result := parsePoetry([]byte(poetry + "n = 1e999\nok = 07:32:59\n")); !result.NumberUnreadable || result.ErrorLine != numberLine {
 		t.Errorf("poetry.lock with a second of 59: %+v, want the number unread at line %d", result, numberLine)
+	}
+	for _, value := range []string{"23:59", "1979-05-27T23:59Z", "1979-05-27 00:00+09:00"} {
+		if result := parsePoetry([]byte(poetry + "n = 1e999\nok = " + value + "\n")); !result.NumberUnreadable || result.ErrorLine != numberLine {
+			t.Errorf("poetry.lock with %q: %+v, want the number unread at line %d", value, result, numberLine)
+		}
 	}
 }
