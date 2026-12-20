@@ -114,7 +114,8 @@ type queryState struct {
 	maxRows int
 	// maxModuleInfo is maxModuleInfoBytes, lowered by tests.
 	maxModuleInfo int64
-	// budgetRemains reports whether the time budget and the query's context allow another read,
+	// budgetRemains reports whether the time budget and the query's context allow another read of
+	// the Homebrew prefix, the homes using projectscan.HomeScope.Continue instead,
 	// fsscan.BudgetRemains outside tests, which spend the budget at a chosen step.
 	budgetRemains func(ctx context.Context, deadline time.Time) bool
 	// readLink reads a link's text, fsscan.ReadLinkBeneath outside tests, which replace the

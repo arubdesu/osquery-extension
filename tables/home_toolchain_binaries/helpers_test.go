@@ -9,6 +9,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
 // makeExecutable sets the execute bits on each path. Windows has none, and lists every file.
@@ -39,7 +40,7 @@ func emptyQuery() table.QueryContext {
 // listDir lists one directory of account's home, stored as storage, with state.
 func listDir(state *queryState, account fsscan.UserHome, storage fsscan.ErrClass,
 	dir string) []row {
-	rows, _ := state.directoryRows(context.Background(), account, storage, farDeadline(), dir)
+	rows, _ := state.directoryRows(account, storage, func() bool { return true }, dir)
 	return rows
 }
 
@@ -49,4 +50,12 @@ func settledState(goos string) *queryState {
 	state := newQueryState(nil, testSeams(), goos)
 	state.now = func() time.Time { return time.Now().Add(time.Minute) }
 	return state
+}
+
+// scanHome runs the scan for one account's home as a query does, so the time budget, the stop
+// row and the output caps are projectscan's.
+func scanHome(ctx context.Context, state *queryState, account fsscan.UserHome,
+	deadline time.Time) []row {
+	limits := projectscan.Limits{Rows: state.maxRows, Bytes: maxOutputBytes}
+	return state.scanner().DiscoverHome(ctx, account, deadline, limits, limits, nil)
 }

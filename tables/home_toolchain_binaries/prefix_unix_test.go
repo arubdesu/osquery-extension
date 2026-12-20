@@ -322,7 +322,7 @@ func TestASpentBudgetListsNothingInTheHome(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, ".nvm", "versions", "node", "not-a-version", "x"), "")
 	state := newQueryState(nil, testSeams(), "linux")
 	account := fsscan.UserHome{Name: "alice", Path: home}
-	rows := state.homeRows(t.Context(), account, fsscan.ClassNone, time.Now().Add(-time.Second))
+	rows := scanHome(t.Context(), state, account, time.Now().Add(-time.Second))
 	if len(rows) != 1 || rows[0].Warning.Code != projectscan.WarnBudgetExhaustedInHome {
 		t.Errorf("rows = %+v, want only the budget row", rows)
 	}

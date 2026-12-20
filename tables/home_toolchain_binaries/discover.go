@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -88,12 +87,16 @@ var nodeVersion = regexp.MustCompile(
 const maxDirectoryEntries = 1024
 
 // homeRows lists the binaries in one home's directories. It is projectscan.Scanner.HomeRows, so
-// the roster, the home probe and the output caps are the scan's.
-func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
-	homeStorage fsscan.ErrClass, deadline time.Time) []row {
+// the roster, the home probe and the output caps are the scan's. It calls scope.Continue before
+// each listing and file read and returns once that is false; projectscan then adds the one
+// budget_exhausted_in_home or cancelled_in_home row for the home. The rows leave ProjectPath
+// empty: the table passes the scan no project_path constraint, so scope.Wanted keeps every row.
+func (query *queryState) homeRows(scope projectscan.HomeScope) []row {
+	// The reads check only the home's path and the owner the scan found for the account.
+	account := fsscan.UserHome{Path: scope.Home, ID: scope.Owner}
 	// The nvm versions are listed before the first directory, so the budget is checked first.
-	if !query.budgetRemains(ctx, deadline) {
-		return []row{budgetRow(ctx)}
+	if !scope.Continue() {
+		return nil
 	}
 	var out []row
 	dirs := homeBinDirs(runtime.GOOS)
@@ -105,19 +108,20 @@ func (query *queryState) homeRows(ctx context.Context, account fsscan.UserHome,
 		dirs = append(dirs, versions...)
 	}
 	for _, dir := range dirs {
-		if !query.budgetRemains(ctx, deadline) {
-			return append(out, budgetRow(ctx))
+		if !scope.Continue() {
+			return out
 		}
-		rows, stopped := query.directoryRows(ctx, account, homeStorage, deadline, dir)
+		rows, stopped := query.directoryRows(account, scope.Storage, scope.Continue, dir)
 		out = append(out, rows...)
 		if stopped {
-			return append(out, budgetRow(ctx))
+			return out
 		}
 	}
 	return out
 }
 
-// budgetRow is the one row for a home whose reads the time budget or a cancellation stopped.
+// budgetRow is the one row for an account whose Homebrew prefix reads the time budget or a
+// cancellation stopped.
 func budgetRow(ctx context.Context) row {
 	code := projectscan.WarnBudgetExhaustedInHome
 	if ctx.Err() != nil {
@@ -160,9 +164,10 @@ func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
 
 // directoryRows lists one directory: a row for each executable regular file and each symbolic
 // link, and a diagnostic row for each reason the listing is short. stopped reports that the
-// time budget or a cancellation ended the listing, which the caller reports once for the home.
-func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserHome,
-	homeStorage fsscan.ErrClass, deadline time.Time, dir string) (rows []row, stopped bool) {
+// time budget or a cancellation ended the listing, as continueReads reported, which projectscan
+// reports once for the home.
+func (query *queryState) directoryRows(account fsscan.UserHome, homeStorage fsscan.ErrClass,
+	continueReads func() bool, dir string) (rows []row, stopped bool) {
 	diagnostic := func(w projectscan.Warning) row {
 		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
 	}
@@ -192,7 +197,7 @@ func (query *queryState) directoryRows(ctx context.Context, account fsscan.UserH
 		if _, wanted := query.names[entry.Name]; query.names != nil && !wanted {
 			continue
 		}
-		if !query.budgetRemains(ctx, deadline) {
+		if !continueReads() {
 			stopped = true
 			break
 		}

@@ -303,8 +303,7 @@ func TestTheBudgetIsReportedOncePerHome(t *testing.T) {
 	seams := testSeams()
 	// The first file's open cancels the query.
 	seams.CloudPlaceholder = func(*os.File) (bool, error) { cancel(); return false, nil }
-	rows := newQueryState(nil, seams, runtime.GOOS).homeRows(ctx, account, fsscan.ClassNone,
-		farDeadline())
+	rows := scanHome(ctx, newQueryState(nil, seams, runtime.GOOS), account, farDeadline())
 	cancelled := 0
 	for _, r := range rows {
 		if r.Warning.Code == projectscan.WarnCancelledInHome {
