@@ -775,7 +775,8 @@ func TestBazelFormatURLCredentialExpanded(t *testing.T) {
 		"beside a base URL":                  {bazeliskrc{keyBaseURL: base, keyFormatURL: format, keyVerifySHA256: secret}, read, "1"},
 		"beside a base URL, checksum unread": {bazeliskrc{keyBaseURL: base, keyFormatURL: format}, nil, ""},
 		"base URL unread":                    {bazeliskrc{keyFormatURL: format, keyVerifySHA256: secret}, nil, "1"},
-		"escaped %h, checksum unread": {bazeliskrc{keyBaseURL: base,
+		// USE_BAZEL_VERSION is set here, as a version an unread layer can set leaves the column NULL.
+		"escaped %h, checksum unread": {bazeliskrc{keyBaseURL: base, keyUseBazelVersion: {text: "7.4.1"},
 			keyFormatURL: {text: "https://mirror.example.com/bazel?%%h"}}, nil, "0"},
 	} {
 		project := &bazelProject{version: bazelVersionLine{text: "7.4.1"}, nearest: test.nearest}
@@ -1113,5 +1114,20 @@ func TestBazelVersionURLCredential(t *testing.T) {
 		if test.want == "" && result.complete {
 			t.Errorf("%s: complete", name)
 		}
+	}
+}
+
+// TestBazelUnknownVersionURLCredential: with both URL settings in the project's .bazeliskrc and
+// ~/.bazeliskrc unread, the version can come from USE_BAZEL_VERSION there, and a relative fork
+// version sends its fork to the GitHub release list before Bazelisk refuses the two settings, so
+// the credential column is NULL.
+func TestBazelUnknownVersionURLCredential(t *testing.T) {
+	nearest := bazeliskrc{keyBaseURL: {text: "https://a.example.com"},
+		keyFormatURL: {text: "https://b.example.com/bazel"}}
+	project := &bazelProject{version: bazelVersionLine{text: "7.4.1"}, nearest: nearest}
+	entry, result := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project}, nil)
+	published := publish(row{Entry: entry})
+	if published["distribution_url_credential"] != "" || result.complete {
+		t.Errorf("row = %v, complete = %v", published, result.complete)
 	}
 }

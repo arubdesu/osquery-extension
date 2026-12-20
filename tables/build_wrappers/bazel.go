@@ -428,6 +428,10 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 				result.droppedSettings++
 			}
 		}
+	} else {
+		// A version that is not known can be a relative fork version, whose release list URL has
+		// the fork in it whatever URL setting is set. The row is already incomplete.
+		entry.URLCredentialUnknown = true
 	}
 	if !specKnown || versionFailed {
 		// Bazelisk downloads nothing for a version it refuses or a local binary, and a version
