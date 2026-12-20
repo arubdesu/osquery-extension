@@ -64,9 +64,10 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// disk.
 		table.TextColumn("md5"),
 		table.TextColumn("sha256"),
-		// conda or mamba (mamba or micromamba) when the environment's conda-meta/history
-		// establishes which tool last linked this exact package, and empty when it does not,
-		// which includes every package in a pixi environment. See the table README for the rule.
+		// mamba (mamba 2 or micromamba) when the environment's conda-meta/history establishes
+		// that libmamba last linked this exact package, and empty when it does not, which
+		// includes every package in a pixi environment and every package whose last line conda's
+		// History class wrote. See the table README for the rule.
 		table.TextColumn("linked_by"),
 		// 1 when the record's files list names a pre-link, post-link or pre-unlink script for the
 		// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, which conda and
