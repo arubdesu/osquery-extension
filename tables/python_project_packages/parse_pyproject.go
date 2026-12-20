@@ -124,44 +124,66 @@ func parsePyproject(data []byte) pyprojectSources {
 	return sources
 }
 
+// pyprojectNameRe and pyprojectVersionRe are ASCII forms of the `name` and `version` patterns of
+// poetry-core 2.5.0's project-schema.json, which `Factory.validate` checks `[project]` against.
+// Python's `\w` and `\d` also match characters past ASCII, and `$` a final line feed, which these
+// leave out.
+var (
+	pyprojectNameRe    = regexp.MustCompile(`^([a-zA-Z0-9]|[a-zA-Z0-9][A-Za-z0-9_.-]*[a-zA-Z0-9])$`)
+	pyprojectVersionRe = regexp.MustCompile(`^v?((([0-9]+)!)?([0-9]+(\.[0-9]+)*)([-_.]?(alpha|a|beta|b|preview|pre|c|rc)[-_.]?([0-9]+)?)?((-([0-9]+))|([-_.]?(post|rev|r)[-_.]?([0-9]+)?))?([-_.]?(dev)[-_.]?([0-9]+)?)?)(\+([a-zA-Z0-9]+([-_.][a-zA-Z0-9]+)*))?$`)
+)
+
 // pyprojectPackageMode reports whether a project is in a strict form of what poetry-core 2.5.0's
-// `Factory.validate` accepts for package mode, as `create_poetry` refuses a project it reports an
-// error for: a `[project]` that is absent or a table, and `tool.poetry.package-mode` false, or
-// absent or true with a non-empty `name` and `version`, each from `[project]` or `[tool.poetry]`,
-// where every `name` and `version` present in either is a string.
+// `Factory.validate` and `create_poetry` accept, as Poetry refuses the whole project otherwise:
+// a `[project]` that is absent or a table with a `name` matching pyprojectNameRe and any
+// `version` matching pyprojectVersionRe, a `[tool.poetry]` whose `name` and `version`, if
+// present, are strings, the name not empty, and a `package-mode` that is absent or a boolean.
+// Unless `package-mode` is false, a `name` and `version` other than empty are required in
+// `[project]` or `[tool.poetry]`. In either mode, the version `create_poetry` parses, which is
+// `[project]`'s, or else `[tool.poetry]`'s, or else `0`, matches pyprojectVersionRe. The other
+// keys the schemas cover are not checked.
 func pyprojectPackageMode(document, poetry map[string]any) bool {
 	project, hasProject := document["project"]
 	projectTable, isTable := project.(map[string]any)
 	if hasProject && !isTable {
 		return false
 	}
+	text := func(table map[string]any, key string) (string, bool, bool) {
+		value, present := table[key]
+		textValue, isText := value.(string)
+		return textValue, present, !present || isText
+	}
+	projectName, _, nameIsText := text(projectTable, "name")
+	projectVersion, hasProjectVersion, versionIsText := text(projectTable, "version")
+	if hasProject && (!nameIsText || !pyprojectNameRe.MatchString(projectName) ||
+		!versionIsText || (hasProjectVersion && !pyprojectVersionRe.MatchString(projectVersion))) {
+		return false
+	}
+	poetryName, hasPoetryName, poetryNameIsText := text(poetry, "name")
+	poetryVersion, hasPoetryVersion, poetryVersionIsText := text(poetry, "version")
+	if !poetryNameIsText || !poetryVersionIsText || (hasPoetryName && poetryName == "") {
+		return false
+	}
+	packageMode := true
 	if mode, present := poetry["package-mode"]; present {
 		enabled, isBool := mode.(bool)
 		if !isBool {
 			return false
 		}
-		if !enabled {
-			return true
+		packageMode = enabled
+	}
+	if packageMode && ((projectName == "" && poetryName == "") ||
+		(projectVersion == "" && poetryVersion == "")) {
+		return false
+	}
+	version := projectVersion
+	if version == "" {
+		version = "0"
+		if hasPoetryVersion {
+			version = poetryVersion
 		}
 	}
-	for _, key := range []string{"name", "version"} {
-		found := false
-		for _, table := range []map[string]any{projectTable, poetry} {
-			value, present := table[key]
-			if !present {
-				continue
-			}
-			text, isText := value.(string)
-			if !isText {
-				return false
-			}
-			found = found || text != ""
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	return pyprojectVersionRe.MatchString(version)
 }
 
 // asciiLower returns text in lowercase and reports whether it is all ASCII.

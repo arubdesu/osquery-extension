@@ -781,7 +781,8 @@ func TestPoetryLegacyHostCountedPerRow(t *testing.T) {
 // `reference` names in pyproject.toml's `[[tool.poetry.source]]`, so the lock file's host is
 // reported only when pyproject.toml lists its sources in a strict form Poetry reads and the one
 // source the reference names has the lock file's URL, with `/` trimmed from the end, and is
-// otherwise withheld and counted (CodeRabbit, Grok, Gemini).
+// otherwise withheld and counted, as is a project whose name or version Poetry refuses (CodeRabbit,
+// Grok, Gemini).
 func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 	lockWith := func(source string) string {
 		return "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
@@ -807,6 +808,15 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"package mode, no version":               {"[tool.poetry]\nname = \"app\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"package mode, empty version":            {"[project]\nname = \"app\"\nversion = \"\"\n\n[tool.poetry]\nversion = \"\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"package mode not a boolean":             {"[tool.poetry]\npackage-mode = 0\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"no package mode, project with no name":  {"[project]\n[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"no package mode, project name only":     {"[project]\nname = \"app\"\n\n[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" + corp + "\n", "pypi.corp.example.com"},
+		"no package mode, empty version":         {"[tool.poetry]\npackage-mode = false\nversion = \"\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"no package mode, name not a string":     {"[tool.poetry]\npackage-mode = false\nname = 123\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"project version empty":                  {"[project]\nname = \"app\"\nversion = \"\"\n\n[tool.poetry]\nversion = \"1.0\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"project with no name":                   {"[project]\nversion = \"1.0\"\n\n[tool.poetry]\nname = \"app\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"project name not a name":                {"[project]\nname = \"bad name!\"\nversion = \"1.0\"\n\n[tool.poetry]\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"version not PEP 440":                    {"[tool.poetry]\nname = \"app\"\nversion = \"not-a-ver\"\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
+		"poetry name and version":                {"[tool.poetry]\nname = \"app\"\nversion = \"v1.0.post1\"\n\n[[tool.poetry.source]]\n" + corp + "\n", "pypi.corp.example.com"},
 		"second source, empty url":               {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"\"\n", ""},
 		"second source, no scheme":               {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"x.example.com/simple\"\n", ""},
 		"second source, space in url":            {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"https://x.example.com/a b\"\n", ""},
