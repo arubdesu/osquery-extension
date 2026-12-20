@@ -327,6 +327,9 @@ func TestHomeBazeliskrcReadTwice(t *testing.T) {
 // TestHomeBazeliskrcLinkReadTwice: ~/.bazeliskrc as a symbolic link to a file in the home, which
 // the project scan and the home scan each follow and read, gets the two-read check too.
 func TestHomeBazeliskrcLinkReadTwice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
 	home := t.TempDir()
 	for _, dir := range []string{filepath.Join("src", "app"), "dotfiles"} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
