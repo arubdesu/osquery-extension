@@ -860,8 +860,9 @@ func TestBazelFormatURLVersionExpanded(t *testing.T) {
 	}
 }
 
-// TestBazeliskLegacyUnreadable: a legacy origin directory that cannot be probed is skipped, and
-// the mapping file rows stay complete with no warning about them.
+// TestBazeliskLegacyUnreadable: a downloads folder or legacy origin directory that cannot be
+// probed is skipped from the count, and the mapping file rows stay complete with no warning about
+// them.
 func TestBazeliskLegacyUnreadable(t *testing.T) {
 	folder := bazeliskFolderFor(runtime.GOOS)
 	downloads := filepath.Dir(folder)
@@ -870,24 +871,26 @@ func TestBazeliskLegacyUnreadable(t *testing.T) {
 		binary += ".exe"
 	}
 	present := strings.Repeat("1", 64)
-	home := filepath.Join(t.TempDir(), "alice")
-	homeLayout(t, home, map[string]string{
-		folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                               present,
-		filepath.ToSlash(downloads) + "/sha256/" + present + "/bin/" + binary:                       "binary",
-		filepath.ToSlash(downloads) + "/oldorigin/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/bazel": "old",
-	})
-	saved := seams
-	seams = projectscan.DefaultSeams()
-	seams.ProbeProject = func(base, rel string) error {
-		if rel == filepath.Join(downloads, "oldorigin") {
-			return fs.ErrPermission
+	for _, unreadable := range []string{downloads, filepath.Join(downloads, "oldorigin")} {
+		home := filepath.Join(t.TempDir(), "alice")
+		homeLayout(t, home, map[string]string{
+			folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64":                               present,
+			filepath.ToSlash(downloads) + "/sha256/" + present + "/bin/" + binary:                       "binary",
+			filepath.ToSlash(downloads) + "/oldorigin/bazel-6.0.0-" + runtime.GOOS + "-arm64/bin/bazel": "old",
+		})
+		saved := seams
+		seams = projectscan.DefaultSeams()
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == unreadable {
+				return fs.ErrPermission
+			}
+			return saved.ProbeProject(base, rel)
 		}
-		return saved.ProbeProject(base, rel)
-	}
-	rows, warned := bazelRows(t, home)
-	seams = saved
-	if len(rows) != 1 || rows[0]["scan_complete"] != "1" || rows[0]["installed"] != "1" || warned != "" {
-		t.Errorf("rows = %v, warnings = %s", rows, warned)
+		rows, warned := bazelRows(t, home)
+		seams = saved
+		if len(rows) != 1 || rows[0]["scan_complete"] != "1" || rows[0]["installed"] != "1" || warned != "" {
+			t.Errorf("%s: rows = %v, warnings = %s", unreadable, rows, warned)
+		}
 	}
 }
 

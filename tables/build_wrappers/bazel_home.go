@@ -242,12 +242,12 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 // folder, under any directory other than metadata, sha256 and _tmp, by name, without opening
 // bin/bazel in each. The count is descriptive: no later Bazelisk runs what they hold. The downloads folder and each origin
 // directory are probed before they are listed, as the metadata folder is, so one stored elsewhere
-// is reported and not enumerated.
+// is reported and not enumerated, and one that cannot be probed is skipped (legacyElsewhere).
 func (scan *folderScan) countLegacy(downloads string) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return
 	}
-	if scan.elsewhere(downloads) {
+	if scan.legacyElsewhere(downloads) {
 		return
 	}
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
@@ -294,9 +294,9 @@ func (scan *folderScan) countLegacy(downloads string) {
 	}
 }
 
-// legacyElsewhere probes a legacy origin directory as elsewhere does, and reports whether it is
-// not listed. As the count is descriptive, a probe that fails is skipped, as a listing that fails
-// is, and leaves the mapping file rows complete.
+// legacyElsewhere probes the downloads folder or a legacy origin directory as elsewhere does, and
+// reports whether it is not listed. As the count is descriptive, a probe that fails is skipped, as
+// a listing that fails is, and leaves the mapping file rows complete.
 func (scan *folderScan) legacyElsewhere(rel string) bool {
 	shared := len(scan.shared)
 	skip := scan.elsewhere(rel)
