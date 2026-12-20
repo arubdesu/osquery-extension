@@ -99,13 +99,13 @@ Core osquery's `signature` table gives a verified reading of a path: `signed = 1
 - It does not try `arm64e`.
 - It has no signature kind column: a malformed signature and no signature both read `signed = 0`,.
 
-To confirm a few rows, join on the path built from the account's home, or for a Homebrew prefix row from its absolute `directory`, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row with an empty `arch` for the Security framework's default slice, and one for each named architecture it found. The default slice of a file with an arm64e.x1 slice is that slice, even on a Mac that runs arm64e, and the `arm64` row of an arm64e file is its arm64e slice, so compare the row for the slice this table read:
+To confirm a few rows, join on the path built from the account's home, or for a Homebrew prefix row from its absolute `directory`, with the resource and executable hashing turned off, which still checks the code directory and its CMS signature. A link is followed. It returns a row with an empty `arch` for the Security framework's default slice, and one for each named architecture it found. The default slice of a file with an arm64e.x1 slice is that slice, even on a Mac that runs arm64e, and the `arm64` row of an arm64e file is its arm64e slice, so compare the row for the slice this table read. The join with `users` matches the account name as well as `uid`, for the reasons in "Joining with `users`":
 
 ```sql
 SELECT b.user, b.directory, b.name, b.signing_status, b.cdhash, s.arch, s.signed,
        s.cdhash AS verified_cdhash, s.team_identifier, s.authority
 FROM home_toolchain_binaries b
-JOIN users u USING (uid)
+LEFT JOIN users u ON u.uid = b.uid AND u.username = b.user
 JOIN signature s ON s.path = CASE WHEN b.directory LIKE '/%' THEN b.directory
     ELSE u.directory || '/' || b.directory END || '/' || b.name
   AND s.hash_resources = 0 AND s.hash_executable = 0
@@ -230,12 +230,14 @@ Two accounts with the same identity and home are scanned once, and the rows repo
 
 ## Joining with `users`
 
-Put this table first and join with `LEFT JOIN`, which scans it once and keeps the diagnostic rows that have no `uid`. On macOS and Linux join on `uid`:
+Put this table first and join with `LEFT JOIN`, which scans it once and keeps the diagnostic rows that have no `uid`. On macOS and Linux join on `uid` and the account name. Two accounts can share a uid, and a Homebrew prefix row is given to each of them, so a join on `uid` alone pairs a row with every account that has the uid. `user` is indexed, so in a plain `JOIN` SQLite can scan the table once for each `users` row instead, which `LEFT JOIN` prevents:
 
 ```sql
 SELECT u.username, u.description, t.*
-FROM home_toolchain_binaries t LEFT JOIN users u USING (uid);
+FROM home_toolchain_binaries t LEFT JOIN users u ON u.uid = t.uid AND u.username = t.user;
 ```
+
+An account the roster lists twice, with the same name and uid and two homes, has both homes scanned, and their rows have the same `user`, `uid` and `user_id`. The table has no column that names the home, and `directory` is relative to it, so each of those rows pairs with both of the account's `users` rows, and a path built from `u.directory`, as in "Confirming rows with core osquery's `signature` table", names a file in each home. Such a row cannot be matched to its home by a join.
 
 On Windows join on `user_id`, the whole SID, which osquery's `users` table reports as `uuid`. A local and a domain account can have the same `uid`, the SID's last part, so a join on `uid` can repeat a row with another account's details:
 
@@ -246,13 +248,14 @@ FROM home_toolchain_binaries t LEFT JOIN users u ON u.uuid = t.user_id;
 
 ## Example queries
 
-The candidate binaries for each MCP server's command. A name can be in several directories, and this lists each, since the table does not know which directory the client searches first. The `command_basename != ''` condition keeps the two tables' diagnostic rows, which both have an empty name, from matching each other:
+The candidate binaries for each MCP server's command. A name can be in several directories, and this lists each, since the table does not know which directory the client searches first. The `command_basename != ''` condition keeps the two tables' diagnostic rows, which both have an empty name, from matching each other, and `user_id` keeps two accounts with the same name and different uids apart:
 
 ```sql
 SELECT m.user, m.server_name, m.command_basename, b.directory, b.signing_status, b.team_id,
        b.cdhash, b.sha256
 FROM mcp_servers m
 JOIN home_toolchain_binaries b ON b.name = m.command_basename AND b.user = m.user
+  AND b.user_id = m.user_id
 WHERE m.command_basename != '';
 ```
 
