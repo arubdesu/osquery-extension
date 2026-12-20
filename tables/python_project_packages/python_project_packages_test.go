@@ -832,6 +832,8 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"second source, empty url":               {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"\"\n", ""},
 		"second source, no scheme":               {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"x.example.com/simple\"\n", ""},
 		"second source, space in url":            {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"https://x.example.com/a b\"\n", ""},
+		"second source, open bracket":            {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"http://[::1\"\n", ""},
+		"second source, IPv4 in brackets":        {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"http://[127.0.0.1]/simple\"\n", ""},
 		"second source, file url":                {source(corp) + "\n[[tool.poetry.source]]\nname = \"other\"\nurl = \"file:///srv/simple\"\n", "pypi.corp.example.com"},
 		"project not a table":                    {"project = 1\n\n[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\n" + corp + "\n", ""},
 		"no pyproject.toml":                      {"", ""},

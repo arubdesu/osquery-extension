@@ -30,8 +30,11 @@ var pyprojectSourceKeys = map[string]struct{}{"name": {}, "url": {}, "priority":
 
 // pyprojectURIRe is an ASCII part of the `uri` format the schema gives a source's `url`, which
 // fastjsonschema 2.22 checks with `^\w+:(\/?\/?)[^\s]+\Z`: word characters, a colon and one or
-// more characters that are not white space.
-var pyprojectURIRe = regexp.MustCompile(`^[A-Za-z0-9_]+:[!-~]+$`)
+// more characters that are not white space, other than `[` and `]`. `create_pool` builds a
+// repository for every source, and `AuthenticatorRepositoryConfig` splits its URL with
+// `urllib.parse.urlsplit`, which raises on a bracket it does not read as an IPv6 host, such as
+// `http://[::1` or `http://[127.0.0.1]/`, so a URL with a bracket anywhere is not read.
+var pyprojectURIRe = regexp.MustCompile(`^[A-Za-z0-9_]+:[!-Z\\^-~]+$`)
 
 // pyprojectPriorities are the `priority` values the schema allows.
 var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {}, "explicit": {}}
