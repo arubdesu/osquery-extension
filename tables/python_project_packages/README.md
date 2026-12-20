@@ -6,7 +6,7 @@ Core osquery's `python_packages` reads the metadata of what is installed in `sit
 
 ## What a row establishes
 
-A row records what a lock file states, not what an install resolved. Treat it as a candidate to confirm, and confirm it with `uv tree --frozen --universal`, `poetry show --tree` or `pipenv graph` in that project. Without `--frozen`, `uv tree` locks the project first and can rewrite `uv.lock`, and without `--universal` it shows only this platform's packages.
+A row records what a lock file states, not what an install resolved. Treat it as a candidate to confirm, and confirm it with `uv tree --frozen --universal --all-groups`, `poetry show --tree` or `pipenv graph` in that project. Without `--frozen`, `uv tree` locks the project first and can rewrite `uv.lock`, without `--universal` it shows only this platform's packages, and without `--all-groups` it leaves out the packages of a dependency group that is not in `tool.uv.default-groups`.
 
 - A lock file is written by `uv lock`, `poetry lock` or `pipenv lock` and the commands that run them, and can lag `pyproject.toml` or the Pipfile: a dependency added by hand, or one whose range changed, appears only after the next lock. A project can also install from a different lock file than the one at its root.
 - `version` is the version the lock file pins and the project manager will install again. It does not say the package is installed on this host, and a package a lock file lists can be one only a dev group or an extra needs, which `dependency_type` and `dependency_groups` say where the file records them. uv and Poetry lock files are universal: they pin a package for every platform and Python version the project supports, so they can list a package only another platform installs.
