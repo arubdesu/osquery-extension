@@ -318,7 +318,7 @@ func (dir *composerHome) withManifest(manifest parseResult, auth bool) {
 	}
 }
 
-// homeStates caches each account's homeState for one query, keyed by home and owner.
+// homeStates caches the current account's homeState for one query, keyed by home and owner.
 type homeStates map[string]*homeState
 
 // stateFor returns the account's homeState, reading it on first use. continueReads is checked
@@ -329,10 +329,11 @@ func (states homeStates) stateFor(home, owner string, storage fsscan.ErrClass,
 	if state, found := states[key]; found {
 		return state
 	}
-	// Accounts are scanned one at a time, so the reads another account kept, which its homeRows
-	// drops unless a stop skipped it, are dropped here, and at most one account's are kept.
-	for _, other := range states {
-		other.reads = nil
+	// Accounts are scanned one at a time, and an account's projects and homeRows come before the
+	// next account's, so another account's state, its settings and the reads it kept included,
+	// is dropped here, and at most one account's is kept, whatever the number of accounts.
+	for other := range states {
+		delete(states, other)
 	}
 	state := readHomeState(home, owner, storage, continueReads)
 	states[key] = state

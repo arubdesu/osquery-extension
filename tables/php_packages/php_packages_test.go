@@ -2615,3 +2615,21 @@ func TestAHomeComposerJSONUnreadByTheHomesScanIsReportedLater(t *testing.T) {
 		t.Errorf("plugin_allowed %q, complete %v, rows %+v", allowed, complete, rows)
 	}
 }
+
+// TestAnotherAccountsHomeStateIsDropped: accounts are scanned one at a time, so reading the next
+// account's Composer homes drops the previous account's state, its settings included, and the
+// memory kept stays one account's whatever the number of accounts.
+func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
+	withSystemXDG(t, false)
+	root := t.TempDir()
+	states := homeStates{}
+	always := func() bool { return true }
+	for _, name := range []string{"alice", "bob", "carol"} {
+		home := filepath.Join(root, name)
+		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), manifestFile), allowInstallers)
+		states.stateFor(home, ownerID(), fsscan.ErrClass(""), always)
+		if _, found := states[home+"\x00"+ownerID()]; len(states) != 1 || !found {
+			t.Fatalf("states after %s: %d kept", name, len(states))
+		}
+	}
+}

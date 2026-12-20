@@ -133,6 +133,8 @@ Every file is read through `pkg/fsscan` as a project's source file is: each comp
 | `allow-plugins` patterns per file | 64, each up to 256 bytes |
 | Package rows per query | 100,000 and 64 MiB |
 
+The Composer home settings and install record reads are kept for one account at a time: reading the next account's Composer homes drops the previous account's, so the memory they take does not grow with the number of accounts.
+
 ## Example queries
 
 ```sql
