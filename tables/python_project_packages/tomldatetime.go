@@ -21,10 +21,16 @@ import "bytes"
 // `datetime`, whose MINYEAR is 1, so a local or offset date or date-time in year 0000 is refused
 // in poetry.lock and the Pipfile, where leapSeconds is not set.
 //
-// It runs after tomlLimits, which bounds the nesting it follows, reads the document once and
-// copies it at most once. Only a value, never a string, comment, key or header, is read or
-// changed. It stops at the first expression it cannot follow, which the decoder then refuses.
-func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte) {
+// It runs after tomlLimits, reads the document once and copies it at most once. Only a value,
+// never a string, comment, key or header, is read or changed. It stops at the first expression it
+// cannot follow, which the decoder then refuses.
+//
+// In a document the decoder refuses it may read a value differently from tomlLimits, such as a
+// number followed by three apostrophes, which it reads as a bare value and tomlLimits as the
+// start of a multi-line literal string, so it applies maxTOMLDepth to the arrays and inline
+// tables it nests, and stops past it and returns it as passed, or 0, so its stack is bounded as
+// tomlLimits bounds the decoder's.
+func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte, passed int) {
 	scan := tomlValueScan{data: data, refused: -1, leapSeconds: leapSeconds && bytes.Contains(data, []byte(":60")),
 		yearZero: !leapSeconds}
 	for {
@@ -47,19 +53,31 @@ func tomlDatetimes(data []byte, leapSeconds bool) (refused int, copied []byte) {
 			break
 		}
 	}
-	return scan.refused, scan.copied
+	return scan.refused, scan.copied, scan.passed
 }
 
 // tomlValueScan is the state of one tomlDatetimes: the document, the offset read up to, the
-// offset of the first refused date-time value, whether leap seconds are rewritten, the copy they
-// are rewritten in, made at the first one, and whether a year of 0000 is refused.
+// offset of the first refused date-time value, the nesting, the limit passed or 0, whether leap
+// seconds are rewritten, the copy they are rewritten in, made at the first one, and whether a
+// year of 0000 is refused.
 type tomlValueScan struct {
-	data        []byte
-	pos         int
-	refused     int
-	leapSeconds bool
-	copied      []byte
-	yearZero    bool
+	data          []byte
+	pos           int
+	refused       int
+	depth, passed int
+	leapSeconds   bool
+	copied        []byte
+	yearZero      bool
+}
+
+// enter counts one more array or inline table, nested one deeper, and reports false, with
+// maxTOMLDepth as the limit passed, past it.
+func (scan *tomlValueScan) enter() bool {
+	if scan.depth++; scan.depth > maxTOMLDepth {
+		scan.passed = maxTOMLDepth
+		return false
+	}
+	return true
 }
 
 // key skips a key or table header name: bare or quoted parts joined by dots, with spaces and tabs
@@ -109,6 +127,10 @@ func (scan *tomlValueScan) value() bool {
 		return true
 	case '[':
 		scan.pos++
+		if !scan.enter() {
+			return false
+		}
+		defer func() { scan.depth-- }()
 		for {
 			scan.blank()
 			if scan.pos >= len(scan.data) {
@@ -128,6 +150,10 @@ func (scan *tomlValueScan) value() bool {
 		}
 	case '{':
 		scan.pos++
+		if !scan.enter() {
+			return false
+		}
+		defer func() { scan.depth-- }()
 		for {
 			scan.blank()
 			if scan.pos >= len(scan.data) {

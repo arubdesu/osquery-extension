@@ -48,6 +48,7 @@ go_test(
         "real_fixtures_test.go",
         "refusal_unix_test.go",
         "refusal_windows_test.go",
+        "tomlbounds_test.go",
         "tomldatetime_test.go",
         "url_allowlist_test.go",
     ],

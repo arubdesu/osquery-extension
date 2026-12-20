@@ -107,14 +107,14 @@ func TestTOMLLeapSecondPerTool(t *testing.T) {
 	}
 	unchanged := "a = \"07:32:60\"\nb = '1979-05-27T07:32:60Z' # 07:32:60\nc = \"\"\"\n07:32:60\n\"\"\"\n" +
 		"\"07:32:60\" = 1\n[\"x:60\"]\nd = [ 1, \"07:32:60\" ]\n"
-	if _, copied := tomlDatetimes([]byte(unchanged), true); copied != nil {
+	if _, copied, _ := tomlDatetimes([]byte(unchanged), true); copied != nil {
 		t.Errorf("tomlDatetimes changed a string, comment or key: %q", copied)
 	}
 	data := "a = [07:32:60, { b = 1979-05-27 07:32:60Z }]\nc = \"07:32:60\"\n"
-	if _, copied := tomlDatetimes([]byte(data), true); string(copied) != "a = [07:32:59, { b = 1979-05-27 07:32:59Z }]\nc = \"07:32:60\"\n" {
+	if _, copied, _ := tomlDatetimes([]byte(data), true); string(copied) != "a = [07:32:59, { b = 1979-05-27 07:32:59Z }]\nc = \"07:32:60\"\n" {
 		t.Errorf("tomlDatetimes = %q", copied)
 	}
-	if _, copied := tomlDatetimes([]byte(data), false); copied != nil {
+	if _, copied, _ := tomlDatetimes([]byte(data), false); copied != nil {
 		t.Errorf("tomlDatetimes without leap seconds copied: %q", copied)
 	}
 }

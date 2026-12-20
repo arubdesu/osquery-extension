@@ -1325,7 +1325,10 @@ func skipTOMLString(data []byte, index int) int {
 // date-time offset the tools refuse (tomlDatetimes), is malformed, with the line of the first
 // syntax error or of that value, a number past the decoder's range is NumberUnreadable, and a
 // file past a pre-scan limit or the estimate is TooManyValues. A second of 60 and a date or
-// date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them.
+// date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them. When
+// tomlDatetimes stops at maxTOMLDepth, the decoder's refusal is returned when it refuses the file,
+// and the file is TooManyValues when the decoder accepts it or when the stopped scan had begun a
+// leap second copy.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	document, _, refused, ok := decodeTOMLKeys(data, false)
 	return document, refused, ok
@@ -1366,11 +1369,15 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 	// for uv.lock, refuses a leap second that uv takes, so it reads a copy where such a second is
 	// 59, which costs one more copy of the file. The mark, if any, is put back in front of the
 	// copy, so that a second mark after it is still refused, as the decoder skips only one.
-	refusedAt, copied := tomlDatetimes(scanned, leapSeconds)
+	refusedAt, copied, passed := tomlDatetimes(scanned, leapSeconds)
 	source := data
 	if copied != nil {
 		if cost+len(scanned) > maxTOMLDecodeBytes {
 			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
+		}
+		// A scan that stopped at a limit did not rewrite the leap seconds after it.
+		if passed != 0 {
+			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: passed}, false
 		}
 		source = append(data[:len(data)-len(scanned):len(data)-len(scanned)], copied...)
 	}
@@ -1409,6 +1416,10 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 			result = parseResult{Malformed: true}
 		}
 		return nil, meta, result, false
+	}
+	// A scan that stopped at a limit did not read the rest of a document the decoder accepts.
+	if passed != 0 {
+		return nil, meta, parseResult{TooManyValues: true, ValueLimit: passed}, false
 	}
 	if refusedLine > 0 {
 		return nil, meta, parseResult{Malformed: true, ErrorLine: refusedLine}, false
