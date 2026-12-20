@@ -230,7 +230,7 @@ Every warning row contains one sentence from the fixed list in `warnings.go` and
 | `bazeliskrc_setting_not_modeled` | the .bazeliskrc settings this project's Bazelisk reads set | a project's `.bazeliskrc`, `count=` keys |
 | `bazeliskrc_unread` | the nearest .bazeliskrc or ~/.bazeliskrc | a project's `.bazeliskrc` |
 | `bazel_wrapper_undecided` | which tools/bazel wrapper Bazelisk runs for this project is not decided | a project's `tools/bazel` |
-| `bazelisk_legacy_downloads` | recorded project directories for Bazel binaries that Bazelisk 1.17.0 and earlier downloaded, whether or not each still holds its binary | a Bazelisk metadata folder, `count=` |
+| `bazelisk_legacy_downloads` | recorded project directories for Bazel binaries that Bazelisk 1.17.0 and earlier downloaded are beside this folder | a Bazelisk metadata folder, `count=` |
 | `bazelisk_legacy_downloads_truncated` | recorded project directories for Bazel binaries that Bazelisk 1.17.0 and earlier downloaded beside this folder are more than this scan lists | a Bazelisk metadata folder, `limit=` |
 | `source_too_large`, `source_unreadable`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder` | as in [go_modules](../go_modules/README.md) | a file, or a folder or directory in it |
 
