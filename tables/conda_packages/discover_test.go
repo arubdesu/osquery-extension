@@ -2011,6 +2011,44 @@ func TestAStopDuringAProjectsLastProbeGetsTheStopAtThePath(t *testing.T) {
 	}
 }
 
+// TestAStopBeforeTheHomeGetsTheStopAtEveryNamedPath: a cancellation while the first of two named
+// home environments is probed as a project ends the account's scan before homeRows reads the home,
+// so the second, never read, gets the cancellation at its path rather than
+// project_path_without_rows, as the first does.
+func TestAStopBeforeTheHomeGetsTheStopAtEveryNamedPath(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	first, second := filepath.Join(home, "micromamba"), filepath.Join(home, "miniforge3")
+	for _, path := range []string{first, second} {
+		writeRecord(t, path, "zlib", "1.3.1", "0")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	probeWith(t, func(root, rel string) error {
+		if rel == filepath.Join("micromamba", ".pixi", "envs") {
+			cancel()
+		}
+		return fsscan.ProbeProjectDir(root, rel)
+	})
+	rows, err := generate(ctx, constrained("project_path", first, second),
+		roster(map[string]string{"alice": home}))
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := "the query was cancelled part way through this account"
+	for _, path := range []string{first, second} {
+		var at []string
+		for _, r := range rows {
+			if r["project_path"] == path {
+				at = append(at, r["package_name"]+r["scan_complete"]+":"+r["warning"])
+			}
+		}
+		if len(at) != 1 || !strings.HasPrefix(at[0], "0:"+cancelled) {
+			t.Errorf("rows at %s: %q, want only the cancellation", path, at)
+		}
+	}
+}
+
 // TestProgramDataLocations: the all-users installations are read below the ProgramData known
 // folder on whichever drive it is, and a folder that is not on a drive is not read.
 func TestProgramDataLocations(t *testing.T) {

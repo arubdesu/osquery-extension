@@ -241,6 +241,9 @@ type query struct {
 	// project_path_without_rows, which the system scan does not answer again with
 	// system_path_without_rows.
 	accountNoRows map[string]struct{}
+	// homesRead is each home homeRows was called for, by homeKey, so a named path in a home whose
+	// account's scan stopped before homeRows can be told from one homeRows answered.
+	homesRead map[string]struct{}
 	// ctx is the query's context, which tells a cancellation from the time budget running out.
 	ctx context.Context
 	// out is what the rows collected so far left of the output caps.
@@ -448,6 +451,10 @@ func (b *budget) charge(r row, owner string) {
 // budget or a cancellation is reported at each named path it left unread, see namedStops.
 func (q *query) homeRows(scope projectscan.HomeScope) []row {
 	home := scope.Home
+	if q.homesRead == nil {
+		q.homesRead = make(map[string]struct{})
+	}
+	q.homesRead[homeKey(home, scope.Owner)] = struct{}{}
 	read := q.identities(scope.Home, scope.Owner)
 	// The scan moves on to another account after its home, so the next account starts afresh.
 	defer func() { q.account, q.read, q.environments = "", identities{}, 0 }()
@@ -767,6 +774,44 @@ func (q *query) namedStops(home string, rows []row, found *environmentSet, check
 		stops = append(stops, row{ProjectPath: path, Warning: projectscan.Warning{Code: code}})
 	}
 	return stops
+}
+
+// homeKey identifies an account's home by its path and the owner ID HomeScope states for it,
+// fsscan.UserHome.OwnerID, so two accounts that share a home are told apart.
+func homeKey(home, owner string) string {
+	return home + "\x00" + owner
+}
+
+// stopsBeforeHome gives the stop finding, budget_exhausted_during_home or cancelled_during_home,
+// in place of project_path_without_rows to each named path in a home whose account's scan
+// pkg/projectscan stopped before homeRows was called, such as during a project's reads. That
+// stop ends the account's scan, so nothing in the home, environments.txt included, was read, and
+// pkg/projectscan answers each named path with no row as having none. A home homeRows read keeps
+// what namedStops decided for it.
+func (q *query) stopsBeforeHome(found []row) {
+	if q.pathFilter == nil {
+		return
+	}
+	stops := make(map[string]projectscan.Code)
+	for _, r := range found {
+		key := homeKey(r.Home, fsscan.UserHome{ID: r.UserID}.OwnerID())
+		if _, read := q.homesRead[key]; read || r.ProjectPath != "" {
+			continue
+		}
+		if r.Warning.Code == projectscan.WarnBudgetExhaustedInHome ||
+			r.Warning.Code == projectscan.WarnCancelledInHome {
+			stops[key] = r.Warning.Code
+		}
+	}
+	for index := range found {
+		r := &found[index]
+		if !r.NamedPath || r.Warning.Code != projectscan.WarnNamedPathNoRows {
+			continue
+		}
+		if code, stopped := stops[homeKey(r.Home, fsscan.UserHome{ID: r.UserID}.OwnerID())]; stopped {
+			r.Warning = projectscan.Warning{Code: code}
+		}
+	}
 }
 
 // sortedPaths returns the paths in set, sorted, so findings at them come in the same order on

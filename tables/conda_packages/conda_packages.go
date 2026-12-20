@@ -156,6 +156,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		system, read := q.systemRows(ctx, deadline, remaining)
 		found = append(withoutSystemAnswered(found, read, system), system...)
 	}
+	q.stopsBeforeHome(found)
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, publish(r))
