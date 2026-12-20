@@ -1060,6 +1060,26 @@ func TestInstalledScalarVersionLeavesTheRecordUnconfirmed(t *testing.T) {
 	}
 }
 
+// TestPluginAPIRequirementInAnyCase: parseLinks lowercases each string-valued link target, so a
+// composer-plugin's composer-plugin-api requirement in another ASCII letter case is confirmed, and
+// one whose only value is not a string, or whose key folds only outside ASCII, is not.
+func TestPluginAPIRequirementInAnyCase(t *testing.T) {
+	for require, want := range map[string]bool{
+		`{"composer-plugin-api":"^2.0"}`:                         true,
+		`{"COMPOSER-PLUGIN-API":"^2.0"}`:                         true,
+		`{"Composer-Plugin-Api":"^2.0","composer-plugin-api":1}`: true,
+		`{"COMPOSER-PLUGIN-API":1}`:                              false,
+		`{"composer-plugin-api":"^2.0","composer-plugin-api":1}`: false,
+		`{"composer-plug\u0130n-api":"^2.0"}`:                    false,
+		`["composer-plugin-api"]`:                                false,
+	} {
+		members, _ := readMembers([]byte(`{"type":"composer-plugin","require":` + require + `}`))
+		if api, _ := pluginRegistrable(members); api != want {
+			t.Errorf("%s: confirmed %v, want %v", require, api, want)
+		}
+	}
+}
+
 // TestEveryArrayLoaderFieldType: each member ArrayLoader::load reads from a lock file's or an
 // install record's package entry at 2.11.4, in each JSON type. A type Composer refuses, with a
 // TypeError, a thrown warning or notice, or an UnexpectedValueException, refuses the file, one it

@@ -598,8 +598,8 @@ func branchAliasTargets(members packageMembers) schemaResult {
 
 // pluginRegistrable reports whether a plugin entry has what PluginManager::registerPackage checks
 // at 2.11.4 (PluginManager.php:181-192,211-228), so Composer does not stop on it. api: a
-// `composer-plugin` requires `composer-plugin-api`, written in lowercase with a string constraint,
-// as parseLinks keeps only string constraints, or registerPackage throws before it asks
+// `composer-plugin` requires `composer-plugin-api` with a string constraint, in any ASCII letter
+// case, as parseLinks lowercases the target and keeps only string constraints, or registerPackage throws before it asks
 // isPluginAllowed, so whether or not the plugin is allowed; any other plugin type has no such
 // check. class: `extra` is an object whose `class` is a string other than "" and "0", or a
 // non-empty list of strings, as registerPackage throws on an empty `class` after isPluginAllowed
@@ -607,9 +607,7 @@ func branchAliasTargets(members packageMembers) schemaResult {
 // `class` object, is not confirmed.
 func pluginRegistrable(members packageMembers) (api, class bool) {
 	packageType, _ := jsonString(members.packageType)
-	api = strings.ToLower(packageType) != "composer-plugin" ||
-		len(members.require) > 0 && members.require[0] == '{' &&
-			jsonIsString(lastMember(members.require, "composer-plugin-api"))
+	api = strings.ToLower(packageType) != "composer-plugin" || requiresPluginAPI(members.require)
 	if len(members.extra) == 0 || members.extra[0] != '{' {
 		return api, false
 	}
@@ -623,6 +621,29 @@ func pluginRegistrable(members packageMembers) (api, class bool) {
 		return api, all
 	}
 	return api, false
+}
+
+// requiresPluginAPI reports whether a `require` object has a `composer-plugin-api` link as
+// parseLinks builds it at 2.11.4 (ArrayLoader.php:384-396): a key that is `composer-plugin-api`
+// once its ASCII letters are lowercased, as strtolower does, whose value, the last one json_decode
+// keeps for that exact key, is a string, as parseLinks skips any other value.
+func requiresPluginAPI(require []byte) bool {
+	if len(require) == 0 || require[0] != '{' {
+		return false
+	}
+	last := map[string][]byte{}
+	jsonMembers(require, func(key string, value []byte) bool {
+		if asciiLower(key) == "composer-plugin-api" {
+			last[key] = value
+		}
+		return true
+	})
+	for _, value := range last {
+		if jsonIsString(value) {
+			return true
+		}
+	}
+	return false
 }
 
 // The link constraint forms linksConfirmed confirms, each one composer/semver 3.6.0's
