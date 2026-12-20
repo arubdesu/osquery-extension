@@ -1040,3 +1040,178 @@ func TestLinkConstraintForms(t *testing.T) {
 		}
 	}
 }
+
+// TestEveryArrayLoaderFieldType: each member ArrayLoader::load reads from a lock file's or an
+// install record's package entry at 2.11.4, in each JSON type. A type Composer refuses, with a
+// TypeError, a thrown warning or notice, or an UnexpectedValueException, refuses the file, one it
+// guards, casts or skips is listed, and one whose refusal depends on what the table does not
+// model drops the entry, counted.
+func TestEveryArrayLoaderFieldType(t *testing.T) {
+	const (
+		listed  = "listed"
+		refused = "refused"
+		dropped = "dropped"
+	)
+	with := func(member string) string { return `"name":"a/b","version":"1.0.0",` + member }
+	dev := func(member string) string { return `"name":"a/b","version":"dev-main",` + member }
+	cases := map[string]struct{ members, want string }{
+		"name string":                 {`"name":"a/b","version":"1.0.0"`, listed},
+		"name number":                 {`"name":1,"version":"1.0.0"`, refused},
+		"name true":                   {`"name":true,"version":"1.0.0"`, refused},
+		"name object":                 {`"name":{},"version":"1.0.0"`, refused},
+		"name list":                   {`"name":[],"version":"1.0.0"`, refused},
+		"name null":                   {`"name":null,"version":"1.0.0"`, refused},
+		"version number":              {`"name":"a/b","version":1`, listed},
+		"version float":               {`"name":"a/b","version":1.5`, listed},
+		"version true":                {`"name":"a/b","version":true`, listed},
+		"version false":               {`"name":"a/b","version":false`, listed},
+		"version list":                {`"name":"a/b","version":[]`, refused},
+		"version object":              {`"name":"a/b","version":{}`, refused},
+		"version null":                {`"name":"a/b","version":null`, refused},
+		"version_normalized number":   {with(`"version_normalized":1`), listed},
+		"version_normalized list":     {with(`"version_normalized":[]`), listed},
+		"type string":                 {with(`"type":"library"`), listed},
+		"type null":                   {with(`"type":null`), listed},
+		"type number":                 {with(`"type":1`), refused},
+		"type true":                   {with(`"type":true`), refused},
+		"type list":                   {with(`"type":[]`), refused},
+		"type object":                 {with(`"type":{}`), refused},
+		"target-dir string":           {with(`"target-dir":"x"`), listed},
+		"target-dir number":           {with(`"target-dir":1`), refused},
+		"target-dir false":            {with(`"target-dir":false`), refused},
+		"target-dir list":             {with(`"target-dir":[]`), refused},
+		"extra list":                  {with(`"extra":[]`), listed},
+		"extra string":                {with(`"extra":"x"`), listed},
+		"extra number":                {with(`"extra":1`), listed},
+		"bin string":                  {with(`"bin":"x"`), listed},
+		"bin list of strings":         {with(`"bin":["x"]`), listed},
+		"bin object of strings":       {with(`"bin":{"a":"x"}`), listed},
+		"bin number":                  {with(`"bin":1`), refused},
+		"bin false":                   {with(`"bin":false`), refused},
+		"bin list with a number":      {with(`"bin":["x",1]`), refused},
+		"bin object with a list":      {with(`"bin":{"a":[]}`), refused},
+		"installation-source string":  {with(`"installation-source":"dist"`), listed},
+		"installation-source number":  {with(`"installation-source":1`), refused},
+		"installation-source list":    {with(`"installation-source":[]`), refused},
+		"default-branch number":       {with(`"default-branch":1`), listed},
+		"default-branch list":         {with(`"default-branch":[]`), listed},
+		"default-branch true":         {dev(`"default-branch":true`), listed},
+		"source object":               {with(`"source":{"type":"git","url":"u","reference":"r"}`), listed},
+		"source string":               {with(`"source":"x"`), refused},
+		"source number":               {with(`"source":1`), refused},
+		"source list":                 {with(`"source":["git","u","r"]`), refused},
+		"source type number":          {with(`"source":{"type":1,"url":"u","reference":"r"}`), refused},
+		"source url list":             {with(`"source":{"type":"git","url":[],"reference":"r"}`), refused},
+		"source reference number":     {with(`"source":{"type":"git","url":"u","reference":1}`), listed},
+		"source reference list":       {with(`"source":{"type":"git","url":"u","reference":[]}`), refused},
+		"source mirrors list":         {with(`"source":{"type":"git","url":"u","reference":"r","mirrors":[]}`), listed},
+		"source mirrors string":       {with(`"source":{"type":"git","url":"u","reference":"r","mirrors":"x"}`), refused},
+		"dist object":                 {with(`"dist":{"type":"zip","url":"u"}`), listed},
+		"dist string":                 {with(`"dist":"x"`), refused},
+		"dist type number":            {with(`"dist":{"type":1,"url":"u"}`), refused},
+		"dist url object":             {with(`"dist":{"type":"zip","url":{}}`), refused},
+		"dist reference number":       {with(`"dist":{"type":"zip","url":"u","reference":1}`), listed},
+		"dist reference object":       {with(`"dist":{"type":"zip","url":"u","reference":{}}`), refused},
+		"dist shasum null":            {with(`"dist":{"type":"zip","url":"u","shasum":null}`), listed},
+		"dist shasum number":          {with(`"dist":{"type":"zip","url":"u","shasum":1}`), refused},
+		"dist mirrors string":         {with(`"dist":{"type":"zip","url":"u","mirrors":"x"}`), refused},
+		"suggest object of strings":   {with(`"suggest":{"c/d":"x"}`), listed},
+		"suggest string":              {with(`"suggest":"x"`), listed},
+		"suggest number":              {with(`"suggest":1`), listed},
+		"suggest object with number":  {with(`"suggest":{"c/d":1}`), refused},
+		"suggest object with null":    {with(`"suggest":{"c/d":null}`), refused},
+		"suggest list with number":    {with(`"suggest":["x",1]`), refused},
+		"autoload object":             {with(`"autoload":{}`), listed},
+		"autoload string":             {with(`"autoload":"x"`), refused},
+		"autoload-dev list":           {with(`"autoload-dev":[]`), listed},
+		"autoload-dev number":         {with(`"autoload-dev":1`), refused},
+		"include-path list":           {with(`"include-path":["x"]`), listed},
+		"include-path true":           {with(`"include-path":true`), refused},
+		"php-ext object":              {with(`"php-ext":{}`), listed},
+		"php-ext string":              {with(`"php-ext":"x"`), refused},
+		"time number":                 {with(`"time":1`), listed},
+		"time list":                   {with(`"time":[]`), listed},
+		"published-time true":         {with(`"published-time":true`), listed},
+		"notification-url string":     {with(`"notification-url":"u"`), listed},
+		"notification-url zero":       {with(`"notification-url":0`), listed},
+		"notification-url empty list": {with(`"notification-url":[]`), listed},
+		"notification-url number":     {with(`"notification-url":1`), refused},
+		"notification-url true":       {with(`"notification-url":true`), refused},
+		"notification-url list":       {with(`"notification-url":["u"]`), refused},
+		"archive object":              {with(`"archive":{"name":"x","exclude":["y"]}`), listed},
+		"archive string":              {with(`"archive":"x"`), listed},
+		"archive name zero":           {with(`"archive":{"name":0}`), listed},
+		"archive name number":         {with(`"archive":{"name":1}`), refused},
+		"archive name list":           {with(`"archive":{"name":["x"]}`), refused},
+		"archive exclude string":      {with(`"archive":{"exclude":"x"}`), refused},
+		"scripts reserved name":       {with(`"scripts":{"composer":"x","a":1}`), listed},
+		"scripts string":              {with(`"scripts":"x"`), listed},
+		"description number":          {with(`"description":1`), listed},
+		"homepage list":               {with(`"homepage":[]`), listed},
+		"keywords scalars":            {with(`"keywords":["a",1,null,true]`), listed},
+		"keywords string":             {with(`"keywords":"x"`), listed},
+		"keywords list in a list":     {with(`"keywords":[["x"]]`), refused},
+		"keywords object in object":   {with(`"keywords":{"a":{}}`), refused},
+		"license number":              {with(`"license":5`), listed},
+		"license list":                {with(`"license":[]`), listed},
+		"authors string":              {with(`"authors":"x"`), listed},
+		"support number":              {with(`"support":1`), listed},
+		"funding string":              {with(`"funding":"x"`), listed},
+		"abandoned list":              {with(`"abandoned":[]`), listed},
+		"transport-options string":    {with(`"transport-options":"x"`), listed},
+		"branch-alias string target":  {dev(`"extra":{"branch-alias":{"dev-main":"1.0.x-dev"}}`), listed},
+		"branch-alias true target":    {dev(`"extra":{"branch-alias":{"dev-main":true}}`), refused},
+		"branch-alias null target":    {dev(`"extra":{"branch-alias":{"dev-main":null}}`), refused},
+		"branch-alias float target":   {dev(`"extra":{"branch-alias":{"dev-main":1.5}}`), refused},
+		"branch-alias object target":  {dev(`"extra":{"branch-alias":{"dev-main":{}}}`), refused},
+		"branch-alias list of lists":  {dev(`"extra":{"branch-alias":[["1.0.x-dev"]]}`), refused},
+		"branch-alias replaced first": {dev(`"extra":{"branch-alias":{"dev-main":true,"dev-main":"1.0.x-dev"}}`), listed},
+		"branch-alias later target":   {dev(`"extra":{"branch-alias":{"dev-main":"1.0.x-dev","x":true}}`), dropped},
+		"branch-alias -dev version":   {`"name":"a/b","version":"1.0.x-dev","extra":{"branch-alias":{"a":true}}`, refused},
+		"branch-alias stable version": {with(`"extra":{"branch-alias":{"a":true}}`), listed},
+		"branch-alias DEV- version":   {`"name":"a/b","version":"DEV-main","extra":{"branch-alias":{"a":true}}`, listed},
+		"branch-alias number version": {`"name":"a/b","version":1,"extra":{"branch-alias":{"a":true}}`, listed},
+		"branch-alias string":         {dev(`"extra":{"branch-alias":"x"}`), listed},
+		"branch-alias empty":          {dev(`"extra":{"branch-alias":{}}`), listed},
+		"branch-alias in a list":      {dev(`"extra":[{"branch-alias":{"a":true}}]`), listed},
+	}
+	for _, link := range []string{"require", "require-dev", "conflict", "provide", "replace"} {
+		for name, testCase := range map[string]struct{ value, want string }{
+			"object":                  {`{"c/d":"^1.0"}`, listed},
+			"object with a number":    {`{"c/d":1}`, listed},
+			"string":                  {`"x"`, listed},
+			"number":                  {`1`, listed},
+			"list after a number":     {`[1,"^1.0"]`, listed},
+			"key 0 number":            {`{"0":1}`, listed},
+			"key 0 replaced":          {`{"0":"^1.0","0":1}`, listed},
+			"list of a string":        {`["^1.0"]`, refused},
+			"key 0 string":            {`{"0":"^1.0"}`, refused},
+			"key 0 replaced string":   {`{"0":1,"0":"^1.0"}`, refused},
+			"escaped key 0 string":    {`{"0":"^1.0"}`, refused},
+			"key 00 string":           {`{"00":"^1.0"}`, listed},
+			"key 0 after other names": {`{"c/d":"^1.0","0":"^2.0"}`, refused},
+		} {
+			cases[link+" "+name] = struct{ members, want string }{with(`"` + link + `":` + testCase.value), testCase.want}
+		}
+	}
+	for name, testCase := range cases {
+		entry := `{` + testCase.members + `}`
+		for format, got := range map[string]parseResult{
+			"lock":    parseLock([]byte(`{"packages":[` + entry + `],"packages-dev":[]}`)),
+			"install": parseInstalled([]byte(`{"packages":[`+entry+`]}`), "vendor/composer/installed.json"),
+		} {
+			outcome := listed
+			switch {
+			case got.Malformed:
+				outcome = refused
+			case len(got.Entries) == 0 && got.Dropped == 1:
+				outcome = dropped
+			case len(got.Entries) != 1 || got.Dropped != 0 || got.Unsupported:
+				outcome = fmt.Sprintf("%+v", got)
+			}
+			if outcome != testCase.want {
+				t.Errorf("%s in an %s entry: %s, want %s", name, format, outcome, testCase.want)
+			}
+		}
+	}
+}

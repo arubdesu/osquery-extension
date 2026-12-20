@@ -452,9 +452,14 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 // setArchiveExcludes). An array `suggest` has string values (trim). An array `keywords` has no
 // value that is an array, which array_map('strval') turns into an "Array to string conversion"
 // warning Composer's ErrorHandler throws as an ErrorException. An array is a JSON object or list,
-// which json_decode makes a PHP array. A `bin` or `suggest` object with more keys of a value
-// that is not a string, or a `keywords` object with more keys whose value is an array, than
-// phpValuesAll tracks is undecided.
+// which json_decode makes a PHP array. An array `require`, `require-dev`, `conflict`, `provide` or
+// `replace` has no string at key 0, as stringAtKeyZero checks, and `extra.branch-alias` targets
+// are strings where branchAliasTargets reads them. The other members configureObject reads, such
+// as `extra`, `scripts`, `license`, `authors`, `support`, `funding`, `time` and `abandoned`, it
+// guards with is_array or is_string, casts, or passes to an untyped setter, so no type refuses
+// them. A `bin` or `suggest` object with more keys of a value that is not a string, or a
+// `keywords` object with more keys whose value is an array, than phpValuesAll tracks is
+// undecided, as is a later `branch-alias` target branchAliasTargets cannot decide.
 func checkTypedMembers(members packageMembers) schemaResult {
 	// undecided is kept until every member is checked, so a member Composer refuses still refuses
 	// the file.
@@ -512,7 +517,75 @@ func checkTypedMembers(members packageMembers) schemaResult {
 			}
 		}
 	}
+	for _, links := range [][]byte{members.require, members.requireDev, members.conflict,
+		members.provide, members.replace} {
+		if stringAtKeyZero(links) {
+			return schemaRefused
+		}
+	}
+	switch branchAliasTargets(members) {
+	case schemaRefused:
+		return schemaRefused
+	case schemaUndecided:
+		undecided = true
+	}
 	if undecided {
+		return schemaUndecided
+	}
+	return schemaPassed
+}
+
+// stringAtKeyZero reports whether a link array has a string constraint at PHP key 0: a list whose
+// first element is a string, or an object whose last `"0"` member is a string, which json_decode
+// stores under the integer key 0. parseLinks keeps that constraint under the key "0", PHP's
+// integer 0 again, and each link setter takes a map with key 0 for a list and calls
+// convertLinksToMap, whose trigger_error raises an E_USER_NOTICE that Composer's ErrorHandler
+// throws (ArrayLoader.php:384-396, Package.php:478-481,805-807 and ErrorHandler.php:43-64 at
+// 2.11.4). A value that is not a string is skipped by parseLinks and sets no key.
+func stringAtKeyZero(links []byte) bool {
+	switch {
+	case len(links) == 0:
+		return false
+	case links[0] == '{':
+		return jsonIsString(lastMember(links, "0"))
+	case links[0] == '[':
+		first := false
+		jsonElements(links, func(element []byte) bool {
+			first = jsonIsString(element)
+			return false
+		})
+		return first
+	}
+	return false
+}
+
+// branchAliasTargets checks the `extra.branch-alias` targets getBranchAlias passes to substr,
+// which under strict_types is a TypeError for a target that is not a string
+// (ArrayLoader.php:437-456 at 2.11.4). getBranchAlias reads them only for a string version that
+// starts with `dev-` or ends with `-dev`, compared case-sensitively, as a number or a boolean
+// version casts to neither, and only when `extra` is an object and `branch-alias` an array. The
+// first target is always reached, so one that is not a string refuses the file. A later one is
+// reached only when no earlier target returned an alias, which is not modeled, so a later target
+// that is not a string, or an object with more such keys than phpValuesAll tracks, is undecided.
+func branchAliasTargets(members packageMembers) schemaResult {
+	version, ok := jsonString(members.version)
+	if !ok || !strings.HasPrefix(version, "dev-") && !strings.HasSuffix(version, "-dev") ||
+		len(members.extra) == 0 || members.extra[0] != '{' {
+		return schemaPassed
+	}
+	targets := lastMember(members.extra, "branch-alias")
+	if !phpArray(targets) || phpEmptyArray(targets) {
+		return schemaPassed
+	}
+	first := false
+	phpValues(targets, 1, func(target []byte) bool {
+		first = jsonIsString(target)
+		return false
+	})
+	if !first {
+		return schemaRefused
+	}
+	if all, decided := phpValuesAll(targets, jsonIsString); !all || !decided {
 		return schemaUndecided
 	}
 	return schemaPassed
