@@ -1368,18 +1368,26 @@ func decodeTOMLKeys(data []byte, leapSeconds bool) (map[string]any, toml.MetaDat
 	// The decoder takes an offset hour of 24 and a minute of 60, which every tool refuses, and,
 	// for uv.lock, refuses a leap second that uv takes, so it reads a copy where such a second is
 	// 59, which costs one more copy of the file. The mark, if any, is put back in front of the
-	// copy, so that a second mark after it is still refused, as the decoder skips only one.
+	// copy, so that a second mark after it is still refused, as the decoder skips only one, which
+	// costs a second copy.
 	refusedAt, copied, passed := tomlDatetimes(scanned, leapSeconds)
 	source := data
 	if copied != nil {
-		if cost+len(scanned) > maxTOMLDecodeBytes {
+		copies := len(copied)
+		if len(scanned) != len(data) {
+			copies += len(data)
+		}
+		if cost+copies > maxTOMLDecodeBytes {
 			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: maxTOMLDecodeBytes}, false
 		}
 		// A scan that stopped at a limit did not rewrite the leap seconds after it.
 		if passed != 0 {
 			return nil, toml.MetaData{}, parseResult{TooManyValues: true, ValueLimit: passed}, false
 		}
-		source = append(data[:len(data)-len(scanned):len(data)-len(scanned)], copied...)
+		source = copied
+		if len(scanned) != len(data) {
+			source = append(data[:len(data)-len(scanned):len(data)-len(scanned)], copied...)
+		}
 	}
 	refusedLine := 0
 	if refusedAt >= 0 {

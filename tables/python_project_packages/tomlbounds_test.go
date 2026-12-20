@@ -1,6 +1,7 @@
 package python_project_packages
 
 import (
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -30,6 +31,35 @@ func TestDatetimeScanBoundsNesting(t *testing.T) {
 		if _, _, result, ok := decodeTOMLKeys(data, leapSeconds); ok || !result.Malformed ||
 			result.ErrorLine != 1 || result.TooManyValues {
 			t.Errorf("leap seconds %t: %+v, want malformed at line 1", leapSeconds, result)
+		}
+	}
+}
+
+// TestLeapSecondCopyIsCharged: decoding a uv.lock with a leap second and a long comment allocates
+// at most the decode estimate plus what the copies are charged: one file size for the copy, and a
+// second when a leading byte order mark is put back in front of it.
+func TestLeapSecondCopyIsCharged(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocation, so the run without it checks these")
+	}
+	body := "version = 1\nrevision = 3\nrequires-python = \">=3.9\"\nstamp = 1979-05-27T07:32:60Z\n#" +
+		strings.Repeat("x", 4<<20) + "\n\n" + uvRecord(0) + uvRecord(1) + uvRecord(2)
+	for _, testCase := range []struct {
+		name   string
+		prefix []byte
+		copies int
+	}{{"no mark", nil, 1}, {"byte order mark", utf8BOM, 2}} {
+		data := append(append([]byte{}, testCase.prefix...), body...)
+		charged := uint64(tomlDecodeBytes([]byte(body)) + testCase.copies*len(data))
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		document, _, result, ok := decodeTOMLKeys(data, true)
+		runtime.ReadMemStats(&after)
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if !ok || len(document["package"].([]map[string]any)) != 3 || allocated > charged {
+			t.Errorf("%s: %+v, %d bytes allocated, want decoded within the %d charged",
+				testCase.name, result, allocated, charged)
 		}
 	}
 }
