@@ -896,20 +896,22 @@ func TestBazeliskLegacyTruncated(t *testing.T) {
 
 // TestBazelFormatURLVersionExpanded: %v expands to the fixed version Bazelisk passes, so a URL
 // that looks like a credential only with it counts as one, and with a relative version, which
-// Bazelisk resolves from a release list, the column is NULL and counted.
+// Bazelisk resolves from a release list, the column is NULL and counted, with or without %v, as
+// resolving it requests URLs with text from a response.
 func TestBazelFormatURLVersionExpanded(t *testing.T) {
-	for _, test := range []struct{ version, format, credential, complete string }{
-		{"7.4.1-token", "https://mirror.example.com/%v=opaque", "1", "1"},
-		{"latest", "https://mirror.example.com/%v=opaque", "", "0"},
-		{"latest", "https://mirror.example.com/bazel-%o", "0", "1"},
-		{"7.4.1", "https://mirror.example.com/%v=opaque", "0", "1"},
+	for _, test := range []struct{ version, format, credential, complete, counted string }{
+		{"7.4.1-token", "https://mirror.example.com/%v=opaque", "1", "1", ""},
+		{"latest", "https://mirror.example.com/%v=opaque", "", "0", ".bazeliskrc: "},
+		{"latest", "https://mirror.example.com/bazel-%o", "", "0", ".bazelversion: "},
+		{"7.4.1", "https://mirror.example.com/%v=opaque", "0", "1", ""},
 	} {
 		home, _ := projectWith(t, map[string]string{bazelVersionFile: test.version, "MODULE.bazel": "",
 			bazeliskrcFile: "BAZELISK_FORMAT_URL=" + test.format})
 		rows, warned := bazelRows(t, home)
 		if len(rows) != 1 || rows[0]["distribution_url_credential"] != test.credential ||
 			rows[0]["scan_complete"] != test.complete || rows[0]["distribution_host"] != "mirror.example.com" ||
-			(test.complete == "0") != strings.Contains(warned, ".bazeliskrc: ") {
+			(test.counted != "") != strings.Contains(warned, "count=1") ||
+			(test.counted != "" && !strings.Contains(warned, test.counted)) {
 			t.Errorf("%s %s: rows = %v, warnings = %s", test.version, test.format, rows, warned)
 		}
 	}
@@ -1063,9 +1065,10 @@ func TestBazeliskrcProbeStopsWithTheBudget(t *testing.T) {
 // TestBazelVersionURLCredential: Bazelisk puts the fixed version in the URL it downloads from
 // BAZELISK_BASE_URL or its default repositories, the fork in the default GitHub download URL, and
 // a relative version's fork in the GitHub release list URL, so a fork or version that looks like a
-// credential sets the credential column even though neither is reported, and a version longer
-// than the setting bound leaves it NULL. A version Bazelisk refuses requests no URL, and a base URL
-// replaces the fork's download URL.
+// credential sets the credential column even though neither is reported, and a relative version,
+// resolved from a response, or a version longer than the setting bound leaves it NULL whatever URL
+// setting is set. A version Bazelisk refuses requests no URL, and a base URL replaces the fork's
+// download URL.
 func TestBazelVersionURLCredential(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
 	base := bazeliskrc{keyBaseURL: {text: "https://mirror.example.com/bazel"}}
@@ -1090,7 +1093,16 @@ func TestBazelVersionURLCredential(t *testing.T) {
 		"version, format URL without %v": {bazelVersionLine{text: "7.4.1-" + token},
 			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, "0"},
 		"plain version, base URL": {bazelVersionLine{text: "7.4.1"}, base, "0"},
-		"long plain version":      {bazelVersionLine{text: "7.4.1-" + strings.Repeat("a", maxBazelVersionLen)}, nil, "0"},
+		"relative fork, default":  {bazelVersionLine{text: "corp/latest"}, nil, ""},
+		"relative fork, base URL": {bazelVersionLine{text: "corp/latest"}, base, ""},
+		"latest, default":         {bazelVersionLine{text: "latest"}, nil, ""},
+		"track, format URL without %v": {bazelVersionLine{text: "7.x"},
+			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, ""},
+		"oversized, format URL without %v": {bazelVersionLine{oversized: true},
+			bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel"}}, ""},
+		"oversized, both URL settings": {bazelVersionLine{oversized: true},
+			bazeliskrc{keyBaseURL: {text: "https://a.example.com"}, keyFormatURL: {text: "https://b.example.com/bazel"}}, ""},
+		"long plain version": {bazelVersionLine{text: "7.4.1-" + strings.Repeat("a", maxBazelVersionLen)}, nil, "0"},
 	} {
 		project := &bazelProject{version: test.version, nearest: test.nearest}
 		entry, result := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project}, read)
