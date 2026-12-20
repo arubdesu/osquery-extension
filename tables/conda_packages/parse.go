@@ -684,11 +684,14 @@ func channelURLUndecided(value string) bool {
 	if strings.Count(value, "/") > maxChannelNameSlashes {
 		return true
 	}
-	if stripped := pySplitAnacondaToken(value); pyHasSchemeRe.MatchString(stripped) {
+	// split_platform's urlparse removes tabs and line ends from what split_anaconda_token leaves,
+	// so `http://t/tok\n/[bad`, which leaves `http:/\n/[bad`, is read as `http://[bad`.
+	lineEnds := strings.NewReplacer("\t", "", "\r", "", "\n", "")
+	if stripped := lineEnds.Replace(pySplitAnacondaToken(value)); pyHasSchemeRe.MatchString(stripped) {
 		value = stripped
 	}
 	start = pyHasSchemeRe.FindStringIndex(value)
-	rest := strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(value[start[1]:])
+	rest := lineEnds.Replace(value[start[1]:])
 	// split_platform reads the path with urlparse, which splits `;` parameters, a query and a
 	// fragment off it, and rebuilds the URL with geturl, which drops each of them that is empty,
 	// so a URL with a `;`, `?` or `#` and a known subdir segment is not modeled.

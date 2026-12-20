@@ -1533,6 +1533,10 @@ func TestAChannelFormUrlsplitOrAPathMayRefuseIsUndecided(t *testing.T) {
 		// split_anaconda_token joins what follows the token to the host before urlparse reads it.
 		`"https://example.com/t/tok:65536/conda-forge"`, `"https://example.com/t/tok[a]/conda-forge"`,
 		`"https://example.com/t/tok:abc/conda-forge"`, `"https:///t/tok:80/conda-forge"`,
+		// A tab or line end after a token at host t is removed by urlparse after split_anaconda_token
+		// joins what follows the token to `http:/`, which then reads as `http://`.
+		`"http://t/tok\n/[bad"`, `"http://t/tok\n/foo:65536/linux-64"`, `"http://t/tok\r/:80/a/linux-64"`,
+		`"http://t/tok\t/[bad"`,
 		// A package or repodata extension makes the query and fragment part of the file name.
 		`"https://example.com/conda-forge?x=%FF.conda"`, `"https://example.com/conda-forge#%FF.json"`,
 		// conda looks for the extension after it strips trailing slashes and line ends, and takes
