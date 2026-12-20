@@ -1660,7 +1660,8 @@ func TestPipenvPythonLiterals(t *testing.T) {
 
 // TestPipenvErrorLineCountsCarriageReturns: pipenv opens `Pipfile.lock` in Python's text mode,
 // which reads a carriage return that is not part of CRLF as a line break, so it advances the line
-// reported for a `NaN` and for a syntax error, while CRLF counts once (CodeRabbit).
+// reported for a `NaN` and for a syntax error, while CRLF counts once, and a file cut short is
+// refused at its end, past a line break that ends it, as Python's json reports it (CodeRabbit).
 func TestPipenvErrorLineCountsCarriageReturns(t *testing.T) {
 	for document, want := range map[string]struct {
 		unreadable bool
@@ -1673,6 +1674,13 @@ func TestPipenvErrorLineCountsCarriageReturns(t *testing.T) {
 		"{\r\"bad\": tru}":            {false, 2},
 		"{\r\n\"bad\": tru}":          {false, 2},
 		"{\r\r\"a\": NaN,\r\"b\": x}": {false, 4},
+		"{\n":                         {false, 2},
+		"{\r\n":                       {false, 2},
+		"{\r":                         {false, 2},
+		"{\"a\": 1\n\n":               {false, 3},
+		"{\"a\": tru":                 {false, 1},
+		"{\"a":                        {false, 1},
+		"\n\n":                        {false, 3},
 	} {
 		result := parsePipenv([]byte(document))
 		if result.NumberUnreadable != want.unreadable || result.Malformed == want.unreadable ||

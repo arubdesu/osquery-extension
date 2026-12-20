@@ -2086,9 +2086,14 @@ func malformedJSON(data []byte) (parseResult, bool) {
 	result := parseResult{Malformed: true}
 	var syntaxErr *json.SyntaxError
 	if errors.As(json.Unmarshal(substituted, new(any)), &syntaxErr) {
-		// Offset is the number of bytes read when the error was found, so the offending byte, or
-		// the last byte of a file cut short, is the one before it.
-		offset := min(max(syntaxErr.Offset-1, 0), int64(len(data)))
+		// Offset is the number of bytes read when the error was found, so the offending byte is
+		// the one before it. For a file cut short it is the end of the file, where Python's json
+		// reports the error, past any line break that ends the file.
+		offset := syntaxErr.Offset
+		if syntaxErr.Error() != "unexpected end of JSON input" {
+			offset--
+		}
+		offset = min(max(offset, 0), int64(len(data)))
 		result.ErrorLine = pythonLine(data, int(offset))
 	}
 	return result, true
