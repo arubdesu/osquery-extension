@@ -415,11 +415,17 @@ func opaqueFileRegistry(registry string) bool {
 }
 
 // registryHost is the host of a registry URL, the authority after https:// or http:// up to the
-// first /, and whether it is reported: a file: registry has no host and counts as reported. User
-// information, any other scheme, and a host outside hostRe are not reported.
+// first /, and whether it is reported: a file: registry with no authority, or the authority
+// localhost, has no host and counts as reported. User information, a file:// authority other than
+// localhost, which the JDK's file handler that HttpConnector uses fetches from that host over FTP,
+// any other scheme, and a host outside hostRe are not reported.
 func registryHost(registry string) (string, bool) {
-	if strings.HasPrefix(registry, "file:") {
-		return "", true
+	if rest, isFile := strings.CutPrefix(registry, "file:"); isFile {
+		authority, hasAuthority := strings.CutPrefix(rest, "//")
+		if end := strings.IndexByte(authority, '/'); end >= 0 {
+			authority = authority[:end]
+		}
+		return "", !hasAuthority || authority == "" || strings.EqualFold(authority, "localhost")
 	}
 	var rest string
 	switch {

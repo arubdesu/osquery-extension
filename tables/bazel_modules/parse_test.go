@@ -233,6 +233,24 @@ func TestParseLockModulesAuthority(t *testing.T) {
 	}
 }
 
+// TestParseLockFileRegistryAuthority: a file:// registry with an authority other than localhost,
+// which the JDK fetches from that host, has no host and is counted, user information included,
+// while file:///, file://localhost/ and file:/ registries are local and complete.
+func TestParseLockFileRegistryAuthority(t *testing.T) {
+	result := parseLock([]byte(lockWith("28", `
+    "file://example.com/reg/modules/a/1.0/source.json": "`+sumA+`",
+    "file://user:secret@example.com/reg/modules/b/1.0/source.json": "`+sumA+`",
+    "file:///reg/modules/c/1.0/source.json": "`+sumA+`",
+    "file://localhost/reg/modules/d/1.0/source.json": "`+sumA+`",
+    "file://LocalHost/reg/modules/e/1.0/source.json": "`+sumA+`",
+    "file:/reg/modules/f/1.0/source.json": "`+sumA+`"`, "")))
+	want := []string{"a@1.0 true 0   " + sumA, "b@1.0 true 0   " + sumA, "c@1.0 true 0   " + sumA,
+		"d@1.0 true 0   " + sumA, "e@1.0 true 0   " + sumA, "f@1.0 true 0   " + sumA}
+	if got := summary(result); strings.Join(got, "\n") != strings.Join(want, "\n") || result.Dropped != 2 {
+		t.Errorf("dropped %d\n%s", result.Dropped, strings.Join(got, "\n"))
+	}
+}
+
 // TestParseLockRegistryScheme: a registry with no scheme, or one other than https://, http:// and
 // file:, which RegistryFactoryImpl refuses, is no module file, and is counted.
 func TestParseLockRegistryScheme(t *testing.T) {
