@@ -161,8 +161,8 @@ func bazeliskTempFile(name string) bool {
 
 // inspectMapping reads one entry of an origin directory. An installer's mapping file and the
 // temporary file of a mapping or installer file are skipped,
-// and another name outside the mapping grammar is a file Bazelisk never writes, and is counted in
-// values_dropped. The row's installed is 1 when the
+// and another name outside the mapping grammar, or a mapping name with a relative version, is a
+// file Bazelisk never writes, and is counted in values_dropped. The row's installed is 1 when the
 // mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
 // file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
 // the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
@@ -174,6 +174,12 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 		if !bazeliskInstallerRe.MatchString(name) && !bazeliskTempFile(name) {
 			scan.dropped++
 		}
+		return
+	}
+	if _, relative, _, _ := parseBazelVersion(match[2]); relative {
+		// downloadBazel names a mapping file after the version ResolveVersion returns, never a
+		// relative one such as latest or 7.x, so Bazelisk never writes or reads this file.
+		scan.dropped++
 		return
 	}
 	entry := wrapperEntry{Tool: toolBazel, Source: sourceHome, SourceFile: scan.folder.rel}

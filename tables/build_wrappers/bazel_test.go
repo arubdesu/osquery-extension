@@ -559,6 +559,30 @@ func TestBazeliskCacheRowDropped(t *testing.T) {
 	}
 }
 
+// TestBazeliskCacheRelativeMapping: a mapping name with a relative version, which Bazelisk
+// resolves before it names a mapping file, is a file Bazelisk never writes or reads, so it gives
+// no row and is counted.
+func TestBazeliskCacheRelativeMapping(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	downloads := filepath.ToSlash(filepath.Dir(folder))
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	present := strings.Repeat("1", 64)
+	for _, version := range []string{"latest", "latest-1", "7.x", "last_rc", "last_green", "rolling"} {
+		home := filepath.Join(t.TempDir(), "alice")
+		homeLayout(t, home, map[string]string{
+			folder + "/bazelbuild/bazel-" + version + "-" + runtime.GOOS + "-arm64": present,
+			downloads + "/sha256/" + present + "/bin/" + binary:                     "binary",
+		})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 0 || !strings.Contains(warned, "count=1") {
+			t.Errorf("%s: rows = %v, warnings = %s", version, rows, warned)
+		}
+	}
+}
+
 // TestBazeliskCacheForeignMapping: a mapping file another OS's Bazelisk wrote names a binary
 // with that OS's name, bazel.exe on Windows and bazel elsewhere, so installed is NULL and counted.
 func TestBazeliskCacheForeignMapping(t *testing.T) {
