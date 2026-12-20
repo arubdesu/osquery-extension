@@ -819,8 +819,10 @@ func TestExtensionBuiltNeedsEveryDirectoryToAgree(t *testing.T) {
 		}
 		items, stopped := readGemDir(reader, rel)
 		var codes []warnCode
+		gems := 0
 		for _, item := range items {
 			if item.entry.Name == "nokogiri" {
+				gems++
 				if item.entry.ExtensionBuilt != testCase.built || item.complete != (testCase.warning == "") {
 					t.Errorf("%s: extension_built %q, complete %v, want %q", name,
 						item.entry.ExtensionBuilt, item.complete, testCase.built)
@@ -832,6 +834,9 @@ func TestExtensionBuiltNeedsEveryDirectoryToAgree(t *testing.T) {
 		var want []warnCode
 		if testCase.warning != "" {
 			want = []warnCode{testCase.warning}
+		}
+		if gems != 1 {
+			t.Errorf("%s: %d nokogiri rows, want 1", name, gems)
 		}
 		if stopped || !reflect.DeepEqual(codes, want) {
 			t.Errorf("%s: stopped %v, findings %v, want %v", name, stopped, codes, want)
@@ -960,8 +965,10 @@ func TestAnAbsentFullNameDirectoryInASystemGemDirectoryIsSkipped(t *testing.T) {
 		}
 		items, stopped := readGemDir(homeReader(base, ownerID(), func() bool { return true }), rel)
 		var codes []warnCode
+		gems := 0
 		for _, item := range items {
 			if item.entry.Name == "nokogiri" {
+				gems++
 				if item.entry.ExtensionBuilt != testCase.built || item.complete != (testCase.warning == "") {
 					t.Errorf("%s: extension_built %q, complete %v, want %q", name,
 						item.entry.ExtensionBuilt, item.complete, testCase.built)
@@ -973,6 +980,9 @@ func TestAnAbsentFullNameDirectoryInASystemGemDirectoryIsSkipped(t *testing.T) {
 		var want []warnCode
 		if testCase.warning != "" {
 			want = []warnCode{testCase.warning}
+		}
+		if gems != 1 {
+			t.Errorf("%s: %d nokogiri rows, want 1", name, gems)
 		}
 		if stopped || !reflect.DeepEqual(codes, want) {
 			t.Errorf("%s: stopped %v, findings %v, want %v", name, stopped, codes, want)
