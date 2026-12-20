@@ -2507,3 +2507,38 @@ func TestAChangedHomeInAnotherCaseLeavesLaterLocksUnchecked(t *testing.T) {
 		t.Error("later project's lock checked after the home composer.json changed")
 	}
 }
+
+// TestAHomeAuthJSONSeenByTheHomesScanWithholdsLaterInstalledPlugins: an auth.json that the
+// Composer home's own read did not find but its scan as a project did makes the home unsure for
+// every later project too, as Factory::createConfig reads it before any plugin loads, so a later
+// project's installed plugin reads plugin_allowed NULL beside php_composer_auth_unread.
+func TestAHomeAuthJSONSeenByTheHomesScanWithholdsLaterInstalledPlugins(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(home, "z", filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	states := homeStates{}
+	always := func() bool { return true }
+	scan := projectRows(states, func(string) bool { return true })
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
+	scanAt := func(rel string, values parseResult) []row {
+		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+			Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+			[]parseResult{values, {}, {}})
+	}
+	scanAt("a", manifest)
+	testutil.WriteFile(t, filepath.Join(composerHome, authFile), `{`)
+	scanAt(composerHomeRel(), parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)})
+	rows := scanAt("z", manifest)
+	allowed, complete := "unset", true
+	for _, r := range rows {
+		if r.Entry.Name == "composer/installers" {
+			allowed, complete = r.Entry.PluginAllowed, r.ScanComplete
+		}
+	}
+	if allowed != "" || complete || !hasWarningRow(rows, authFile, warnHomeAuthUnread) {
+		t.Errorf("plugin_allowed %q, complete %v, rows %+v", allowed, complete, rows)
+	}
+}

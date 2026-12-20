@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -245,11 +246,24 @@ func (state *homeState) composerHomeOf(home, rel string,
 
 // useManifest replaces the composer.json of the Composer home rel with what a project's scan read
 // of it, and whether that scan could rule out an auth.json beside it, so the home's lock file and
-// its install record are decided from one snapshot.
+// its install record are decided from one snapshot. When the observation leaves the home unsure,
+// as an auth.json the home's own read did not find does, the account's homes become unsure with
+// its findings, so every later project's plugin_allowed is withheld beside them, as Composer
+// reads the home's auth.json before it loads any plugin (Factory.php:210-217,444-457 at 2.11.4).
 func (state *homeState) useManifest(rel string, manifest parseResult, auth bool) {
 	for index := range state.dirs {
-		if state.dirs[index].rel == rel {
-			state.dirs[index].withManifest(manifest, auth)
+		if state.dirs[index].rel != rel {
+			continue
+		}
+		state.dirs[index].withManifest(manifest, auth)
+		if !state.dirs[index].unsure() {
+			continue
+		}
+		state.unsure = true
+		for _, finding := range state.dirs[index].findings() {
+			if !slices.Contains(state.findings, finding) {
+				state.findings = append(state.findings, finding)
+			}
 		}
 	}
 }
