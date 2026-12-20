@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -860,6 +861,8 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		"pypi primary":       {source(corp+"\npriority = \"explicit\"") + "\n[[tool.poetry.source]]\nname = \"pypi\"\n", "pypi.corp.example.com"},
 		"no reference":       {source(`name = ""` + "\n" + `url = "https://pypi.corp.example.com/simple"`), ""},
 	} {
+		readUnconfirmed := map[string]struct{}{"no sources": {}, "another host": {}, "another name": {},
+			"url with credentials": {}, "another path": {}, "another scheme": {}}
 		files := map[string]string{poetryLockFile: lock}
 		if name == "no reference" {
 			files[poetryLockFile] = lockWith("type = \"legacy\"\nurl = \"https://pypi.corp.example.com/simple\"")
@@ -874,9 +877,20 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		if testCase.host == "" {
 			want = []string{poetryLockFile + ": " + warnSentences[warnValuesDropped]}
 			complete = "0"
+			// A pyproject.toml read in the form the table checks that still does not confirm
+			// the host has no row of its own, and one outside that form is reported.
+			if _, confirmable := readUnconfirmed[name]; !confirmable && testCase.pyproject != "" {
+				want = append(want, pyprojectFile+": "+warnSentences[projectscan.WarnSourceUnusable])
+			}
 		}
 		got := warnings(rows)
-		if len(got) != len(want) || (len(want) == 1 && !strings.HasPrefix(got[0], want[0])) {
+		matched := len(got) == len(want)
+		for _, prefix := range want {
+			matched = matched && slices.ContainsFunc(got, func(warning string) bool {
+				return strings.HasPrefix(warning, prefix)
+			})
+		}
+		if !matched {
 			t.Errorf("%s: warnings = %v, want %v", name, got, want)
 		}
 		listed := 0
@@ -893,6 +907,20 @@ func TestPoetryLegacyHostFromPyproject(t *testing.T) {
 		if listed != 1 {
 			t.Errorf("%s: %d demo rows, want one", name, listed)
 		}
+	}
+}
+
+// TestPyprojectUnusableOnlyWhenItWithholds: a pyproject.toml this table does not read in the form
+// it checks is reported only when it withholds a poetry.lock host, so a lock file with no
+// `legacy` package beside it has no warning row (CodeRabbit).
+func TestPyprojectUnusableOnlyWhenItWithholds(t *testing.T) {
+	lock := "[[package]]\nname = \"demo\"\nversion = \"1.0\"\ndescription = \"\"\noptional = false\n" +
+		"python-versions = \">=3.9\"\ngroups = [\"main\"]\nfiles = []\n\n" +
+		"[metadata]\nlock-version = \"2.1\"\npython-versions = \">=3.9\"\ncontent-hash = \"abc\"\n"
+	home, _ := projectWith(t, map[string]string{poetryLockFile: lock, pyprojectFile: "[tool.poetry\n"})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(got) != 0 {
+		t.Errorf("warnings = %v, want none", got)
 	}
 }
 

@@ -15,12 +15,12 @@ import (
 // URL is the lock file's url, each with `/` trimmed from the end. `tool.poetry.source` is part of
 // the lock file's content hash, so the two differ only in a lock file edited by hand.
 
-// pyprojectSources is what pyproject.toml says about Poetry's sources: whether its source list
-// was read in the strict form, and the URL of each source by its name in lowercase, empty for
-// PyPI.
+// pyprojectSources is what pyproject.toml says about Poetry's sources: whether the scan read the
+// file, whether its source list was read in the strict form, and the URL of each source by its
+// name in lowercase, empty for PyPI.
 type pyprojectSources struct {
-	read bool
-	urls map[string]string
+	present, read bool
+	urls          map[string]string
 }
 
 // pyprojectSourceKeys are the keys Poetry's schema for a source allows (`repository` in
@@ -54,6 +54,13 @@ var pyprojectPriorities = map[string]struct{}{"primary": {}, "supplemental": {},
 // pyprojectPackageMode checks. Any other file, or one this
 // table does not decode, is not read, so no host is reported from its sources.
 func parsePyproject(data []byte) pyprojectSources {
+	sources := readPyprojectSources(data)
+	sources.present = true
+	return sources
+}
+
+// readPyprojectSources reads the sources of a pyproject.toml for parsePyproject.
+func readPyprojectSources(data []byte) pyprojectSources {
 	if bytes.HasPrefix(data, utf8BOM) {
 		return pyprojectSources{}
 	}

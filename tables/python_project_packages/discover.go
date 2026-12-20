@@ -84,8 +84,8 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, projectFile]{
 // parseFile parses one lock file read in full, by its name. Each reason the file's listing is
 // short is one finding, which becomes one diagnostic row. A Pipfile lists nothing, and what it
 // says, a problem reading it included, matters only to the Pipfile.lock beside it, so buildRows
-// reports it there. A pyproject.toml lists nothing either, and a problem reading it only
-// withholds the poetry.lock hosts it would confirm. The dropped values of a Pipfile.lock and of a
+// reports it there. A pyproject.toml lists nothing either, and a problem reading it withholds
+// the poetry.lock hosts it would confirm, which buildRows reports. The dropped values of a Pipfile.lock and of a
 // poetry.lock depend on those files, so buildRows counts them too.
 func parseFile(file string, data []byte) projectscan.Parsed[projectFile] {
 	switch file {
@@ -175,7 +175,8 @@ func listingFindings(result parseResult) []projectscan.Warning {
 // Pipfile the scan could not read has its finding from the scan, and a missing one has none. A
 // poetry.lock package with a `legacy` source keeps its host only when the pyproject.toml beside it
 // was read and names its source with a URL of that host, and is otherwise withheld and counted
-// with the poetry.lock's other dropped values.
+// with the poetry.lock's other dropped values. A pyproject.toml the scan read and this table did
+// not read in the form it checks is a `source_unusable` row of its own when that withheld a host.
 func buildRows(_ devclients.Project, files []projectFile) []row {
 	var rows, notes []row
 	pipfile := files[slices.Index(projectFiles, pipfileFile)]
@@ -200,6 +201,18 @@ func buildRows(_ devclients.Project, files []projectFile) []row {
 			if dropped > 0 {
 				notes = append(notes, row{SourceFile: poetryLockFile,
 					Warning: projectscan.Warning{Code: warnValuesDropped, Count: dropped}})
+			}
+			// A pyproject.toml the scan read and this table did not read in the form it
+			// checks is reported when that withheld a host. withhold keeps the entries in
+			// order, so a host it cleared is one that differs.
+			if pyproject.present && !pyproject.read {
+				for index := range entries {
+					if entries[index].Host != file.Entries[index].Host {
+						notes = append(notes, row{SourceFile: pyprojectFile,
+							Warning: projectscan.Warning{Code: projectscan.WarnSourceUnusable}})
+						break
+					}
+				}
 			}
 			continue
 		}
