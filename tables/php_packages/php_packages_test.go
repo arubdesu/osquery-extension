@@ -2464,3 +2464,46 @@ func TestGlobalSureFollowsTheGlobalRowsPredicate(t *testing.T) {
 		})
 	}
 }
+
+// TestAChangedHomeInAnotherCaseLeavesLaterLocksUnchecked: a project_path constraint that names
+// the Composer home in another letter case, and not the home's own spelling, still gives the
+// changed composer.json to the account's homes, so a later project's lock file is unchecked, as
+// when the home's own spelling is listed.
+func TestAChangedHomeInAnotherCaseLeavesLaterLocksUnchecked(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	saved := sameDirectory
+	sameDirectory = func(string, string, string) bool { return true }
+	t.Cleanup(func() { sameDirectory = saved })
+	states := homeStates{}
+	always := func() bool { return true }
+	scan := projectRows(states, func(dir string) bool { return dir != composerHome })
+	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
+	lock := parseLock([]byte(lockWith(monologEntry)))
+	lock.Present = true
+	lockChecked := func(rel string) bool {
+		rows := scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+			Project: devclients.Project{Rel: rel, Abs: filepath.Join(home, rel)}, Continue: always},
+			[]parseResult{manifest, lock, {}})
+		return !hasWarningRow(rows, lockFile, warnLockfileRecordUnchecked)
+	}
+	if !lockChecked("a") {
+		t.Fatal("first project's lock unchecked")
+	}
+	otherCase := strings.ToUpper(composerHomeRel())
+	changed := parseResult{Present: true,
+		Settings: readSettings([]byte(`{"config":{"allow-plugins":{"composer/installers":false}}}`), true)}
+	rows := scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
+		Project: devclients.Project{Rel: otherCase, Abs: filepath.Join(home, otherCase)}, Continue: always},
+		[]parseResult{changed, {}, {}})
+	if !hasWarningRow(rows, manifestFile, warnSettingsChanged) {
+		t.Fatalf("no php_settings_changed beside the home in another case: %+v", rows)
+	}
+	if lockChecked("b") {
+		t.Error("later project's lock checked after the home composer.json changed")
+	}
+}

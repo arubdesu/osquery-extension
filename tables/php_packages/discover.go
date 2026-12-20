@@ -294,6 +294,10 @@ func projectRows(states homeStates,
 					Code: warnHomeUndecided}})
 			}
 			globalReport := newReporter("")
+			// The account's homes take the observation too, as for the home's own spelling, so a
+			// later project's lock file is decided by the same test of whether the global install
+			// is unsure.
+			state.useManifest(dir.rel, manifest, projectAuth)
 			dir.withManifest(manifest, projectAuth)
 			global, allow := globalSettings(globalReport, dir, state.unsure, homeReported{
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
