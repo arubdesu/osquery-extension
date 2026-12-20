@@ -640,6 +640,14 @@ func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file s
 // php_composer_home_undecided is reported beside them.
 func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
+		if !composerHomeWanted(scope) {
+			// No directory a row could be listed under is asked about, so nothing is read and
+			// the budget is not checked, and a read a project's scan kept is dropped.
+			if state, found := states[scope.Home+"\x00"+scope.Owner]; found {
+				state.reads = nil
+			}
+			return nil
+		}
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		var rows []row
 		defer func() { state.reads = nil }()
@@ -667,6 +675,21 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 		}
 		return rows
 	}
+}
+
+// composerHomeWanted reports whether the query asks about a directory homeRows can list rows
+// under: the Windows Composer home, or on macOS and Linux either of the two Composer homes.
+func composerHomeWanted(scope projectscan.HomeScope) bool {
+	candidates := []string{xdgComposerDir, dotComposerDir}
+	if runtime.GOOS == "windows" {
+		candidates = []string{windowsComposerDir}
+	}
+	for _, rel := range candidates {
+		if scope.Wanted(filepath.Join(scope.Home, rel)) {
+			return true
+		}
+	}
+	return false
 }
 
 // globalSettings is the merged settings of one Composer home's global install, and the

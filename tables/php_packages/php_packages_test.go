@@ -1959,6 +1959,29 @@ func TestAStopWhileReadingAComposerHomeListsNoHome(t *testing.T) {
 	}
 }
 
+// TestAnUnwantedComposerHomeIsNotRead: when the project_path constraint names no directory
+// homeRows can list rows under, it reads nothing and never checks the budget, so a stop after
+// the project scan is not reported for the account.
+func TestAnUnwantedComposerHomeIsNotRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	withSystemXDG(t, false)
+	calls := 0
+	scope := projectscan.HomeScope{Home: home, Owner: ownerID(),
+		Wanted: func(dir string) bool { return dir == filepath.Join(home, "missing") },
+		Continue: func() bool {
+			calls++
+			return true
+		}}
+	states := homeStates{}
+	if rows := homeRows(states)(scope); len(rows) != 0 || calls != 0 || len(states) != 0 {
+		t.Errorf("rows %+v, %d budget checks, %d accounts read", rows, calls, len(states))
+	}
+}
+
 // TestADecidedComposerHomeIgnoresALeftoverDotComposer: with /etc/xdg a directory and
 // .config/composer present, a leftover .composer is never read, so a budget that covers reading
 // .config/composer alone still lists its global install.
