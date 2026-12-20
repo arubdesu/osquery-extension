@@ -232,10 +232,11 @@ func modeledFactsVersions(raw json.RawMessage, version int) bool {
 // firstFactsVersion is the first lock file version whose readers can have facts, Bazel's
 // development builds from 2025-10-15 that write 22 and every release that writes 24 or later, and
 // maxFactsDepth is the number of containers Facts.validateAndNormalize allows around a value, the
-// fact object included, as MAX_FACTS_DEPTH is 7 and the fact object itself starts at 7.
+// fact object included: MAX_FACTS_DEPTH is 7, the fact object starts at 7, and a value below 0
+// fails.
 const (
 	firstFactsVersion = 22
-	maxFactsDepth     = 8
+	maxFactsDepth     = 7
 )
 
 // modeledFacts reports whether facts, which Gson reads from lock file version 22 or 24 on as an
@@ -271,7 +272,7 @@ func factWithinDepth(decoder *json.Decoder) bool {
 		case json.Delim('}'), json.Delim(']'):
 			depth--
 		default:
-			if depth >= maxFactsDepth || (depth == 0 && token != json.Delim('{')) {
+			if depth > maxFactsDepth || (depth == 0 && token != json.Delim('{')) {
 				return false
 			}
 			if token == json.Delim('{') || token == json.Delim('[') {
