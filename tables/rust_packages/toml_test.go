@@ -256,3 +256,20 @@ func TestTOMLRefusalsFollowCargosOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestSixClosingQuotesAreMalformed: BurntSushi/toml closes a multi-line basic string at six quotes
+// after an escaped backslash, keeping three of them in the value, while toml_parser closes it
+// after at most five and refuses the sixth, so a lock file with one is malformed at the sixth
+// quote's line, before a number past the decoder's range on a later line too.
+func TestSixClosingQuotesAreMalformed(t *testing.T) {
+	sixQuotes := "s = \"\"\"x\\\\\"\"\"\"\"\"\n"
+	for name, text := range map[string]string{
+		"read by the decoder":                      sixQuotes,
+		"before a number past the decoder's range": sixQuotes + "n = 99999999999999999999\n",
+	} {
+		result := parseText("version = 4\n" + text + "\n" + registryPackage("idna", "1.0.3"))
+		if !result.Malformed || result.NumberUnreadable || result.ErrorLine != 2 || len(result.Entries) != 0 {
+			t.Errorf("six closing quotes %s: %+v, want malformed at line 2", name, result)
+		}
+	}
+}
