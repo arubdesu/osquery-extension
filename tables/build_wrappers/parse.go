@@ -48,7 +48,7 @@ var gradleNumberKeys = []string{keyNetworkTimeout, keyRetries, keyRetryBackOff}
 var (
 	gradleKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {},
-		keyDistributionBase: {}, keyZipStoreBase: {}}
+		keyDistributionBase: {}, keyZipStoreBase: {}, keyDistributionPath: {}, keyZipStorePath: {}}
 	mavenKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyWrapperSHA256: {}, keyWrapperVersion: {}, keyDistributionPath: {}, keyZipStorePath: {},
 		keyDistributionBase: {}, keyZipStoreBase: {}}
@@ -229,7 +229,8 @@ func refusedOrUndecided(status propertiesStatus) projectscan.Parsed[parsed] {
 
 // parseGradle reads gradle-wrapper.properties as WrapperExecutor does at Gradle v9.9.4. A file
 // without distributionUrl is refused, as readDistroUrl throws, and so is one with a base that
-// baseRefused reports, which every wrapper release throws on. A file with a number setting that
+// baseRefused reports, which every wrapper release throws on. distributionPath and zipStorePath
+// are read as pathsStatus reads them. A file with a number setting that
 // Integer.parseInt may refuse is undecided, as the wrapper releases that read the setting throw
 // and the earlier ones ignore it. The number accepted is an optional sign and ASCII digits within
 // the int range, which every Java release reads alike. parseInt also accepts digits outside
@@ -243,12 +244,17 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	if !hasURL || baseRefused(values, baseGradleHome) {
 		return refusedOrUndecided(propertiesRefused)
 	}
+	// A path every wrapper refuses refuses the file whatever the number settings are.
+	status = pathsStatus(values)
 	for _, key := range gradleNumberKeys {
-		if setting, set := values[key]; set {
+		if setting, set := values[key]; set && status == propertiesRead {
 			if _, err := strconv.ParseInt(setting, 10, 32); err != nil {
-				return refusedOrUndecided(propertiesUndecided)
+				status = propertiesUndecided
 			}
 		}
+	}
+	if status != propertiesRead {
+		return refusedOrUndecided(status)
 	}
 	entry := wrapperEntry{Tool: toolGradle, Source: sourceProject, SourceFile: gradlePropertiesFile}
 	dropped := 0
@@ -341,7 +347,7 @@ func droppedFinding(dropped int) []projectscan.Warning {
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
 	if status == propertiesRead {
-		status = mavenPathsStatus(values)
+		status = pathsStatus(values)
 		if baseRefused(values, baseMavenHome) {
 			status = propertiesRefused
 		}
@@ -469,12 +475,17 @@ func baseRefused(values map[string]string, home string) bool {
 	return false
 }
 
-// mavenPathsStatus is how the Maven wrapper jar reads distributionPath and zipStorePath, which it
-// passes to Paths.get as it loads the file at maven-wrapper-3.3.4 (WrapperExecutor), and throws
-// for a path the system refuses. A NUL character is refused: UnixPath.checkNotNul refuses it, and
-// WindowsPathParser refuses every character below U+0020, at jdk-21-ga. A path in the form
-// portablePath reads is read, and any other path is undecided.
-func mavenPathsStatus(values map[string]string) propertiesStatus {
+// pathsStatus is how a wrapper reads distributionPath and zipStorePath. The Maven wrapper jar
+// passes them to Paths.get as it loads the file at maven-wrapper-3.3.4 (WrapperExecutor). The
+// Gradle wrapper at v9.9.4 builds java.io.File paths from them (PathAssembler) and on each run
+// converts them with File.toPath, for the lock's directory beside the archive
+// (ExclusiveFileAccessManager) and for each file it unpacks (Install.unzip), and a distribution
+// directory whose path the system refuses is never a directory it reuses. Both throw for a path
+// the system refuses. A NUL character is refused: UnixPath.checkNotNul refuses it, and
+// WindowsPathParser refuses every character below U+0020, at jdk-21-ga, and java.io.File marks a
+// path with one invalid (UnixFileSystem.isInvalid), on which the file operations of earlier
+// wrappers fail. A path in the form portablePath reads is read, and any other path is undecided.
+func pathsStatus(values map[string]string) propertiesStatus {
 	status := propertiesRead
 	for _, key := range []string{keyDistributionPath, keyZipStorePath} {
 		path, set := values[key]

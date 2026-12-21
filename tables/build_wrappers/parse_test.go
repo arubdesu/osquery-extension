@@ -689,6 +689,32 @@ func TestMavenPathSettings(t *testing.T) {
 	}
 }
 
+// TestGradlePathSettings: the Gradle wrapper converts its distributionPath and zipStorePath paths
+// with File.toPath on each run, which refuses a NUL character on every system and other
+// characters on some, so the file is refused or undecided and lists no row.
+func TestGradlePathSettings(t *testing.T) {
+	gradleURL := "distributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n"
+	for name, testCase := range map[string]struct {
+		setting string
+		status  warnCode
+	}{
+		"escaped NUL":         {"zipStorePath=cache\\u0000\n", warnPropertiesRefused},
+		"NUL byte":            {"distributionPath=wrapper/dists\x00\n", warnPropertiesRefused},
+		"NUL beside a word":   {"networkTimeout=ten\nzipStorePath=\\u0000\n", warnPropertiesRefused},
+		"reserved on Windows": {"zipStorePath=a|b\n", warnPropertiesUndecided},
+		"outside ASCII":       {"distributionPath=caf\\u00e9/dists\n", warnPropertiesUndecided},
+	} {
+		parsedFile := parseGradle([]byte(gradleURL + testCase.setting))
+		if !parsedFile.Unusable || len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != testCase.status {
+			t.Errorf("%s: got %+v, want %s", name, parsedFile, testCase.status)
+		}
+	}
+	if parsedFile := parseGradle([]byte(gradleURL + "distributionPath=wrapper/dists\nzipStorePath=C:\\\\g\\\\dists\n")); parsedFile.Unusable ||
+		len(parsedFile.Findings) != 0 || parsedFile.Value.entry.Version != "8.5" {
+		t.Errorf("portable paths: got %+v", parsedFile)
+	}
+}
+
 // TestUnknownBase: every Gradle and Maven wrapper release throws in PathAssembler.getBaseDir for a
 // distributionBase or zipStoreBase other than its user home or PROJECT, compared as written, on
 // each run. A Gradle file is refused, and a Maven one is listed with no URL or checksum value, as
