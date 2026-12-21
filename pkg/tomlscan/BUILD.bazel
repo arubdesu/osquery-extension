@@ -32,4 +32,5 @@ go_test(
         "tools_test.go",
     ],
     embed = [":tomlscan"],
+    deps = ["@com_github_burntsushi_toml//:toml"],
 )
