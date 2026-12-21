@@ -791,6 +791,31 @@ func TestLocateDistPlaceholders(t *testing.T) {
 	}
 }
 
+// TestLocateGitLocalPaths: VcsDownloader::prepareUrls strips only a lowercase file:// and
+// rawurldecodes a local git URL with a `%`, so a git file URL in another case and a git file URL or
+// local path with a `%` are withheld and counted, while a remote git URL with a `%` is reported.
+func TestLocateGitLocalPaths(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		url, kind, host string
+		clean           bool
+	}{
+		"an encoded file URL":   {"file://%2f%2fsrv/share/repo.git", "", "", false},
+		"an encoded root path":  {"/%2fsrv/share/repo.git", "", "", false},
+		"an encoded relative":   {"../my%20repo.git", "", "", false},
+		"an uppercase file URL": {"FILE:///srv/repo.git", "", "", false},
+		"a file URL":            {"file:///srv/repo.git", "git", "", true},
+		"a remote URL":          {"https://git.example.com/a%20b.git", "git", "git.example.com", true},
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0","source":{"type":"git","url":"`+
+			testCase.url+`","reference":"`+refA+`"}}`), false, &result)
+		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != testCase.host ||
+			(result.DroppedValues == 0) != testCase.clean {
+			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
+		}
+	}
+}
+
 // TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
 // values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
 // the one Composer connects to. The same port without the zero is reported.

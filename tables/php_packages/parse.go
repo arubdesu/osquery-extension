@@ -770,6 +770,10 @@ func stringValues(raw []byte) schemaResult {
 // and ComposerMirror.php:28-46 at 2.11.4), so a file URL or local path with a `%`, such as
 // `/%reference%/srv/share/pkg.zip`, which becomes the network share `//srv/share/pkg.zip` with no
 // reference, is not modeled. A `path` dist is read with getDistUrl, which does not replace them.
+// VcsDownloader::prepareUrls strips `file://` from a local git URL only in lowercase, and passes a
+// local git URL with a `%` through rawurldecode, so `/%2fsrv/share/repo.git` is the network share
+// `//srv/share/repo.git` (VcsDownloader.php:350-375 at 2.11.4). A git file URL with its scheme in
+// another case, and a git file URL or local path with a `%`, are not modeled.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	sourceType, _ := jsonString(source[0])
@@ -830,7 +834,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	case "http", "https", "ssh", "git":
 		return hostOf(entry, kindGit, location)
 	case "file":
-		if strings.HasPrefix(rest, "//") {
+		if scheme != "file" || strings.HasPrefix(rest, "//") || strings.Contains(location, "%") {
 			return false
 		}
 		entry.Kind = kindGit
@@ -844,7 +848,8 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		entry.Host = match[1]
 		return valuecheck.CredentialFree(location) && !strings.Contains(location, "?")
 	}
-	if !hasScheme && !strings.Contains(location, ":") && localPathRe.MatchString(location) {
+	if !hasScheme && !strings.Contains(location, ":") && !strings.Contains(location, "%") &&
+		localPathRe.MatchString(location) {
 		entry.Kind = kindGit
 		return valuecheck.CredentialFree(location)
 	}
