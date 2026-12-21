@@ -56,6 +56,9 @@ type phpEntry struct {
 	// AutoloadUnconfirmed is set on an install record's entry whose `autoload` autoloadConfirmed
 	// does not confirm, which may make Composer stop when it loads a plugin.
 	AutoloadUnconfirmed bool
+	// ClassmapListed is set on an install record's entry whose `autoload` has a non-empty
+	// `classmap`, each path of which parseAutoloadsType puts after the install path.
+	ClassmapListed bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -377,6 +380,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		entry.RecordUnconfirmed = versionWithheld || !linksConfirmed(members, members.version) ||
 			targetDirHasNUL(members.targetDir)
 		entry.AutoloadUnconfirmed = !autoloadConfirmed(members.autoload, members.targetDir)
+		entry.ClassmapListed = classmapListed(members.autoload)
 	}
 	if !jsonscan.Null(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
@@ -706,6 +710,16 @@ func autoloadConfirmed(autoload, targetDir []byte) bool {
 		}
 	}
 	return true
+}
+
+// classmapListed reports whether an `autoload` is an object whose `classmap`, the last of a
+// repeated key, is a non-empty array, as parseAutoloadsType reads it.
+func classmapListed(autoload []byte) bool {
+	if len(autoload) == 0 || autoload[0] != '{' {
+		return false
+	}
+	classmap := jsonscan.Member(autoload, "classmap")
+	return phpArray(classmap) && !phpEmptyArray(classmap)
 }
 
 // namespacesConfirmed reports whether a non-empty `psr-0` or `psr-4` member is an object whose

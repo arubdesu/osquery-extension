@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
@@ -257,7 +258,7 @@ func projectRows(states homeStates,
 			// home's install record, with the project's merged settings, and no other global
 			// install (Factory.php:329,446). The read is kept for the global install's rows.
 			recordsSure = !dir.unread &&
-				recordsComplete(newReporter("").installed(settings, settings.allow, homeRead, true))
+				recordsComplete(newReporter("").installed(settings, settings.allow, path, homeRead, true))
 		}
 		switch {
 		case !isHome:
@@ -266,7 +267,8 @@ func projectRows(states homeStates,
 			// only beside an install record row.
 			composerFiles := manifest.Present || manifest.Noted || lock.Present || lock.Noted
 			before := len(report.rows)
-			projectRecord := report.installed(settings, settings.allow, read, !composerFiles)
+			projectRecord := report.installed(settings, settings.allow,
+				filepath.Join(scope.Home, scope.Project.Rel), read, !composerFiles)
 			if len(report.rows) > before {
 				reportHome()
 			}
@@ -324,7 +326,7 @@ func projectRows(states homeStates,
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),
 				homeConfigFile: report.reportedFinding(homeConfigFile, dir.configFinding),
 				authFile:       dir.auth && report.reported[authFile]})
-			globalReport.installed(global, allow, homeRead, false)
+			globalReport.installed(global, allow, path, homeRead, false)
 			report.rows = append(report.rows, globalReport.rows...)
 		}
 		if checkRecords && !recordsSure {
@@ -547,7 +549,7 @@ func (report *reporter) installedPluginBlocks() {
 // before it reads composer.lock, and stops on one it cannot read, on a plugin no rule decides, or
 // on a plugin registerPackage refuses (PluginManager::loadInstalledPlugins and registerPackage at
 // 2.11.4).
-func (report *reporter) installed(settings merged, allow allowLayer,
+func (report *reporter) installed(settings merged, allow allowLayer, base string,
 	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool),
 	quiet bool) recordCheck {
 	unread := row{ProjectPath: report.path, SourceFile: installedOtherFile,
@@ -602,10 +604,19 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 	undecided := report.entries(result, sourceFile, settings, settings.vendorUnsure)
 	check := recordCheck{sure: !undecided && !settings.vendorUnsure && !result.Truncated &&
 		result.Dropped == 0}
+	// parseAutoloadsType puts each classmap path after the install path, the realpath of the
+	// vendor-dir with the package name, and ClassMapGenerator::scanPaths passes a path with `*`
+	// that is not a file to Finder::in, whose DirectoryNotFoundException for a path that names no
+	// directory createLoader does not catch (LibraryInstaller.php:230-238,330-334 and
+	// AutoloadGenerator.php:1355-1363,685-691 at 2.11.4, ClassMapGenerator.php:125-139 at 1.9.0,
+	// Finder.php:581-594 at v5.4.45). Whether a path names a directory is not checked, so below a
+	// vendor-dir whose path has `*`, every classmap counts as an autoload not confirmed.
+	starred := strings.Contains(filepath.Join(base, filepath.FromSlash(rel)), "*")
 	// entries set each plugin's plugin_allowed in place.
 	for _, entry := range result.Entries {
 		check.registers = check.registers || entry.plugin() == "1" && entry.PluginAllowed != "0"
-		check.autoloadUnconfirmed = check.autoloadUnconfirmed || entry.AutoloadUnconfirmed
+		check.autoloadUnconfirmed = check.autoloadUnconfirmed || entry.AutoloadUnconfirmed ||
+			starred && entry.ClassmapListed
 	}
 	return check
 }

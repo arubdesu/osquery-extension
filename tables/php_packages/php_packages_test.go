@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2695,6 +2696,56 @@ func TestAComposerHomeProjectChecksItsOwnInstallRecord(t *testing.T) {
 				"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
 			if got := packages(rows); !reflect.DeepEqual(got, want) ||
 				!hasWarning(rows, lockFile, warnLockfileRecordUnchecked) {
+				t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+			}
+		})
+	}
+}
+
+// TestAClassmapBelowAStarredPathLeavesTheLockUnchecked: a classmap path below a vendor-dir whose
+// absolute path has `*` reaches Finder::in when it names no directory, which stops Composer when
+// it registers an allowed plugin, so beside one the lock file is unchecked when the record with
+// the classmap is below such a path: the project's when the project's path has `*`, the global
+// install's when the account's home has, and neither when no path has.
+func TestAClassmapBelowAStarredPathLeavesTheLockUnchecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows path cannot have *")
+	}
+	classmapped := `{"autoload":{"classmap":["src/"]},` + monologEntry[1:]
+	for name, testCase := range map[string]struct {
+		account, project string
+		// global is set when the classmap is in the global install's record, not the project's.
+		global, incomplete bool
+	}{
+		"a project path with *":                     {account: "alice", project: "si*te", incomplete: true},
+		"a home path with *":                        {account: "al*ce", project: "site", incomplete: true},
+		"a global classmap below a home with *":     {account: "al*ce", project: "site", global: true, incomplete: true},
+		"a global classmap beside a project with *": {account: "alice", project: "si*te", global: true},
+		"no path with *":                            {account: "alice", project: "site"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), testCase.account)
+			project := filepath.Join(home, testCase.project)
+			projectRecord, globalRecord := installedWith(nil, installersEntry, classmapped),
+				installedWith(nil, installersEntry)
+			if testCase.global {
+				projectRecord, globalRecord = globalRecord, projectRecord
+			}
+			testutil.WriteFile(t, filepath.Join(project, manifestFile), `{"config":{"allow-plugins":true}}`)
+			testutil.WriteFile(t, filepath.Join(project, lockFile), lockWith(monologEntry))
+			testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(installedDefaultFile)), projectRecord)
+			composerHome := filepath.Join(home, composerHomeRel())
+			testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+			testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+				globalRecord)
+			claudeList(t, home, project)
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			want := "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1"
+			if testCase.incomplete {
+				want = "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"
+			}
+			if got := packages(rows); !slices.Contains(got, want) ||
+				hasWarning(rows, lockFile, warnLockfileRecordUnchecked) != testCase.incomplete {
 				t.Errorf("packages = %v, warnings %v", got, warnings(rows))
 			}
 		})

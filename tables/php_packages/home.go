@@ -170,7 +170,7 @@ func (state *homeState) globalRecord(home, owner string, storage fsscan.ErrClass
 		state.global = recordCheck{sure: true}
 		if dir.exists && dir.manifestPresent {
 			settings, allow := globalSettings(newReporter(""), dir, false, homeReported{})
-			state.global = newReporter("").installed(settings, allow,
+			state.global = newReporter("").installed(settings, allow, filepath.Join(home, dir.rel),
 				state.homeRead(home, owner, storage, dir.rel, continueReads), false)
 		}
 	}
@@ -856,7 +856,7 @@ func globalRows(state *homeState, scope projectscan.HomeScope, dir composerHome,
 	reported homeReported) []row {
 	report := newReporter(path)
 	settings, allow := globalSettings(report, dir, state.unsure, reported)
-	report.installed(settings, allow,
+	report.installed(settings, allow, path,
 		state.homeRead(scope.Home, scope.Owner, scope.Storage, dir.rel, scope.Continue), false)
 	return report.rows
 }
