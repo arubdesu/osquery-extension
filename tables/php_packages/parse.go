@@ -774,6 +774,9 @@ func stringValues(raw []byte) schemaResult {
 // local git URL with a `%` through rawurldecode, so `/%2fsrv/share/repo.git` is the network share
 // `//srv/share/repo.git` (VcsDownloader.php:350-375 at 2.11.4). A git file URL with its scheme in
 // another case, and a git file URL or local path with a `%`, are not modeled.
+// PathDownloader passes a `path` dist's URL to realpath (PathDownloader.php:45-50 at 2.11.4), so
+// one starting with two separators, a network share on Windows, or with a scheme, which realpath
+// does not resolve, is not modeled.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	sourceType, _ := jsonString(source[0])
@@ -789,6 +792,9 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			return false
 		}
 		if distType == "path" {
+			if networkPath(location) || strings.Contains(location, "://") {
+				return false
+			}
 			entry.Kind = kindLocal
 			return valuecheck.CredentialFree(location)
 		}
@@ -876,6 +882,12 @@ func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 		return locate(entry, [3][]byte{}, dist)
 	}
 	return false
+}
+
+// networkPath reports whether a path starts with two separators, `/` or `\\` in any order, which
+// Windows reads as a network share.
+func networkPath(path string) bool {
+	return len(path) >= 2 && (path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\')
 }
 
 // referenceRewritesHost reports whether a dist URL with a reference may be fetched from another

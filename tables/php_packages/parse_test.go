@@ -816,6 +816,32 @@ func TestLocateGitLocalPaths(t *testing.T) {
 	}
 }
 
+// TestLocatePathDist: PathDownloader passes a path dist's URL to realpath, so one starting with
+// two separators, a network share on Windows, or with a scheme is withheld and counted, while a
+// local path is local.
+func TestLocatePathDist(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		url, kind string
+		clean     bool
+	}{
+		"a slash share":     {`//srv/share/pkg`, "", false},
+		"a backslash share": {`\\\\srv\\share\\pkg`, "", false},
+		"a mixed share":     {`/\\srv\\share\\pkg`, "", false},
+		"an https URL":      {`https://example.com/pkg`, "", false},
+		"a file URL":        {`file:///srv/pkg`, "", false},
+		"a relative path":   {`../pkg`, "local", true},
+		"a root path":       {`/srv/pkg`, "local", true},
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":{"type":"path","url":"`+
+			testCase.url+`"}}`), false, &result)
+		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != "" ||
+			(result.DroppedValues == 0) != testCase.clean {
+			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
+		}
+	}
+}
+
 // TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
 // values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
 // the one Composer connects to. The same port without the zero is reported.
