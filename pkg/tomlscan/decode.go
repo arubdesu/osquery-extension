@@ -63,6 +63,14 @@ type Options struct {
 	// goes through an array of tables, such as `[[a.b]]`, `[a]` and then `b.c.d = 1`, which
 	// tomllib, tomli and tomlkit refuse and the toml crate (uv, Cargo) and the decoder accept.
 	RefuseDottedArrayTables bool
+	// InlineEqualsBreaks withholds as Refusal.Misread, rather than malformed, a file the decoder
+	// refuses on or after the line of a line end or comment inside an inline table between a key
+	// and `=` or between `=` and the value, as in `{ version =` and then `"1.0" }` on the next
+	// line, which the toml crate (uv, Cargo) accepts and the decoder, tomllib, tomli and tomlkit
+	// refuse. A refused date-time value on an earlier line or the same line keeps the file
+	// malformed at that line, and a number past the decoder's range before it keeps
+	// NumberUnreadable.
+	InlineEqualsBreaks bool
 }
 
 // withDefaults returns the options with each zero field set to its default.
@@ -99,11 +107,12 @@ type Refusal struct {
 	// Limit is the limit the file passed, the value of the MaxDepth, MaxKeyDots, MaxValues or
 	// MaxDecodeBytes option in effect, or 0.
 	Limit int
-	// Misread is a document the decoder accepts and may read differently from the tools that
-	// read these files, which accept it: one with a key/value pair whose last key part is an
+	// Misread is a document the decoder reads differently from the tools that read these files,
+	// which accept it: one the decoder accepts with a key/value pair whose last key part is an
 	// empty basic or literal string, in a dotted key, inside an inline table or after a table
-	// header, with no other refusal. It is neither malformed nor past a limit, and a caller
-	// reports it as withheld and counted.
+	// header, with no other refusal, or, with InlineEqualsBreaks, one the decoder refuses on or
+	// after the line of a line end or comment beside an inline table's `=`. It is neither
+	// malformed nor past a limit, and a caller reports it as withheld and counted.
 	Misread bool
 }
 
@@ -143,6 +152,11 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 // A document the decoder accepts with no other refusal, that has a key/value pair whose last key
 // part is an empty basic or literal string, in a dotted key, inside an inline table or after a
 // table header, which the limits scan finds, is Refusal.Misread.
+//
+// With InlineEqualsBreaks, a file the decoder refuses as malformed with a line is scanned once
+// more for the first line end or comment inside an inline table between a key and `=` or between
+// `=` and the value (inlineEqualsBreak), and is Refusal.Misread when the decoder's line is that
+// line or a later one and no refused date-time value is on an earlier line or the same line.
 func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Refusal, bool) {
 	options = options.withDefaults()
 	// Writing a carriage return as a line feed keeps the bytes UTF-8 or not, so the check reads
@@ -251,6 +265,17 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 			refusal = Refusal{Malformed: true, ErrorLine: refusedLine}
 		case refusedLine > 0 && refusal.NumberUnreadable:
 			refusal = Refusal{Malformed: true}
+		}
+		// The toml crate reads past a line end or comment beside an inline table's `=`, where the
+		// decoder stops, so it may accept the rest of the file. A refused date-time on an earlier
+		// line or on the same line, before the line end or comment, is where it refuses the file.
+		if options.InlineEqualsBreaks && refusal.Malformed && refusal.ErrorLine > 0 {
+			if at := inlineEqualsBreak(scanned); at >= 0 {
+				breakLine := 1 + strings.Count(view[:at], "\n")
+				if breakLine <= refusal.ErrorLine && (refusedLine == 0 || breakLine < refusedLine) {
+					refusal = Refusal{Misread: true}
+				}
+			}
 		}
 		return nil, meta, refusal, false
 	}

@@ -67,7 +67,8 @@
 // A file past a limit is reported as Refusal.Limit, never as malformed, because the tool that
 // wrote it may read it. A file the decoder refuses is malformed, with the line of its first
 // syntax error, except a number past int64 or float64, which is Refusal.NumberUnreadable, as the
-// tools that read these files may accept it.
+// tools that read these files may accept it, and, with Options.InlineEqualsBreaks, a file withheld
+// as Refusal.Misread, as below.
 //
 // A file the decoder refuses at the end of its input has the line of its last byte, as the decoder
 // reports the line before it for an error such as an escape cut short.
@@ -87,6 +88,20 @@
 // part of a key before the first table header, `"" = 1` at the top, and an empty part elsewhere in
 // a key or header, as in `a."".b = 1` or `[a.""]`, are read as the tools read them.
 //
+// With Options.InlineEqualsBreaks, a file the decoder refuses as malformed is Refusal.Misread
+// instead when its first line end or comment inside an inline table between a key and `=` or
+// between `=` and the value, as in `{ version =` and then `"1.0" }` on the next line, is on the
+// decoder's error line or an earlier one, with no refused date-time value on an earlier line or
+// the same line. toml_parser 1.1.3 (Cargo) and 1.1.5 (uv) read a newline, white space or comment
+// token in every state of an inline table (`on_inline_table_open` in parser/document.rs), and
+// the toml crate skips each (`on_inline_table`), while the decoder refuses a line end or comment
+// after a key part (`lexKeyEnd`) or `=` (`lexValue`), and tomllib, tomli and tomlkit refuse it
+// too, so a file with one may be one the toml crate reads. A line end or comment there counts
+// only when the key's `=` or a value comes after it, and a line end or comment after a dot in a
+// key, or before a dot, does not, as toml_parser refuses those too. Only the first is looked for,
+// and the file is not read past the decoder's error, so a file the toml crate refuses later, such
+// as for a second syntax error, is withheld too, not malformed.
+//
 // CheckLimits and EstimateDecodeBytes are exported for a caller that measures a file without
 // decoding it. Each reads a carriage return that is not part of CRLF as a line end in place, with
 // no copy of the input, and EstimateDecodeBytes skips one leading byte order mark, so each returns
@@ -100,7 +115,7 @@
 // The options each tool's files take:
 //
 //   - uv.lock, Cargo.lock, Cargo.toml and .crates.toml, read with the toml crate and
-//     toml_datetime: StrictOffsets, LeapSeconds and RefuseRedefinitions.
+//     toml_datetime: StrictOffsets, LeapSeconds, RefuseRedefinitions and InlineEqualsBreaks.
 //   - poetry.lock, read with tomllib or tomli: StrictOffsets, RefuseYearZero, RefuseRedefinitions
 //     and RefuseDottedArrayTables, with a byte order mark refused by the caller first.
 //   - The Pipfile, read with tomlkit or tomllib in text mode: those options and
