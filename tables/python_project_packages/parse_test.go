@@ -856,17 +856,38 @@ func TestTOMLCRLFInsideMultilineString(t *testing.T) {
 	}
 }
 
-// TestPoetryVersions: the lock-versions a Poetry release writes are read, a missing or other one
-// is unsupported, and a file Poetry fails to read is malformed.
+// TestPoetryVersions: a lock-version Poetry 2.5.3 reads, from 1 to below 3 as poetry-core
+// compares it, is read, with each package's groups from 2.1, a missing one or one Poetry refuses
+// is unsupported, one in a form this table does not compare is unmodeled, and a file Poetry fails
+// to read is malformed (Grok).
 func TestPoetryVersions(t *testing.T) {
 	body := poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles)
+	noGroups := strings.Replace(body, `groups = ["main"]`, "", 1)
 	for name, testCase := range map[string]struct {
 		content, want string
 	}{
-		"2.1": {poetryLock("2.1", body), "read"},
-		"2.0": {poetryLock("2.0", body), "read"},
-		"2.2": {poetryLock("2.2", body), "unsupported"},
-		"1.0": {poetryLock("1.0", body), "read"},
+		"2.1":                  {poetryLock("2.1", body), "read"},
+		"2.0":                  {poetryLock("2.0", body), "read"},
+		"2.2":                  {poetryLock("2.2", body), "read"},
+		"2.1.0":                {poetryLock("2.1.0", body), "read"},
+		"2.10":                 {poetryLock("2.10", body), "read"},
+		"02.1":                 {poetryLock("02.1", body), "read"},
+		"2.999.999.999":        {poetryLock("2.999.999.999", body), "read"},
+		"2":                    {poetryLock("2", noGroups), "read"},
+		"1.2":                  {poetryLock("1.2", noGroups), "read"},
+		"2.0.9 with no groups": {poetryLock("2.0.9", noGroups), "read"},
+		"2.1.0 with no groups": {poetryLock("2.1.0", noGroups), "malformed"},
+		"2.2 with no groups":   {poetryLock("2.2", noGroups), "malformed"},
+		"3":                    {poetryLock("3", body), "unsupported"},
+		"3.0":                  {poetryLock("3.0", body), "unsupported"},
+		"0.999":                {poetryLock("0.999", body), "unsupported"},
+		"not a version":        {poetryLock("two", body), "unsupported"},
+		"2.1.post1":            {poetryLock("2.1.post1", body), "unmodeled"},
+		"v2.1":                 {poetryLock("v2.1", body), "unmodeled"},
+		"white space":          {poetryLock(" 2.1", body), "unmodeled"},
+		"2.1000":               {poetryLock("2.1000", body), "unmodeled"},
+		"five numbers":         {poetryLock("2.1.0.0.0", body), "unmodeled"},
+		"1.0":                  {poetryLock("1.0", body), "read"},
 		"1.0 shared files": {poetryLock("1.0", poetryPackage("requests", "2.32.3", `category = "main"`)) +
 			"[metadata.files]\nrequests = [{file = \"requests-2.32.3.tar.gz\", hash = \"" + sdistHash +
 			"\"}]\n", "read"},
@@ -895,6 +916,8 @@ func TestPoetryVersions(t *testing.T) {
 			got = "malformed"
 		case result.Unsupported:
 			got = "unsupported"
+		case result.FormUnmodeled:
+			got = "unmodeled"
 		}
 		if got != testCase.want {
 			t.Errorf("%s: %s, want %s", name, got, testCase.want)
@@ -910,9 +933,9 @@ func TestPoetryVersions(t *testing.T) {
 		}
 		entry, listed := byName(result)["requests@2.32.3"]
 		if !listed || len(result.Entries) != 1 || entry.LockfileVersion != version ||
-			!slices.Equal(entry.Hashes, hashes) {
-			t.Errorf("%s: %+v, want requests@2.32.3 from lock-version %s with its hash", name,
-				result, version)
+			!validLockfileVersion(version) || !slices.Equal(entry.Hashes, hashes) {
+			t.Errorf("%s: %+v, want requests@2.32.3 from lock-version %s, reported, with its hash",
+				name, result, version)
 		}
 	}
 }

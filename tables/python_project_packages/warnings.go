@@ -19,8 +19,8 @@ const (
 	// warnLockfileMisread is a lock file this scan's decoder reads differently from the tool that
 	// reads it (tomlscan.Refusal.Misread).
 	warnLockfileMisread warnCode = "python_lockfile_misread"
-	// warnLockfileFormUnmodeled is a lock file with a value in a form the tool that reads it
-	// accepts and does not write, which this scan does not read.
+	// warnLockfileFormUnmodeled is a lock file with a value in a form the tool that reads it may
+	// accept and does not write, which this scan does not read.
 	warnLockfileFormUnmodeled warnCode = "python_lockfile_form_unmodeled"
 	// warnPipfileTooManyValues, warnPipfileNumberUnreadable, warnPipfileRedefinition and
 	// warnPipfileMisread are a Pipfile this scan refused for a limit, a number its decoder
@@ -63,8 +63,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileMisread: "this lock file has TOML that this scan's decoder does not read as the " +
 		"tool that reads it does, which may accept it, so none of its packages are listed",
 	warnLockfileFormUnmodeled: "this lock file writes a value in a form the tool that reads it " +
-		"accepts and does not write, such as a uv.lock manifest, sdist or wheel written as an " +
-		"array, which this scan does not read, so none of its packages are listed",
+		"may accept and does not write, such as a uv.lock manifest, sdist or wheel written as an " +
+		"array or a poetry.lock lock-version other than one to four numbers of one to three " +
+		"digits, which this scan does not read, so none of its packages are listed",
 	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
 		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
 		"Pipfile before it installs, so its packages are listed from the file as read, without the " +

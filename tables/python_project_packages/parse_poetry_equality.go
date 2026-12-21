@@ -407,7 +407,7 @@ func (keyed *poetryPackages) candidates() []candidate {
 			each.groups = checkedList{dropped: true}
 			each.dependencyType, each.declarationWithheld, each.typeWithheld = "", true, true
 		} else {
-			poetryDependencyType(&each, record.groups, poetryGroupsVersion, record.optional,
+			poetryDependencyType(&each, record.groups, true, record.optional,
 				record.optionalKnown)
 		}
 		found = append(found, each)

@@ -96,9 +96,10 @@ type parseResult struct {
 	// of a dotted key, for which the decoder may drop other keys or array elements. Nothing is
 	// listed from it, and it is neither malformed nor past a limit.
 	Misread bool
-	// FormUnmodeled is a file the tool may read that writes a value in a form the tool accepts and
-	// does not write, which this table does not read, such as a uv.lock `[manifest]`, sdist or
-	// wheel written as an array. Nothing is listed from it.
+	// FormUnmodeled is a file the tool may read that writes a value in a form the tool may accept
+	// and does not write, which this table does not read, such as a uv.lock `[manifest]`, sdist or
+	// wheel written as an array or a poetry.lock lock-version such as `2.1.post1` or `2.1000`.
+	// Nothing is listed from it.
 	FormUnmodeled bool
 	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
 	// tomlscan.MaxValues, tomlscan.MaxDecodeBytes for what the decode would allocate, or
@@ -184,8 +185,8 @@ var (
 		`(?:-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]*))?` +
 		`(?:[-_.]?(dev)[-_.]?([0-9]*))?` +
 		`(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
-	// The format version a lock file declares: one or two numbers.
-	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})?$`)
+	// The format version a lock file declares: one to four numbers.
+	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$`)
 	// scp-like git addresses: user@host:owner/repo or user@host:/path, where the user part may
 	// include a password.
 	scpRe = regexp.MustCompile(`^([^/@]+)@([A-Za-z0-9.-]+):([^/]|/[^/])`)

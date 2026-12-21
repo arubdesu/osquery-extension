@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,16 +14,35 @@ import (
 )
 
 // poetry.lock is TOML that Poetry writes and reads with its `Locker` (src/poetry/packages/
-// locker.py at 2.5.3). Poetry reads a `lock-version` from 1 to below 3 and refuses a file with
-// none. This table reads the versions a Poetry release writes, `Locker._VERSION` at each release
-// tag: 1.0 from Poetry 1.0.10, 1.1 from 1.1 to 1.2, 2.0 from 1.3 to 1.8, and 2.1 from 2.0.
+// locker.py at 2.5.3). `_get_lock_data` parses `lock-version` with poetry-core's `Version.parse`,
+// reads the file when `>=1,<3` allows that version (`_READ_VERSION_RANGE`), and refuses a file
+// with none or with another version. A Poetry release writes 1.0 (Poetry 1.0.10), 1.1 (1.1 to
+// 1.2), 2.0 (1.3 to 1.8) and 2.1 (2.0 and later), `Locker._VERSION` at each release tag.
 
-// poetryVersions are the lock-version values a Poetry release writes.
-var poetryVersions = map[string]struct{}{"1.0": {}, "1.1": {}, "2.0": {}, "2.1": {}}
+// poetryReleaseVersionRe is the lock-version form this table compares: one to four numbers of one
+// to three ASCII digits joined by dots, the form validLockfileVersion reports.
+var poetryReleaseVersionRe = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}$`)
 
-// poetryGroupsVersion is the first lock-version that writes each package's `groups`, which Poetry
-// then requires (`Locker.locked_packages`).
-const poetryGroupsVersion = "2.1"
+// poetryLockVersion reads a lock-version as Poetry 2.5.3 does. read is whether `_get_lock_data`
+// reads the file, and groups whether `is_locked_groups_and_markers` then reads each package's
+// `groups`, which it does for a version at or above 2.1. poetry-core 2.5.0 compares a version of
+// numbers only by its numbers with trailing zeros dropped (`Release._compare_key` in
+// src/poetry/core/version/pep440/segments.py), so `2.1.0` is read as 2.1 and `1.2` as 1.1 is.
+// unmodeled is whether the version is in another form `Version.parse` may read, such as
+// `2.1.post1`, `v2.1` or one with white space around it, which this table does not compare.
+func poetryLockVersion(version string) (read, groups, unmodeled bool) {
+	if !poetryReleaseVersionRe.MatchString(version) {
+		parsed, _ := poetryPackageVersion(version)
+		return false, false, parsed
+	}
+	var numbers [4]int
+	for index, part := range strings.Split(version, ".") {
+		numbers[index], _ = strconv.Atoi(part)
+	}
+	read = numbers[0] >= 1 && numbers[0] < 3
+	groups = numbers[0] > 2 || (numbers[0] == 2 && numbers[1] >= 1)
+	return read, groups, false
+}
 
 // poetryMainGroup is the group Poetry installs by default. Poetry defines every other group as one
 // only development needs, and the `category` Poetry 1.4 and earlier wrote names it too.
@@ -33,8 +53,8 @@ const poetryMainGroup = "main"
 var poetryNoFiles = map[string]struct{}{"git": {}, "directory": {}, "url": {}}
 
 // parsePoetry parses a poetry.lock. A file that is not TOML, or that Poetry fails to read, is
-// malformed, and one whose lock-version is missing or not one a Poetry release writes is
-// unsupported.
+// malformed, one whose lock-version is missing or one Poetry refuses is unsupported, and one whose
+// lock-version is in a form this table does not compare is unmodeled (poetryLockVersion).
 func parsePoetry(data []byte) parseResult {
 	result, _ := parsePoetryLegacy(data)
 	return result
@@ -66,7 +86,11 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 	if !ok {
 		return malformed, legacy
 	}
-	if _, known := poetryVersions[version]; !known {
+	read, lockedGroups, unmodeled := poetryLockVersion(version)
+	switch {
+	case unmodeled:
+		return parseResult{FormUnmodeled: true}, legacy
+	case !read:
 		return parseResult{Unsupported: true}, legacy
 	}
 	// lock-version 1.0 and 1.1 keep each package's files under [metadata.files], keyed by name.
@@ -86,7 +110,7 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 		case string, map[string]any:
 			ok = !pythonTrue(typed)
 		case bool, int64, float64:
-			ok = !pythonTrue(typed) && version != poetryGroupsVersion
+			ok = !pythonTrue(typed) && !lockedGroups
 		}
 		if !ok {
 			return malformed, legacy
@@ -131,12 +155,12 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 		if !budget.record() {
 			break
 		}
-		record, ok := readPoetryPackage(table, version, &cache, &emptiness, forms)
+		record, ok := readPoetryPackage(table, lockedGroups, &cache, &emptiness, forms)
 		if !ok {
 			return malformed, legacy
 		}
 		legacy.note(table, record.found)
-		if version == poetryGroupsVersion {
+		if lockedGroups {
 			pending = append(pending, pendingRecord{record, table})
 			continue
 		}
@@ -179,7 +203,7 @@ func parsePoetryLegacy(data []byte) (parseResult, poetryLegacySources) {
 // `optional`, `files` and the source's other fields without checking them
 // (`Locker._get_locked_package`) and never reads `category`, so a value of another type is
 // read past, and the column it would give is withheld and counted.
-func readPoetryPackage(table map[string]any, version string,
+func readPoetryPackage(table map[string]any, lockedGroups bool,
 	cache *poetrySharedFiles, emptiness *int64, forms map[string]uint8) (poetryRecord, bool) {
 	var record poetryRecord
 	found := &record.found
@@ -236,7 +260,7 @@ func readPoetryPackage(table map[string]any, version string,
 		}
 		if pythonTrue(sourceTable["type"]) && (poetryUnhashable(sourceTable["type"]) ||
 			poetryUnhashable(sourceTable["url"]) || poetryUnhashable(sourceTable["subdirectory"])) {
-			if version == poetryGroupsVersion {
+			if lockedGroups {
 				return record, false
 			}
 			found.unchecked = true
@@ -291,7 +315,7 @@ func readPoetryPackage(table map[string]any, version string,
 		found.name, found.version)
 	var groups []string
 	categoryKnown := true
-	if version == poetryGroupsVersion {
+	if lockedGroups {
 		if groups, ok = poetryGroups(table["groups"]); !ok ||
 			!poetryMarkers(table["markers"], groups) {
 			return record, false
@@ -303,7 +327,7 @@ func readPoetryPackage(table map[string]any, version string,
 		}
 	}
 	record.groups, record.optional, record.optionalKnown = groups, optional, optionalKnown
-	poetryDependencyType(found, groups, version, optional, optionalKnown)
+	poetryDependencyType(found, groups, lockedGroups, optional, optionalKnown)
 	// A category of another type gives no group this table can report.
 	if !categoryKnown {
 		found.groups = checkedList{dropped: true}
@@ -316,14 +340,14 @@ func readPoetryPackage(table map[string]any, version string,
 // give: prod for the main group, optional for a main-group package Poetry marks optional, dev
 // for any other group, and withheld for a main-group package whose `optional` is not a boolean,
 // which may be prod or optional.
-func poetryDependencyType(found *candidate, groups []string, version string, optional,
+func poetryDependencyType(found *candidate, groups []string, lockedGroups bool, optional,
 	optionalKnown bool) {
 	found.groups = checkGroups(groups)
 	found.dependencyType, found.declarationWithheld, found.typeWithheld = "", false, false
 	// Poetry 2.1 reads groups with `canonicalize_name`, so `Main` is the main group. Python lowers
 	// the dotted capital I to two characters, where Go gives one.
 	main := slices.Contains(groups, poetryMainGroup)
-	if version == poetryGroupsVersion {
+	if lockedGroups {
 		main = slices.ContainsFunc(groups, func(group string) bool {
 			return !strings.Contains(group, "\u0130") && pep503Name(group) == poetryMainGroup
 		})
