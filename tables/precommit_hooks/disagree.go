@@ -417,7 +417,7 @@ func flowMarks(data []byte, regions []region) (marks, colons []int) {
 			inPlain = false
 		case char == ':' && flowValueIndicator(data[offset+1:]):
 			inPlain = false
-		case !strings.ContainsRune(separators, char) && !(char == '?' && opener):
+		case !strings.ContainsRune(separators, char) && (char != '?' || !opener):
 			inPlain = true
 		}
 		opener = strings.ContainsRune(separators+"[{,:", char)
