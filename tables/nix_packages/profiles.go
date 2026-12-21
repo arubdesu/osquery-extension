@@ -125,7 +125,7 @@ func validStoreBase(base string) bool {
 func drvName(name string) (string, string) {
 	for index := 0; index+1 < len(name); index++ {
 		next := name[index+1]
-		if name[index] == '-' && !(next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z') {
+		if name[index] == '-' && (next < 'a' || next > 'z') && (next < 'A' || next > 'Z') {
 			return name[:index], name[index+1:]
 		}
 	}
