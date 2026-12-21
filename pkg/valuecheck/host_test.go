@@ -61,6 +61,24 @@ func TestValidHostPunycode(t *testing.T) {
 	}
 }
 
+// TestValidHostZeroLedPort: with RefuseZeroLedPort a port written with a leading zero is refused
+// under either rule, and without it the port is read as its number.
+func TestValidHostZeroLedPort(t *testing.T) {
+	for host, want := range map[string][2]bool{
+		"example.com:080": {true, false}, "example.com:80": {true, true}, "10.0.0.1:08080": {true, false},
+		"example.com:00": {false, false}, "example.com:0": {false, false},
+	} {
+		for _, url := range []bool{false, true} {
+			plain := ValidHost(host, HostRules{URL: url})
+			refusing := ValidHost(host, HostRules{URL: url, RefuseZeroLedPort: true})
+			if plain != want[0] || refusing != want[1] {
+				t.Errorf("ValidHost(%q, URL %v) = %v, refusing a leading zero %v, want %v", host, url,
+					plain, refusing, want)
+			}
+		}
+	}
+}
+
 // TestValidHostCredential: a host that contains a known credential format is not reported, though
 // it is in hostRe's form.
 func TestValidHostCredential(t *testing.T) {
