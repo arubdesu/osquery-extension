@@ -13,6 +13,9 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // Pipfile.lock is JSON that pipenv writes and reads with `Lockfile.load` (pipenv/utils/lockfile.py
@@ -1754,7 +1757,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		found.location, found.locationOK = resolution{}, false
 	case vcs != "":
 		found.location, found.locationOK = pipenvVCSLocation(entry, vcs, repository, false)
-		found.locationOK = found.locationOK && referenceJoined && credentialFree(reference)
+		found.locationOK = found.locationOK && referenceJoined && valuecheck.CredentialFree(reference)
 		found.identity = vcs + "+" + strconv.Quote(repository) + "\x00" + referenceIdentity + "\x00" +
 			subdirectoryIdentity
 	case (filePresent || pathPresent) && pipenvVCSPrefixed(local) != "":
@@ -2053,7 +2056,7 @@ func malformedJSON(data []byte) (parseResult, bool) {
 	// malformed: when it is valid JSON, the decoder refuses its first token without reading the
 	// rest, and otherwise it has a syntax error.
 	object := bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
-	tooDeep := jsonTooDeep(data)
+	tooDeep := jsonscan.DeeperThan(data, maxJSONDepth)
 	if object && tooDeep {
 		return parseResult{TooManyValues: true, ValueLimit: maxJSONDepth}, true
 	}
@@ -2199,37 +2202,6 @@ func jsonLongIntegers(data []byte) int {
 		}
 	}
 	return count
-}
-
-// jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,
-// skipping brackets inside strings.
-func jsonTooDeep(data []byte) bool {
-	depth, inString, escaped := 0, false, false
-	for _, char := range data {
-		switch {
-		case escaped:
-			escaped = false
-		case inString:
-			switch char {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
-		case char == '"':
-			inString = true
-		case char == '{' || char == '[':
-			depth++
-			if depth > maxJSONDepth {
-				return true
-			}
-		case char == '}' || char == ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-	}
-	return false
 }
 
 // jsonNull reports whether a raw JSON value is absent or null.

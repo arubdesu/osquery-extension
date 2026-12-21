@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // uv.lock is TOML that uv writes and reads with its own schema (`LockWire`, `PackageWire`,
@@ -2651,7 +2652,7 @@ func uvGitQuery(query url.Values) bool {
 			return false
 		}
 		for _, value := range values {
-			if !secretFree(value) || !credentialFree(value) {
+			if !secretFree(value) || !valuecheck.CredentialFree(value) {
 				return false
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // artifactKinds is what a lock file records for the files an install of a registry package uses,
@@ -83,13 +84,14 @@ func uvArchiveKind(path string, backslashSeparates bool) (wheel, sdist, decided 
 var uvPlainFileNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
 // uvFileURL reports whether a registry file's `url` is in the one simple form this table reads
-// as a file uv 0.13.14 fetches: `http://` or `https://` in lowercase, then a host validHost
-// accepts with no user information, and no `:` or `@` anywhere after the host. uv reads any
-// string as the `url` and parses it only when it fetches the file (`UrlString::to_url` in
-// crates/uv-distribution-types/src/file.rs), which fails on a relative or malformed URL
-// (`ToUrlError::InvalidAbsolute`) and on a `:` followed later by `@` in the path or fragment,
-// which `SafeUrl` reads as an ambiguous credential (crates/uv-redacted/src/lib.rs). Every other
-// form is not decided, even one uv fetches, rather than modeled.
+// as a file uv 0.13.14 fetches: `http://` or `https://` in lowercase, then a host
+// valuecheck.ValidHost accepts with pythonHost with no user information, and no `:` or `@`
+// anywhere after the host. uv reads any string as the `url` and parses it only when it fetches
+// the file (`UrlString::to_url` in crates/uv-distribution-types/src/file.rs), which fails on a
+// relative or malformed URL (`ToUrlError::InvalidAbsolute`) and on a `:` followed later by `@` in
+// the path or fragment, which `SafeUrl` reads as an ambiguous credential
+// (crates/uv-redacted/src/lib.rs). Every other form is not decided, even one uv fetches, rather
+// than modeled.
 func uvFileURL(location string) bool {
 	rest, found := strings.CutPrefix(location, "https://")
 	if !found {
@@ -106,7 +108,8 @@ func uvFileURL(location string) bool {
 		return false
 	}
 	parsed, err := url.Parse(location)
-	return err == nil && parsed.Opaque == "" && parsed.User == nil && validHost(parsed.Host)
+	return err == nil && parsed.Opaque == "" && parsed.User == nil &&
+		valuecheck.ValidHost(parsed.Host, pythonHost)
 }
 
 // uvRegistryForm reads a registry source for its artifact kinds, as uv 0.13.14 reads it

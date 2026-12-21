@@ -37,6 +37,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // PythonProjectPackagesColumns returns the table schema. The columns run in the order js_packages
@@ -176,7 +177,7 @@ func publish(r row) map[string]string {
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
 	published["resolved_host"] = ""
-	if validHost(entry.Host) {
+	if valuecheck.ValidHost(entry.Host, pythonHost) {
 		published["resolved_host"] = entry.Host
 	}
 	published["artifact_kinds"] = projectscan.ClosedValue(entry.ArtifactKinds.String(),

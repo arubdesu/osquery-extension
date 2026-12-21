@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // byName indexes a result's entries by name and version.
@@ -48,8 +49,8 @@ func TestGrammars(t *testing.T) {
 	}
 	for host, want := range map[string]bool{"pypi.org": true, "pypi.corp.example.com:8443": true,
 		"PyPI.org": false, "pypi.org:0": false, "-a.org": false, "[::1]": false} {
-		if validHost(host) != want {
-			t.Errorf("validHost(%q) = %v, want %v", host, !want, want)
+		if valuecheck.ValidHost(host, pythonHost) != want {
+			t.Errorf("valuecheck.ValidHost(%q, pythonHost) = %v, want %v", host, !want, want)
 		}
 	}
 }
@@ -2414,8 +2415,8 @@ func TestLeadingZeroPort(t *testing.T) {
 					name, port, result)
 			}
 		}
-		if validHost("example.com:" + port) {
-			t.Errorf("validHost accepts :%s", port)
+		if valuecheck.ValidHost("example.com:"+port, pythonHost) {
+			t.Errorf("valuecheck.ValidHost accepts :%s with pythonHost", port)
 		}
 		if _, _, ok := plainURL("https://example.com:"+port+"/simple", false); ok {
 			t.Errorf("plainURL accepts :%s", port)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // poetry.lock is TOML that Poetry writes and reads with its `Locker` (src/poetry/packages/
@@ -669,7 +670,7 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 	case "git":
 		location, ok := remoteLocation(source.url, nil)
 		location.Kind = kindGit
-		return location, ok && credentialFree(source.reference),
+		return location, ok && valuecheck.CredentialFree(source.reference),
 			poetryIdentityFields(source.kind, source.url, source.subdirectory, source.reference)
 	case "legacy", "url":
 		// Poetry downloads a `url` source with requests (`Executor._download_link`), which

@@ -21,10 +21,12 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/devclients",
+        "//pkg/jsonscan",
         "//pkg/projectscan",
         "//pkg/redact",
         "//pkg/tomlscan",
         "//pkg/utils",
+        "//pkg/valuecheck",
         "@com_github_burntsushi_toml//:toml",
         "@com_github_osquery_osquery_go//plugin/table",
     ],
@@ -60,6 +62,7 @@ go_test(
         "//pkg/testutil",
         "//pkg/tomlscan",
         "//pkg/utils",
+        "//pkg/valuecheck",
         "@com_github_osquery_osquery_go//plugin/table",
     ],
 )

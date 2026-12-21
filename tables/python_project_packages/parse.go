@@ -2,7 +2,6 @@ package python_project_packages
 
 import (
 	"crypto/sha256"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // lockEntry is one package a lock file pins: the name and version the file records, where it is
@@ -129,7 +129,6 @@ const (
 	maxNameLen       = 214
 	maxVersionLen    = 128
 	maxLocationLen   = 2048
-	maxHostLen       = 253
 	maxGroupLen      = 128
 	maxGroupsPerItem = 64
 	// maxHashesPerEntry bounds the hashes one package reports. A package with a wheel for every
@@ -174,8 +173,6 @@ var (
 		`(?:-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]*))?` +
 		`(?:[-_.]?(dev)[-_.]?([0-9]*))?` +
 		`(?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?$`)
-	// A DNS name in lowercase or an IPv4 address, with an optional port.
-	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// The format version a lock file declares: one or two numbers.
 	lockfileVersionRe = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})?$`)
 	// scp-like git addresses: user@host:owner/repo or user@host:/path, where the user part may
@@ -191,28 +188,16 @@ var hashHexLengths = map[string]int{
 	"md5": 32, "sha1": 40, "sha224": 56, "sha256": 64, "sha384": 96, "sha512": 128, "blake2b": 64,
 }
 
-// credentialFree reports whether no value contains a known credential format
-// (redact.ContainsDistinctiveToken). A value that matches is dropped and counted, never reported
-// rewritten.
-func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
-}
-
 // validName reports whether a package name can be reported. The length check runs first, so the
 // grammar and credential checks never scan an oversized value.
 func validName(name string) bool {
-	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // validVersion reports whether a package version can be reported.
 func validVersion(version string) bool {
 	return len(version) <= maxVersionLen && asciiOnly(version) && versionRe.MatchString(version) &&
-		credentialFree(version)
+		valuecheck.CredentialFree(version)
 }
 
 // asciiOnly reports whether text is ASCII, as Go's `(?i)` also matches the Kelvin sign to `k` and
@@ -230,7 +215,7 @@ func asciiOnly(text string) bool {
 // Pipfile.lock accept any name, and PEP 735 group names follow the project name grammar, which
 // this check applies to all three.
 func validGroup(group string) bool {
-	return len(group) <= maxGroupLen && nameRe.MatchString(group) && credentialFree(group)
+	return len(group) <= maxGroupLen && nameRe.MatchString(group) && valuecheck.CredentialFree(group)
 }
 
 // validHash reports whether a file hash can be reported: a known algorithm and a hexadecimal
@@ -240,39 +225,7 @@ func validHash(hash string) bool {
 		return false
 	}
 	match := hashRe.FindStringSubmatch(hash)
-	return match != nil && hashHexLengths[match[1]] == len(match[2]) && credentialFree(hash)
-}
-
-// validHost reports whether a fetch host can be reported as the tools use it: hostRe's characters,
-// each dot-separated label 1 to 63 characters with a letter or digit at both ends, no label that
-// starts with `xn--`, which each tool checks with its own IDNA implementation and can refuse, an
-// address in the dotted-decimal form URL parsers write when the last label is a number, as
-// `127.1` and `0x7f.0.0.1` are read as 127.0.0.1, and a port, when there is one, from 1 to 65535
-// with no leading zero, as urllib3 reads `:080` as port 80 (zeroLedPort).
-func validHost(host string) bool {
-	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
-		return false
-	}
-	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535 ||
-		port[0] == '0') {
-		return false
-	}
-	labels := strings.Split(name, ".")
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.HasPrefix(label, "xn--") {
-			return false
-		}
-	}
-	// A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address.
-	last := labels[len(labels)-1]
-	hexadecimal := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
-	if strings.Trim(last, "0123456789") != "" && !hexadecimal {
-		return true
-	}
-	address, err := netip.ParseAddr(name)
-	return err == nil && address.Is4() && address.String() == name
+	return match != nil && hashHexLengths[match[1]] == len(match[2]) && valuecheck.CredentialFree(hash)
 }
 
 // plainURL reads a URL in the allowlist, the forms uv's URL parser (rust-url) and Poetry's
@@ -281,10 +234,10 @@ func validHost(host string) bool {
 // as the tool uses it, and the parsers decide each other one by rules this table does not port.
 // It is `http`, `https` or `ssh` and `://`, optional user information before an `@`, a user and,
 // for http and https, a password, of plainUserChars and not empty, a host of lowercase ASCII
-// letters, digits, `-` and `.` whose last label starts with a letter and that validHost accepts,
-// so no `%`, IDNA label or IP address, a port with no leading zero that is not the scheme's
-// default, and a path of plainPathChars from a `/`, with no `//` and no dot segment, or `file:///`
-// and such a path, with no host. When extras is true a query and a fragment of plainExtraChars,
+// letters, digits, `-` and `.` whose last label starts with a letter and that valuecheck.ValidHost
+// accepts with pythonHost, so no `%`, IDNA label or IP address, a port with no leading zero that is
+// not the scheme's default, and a path of plainPathChars from a `/`, with no `//` and no dot
+// segment, or `file:///` and such a path, with no host. When extras is true a query and a fragment of plainExtraChars,
 // with a `%` only before two hexadecimal digits, may follow, the forms uv reads a git commit and
 // reference from.
 func plainURL(location string, extras bool) (scheme, host string, ok bool) {
@@ -330,7 +283,7 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 	}
 	last := name[strings.LastIndexByte(name, '.')+1:]
 	if strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" || last == "" ||
-		last[0] < 'a' || last[0] > 'z' || !validHost(authority) {
+		last[0] < 'a' || last[0] > 'z' || !valuecheck.ValidHost(authority, pythonHost) {
 		return "", "", false
 	}
 	return scheme, authority, true
@@ -378,7 +331,7 @@ func plainEscapes(text string) bool {
 
 // validLockfileVersion reports whether a declared format version can be reported.
 func validLockfileVersion(version string) bool {
-	return lockfileVersionRe.MatchString(version) && credentialFree(version)
+	return lockfileVersionRe.MatchString(version) && valuecheck.CredentialFree(version)
 }
 
 // resolution is what a lock file's fetch location says: how the package is fetched and the host
@@ -412,7 +365,7 @@ func remoteLocation(raw string, allowQuery func(url.Values) bool) (resolution, b
 		}
 		return resolution{}, false
 	}
-	clean := credentialFree(raw)
+	clean := valuecheck.CredentialFree(raw)
 	scheme, _, hasScheme := strings.Cut(raw, ":")
 	scheme = strings.ToLower(scheme)
 	// A URL with `//` never matches, as the user part has no `/`. A `file:` value is a URL even
@@ -528,19 +481,24 @@ func urlAuthority(location string) string {
 // localLocation is a path on this disk, which reports a kind and no host, and is ok unless it is
 // longer than this table reads or has a known credential format.
 func localLocation(raw string) (resolution, bool) {
-	return resolution{Kind: kindLocal}, len(raw) <= maxLocationLen && credentialFree(raw)
+	return resolution{Kind: kindLocal}, len(raw) <= maxLocationLen && valuecheck.CredentialFree(raw)
 }
 
 // secretFree reports whether the broad credential check, redact.Secret, leaves a part unchanged.
 func secretFree(part string) bool { return redact.Secret(part) == part }
 
-// locate builds the resolution for a host. A host that fails its check, an uppercase one or an
-// IPv6 literal included, is left out and counted, and the kind is still reported.
+// pythonHost reads a fetch host as the URL parsers of uv, Poetry and pip do: a host whose last
+// label is a number is an IPv4 address, reported only in its dotted-decimal form, a label starting
+// `xn--` is refused, as each tool checks it with its own IDNA implementation and can refuse it, and
+// so is a port written with a leading zero, as urllib3 reads `:080` as port 80 (zeroLedPort).
+var pythonHost = valuecheck.HostRules{URL: true, RefuseZeroLedPort: true}
+
+// locate builds the resolution for a host. A host that fails its check (valuecheck.Locate), an
+// uppercase one or an IPv6 literal included, is left out and counted, and the kind is still
+// reported.
 func locate(kind, host string, clean bool) (resolution, bool) {
-	if !validHost(host) {
-		return resolution{Kind: kind}, false
-	}
-	return resolution{Kind: kind, Host: host}, clean
+	host, ok := valuecheck.Locate(host, clean, pythonHost)
+	return resolution{Kind: kind, Host: host}, ok
 }
 
 // candidate is what a format's parser read for one entry, with its hashes and groups already
