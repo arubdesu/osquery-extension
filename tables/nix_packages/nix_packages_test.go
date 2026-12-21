@@ -282,8 +282,8 @@ func TestProfileLinkFindings(t *testing.T) {
 	for _, want := range []string{
 		"manifest.nix: this profile's generation has a manifest.nix",
 		"manifest.json: this manifest.json declares a version outside 1 to 3",
-		"such as one naming another profile, so they are not listed [count=1]",
-		"does not name a store path, so they are not listed [count=1]",
+		"such as a relative one, so they are not listed [count=1]",
+		"naming a generation link that does not exist, so they are not listed [count=1]",
 		"store other than /nix/store, which this table does not read, so they are not listed [count=1]",
 	} {
 		if !strings.Contains(joined, want) {
@@ -292,23 +292,61 @@ func TestProfileLinkFindings(t *testing.T) {
 	}
 }
 
-// TestGenerationNestedInStore: a generation link naming a path inside a store path is counted as
-// one that does not name a store path, as parseStorePath refuses a path whose parent is not the
-// store, and not as a generation in another store.
-func TestGenerationNestedInStore(t *testing.T) {
-	nixRoot(t)
-	home := filepath.Join(t.TempDir(), "alice")
-	dir := filepath.Join(home, homeProfilesRel)
-	generationIn(t, dir, "profile", 1, filepath.Join("0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-outer",
-		"1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-inner"), "")
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if generations := bySource(rows, sourceGeneration); len(generations) != 0 {
-		t.Errorf("generation rows = %v", generations)
-	}
-	joined := strings.Join(warnings(rows), "\n")
-	if !strings.Contains(joined, "does not name a store path, so they are not listed [count=1]") ||
-		strings.Contains(joined, "store other than /nix/store") {
-		t.Errorf("warnings:\n%s", joined)
+// TestGenerationLinkWrittenAnotherWay: a generation link Nix does not write but the kernel can
+// still resolve to a store path, such as one naming a path inside a store path, a relative,
+// doubled-separator or trailing-separator target, or a link to another link, and a generation
+// entry that is a directory, are counted as unmodeled, not as malformed or in another store, and
+// not listed.
+func TestGenerationLinkWrittenAnotherWay(t *testing.T) {
+	const base = "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile"
+	for name, target := range map[string]func(dir, storePath string) string{
+		"inside a store path": func(_, storePath string) string {
+			return filepath.Join(storePath, "1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-inner")
+		},
+		"doubled separator":  func(_, _ string) string { return storeDir + "//" + base },
+		"trailing separator": func(_, storePath string) string { return storePath + "/" },
+		"relative": func(dir, storePath string) string {
+			relative, err := filepath.Rel(dir, storePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return relative
+		},
+		"link to a link": func(dir, storePath string) string {
+			alias := filepath.Join(filepath.Dir(dir), "alias")
+			symlink(t, storePath, alias)
+			return alias
+		},
+		"directory": func(dir, _ string) string {
+			if err := os.MkdirAll(filepath.Join(dir, "profile-1-link"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nixRoot(t)
+			home := filepath.Join(t.TempDir(), "alice")
+			dir := filepath.Join(home, homeProfilesRel)
+			storePath := filepath.Join(storeDir, base)
+			testutil.WriteFile(t, filepath.Join(storePath, manifestFile), profileManifest())
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if link := target(dir, storePath); link != "" {
+				symlink(t, link, filepath.Join(dir, "profile-1-link"))
+			}
+			symlink(t, "profile-1-link", filepath.Join(dir, "profile"))
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			if generations, packages := bySource(rows, sourceGeneration), bySource(rows, sourceProfile); len(generations)+len(packages) != 0 {
+				t.Errorf("generation rows %v, package rows %v, want none", generations, packages)
+			}
+			joined := strings.Join(warnings(rows), "\n")
+			if !strings.Contains(joined, "such as a relative one, so they are not listed [count=1]") ||
+				strings.Contains(joined, "does not exist") || strings.Contains(joined, "store other than /nix/store") {
+				t.Errorf("warnings:\n%s", joined)
+			}
+		})
 	}
 }
 
@@ -422,7 +460,7 @@ func TestSystemProfiles(t *testing.T) {
 	}
 	joined := strings.Join(warnings(rows), "\n")
 	if !strings.Contains(joined, "per-user Nix profiles are not listed because the directory's name is not an account in the roster") ||
-		!strings.Contains(joined, "such as one naming another profile, so they are not listed [count=1]") {
+		!strings.Contains(joined, "such as a relative one, so they are not listed [count=1]") {
 		t.Errorf("warnings = %s", joined)
 	}
 	// A user constraint reads only that account's per-user directory.

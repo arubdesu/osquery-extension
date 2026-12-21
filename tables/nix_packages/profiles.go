@@ -396,12 +396,19 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 			Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}}}, false
 	}
 	storeBase := filepath.Base(generationTarget)
-	// parseStorePath in src/libstore/store-dir-config.cc refuses a path whose parent is not the
-	// store, so a path inside a store path names no store path rather than one in another store.
+	// addPermRoot in src/libstore/indirect-root-store.cc writes a generation link as the absolute
+	// store path printStorePath gives. A generation link that does not exist leaves nothing for
+	// Nix to read. An entry that is not a link, such as a directory, and a link written in another
+	// form, such as a relative target, a doubled `/`, a path inside a store path or a link to
+	// another link, can still reach a store path through the kernel's link resolution, which
+	// ProfileManifest in src/nix/profile.cc and PATH lookups use, so they are unmodeled.
 	switch {
+	case err != nil && !errors.Is(err, syscall.EINVAL):
+		tally.malformedLinks++
+		return nil, false
 	case err != nil, !filepath.IsAbs(generationTarget), filepath.Clean(generationTarget) != generationTarget,
 		!validStoreBase(storeBase), strings.HasPrefix(filepath.Dir(generationTarget), storeDir+"/"):
-		tally.malformedLinks++
+		tally.unmodeledLinks++
 		return nil, false
 	case filepath.Dir(generationTarget) != storeDir:
 		tally.storeElsewhere++

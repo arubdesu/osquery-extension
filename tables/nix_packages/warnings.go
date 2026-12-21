@@ -78,11 +78,12 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnProfileDirUnreadable: "this Nix profiles directory could not be read, or is stored on a " +
 		"filesystem this account's home is not on, so its profiles are not listed, or a link in it " +
 		"could not be read, so the profile that link belongs to is not listed",
-	warnProfileLinkMalformed: "profiles in this directory have a generation link that is missing " +
-		"or does not name a store path, so they are not listed",
+	warnProfileLinkMalformed: "profiles in this directory have a profile link naming a generation " +
+		"link that does not exist, so they are not listed",
 	warnProfileLinkUnmodeled: "profiles in this directory have a profile link that does not name " +
 		"a generation link beside it in the form Nix writes, such as one naming another profile, " +
-		"so they are not listed",
+		"or a generation link that is not a link to a store path written as the absolute path Nix " +
+		"writes, such as a relative one, so they are not listed",
 	warnStoreDirUnmodeled: "profiles in this directory name a generation in a store other than " +
 		"/nix/store, which this table does not read, so they are not listed",
 	warnProfilesTruncated: "this Nix profiles directory has more entries or profiles than this " +
