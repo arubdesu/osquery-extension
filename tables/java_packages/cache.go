@@ -258,6 +258,11 @@ func (scan *cacheScan) readHashes(rel string, base packageEntry) bool {
 		if scan.listed(err, links, truncated, maxFiles) {
 			short = true
 		}
+		// Gradle stores one file in a SHA-1 folder. A marker past the cap could name any file the
+		// listing reached, so a folder past its cap lists none of its files.
+		if truncated {
+			continue
+		}
 		sha1 := strings.Repeat("0", 40-len(hash)) + hash
 		for _, name := range files {
 			if strings.HasSuffix(name, inProgressSuffix) {
@@ -343,8 +348,9 @@ func listDirectories(base, rel string, readLimit int) ([]string, int, bool, erro
 	return listEntries(base, rel, readLimit, true)
 }
 
-// listRegularFiles lists the regular files directly inside rel, which is relative to base, as
-// listEntries does. A directory is skipped, as Gradle stores none in a SHA-1 folder.
+// listRegularFiles lists the regular files directly inside rel, which is relative to base, and
+// every entry with an in-progress marker's name whatever its type, as listEntries does. A
+// directory is skipped, as Gradle stores none in a SHA-1 folder.
 func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, error) {
 	return listEntries(base, rel, readLimit, false)
 }
@@ -363,8 +369,10 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 	return kind
 }
 
-// listEntries lists the directories, or the regular files, directly inside rel, which is
-// relative to base, sorted. At most readLimit entries are read, and truncated reports that the
+// listEntries lists the directories, or the regular files and the in-progress markers, directly
+// inside rel, which is relative to base, sorted. A marker is any entry whose name ends in
+// inProgressSuffix, of any type, as Gradle asks only whether a path with the marker's name exists
+// (DefaultPathKeyFileStore.isInProgressFile at v9.9.4). At most readLimit entries are read, and truncated reports that the
 // directory held more. Each entry's type is the one the directory listing gives, without a stat
 // of the entry, so an entry the scan cannot stat is still counted. links counts the symbolic
 // links and the entries that are neither a file nor a directory, such as a Windows junction, a
@@ -394,6 +402,10 @@ func listEntries(base, rel string, readLimit int, dirs bool) (names []string, li
 		entries, truncated = entries[:readLimit], true
 	}
 	for _, entry := range entries {
+		if !dirs && strings.HasSuffix(entry.Name(), inProgressSuffix) {
+			names = append(names, entry.Name())
+			continue
+		}
 		switch kind := entryType(entry); {
 		case kind == fs.ModeDir && dirs, kind.IsRegular() && !dirs:
 			names = append(names, entry.Name())

@@ -60,6 +60,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"lock ID grammar, more numerous than this table reports, or contain a known credential " +
 		"format, so configurations is empty on those packages' rows",
 	warnEntriesTruncated: "this lock file lists more packages, or a folder in this Gradle " +
-		"cache has more entries, than this scan reads, so packages past the limit are not " +
-		"listed, and the rows of that file or folder are incomplete",
+		"cache has more entries, than this scan reads, so packages past the limit, and every " +
+		"file in a SHA-1 folder past it, are not listed, and the rows of that file or folder " +
+		"are incomplete",
 })

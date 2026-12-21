@@ -94,7 +94,8 @@ func TestCacheRowsAbsentIsSilent(t *testing.T) {
 }
 
 // TestCacheRowsMarkShortFoldersIncomplete: a name outside the grammar and a listing past its cap
-// are each a finding, and only the rows of the folders that contain them are incomplete.
+// are each a finding, and only the rows of the folders that contain them are incomplete. A SHA-1
+// folder past its cap lists none of its files.
 func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 	home := t.TempDir()
 	cacheFile(t, home, "good", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
@@ -111,8 +112,7 @@ func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 		completeByGroup[group] = append(completeByGroup[group], strings.HasSuffix(line, " true"))
 	}
 	if !slices.Equal(completeByGroup["good"], []bool{true}) ||
-		!slices.Equal(completeByGroup["other"], []bool{false}) || len(completeByGroup["wide"]) != maxFiles ||
-		slices.Contains(completeByGroup["wide"], true) {
+		!slices.Equal(completeByGroup["other"], []bool{false}) || len(completeByGroup["wide"]) != 0 {
 		t.Errorf("completeness by group = %v", completeByGroup)
 	}
 	if want := []string{string(warnEntriesTruncated), string(warnEntriesDropped)}; !slices.Equal(findings, want) {
@@ -238,6 +238,31 @@ func TestCacheRowsWithholdInProgressFiles(t *testing.T) {
 		if r.Warning.Code == warnCacheInProgress && r.Warning.Count != 1 {
 			t.Errorf("count = %d, want 1", r.Warning.Count)
 		}
+	}
+}
+
+// TestCacheRowsWithholdFilesAnyMarkerNames: a marker that is a directory still withholds the file
+// it names, as Gradle asks only whether the marker's path exists, and a SHA-1 folder past its cap
+// lists none of its files, as a marker past the cap could name any of them.
+func TestCacheRowsWithholdFilesAnyMarkerNames(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, filepath.Join("m-1.jar"+inProgressSuffix, "x"))
+	cacheFile(t, home, "g", "m", "2", jarSHA1Dir, "m-2.jar")
+	listed, findings := cacheSummary(cacheRows(homeScope(home), nil, nil))
+	want := []string{"g:m:2 m-2.jar " + jarSHA1Dir + " true"}
+	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheInProgress)}) {
+		t.Errorf("directory marker: rows = %q, findings %q, want %q", listed, findings, want)
+	}
+	original := listFiles
+	t.Cleanup(func() { listFiles = original })
+	listFiles = func(base, rel string, limit int) ([]string, int, bool, error) {
+		names, links, _, err := original(base, rel, limit)
+		return names, links, true, err
+	}
+	listed, findings = cacheSummary(cacheRows(homeScope(home), nil, nil))
+	if listed != nil || !slices.Equal(findings, []string{string(warnEntriesTruncated)}) {
+		t.Errorf("SHA-1 folders past the cap: rows = %q, findings %q, want none", listed, findings)
 	}
 }
 
