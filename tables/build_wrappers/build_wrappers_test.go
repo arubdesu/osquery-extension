@@ -255,6 +255,33 @@ optionally ${maven.home}/lib/ext/*.jar
 load       ${maven.home}/lib/*.jar
 `, "\n", "\r\n")
 
+// withMavenClassPath adds the directories a stock Maven 3.9 distribution has and Maven requires
+// on its class path, boot with the launcher jar and conf/logging, beside each bin/m2.conf in
+// layout that has neither under it, and returns layout.
+func withMavenClassPath(t *testing.T, layout map[string]string) map[string]string {
+	t.Helper()
+	var homes []string
+	for rel := range layout {
+		if home, found := strings.CutSuffix(rel, "bin/m2.conf"); found {
+			homes = append(homes, home)
+		}
+	}
+	launcher := jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
+	for _, home := range homes {
+		for dir, file := range map[string][2]string{
+			"boot":         {"plexus-classworlds-2.9.0.jar", launcher},
+			"conf/logging": {"simplelogger.properties", "org.slf4j.simpleLogger.defaultLogLevel=info\n"},
+		} {
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(layout)), func(rel string) bool {
+				return rel == home+dir || strings.HasPrefix(rel, home+dir+"/")
+			}) {
+				layout[home+dir+"/"+file[0]] = file[1]
+			}
+		}
+	}
+	return layout
+}
+
 // gradleLib is the lib directory of an extracted Gradle distribution: the launcher jar, and a
 // base-services jar whose receipt states version.
 func gradleLib(t *testing.T, dir, base, version string) map[string]string {
@@ -307,7 +334,7 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 	} {
 		maps.Copy(layout, lib)
 	}
-	homeLayout(t, home, layout)
+	homeLayout(t, home, withMavenClassPath(t, layout))
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var got []string
 	for _, r := range listed(rows) {
@@ -500,7 +527,7 @@ func homeRowsIn(t *testing.T, home string, columns ...string) ([]string, string)
 func TestMavenLayouts(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
-	got, _ := homeRows(t, map[string]string{
+	got, _ := homeRows(t, withMavenClassPath(t, map[string]string{
 		// The jar's one directory is named bin, and its files state 3.9.6.
 		m + "apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin.zip":                  "zip",
 		m + "apache-maven-3.9.6-bin/1a1a1a1a/bin/lib/maven-core-3.9.6.jar":                core("3.9.6"),
@@ -523,7 +550,7 @@ func TestMavenLayouts(t *testing.T) {
 		// An mvnd distribution the only-script mvnw moved into place.
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/bin/mvnd.sh": "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/mvn/bin":     "/",
-	}, "distribution_name", "distribution_hash", "distribution_version", "installed", "scan_complete")
+	}), "distribution_name", "distribution_hash", "distribution_version", "installed", "scan_complete")
 	// A name outside the official rule, such as corp-maven or the tar.gz directory
 	// apache-maven-3.9.6-bin.tar, is not reported, so its row is incomplete.
 	want := []string{
@@ -1076,7 +1103,7 @@ func TestCaseOfMarkerAndCommand(t *testing.T) {
 // Maven.
 func TestMvndLayouts(t *testing.T) {
 	m := ".m2/wrapper/dists/"
-	got, _ := homeRows(t, map[string]string{
+	got, _ := homeRows(t, withMavenClassPath(t, map[string]string{
 		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/bin/mvn":              "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-linux-amd64/394eba24/lib":                  "/",
 		m + "maven-mvnd-corp-linux-amd64/1a0b0c0d/bin/mvnd.sh":           "#!/bin/sh",
@@ -1085,7 +1112,7 @@ func TestMvndLayouts(t *testing.T) {
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/bin/m2.conf": stockM2Conf,
-	}, "distribution_hash", "tool", "version", "distribution_version", "installed")
+	}), "distribution_hash", "tool", "version", "distribution_version", "installed")
 	want := []string{"1a0b0c0d mvnd   ", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1267,6 +1294,62 @@ func TestMavenClassPathCopies(t *testing.T) {
 	}
 }
 
+// TestMavenClassPathDirectories: with no boot directory, or no launcher jar in it, mvn passes its
+// unexpanded glob as the class path, mvn.cmd keeps CLASSWORLDS_JAR from the environment and the
+// wrapper jar throws, and with no conf/logging or no lib, ConfigurationParser throws, so the
+// version is unreported, as it is when conf is a file. m2.conf loads the lib/ext directories
+// optionally, so with none of them, or only lib/ext, the version is reported.
+func TestMavenClassPathDirectories(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	layout := map[string]string{}
+	stock := func(hash string, coreJar bool) string {
+		home := m + hash + "/apache-maven-3.9.6/"
+		layout[m+hash+"/apache-maven-3.9.6-bin.zip"] = "zip"
+		if coreJar {
+			layout[home+"lib/maven-core-3.9.6.jar"] = jarWith(t, mavenBuildEntry, "version=3.9.6\n")
+		}
+		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = jarWith(t,
+			"org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
+		layout[home+"boot/plexus-classworlds.license"] = "license"
+		layout[home+"bin/m2.conf"] = stockM2Conf
+		for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
+			layout[home+dir+"README.txt"] = "readme"
+		}
+		return home
+	}
+	stock("1a1a1a1a", true)
+	home := stock("2b2b2b2b", true)
+	delete(layout, home+"boot/plexus-classworlds-2.9.0.jar")
+	delete(layout, home+"boot/plexus-classworlds.license")
+	delete(layout, stock("3c3c3c3c", true)+"boot/plexus-classworlds-2.9.0.jar")
+	delete(layout, stock("4d4d4d4d", true)+"conf/logging/simplelogger.properties")
+	home = stock("5e5e5e5e", true)
+	delete(layout, home+"conf/logging/simplelogger.properties")
+	layout[home+"conf"] = "not a directory"
+	home = stock("6f6f6f6f", true)
+	for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
+		delete(layout, home+dir+"README.txt")
+	}
+	home = stock("7a7a7a7a", true)
+	for _, dir := range []string{"lib/ext/redisson/", "lib/ext/hazelcast/"} {
+		delete(layout, home+dir+"README.txt")
+	}
+	home = stock("8b8b8b8b", false)
+	for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
+		delete(layout, home+dir+"README.txt")
+	}
+	got, warns := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "scan_complete")
+	want := []string{"1a1a1a1a 3.9.6 3.9.6 1", "2b2b2b2b 3.9.6  0", "3c3c3c3c 3.9.6  0", "4d4d4d4d 3.9.6  0",
+		"5e5e5e5e 3.9.6  0", "6f6f6f6f 3.9.6 3.9.6 1", "7a7a7a7a 3.9.6 3.9.6 1", "8b8b8b8b 3.9.6  0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=5]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting five distributions", warns)
+	}
+}
+
 // TestMavenConf: every Maven runner reads bin/m2.conf, which states the class path, so the version
 // is reported only when the file has the stock 3.9 lines as ConfigurationParser reads them,
 // whatever its line ends, blank and comment lines, and spaces and tabs around a line. Another
@@ -1276,6 +1359,7 @@ func TestMavenClassPathCopies(t *testing.T) {
 func TestMavenConf(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
+	launcher := jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
 	layout := map[string]string{".m2/ext/override.jar": copyJar}
 	dist := func(version, hash, conf string) string {
 		root := m + "apache-maven-" + version + "-bin/" + hash + "/"
@@ -1283,6 +1367,7 @@ func TestMavenConf(t *testing.T) {
 		layout[root+"apache-maven-"+version+"-bin.zip"] = "zip"
 		layout[home+"lib/maven-core-"+version+".jar"] = jarWith(t, mavenBuildEntry, "version="+version+"\n")
 		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = launcher
 		if conf != "" {
 			layout[home+"bin/m2.conf"] = conf
 		}
@@ -1325,15 +1410,17 @@ func TestMavenCoreJarInTheReadCap(t *testing.T) {
 	home := ".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/"
 	build := "version=3.9.6\n"
 	core := jarWith(t, mavenBuildEntry, build)
+	launcher := jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
 	layout := map[string]string{
 		home + "apache-maven-3.9.6-bin.zip":                              "zip",
 		home + "apache-maven-3.9.6/lib/maven-core-3.9.6.jar":             core,
 		home + "apache-maven-3.9.6/conf/logging/simplelogger.properties": "org.slf4j.simpleLogger.defaultLogLevel=info\n",
+		home + "apache-maven-3.9.6/boot/plexus-classworlds-2.9.0.jar":    launcher,
 		home + "apache-maven-3.9.6/bin/m2.conf":                          stockM2Conf,
 	}
 	saved := maxClassPathBytes
 	t.Cleanup(func() { maxClassPathBytes = saved })
-	all := int64(len(core) + len(build) + len(stockM2Conf))
+	all := int64(len(core) + len(build) + len(stockM2Conf) + len(launcher))
 	for limit, want := range map[int64]string{all: "1a1a1a1a 3.9.6 1", all - 1: "1a1a1a1a  0"} {
 		maxClassPathBytes = limit
 		if got, _ := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete"); strings.Join(got, "\n") != want {
@@ -1357,6 +1444,8 @@ func TestMavenCoreJarOtherNames(t *testing.T) {
 		layout[m+hash+"/apache-maven-3.9.6-bin.zip"] = "zip"
 		layout[home+"lib/maven-embedder-3.9.6.jar"] = jarWith(t, "org/apache/maven/cli/MavenCli.class", "class")
 		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = jarWith(t,
+			"org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
 		if coreName != "" {
 			layout[home+"lib/"+coreName] = build
 		}
@@ -1652,7 +1741,7 @@ func TestMavenTimestampedSnapshotHome(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	snapshot := "apache-maven-4.1.0-20250710.120440-1"
 	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
-	got, found := homeRows(t, map[string]string{
+	got, found := homeRows(t, withMavenClassPath(t, map[string]string{
 		m + snapshot + "/1a1a1a1a/bin/mvn":                                                           "#!/bin/sh",
 		m + snapshot + "/1a1a1a1a/lib/maven-core-4.1.0-SNAPSHOT.jar":                                 core("4.1.0-SNAPSHOT"),
 		m + snapshot + "/1a1a1a1a/bin/m2.conf":                                                       stockM2Conf,
@@ -1661,7 +1750,7 @@ func TestMavenTimestampedSnapshotHome(t *testing.T) {
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/bin/m2.conf":                       stockM2Conf,
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                           "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.0.0-SNAPSHOT.jar":                                 core("4.0.0-SNAPSHOT"),
-	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	}), "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
 	want := []string{"1a1a1a1a 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT  0",
 		"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c    0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
@@ -1677,13 +1766,13 @@ func TestMavenTimestampedSnapshotJarName(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	snapshot := "apache-maven-4.1.0-20250710.120440-1"
 	core := jarWith(t, mavenBuildEntry, "version=4.1.0-SNAPSHOT\n")
-	got, found := homeRows(t, map[string]string{
+	got, found := homeRows(t, withMavenClassPath(t, map[string]string{
 		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                               "zip",
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250710.120440-1.jar": core,
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/bin/m2.conf":                                stockM2Conf,
 		m + snapshot + "-bin/3c3c3c3c/" + snapshot + "-bin.zip":                                               "zip",
 		m + snapshot + "-bin/3c3c3c3c/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250711.000000-2.jar": core,
-	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	}), "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
 	want := []string{"2b2b2b2b 4.1.0-20250710.120440-1 4.1.0-SNAPSHOT 1 1", "3c3c3c3c   1 0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
 		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=1]") {
@@ -1698,7 +1787,7 @@ func TestMavenTimestampedSnapshotsDiffer(t *testing.T) {
 	snapshot := "apache-maven-4.1.0-20250710.120440-1"
 	other := "4.1.0-20250711.000000-2"
 	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
-	got, found := homeRows(t, map[string]string{
+	got, found := homeRows(t, withMavenClassPath(t, map[string]string{
 		m + snapshot + "/1a1a1a1a/bin/mvn":                                                          "#!/bin/sh",
 		m + snapshot + "/1a1a1a1a/lib/maven-core-" + other + ".jar":                                 core(other),
 		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                     "zip",
@@ -1706,7 +1795,7 @@ func TestMavenTimestampedSnapshotsDiffer(t *testing.T) {
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                          "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.1.0-20250710.120440-1.jar":                       core("4.1.0-20250710.120440-1"),
 		m + snapshot + "/3c3c3c3c/bin/m2.conf":                                                      stockM2Conf,
-	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
+	}), "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
 	want := []string{"1a1a1a1a    0", "2b2b2b2b   1 0",
 		"3c3c3c3c 4.1.0-20250710.120440-1 4.1.0-20250710.120440-1  0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") ||

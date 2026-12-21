@@ -244,7 +244,7 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 	}
 	switch {
 	case len(jars) == 0:
-		if !scan.mavenStatesNoVersion(distRel, names) {
+		if !scan.mavenStatesNoVersion(distRel) {
 			content.undecided = true
 		}
 		return content
@@ -344,13 +344,18 @@ func (scan *folderScan) mavenConfStock(distRel string, budget *int64) bool {
 // Maven-Core-3.9.6.jar can hold the build.properties Maven reports. With no bin/m2.conf, no runner
 // starts Maven, as Launcher.mainWithExitCode at plexus-classworlds-2.9.0 opens the file with
 // Files.newInputStream, and otherwise no entry of Maven's class path may hold build.properties
-// (mavenClassPathClear).
-func (scan *folderScan) mavenStatesNoVersion(distRel string, libNames []string) bool {
+// (mavenClassPathClear). libNames lists an absent lib, and one that is not a directory, as empty,
+// so lib is listed again as a directory m2.conf requires.
+func (scan *folderScan) mavenStatesNoVersion(distRel string) bool {
 	_, found, unsure := scan.probeEntry(filepath.Join(distRel, "bin", "m2.conf"))
 	if scan.stopped || unsure {
 		return false
 	}
-	return !found || scan.mavenClassPathClear(distRel, libNames, "", maxClassPathBytes)
+	if !found {
+		return true
+	}
+	libNames, ok := scan.classPathNames(filepath.Join(distRel, "lib"), true)
+	return ok && scan.mavenClassPathClear(distRel, libNames, "", maxClassPathBytes)
 }
 
 // classworldsLinesAre reports whether the lines ConfigurationParser.parse at
@@ -390,11 +395,18 @@ func classworldsLinesAre(raw []byte, want []string) bool {
 // suffix only (ConfigurationParser.loadGlob at plexus-classworlds-2.9.0), and
 // CLIReportingUtils.getBuildProperties reads the first copy of
 // org/apache/maven/messages/build.properties on that class path, so a copy in any other entry can
-// state the version Maven reports. Every boot entry whose name starts with mavenLauncherPrefix in
-// any case must be a jar jarEntry reads whose central directory has no such entry and that adds
-// no class path entries (jarAddsClassPath). conf/logging must be a directory with no such file,
-// compared in any case, as a regular file there is loaded as a jar and a case-insensitive
-// filesystem finds the file in any case. Every other *.jar must be such a jar as well. A listing
+// state the version Maven reports. boot and conf/logging must each be a directory in its own
+// right, listed in full, and so must lib, which libNames lists: with no boot, or no launcher in
+// it, mvn passes its unexpanded glob as the class path, mvn.cmd keeps CLASSWORLDS_JAR from the
+// environment, and the wrapper jar throws (findLauncherJar at maven-wrapper-3.3.4), and with no
+// conf/logging or lib, ConfigurationParser at plexus-classworlds-2.9.0 throws, so Maven either
+// does not start or runs a launcher from outside the distribution. A lib/ext directory that is
+// absent adds nothing, as `optionally` skips it, and one that is there must be listed in full. At
+// least one boot entry must start with mavenLauncherPrefix in any case, and every such entry must
+// be a jar jarEntry reads whose central directory has no such entry and that adds no class path
+// entries (jarAddsClassPath). conf/logging, which Maven loads as a jar when it is a regular file,
+// must have no such file, compared in any case, as a case-insensitive filesystem finds the file in
+// any case. Every other *.jar must be such a jar as well. A listing
 // that fails or is cut short, a jar it cannot read, and reading more than budget, what is left of
 // maxClassPathBytes, of m2.conf, jars and manifests leave the version undecided, and so does a
 // stop, which the query is checked for before each listing.
@@ -403,7 +415,7 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 		return false
 	}
 	boot := filepath.Join(distRel, "boot")
-	bootNames, ok := scan.classPathNames(boot)
+	bootNames, ok := scan.classPathNames(boot, true)
 	if !ok {
 		return false
 	}
@@ -413,14 +425,14 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 			launchers = append(launchers, name)
 		}
 	}
-	if !scan.classPathJarsClear(boot, launchers, &budget) {
+	if len(launchers) == 0 || !scan.classPathJarsClear(boot, launchers, &budget) {
 		return false
 	}
 	logging := filepath.Join(distRel, "conf", "logging")
-	if _, ok := scan.classPathNames(logging); !ok {
+	if _, ok := scan.classPathNames(logging, true); !ok {
 		return false
 	}
-	messages, ok := scan.classPathNames(filepath.Join(logging, "org", "apache", "maven", "messages"))
+	messages, ok := scan.classPathNames(filepath.Join(logging, "org", "apache", "maven", "messages"), false)
 	if !ok {
 		return false
 	}
@@ -430,7 +442,7 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 		}
 	}
 	for _, dir := range mavenExtDirs {
-		names, ok := scan.classPathNames(filepath.Join(distRel, dir))
+		names, ok := scan.classPathNames(filepath.Join(distRel, dir), false)
 		if !ok || !scan.jarsClear(filepath.Join(distRel, dir), names, "", &budget) {
 			return false
 		}
@@ -439,8 +451,15 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 }
 
 // classPathNames lists a directory on Maven's class path. ok is false when the query stopped
-// before the listing, or the listing failed or was cut short.
-func (scan *folderScan) classPathNames(dirRel string) (names []string, ok bool) {
+// before the listing, the listing failed or was cut short, or required is set and dirRel is
+// absent, a symbolic link, or not a directory, which listDirNames lists as empty when a directory
+// above it is a file. An absent directory that is not required lists nothing.
+func (scan *folderScan) classPathNames(dirRel string, required bool) (names []string, ok bool) {
+	if required {
+		if mode, found, unsure := scan.probeEntry(dirRel); scan.stopped || unsure || !found || !mode.IsDir() {
+			return nil, false
+		}
+	}
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return nil, false
 	}

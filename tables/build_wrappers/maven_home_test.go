@@ -243,8 +243,9 @@ func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	long := strings.Repeat("a", 64)
 	m := ".m2/wrapper/dists/apache-maven-3.9.6/" + long + "/"
-	homeLayout(t, home, map[string]string{m + "bin/mvn.cmd": "@echo off", m + "bin/m2.conf": stockM2Conf,
-		m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"), "elsewhere": ""})
+	homeLayout(t, home, withMavenClassPath(t, map[string]string{m + "bin/mvn.cmd": "@echo off",
+		m + "bin/m2.conf": stockM2Conf, m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"),
+		"elsewhere": ""}))
 	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"NOTICE"))); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 func TestMavenRootBesideAnArchive(t *testing.T) {
 	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
 	core := jarWith(t, mavenBuildEntry, "version=3.9.6\n")
-	got, _ := homeRows(t, map[string]string{
+	got, _ := homeRows(t, withMavenClassPath(t, map[string]string{
 		m + "1a1a1a1a/apache-maven-3.9.6-bin.zip":      "zip",
 		m + "1a1a1a1a/bin/mvn":                         "#!/bin/sh",
 		m + "1a1a1a1a/bin/m2.conf":                     stockM2Conf,
@@ -269,7 +270,7 @@ func TestMavenRootBesideAnArchive(t *testing.T) {
 		m + "2b2b2b2b/bin/mvn":                         "#!/bin/sh",
 		m + "2b2b2b2b/bin/m2.conf":                     stockM2Conf,
 		m + "2b2b2b2b/lib/maven-core-3.9.6.jar":        core,
-	}, "distribution_hash", "distribution_version", "installed")
+	}), "distribution_hash", "distribution_version", "installed")
 	want := []string{"1a1a1a1a 3.9.6 ", "2b2b2b2b 3.9.6 "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -287,7 +288,7 @@ func TestMavenRootBesideALinkedArchive(t *testing.T) {
 	m := ".m2/wrapper/dists/"
 	maven, mvnd := "apache-maven-3.9.6", "maven-mvnd-1.0.2-darwin-aarch64"
 	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
-	homeLayout(t, home, map[string]string{
+	homeLayout(t, home, withMavenClassPath(t, map[string]string{
 		m + maven + "/1a1a1a1a/bin/mvn":                  "#!/bin/sh",
 		m + maven + "/1a1a1a1a/lib/maven-core-3.8.1.jar": core("3.8.1"),
 		m + maven + "/2b2b2b2b/bin/mvn":                  "#!/bin/sh",
@@ -296,7 +297,7 @@ func TestMavenRootBesideALinkedArchive(t *testing.T) {
 		m + mvnd + "/3c3c3c3c/bin/mvnd":                  "#!/bin/sh",
 		m + mvnd + "/3c3c3c3c/lib/maven-core-3.9.6.jar":  core("3.9.6"),
 		"elsewhere": "",
-	})
+	}))
 	for _, rel := range []string{maven + "/1a1a1a1a/" + maven + ".zip", maven + "/2b2b2b2b/" + maven + ".zip",
 		mvnd + "/3c3c3c3c/" + mvnd + ".zip"} {
 		if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+rel))); err != nil {
