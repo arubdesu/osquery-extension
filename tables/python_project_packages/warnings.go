@@ -16,14 +16,19 @@ const (
 	warnLockfileTooManyValues warnCode = "python_lockfile_too_many_values"
 	// warnLockfileNumberUnreadable is a lock file with a number this scan's decoder refuses.
 	warnLockfileNumberUnreadable warnCode = "python_lockfile_number_unreadable"
-	// warnPipfileTooManyValues, warnPipfileNumberUnreadable and warnPipfileRedefinition are a
-	// Pipfile this scan refused for a limit, a number its decoder refuses or a key or table
-	// defined twice, which pipenv may read.
+	// warnLockfileMisread is a lock file this scan's decoder reads differently from the tool that
+	// reads it (tomlscan.Refusal.Misread).
+	warnLockfileMisread warnCode = "python_lockfile_misread"
+	// warnPipfileTooManyValues, warnPipfileNumberUnreadable, warnPipfileRedefinition and
+	// warnPipfileMisread are a Pipfile this scan refused for a limit, a number its decoder
+	// refuses, a key or table defined twice or TOML its decoder reads differently from pipenv,
+	// which pipenv may read.
 	// warnLockfileSyncRefused is a Pipfile.lock pipenv sync refuses and pipenv install rewrites.
 	warnLockfileSyncRefused     warnCode = "python_lockfile_sync_refused"
 	warnPipfileTooManyValues    warnCode = "python_pipfile_too_many_values"
 	warnPipfileNumberUnreadable warnCode = "python_pipfile_number_unreadable"
 	warnPipfileRedefinition     warnCode = "python_pipfile_redefinition"
+	warnPipfileMisread          warnCode = "python_pipfile_misread"
 	warnEntriesTruncated        warnCode = "entries_truncated"
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
@@ -52,6 +57,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnLockfileNumberUnreadable: "this lock file has a number this scan's decoder does not read, " +
 		"one past its range or a NaN or Infinity, which the tool that reads it may accept, so none " +
 		"of its packages are listed, and the file after that number is not checked",
+	warnLockfileMisread: "this lock file has TOML that this scan's decoder does not read as the " +
+		"tool that reads it does, which may accept it, so none of its packages are listed",
 	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
 		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
 		"Pipfile before it installs, so its packages are listed from the file as read, without the " +
@@ -68,6 +75,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"in some orders and reads in others, so whether it sets install_search_all_sources is not " +
 		"known, and the Pipfile.lock packages whose kind or host depends on it are listed without " +
 		"them",
+	warnPipfileMisread: "this Pipfile has TOML that this scan's decoder does not read as pipenv " +
+		"does, which may accept it, so whether it sets install_search_all_sources is not known, and " +
+		"the Pipfile.lock packages whose kind or host depends on it are listed without them",
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, or are uv.lock packages " +

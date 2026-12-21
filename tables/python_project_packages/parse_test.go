@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
@@ -598,6 +599,61 @@ func TestTOMLNumberOutOfRange(t *testing.T) {
 		`groups = ["main"]`, poetryFiles)) + "note = 1e308\n"))
 	if _, listed := byName(result)["requests@2.32.3"]; result.Malformed || result.NumberUnreadable || !listed {
 		t.Errorf("1e308: %+v, want read with requests listed", result)
+	}
+}
+
+// TestTOMLMisreadWithheld: a document BurntSushi/toml v1.6.0 reads differently from uv's toml
+// crate 1.1.8, Poetry's tomllib or tomli 2.5.0 and pipenv's tomlkit 0.15.0, which read every key
+// and element, is withheld (tomlscan.Refusal.Misread): a uv.lock or poetry.lock lists nothing and
+// is a python_lockfile_misread row, neither malformed nor past a limit, a Pipfile's setting is not
+// known, and a pyproject.toml is not read. Each control, the same document without the empty key
+// or with the dropped key under another name, is read.
+func TestTOMLMisreadWithheld(t *testing.T) {
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	const pipfile = "[pipenv]\ninstall_search_all_sources = true\n"
+	const pyproject = "[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\nname = \"corp\"\n" +
+		"url = \"https://pypi.corp.example.com/simple\"\n"
+	for name, testCase := range map[string]struct{ misread, control string }{
+		"an empty last part of a dotted key": {
+			"[note]\nalias.package = \"real\"\nalias.\"\" = []\nalias.version = \"1.0\"\n",
+			"[note]\nalias.package = \"real\"\nalias.version = \"1.0\"\n"},
+		"an empty key in an inline table": {"[note]\nx = [{ '' = 1 }, 2]\n", "[note]\nx = [{ a = 1 }, 2]\n"},
+		"an empty key on its own after a header": {"[note]\n\"\" = [{ x = 1 }, 2]\n",
+			"[note]\nkey = [{ x = 1 }, 2]\n"},
+		"a key the decoder drops": {
+			"[[note.items]]\nsource = []\n[[note.items]]\nsource.git = \"x\"\nsource.rev = \"abc123\"\n",
+			"[[note.items]]\nsource = []\n[[note.items]]\nother.git = \"x\"\nother.rev = \"abc123\"\n"},
+	} {
+		for file, content := range map[string]string{uvLockFile: uv, poetryLockFile: poetry} {
+			parse := map[string]func([]byte) parseResult{uvLockFile: parseUV, poetryLockFile: parsePoetry}[file]
+			if result := parse([]byte(content + testCase.misread)); !result.Misread || result.Malformed ||
+				result.TooManyValues || len(result.Entries) != 0 {
+				t.Errorf("%s, %s: %+v, want misread", file, name, result)
+			}
+			if result := parseFile(file, []byte(content+testCase.misread)); !result.Unusable ||
+				len(result.Findings) != 1 || result.Findings[0] != (projectscan.Warning{Code: warnLockfileMisread}) {
+				t.Errorf("%s, %s: %+v, want a python_lockfile_misread row", file, name, result)
+			}
+			if control := parseFile(file, []byte(content+testCase.control)); control.Unusable ||
+				len(control.Value.Entries) != 1 {
+				t.Errorf("%s, %s control: %+v, want one package listed", file, name, control)
+			}
+		}
+		if got := parsePipfile([]byte(pipfile + testCase.misread)); got != pipfileMisread {
+			t.Errorf("Pipfile, %s: %v, want misread", name, got)
+		}
+		if got := parsePipfile([]byte(pipfile + testCase.control)); got != pipfileOn {
+			t.Errorf("Pipfile, %s control: %v, want on", name, got)
+		}
+		other := strings.ReplaceAll(testCase.misread, "note", "tool.other")
+		if sources := parsePyproject([]byte(pyproject + other)); sources.read {
+			t.Errorf("pyproject.toml, %s: read, want not read", name)
+		}
+		other = strings.ReplaceAll(testCase.control, "note", "tool.other")
+		if sources := parsePyproject([]byte(pyproject + other)); !sources.read {
+			t.Errorf("pyproject.toml, %s control: not read, want read", name)
+		}
 	}
 }
 

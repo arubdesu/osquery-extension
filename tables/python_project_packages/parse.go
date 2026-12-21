@@ -89,6 +89,11 @@ type parseResult struct {
 	// Redefinition is set with Malformed for a TOML file refused only for a key or table defined
 	// twice (tomlscan.Refusal.Redefinition), which parsePipfileResult tells apart.
 	Redefinition bool
+	// Misread is a TOML file the decoder reads differently from the tool that reads it, which
+	// accepts it (tomlscan.Refusal.Misread), such as one with an empty quoted key as the last part
+	// of a dotted key, for which the decoder may drop other keys or array elements. Nothing is
+	// listed from it, and it is neither malformed nor past a limit.
+	Misread bool
 	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
 	// tomlscan.MaxValues, tomlscan.MaxDecodeBytes for what the decode would allocate, or
 	// maxJSONDepth.
@@ -944,8 +949,9 @@ func asciiDigits(text string) bool {
 // tomlscan's limits and decodes it into a generic document, or returns the result that refuses
 // it: not UTF-8, a carriage return that is not part of CRLF, not TOML, or a date-time offset the
 // tools refuse (tomlscan.Options.StrictOffsets), is malformed, with the line of the first syntax error or of that
-// value, a number past the decoder's range is NumberUnreadable, and a file past a pre-scan limit
-// or the estimate is TooManyValues, with the limit it passed. A second of 60 and a date or
+// value, a number past the decoder's range is NumberUnreadable, a file past a pre-scan limit or
+// the estimate is TooManyValues, with the limit it passed, and a document the decoder reads
+// differently from the tools is Misread. A second of 60 and a date or
 // date-time in year 0000 are refused, as Python's tomllib, tomli and tomlkit refuse them.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	document, _, refused, ok := decodeTOMLKeys(data, pythonTOML)
@@ -978,7 +984,7 @@ func decodeTOMLKeys(data []byte, options tomlscan.Options) (map[string]any, toml
 	if !ok {
 		return nil, meta, parseResult{Malformed: refusal.Malformed, NumberUnreadable: refusal.NumberUnreadable,
 			ErrorLine: refusal.ErrorLine, TooManyValues: refusal.Limit != 0, ValueLimit: refusal.Limit,
-			Redefinition: refusal.Redefinition}, false
+			Redefinition: refusal.Redefinition, Misread: refusal.Misread}, false
 	}
 	return document, meta, parseResult{}, true
 }

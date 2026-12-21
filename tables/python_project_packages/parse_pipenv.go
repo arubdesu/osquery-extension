@@ -2226,6 +2226,9 @@ const (
 	// which pipenv's tomlkit 0.15.0 reads in some orders, such as `a.b = 1`, `[a.c]` and then
 	// `[a]`, and returns without its stricter tomllib fallback, so its setting is not known.
 	pipfileRedefinition
+	// pipfileMisread is a Pipfile the decoder reads differently from pipenv's tomlkit 0.15.0 and
+	// tomllib, which read it (tomlscan.Refusal.Misread), so its setting is not known.
+	pipfileMisread
 )
 
 // parsePipfile reads `install_search_all_sources` from a Pipfile's `[pipenv]` table as pipenv
@@ -2255,6 +2258,8 @@ func parsePipfileResult(data []byte) parseResult {
 		return parseResult{Pipfile: pipfileNumberUnreadable, ErrorLine: refused.ErrorLine}
 	case !ok && refused.Redefinition:
 		return parseResult{Pipfile: pipfileRedefinition, ErrorLine: refused.ErrorLine}
+	case !ok && refused.Misread:
+		return parseResult{Pipfile: pipfileMisread}
 	case !ok:
 		return parseResult{Pipfile: pipfileUnusable}
 	}

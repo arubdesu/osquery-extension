@@ -119,6 +119,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[projectFile] {
 		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,
 				Limit: int64(result.ValueLimit)}}}
+	case result.Misread:
+		return projectscan.Parsed[projectFile]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileMisread}}}
 	}
 	var findings []projectscan.Warning
 	// A Pipfile.lock's truncation and dropped entries are those of the listing buildRows selects.
@@ -190,6 +193,7 @@ func buildRows(_ devclients.Project, files []projectFile) []row {
 		pipfileTooManyValues:    {Code: warnPipfileTooManyValues, Limit: int64(pipfile.ValueLimit)},
 		pipfileNumberUnreadable: {Code: warnPipfileNumberUnreadable, Line: pipfile.ErrorLine},
 		pipfileRedefinition:     {Code: warnPipfileRedefinition, Line: pipfile.ErrorLine},
+		pipfileMisread:          {Code: warnPipfileMisread},
 	}
 	for index, read := range files {
 		file := read.parseResult
