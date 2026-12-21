@@ -24,8 +24,8 @@
 //     inline tables and table header brackets nested deeper than MaxDepth, a key or table header
 //     with more dots than MaxKeyDots, and more keys, key parts, array separators, inline tables
 //     and table headers than MaxValues. The same scan finds a key/value pair whose last key part
-//     is an empty basic or literal string, in a dotted key or inside an inline table, which makes
-//     a document the decoder accepts Refusal.Misread, as below.
+//     is an empty basic or literal string, in a dotted key, inside an inline table or after a
+//     table header, which makes a document the decoder accepts Refusal.Misread, as below.
 //   - EstimateDecodeBytes scans the file once more and returns an upper bound on what the decode
 //     allocates, which is refused above MaxDecodeBytes. The bound follows the decoder's parser
 //     and the constants in estimate.go, measured against v1.6.0, and a randomized test checks it
@@ -73,17 +73,19 @@
 // reports the line before it for an error such as an escape cut short.
 //
 // A document the decoder accepts, with no other refusal, that has a key/value pair whose last key
-// part is an empty basic or literal string, in a dotted key or inside an inline table, is
-// Refusal.Misread. For such a key the decoder records the value's type on the table that contains
-// the key (`setType` in parse.go), and that recorded type decides whether a later definition of
-// the table replaces it. So with `alias.package = "real"`, `alias."" = []` and then
-// `alias.version = "1.0"` it returns `alias = {version = "1.0"}`, and with `x = [{"" = 1}, 2]` it
-// returns `x = [{"" = 1}]`, while the toml crate (uv, Cargo), tomllib, tomli and tomlkit read every
-// key and element. A caller reports such a file as withheld and counted, with scan_complete 0,
-// neither as malformed, as the tools accept it, nor as past a limit. An empty key that is the
-// only part of a key outside inline tables, `"" = 1` at the top or under a header, and an empty
-// part elsewhere in a key or header, as in `a."".b = 1` or `[a.""]`, are read as the tools read
-// them.
+// part is an empty basic or literal string, in a dotted key, inside an inline table or after a
+// table header (`[a]` or `[[a]]`), is Refusal.Misread. For such a key the decoder records the
+// value's type on the table that contains the key (`setType` in parse.go), and that recorded type
+// decides whether a later definition of the table replaces it. So with `alias.package = "real"`,
+// `alias."" = []` and then `alias.version = "1.0"` it returns `alias = {version = "1.0"}`, with
+// `x = [{"" = 1}, 2]` it returns `x = [{"" = 1}]`, and after `[a]` it returns `"" = [{x = 1}]` for
+// `"" = [{x = 1}, 2]` and `"" = [{x = 1}, {y = 2}]` for `"" = [[{x = 1}], [{y = 2}]]`, while the
+// toml crate (uv, Cargo), tomllib, tomli and tomlkit read every key and element. A caller reports
+// such a file as withheld and counted, with scan_complete 0, neither as malformed, as the tools
+// accept it, nor as past a limit. Only the key's position is checked, so a value the decoder reads
+// right is withheld too, such as `a."" = 1`, or `"" = 1` after `[a]`. An empty key that is the only
+// part of a key before the first table header, `"" = 1` at the top, and an empty part elsewhere in
+// a key or header, as in `a."".b = 1` or `[a.""]`, are read as the tools read them.
 //
 // CheckLimits and EstimateDecodeBytes are exported for a caller that measures a file without
 // decoding it. Each reads a carriage return that is not part of CRLF as a line end in place, with

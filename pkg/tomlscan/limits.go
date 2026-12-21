@@ -26,33 +26,43 @@ func CheckLimits(data []byte, options Options) int {
 }
 
 // checkLimits is CheckLimits that also reports whether the document has a key/value pair whose
-// last key part is an empty basic or literal string, in a dotted key or inside an inline table,
-// which Decode refuses as Refusal.Misread. It takes an empty single-line string followed by spaces
-// or tabs and `=` as one when a dot of the same key comes before it or a bracket or brace is open,
-// as in a document the decoder accepts a value is followed by a line end, `,`, `]`, `}` or a
-// comment, and a table header's brackets close before any `=`. The lookahead reads only the
-// spaces and tabs after such a string, which the scan then reads again, so the scan stays linear
-// and allocates nothing.
+// last key part is an empty basic or literal string, in a dotted key, inside an inline table or
+// after a table header, which Decode refuses as Refusal.Misread. It takes an empty single-line
+// string followed by spaces or tabs and `=` as one when a dot of the same key comes before it, a
+// bracket or brace is open, or a table header came before it, as in a document the decoder accepts
+// a value is followed by a line end, `,`, `]`, `}` or a comment, and a table header's brackets
+// close before any `=`. A table header is a `[` that no bracket or brace encloses and that only
+// spaces and tabs come before on its line, as an array value comes after `=` on its key's line.
+// The lookahead reads only the spaces and tabs after such a string, which the scan then reads
+// again, so the scan stays linear and allocates nothing.
 func checkLimits(data []byte, options Options) (int, bool) {
 	options = options.withDefaults()
 	depth, values, keyDots := 0, 0, 0
-	emptyKey := false
+	emptyKey, header, lineStart := false, false, true
 	for index := 0; index < len(data); index++ {
 		char := data[index]
+		atLineStart := lineStart
+		lineStart = false
 		switch char {
 		case '#':
 			for index < len(data) && !lineEnd(data, index) {
 				index++
 			}
 			keyDots = 0
+			lineStart = true
+		case ' ', '\t':
+			lineStart = atLineStart
 		case '"', '\'':
 			end := skipString(data, index)
-			if !emptyKey && (keyDots > 0 || depth > 0) && end == index+1 && end < len(data) &&
-				data[end] == char {
+			if !emptyKey && (keyDots > 0 || depth > 0 || header) && end == index+1 &&
+				end < len(data) && data[end] == char {
 				emptyKey = assigned(data, end+1)
 			}
 			index = end
 		case '[', '{':
+			if char == '[' && depth == 0 && atLineStart {
+				header = true
+			}
 			depth++
 			values++
 			keyDots = 0
@@ -69,6 +79,7 @@ func checkLimits(data []byte, options Options) (int, bool) {
 			keyDots = 0
 		case '\n', '\r':
 			keyDots = 0
+			lineStart = lineEnd(data, index)
 		case '.':
 			values++
 			keyDots++

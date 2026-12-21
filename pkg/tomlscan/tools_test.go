@@ -19,11 +19,12 @@ var tomlCrateOptions = Options{StrictOffsets: true, LeapSeconds: true, RefuseRed
 // toml_parser refuses a carriage return not followed by a line feed), while it keeps an integer
 // as text until a field reads it. A leap second is read as seconds 59, a dotted key through an
 // array of tables is read into its last table, and year 0000 is read. An empty quoted key as the
-// last part of a dotted key or inside an inline table is misread, as the decoder returns
-// `alias = {version = "1.0"}` for the Cargo.toml dependency below and `x = [{"" = 1}]` for the
-// array, where the toml crate (`descend_path` and `capture_key_value` in document.rs) and Cargo
-// read every key and element. An empty key on its own and an empty middle or header part are
-// read.
+// last part of a dotted key, inside an inline table or after a table header is misread, as the
+// decoder returns `alias = {version = "1.0"}` for the Cargo.toml dependency below, `x = [{"" = 1}]`
+// for the array, and `"" = [{x = 1}]` for the array after `[a]`, where the toml crate
+// (`descend_path` and `capture_key_value` in document.rs, `finish_value` in array.rs) and Cargo
+// read every key and element. An empty key on its own before the first header and an empty middle
+// or header part are read.
 func TestTomlCrateOptions(t *testing.T) {
 	mark := "\xef\xbb\xbf"
 	for name, testCase := range map[string]struct {
@@ -44,6 +45,9 @@ func TestTomlCrateOptions(t *testing.T) {
 		"an empty literal key":          {"[dependencies]\nalias.package = \"real\"\nalias.'' = []\nalias.version = \"1.0\"\n", Refusal{Misread: true}},
 		"an empty key in an array":      {"x = [{\"\" = 1}, 2]\n", Refusal{Misread: true}},
 		"an empty key then a duplicate": {"a.\"\" = 1\na = 2\n", Refusal{Malformed: true, ErrorLine: 2, Redefinition: true}},
+		"an empty key under a header":   {"[a]\n\"\" = [{ x = 1 }, 2]\n", Refusal{Misread: true}},
+		"an empty key, nested arrays":   {"[a]\n\"\" = [[{ x = 1 }], [{ y = 2 }]]\n", Refusal{Misread: true}},
+		"an empty key, a scalar":        {"[[a]]\n'' = 1\n", Refusal{Misread: true}},
 	} {
 		if _, refusal, ok := Decode([]byte(testCase.document), tomlCrateOptions); ok || refusal != testCase.want {
 			t.Errorf("%s: %+v %v, want %+v", name, refusal, ok, testCase.want)
@@ -57,8 +61,9 @@ func TestTomlCrateOptions(t *testing.T) {
 			map[string]any{"a": time.Date(1979, 5, 27, 7, 32, 59, 0, time.UTC)}},
 		"a dotted key through an array of tables": {"[[a.b]]\n[a]\nb.c.d = 1\n",
 			map[string]any{"a": map[string]any{"b": []map[string]any{{"c": map[string]any{"d": int64(1)}}}}}},
-		"an empty key on its own": {"\"\" = 1\n[a]\np = 1\n'' = []\n[a.b]\nc = 1\n",
-			map[string]any{"": int64(1), "a": map[string]any{"p": int64(1), "": []any{}, "b": map[string]any{"c": int64(1)}}}},
+		"an empty key on its own": {"\"\" = [{ x = 1 }, 2]\n[a]\np = 1\n[a.b]\nc = 1\n",
+			map[string]any{"": []any{map[string]any{"x": int64(1)}, int64(2)},
+				"a": map[string]any{"p": int64(1), "b": map[string]any{"c": int64(1)}}}},
 		"an empty middle or header part": {"a.\"\".b = []\na.\"\".c = 1\na.d = 2\n[e.''.f]\ng = 3\n[[h.\"\"]]\ni = 4\n",
 			map[string]any{
 				"a": map[string]any{"": map[string]any{"b": []any{}, "c": int64(1)}, "d": int64(2)},
@@ -78,11 +83,13 @@ func TestTomlCrateOptions(t *testing.T) {
 
 // TestPythonOptions: the option sets python_project_packages reads poetry.lock with, as tomllib
 // or tomli reads it, and the Pipfile with, as tomlkit or tomllib reads it in text mode. An empty
-// quoted key as the last part of a dotted key or inside an inline table is misread, as the decoder
-// drops the keys set before the empty key or the element `"x"` below, where tomli 2.5.0 (`parse_key_part` and
-// `key_value_rule`) and tomlkit 0.15.0 (`_parse_quoted_key` and `Container.append`) read every key
-// and element, in the Pipfile with a carriage return that is not part of CRLF read as a line feed
-// too. An empty key that is the only part of its key is read.
+// quoted key as the last part of a dotted key, inside an inline table or after a table header is
+// misread, as the decoder drops the keys set before the empty key or the elements `"x"` and `"y"`
+// below, where tomli 2.5.0 (`parse_key_part`, `key_value_rule` and `parse_array`) and tomlkit
+// 0.15.0 (`_parse_quoted_key`, `_parse_array` and `Container.append`) read every key and element,
+// in the Pipfile with a carriage return that is not part of CRLF read as a line feed too. A scalar
+// after a header is withheld too, although the decoder reads it right. An empty key that is the
+// only part of its key before the first header is read.
 func TestPythonOptions(t *testing.T) {
 	poetry := Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
 		RefuseDottedArrayTables: true}
@@ -99,18 +106,21 @@ func TestPythonOptions(t *testing.T) {
 		"poetry.lock, an inline table": {"[[package]]\nname = \"a\"\nfiles = [{\"\" = 1}, \"x\"]\n", poetry},
 		"Pipfile":                      {packages, pipfile},
 		"Pipfile, carriage returns":    {strings.ReplaceAll(packages, "\n", "\r"), pipfile},
+		"poetry.lock, a header":        {"[[package]]\nname = \"a\"\n\"\" = [{ x = 1 }, \"y\"]\n", poetry},
+		"Pipfile, a header":            {"[packages]\n\"\" = \"*\"\nrequests = \"*\"\n", pipfile},
+		"Pipfile, a header and CRs":    {"[packages]\r'' = \"*\"\rrequests = \"*\"\r", pipfile},
 	} {
 		if _, refusal, ok := Decode([]byte(testCase.document), testCase.options); ok || refusal != (Refusal{Misread: true}) {
 			t.Errorf("%s: %+v %v, want misread", name, refusal, ok)
 		}
 	}
-	want := map[string]any{"packages": map[string]any{"": "*", "requests": "*"}}
+	want := map[string]any{"": "*", "packages": map[string]any{"requests": "*"}}
 	for name, testCase := range map[string]struct {
 		document string
 		options  Options
 	}{
-		"poetry.lock":               {"[packages]\n\"\" = \"*\"\nrequests = \"*\"\n", poetry},
-		"Pipfile, carriage returns": {"[packages]\r'' = \"*\"\rrequests = \"*\"\r", pipfile},
+		"poetry.lock":               {"\"\" = \"*\"\n[packages]\nrequests = \"*\"\n", poetry},
+		"Pipfile, carriage returns": {"'' = \"*\"\r[packages]\rrequests = \"*\"\r", pipfile},
 	} {
 		document, refusal, ok := Decode([]byte(testCase.document), testCase.options)
 		if !ok || !reflect.DeepEqual(document, want) {

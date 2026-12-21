@@ -312,34 +312,53 @@ func TestHeaderBracketsCountAsDepth(t *testing.T) {
 }
 
 // TestEmptyKeys: with any options, a document whose key/value pair has an empty basic or literal
-// string as the last part of a dotted key or inside an inline table is misread, as BurntSushi/toml
-// v1.6.0 records the value's type on the table that contains the key (`setType`), which can
-// replace that table or the array around it. An empty key that is the only part of its key outside
-// inline tables, an empty first or middle key part, an empty header part and an empty string value
-// are read. A syntax error, a redefinition and a limit come first. CheckLimits is unchanged.
+// string as the last part of a dotted key, inside an inline table or after a table header is
+// misread, as BurntSushi/toml v1.6.0 records the value's type on the table that contains the key
+// (`setType`), which can replace that table or the array around it, and after a header drops the
+// elements of an array with an inline table that are not inline tables. An empty key that is the
+// only part of its key before the first table header, an empty first or middle key part, an empty
+// header part and an empty string value are read, and a bracket at the start of a line in an array
+// or a string is not a header. A syntax error, a redefinition and a limit come first. CheckLimits
+// is unchanged.
 func TestEmptyKeys(t *testing.T) {
 	mark := "\xef\xbb\xbf"
 	misread := map[string]string{
-		"a dotted key, then another":          "[d]\nalias.package = \"real\"\nalias.\"\" = []\nalias.version = \"1.0\"\n",
-		"a literal key":                       "[d]\nalias.package = \"real\"\nalias.'' = []\nalias.version = \"1.0\"\n",
-		"a dotted key at the top":             "a.\"\" = 1\n",
-		"spaces and a tab":                    "a . ''  \t= []\na.v = 2\n",
-		"CRLF":                                "a.\"\" = []\r\na.v = 2\r\n",
-		"a byte order mark":                   mark + "a.\"\" = 1\n",
-		"an empty first and last part":        "\"\".'' = []\n\"\".x = 1\n",
-		"an inline table":                     "x = {\"\" = 1}\n",
-		"an inline table in an array":         "x = [{\"\" = 1}, 2]\n",
-		"an inline table in a nested array":   "x = [[{'' = 1}], 2]\n",
-		"a dotted key in an inline table":     "t = {a.\"\" = [], a.b = 1}\n",
-		"a nested inline table":               "t = {u = {'' = 1}, v = [3]}\n",
-		"an inline table under a header":      "[[p]]\nx = [ { \"\" = 1 } , \"s\" ]\n",
-		"a dotted key in an inline table key": "x = [{a.\"\" = 1}, 2]\n",
+		"a key on its own under a header":      "[a]\np = 1\n\"\" = []\n[a.b]\nc = 1\n",
+		"a key on its own in an array table":   "[[a]]\n'' = []\nx = 1\n[[a]]\n\"\" = 1\n",
+		"an inline table value under a header": "[h]\n\"\" = {b = 1}\nc = 2\n",
+		"an array with an inline table":        "[a]\n\"\" = [{ x = 1 }, 2]\n",
+		"nested arrays with inline tables":     "[a]\n\"\" = [[{ x = 1 }], [{ y = 2 }]]\n",
+		"a string and an inline table":         "[[a]]\n'' = [\"real\", { x = 1 }]\n",
+		"a scalar under a header":              "[a]\n\"\" = 1\n",
+		"a header after spaces":                "  \t[a]\n'' = 1\n",
+		"a header with a comment":              "[a] # c\n\"\" = 1\n",
+		"a header after keys":                  "b = 1\n[a]\nc = 2\n'' = \"x\"\n",
+		"a header of one empty part, then one": "[\"\"]\n\"\" = 1\n",
+		"a header, CRLF":                       "[a]\r\n\"\" = [{x = 1}, 2]\r\n",
+		"a header after a byte order mark":     mark + "[a]\n\"\" = 1\n",
+		"a header after a multi-line array":    "x = [\n  [1],\n]\n[a]\n\"\" = 1\n",
+		"a dotted key, then another":           "[d]\nalias.package = \"real\"\nalias.\"\" = []\nalias.version = \"1.0\"\n",
+		"a literal key":                        "[d]\nalias.package = \"real\"\nalias.'' = []\nalias.version = \"1.0\"\n",
+		"a dotted key at the top":              "a.\"\" = 1\n",
+		"spaces and a tab":                     "a . ''  \t= []\na.v = 2\n",
+		"CRLF":                                 "a.\"\" = []\r\na.v = 2\r\n",
+		"a byte order mark":                    mark + "a.\"\" = 1\n",
+		"an empty first and last part":         "\"\".'' = []\n\"\".x = 1\n",
+		"an inline table":                      "x = {\"\" = 1}\n",
+		"an inline table in an array":          "x = [{\"\" = 1}, 2]\n",
+		"an inline table in a nested array":    "x = [[{'' = 1}], 2]\n",
+		"a dotted key in an inline table":      "t = {a.\"\" = [], a.b = 1}\n",
+		"a nested inline table":                "t = {u = {'' = 1}, v = [3]}\n",
+		"an inline table under a header":       "[[p]]\nx = [ { \"\" = 1 } , \"s\" ]\n",
+		"a dotted key in an inline table key":  "x = [{a.\"\" = 1}, 2]\n",
 	}
 	read := map[string]string{
 		"a key on its own at the top":          "\"\" = []\nb = 1\n",
-		"a key on its own under a header":      "[a]\np = 1\n\"\" = []\n[a.b]\nc = 1\n",
-		"a key on its own in an array table":   "[[a]]\n'' = []\nx = 1\n[[a]]\n\"\" = 1\n",
-		"an inline table value":                "[h]\n\"\" = {b = 1}\nc = 2\n",
+		"an array with an inline table":        "\"\" = [{ x = 1 }, 2]\n[a]\nb = 1\n",
+		"an inline table value":                "\"\" = {b = 1}\nc = 2\n",
+		"after a multi-line array":             "x = [\n  [1],\n]\n\"\" = 1\n",
+		"after a multi-line string":            "s = \"\"\"\n[x]\n\"\"\"\nt = '''\n[y]\n'''\n'' = 1\n",
+		"a first part under a header":          "[a]\n\"\".b = 1\nc = \"\"\nd = ['', \"\"]\n",
 		"a first part":                         "\"\".b = []\n\"\".c = 1\n",
 		"a middle part":                        "a.\"\".b = []\na.''.c = 1\na.d = 2\n",
 		"a header's last part":                 "[a.\"\"]\nx = []\n[a.b]\ny = 1\n",
