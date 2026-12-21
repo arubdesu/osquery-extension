@@ -1004,6 +1004,22 @@ func TestUnreadableYAML(t *testing.T) {
 		"empty explicit key then a value": {hook("a") + "ci: {x: [?,: value]}\n", want{1, 6}},
 		"explicit key closing a sequence": {hook("a") + "ci: {x: [? ], y]}\n", want{1, 6}},
 		"explicit keys in flow sequences": {hook("a") + "ci: [[? b], c, ? d: e]\n", want{2, 6}},
+		// Round 32: in a flow collection a tag can follow `?` directly, and yaml.v3 gives a bare
+		// `!` no tag. The pure-Python loader reads `! "<<"` as a merge key, the first two load
+		// with the hook id and the language merged in, and it refuses the date in the third.
+		"tag after a flow mapping's question mark":  {"repos:\n  - repo: https://github.com/example/hooks\n    rev: v1\n    hooks:\n      - {?! \"<<\": {id: hidden}}\n", want{1, 5}},
+		"tagged merge key after a hook id":          {"repos:\n  - repo: https://github.com/example/hooks\n    rev: v1\n    hooks:\n      - {id: h, ?! \"<<\": {language: python}}\n", want{1, 5}},
+		"tagged date key after a question mark":     {"repos:\n  - repo: https://github.com/example/hooks\n    rev: v1\n    hooks:\n      - {id: h, ?! \"2024-02-30\": 1}\n", want{1, 5}},
+		"tagged empty key after a question mark":    {"{?! : 1, repos: [{repo: https://github.com/example/hooks, rev: v1, hooks: [{id: h}]}]}\n", want{1, 1}},
+		"verbatim non-specific tag after it":        {flowHook(`?!<!> "<<": {language: python}`), want{1, 4}},
+		"tag after a flow sequence's question mark": {hook("a") + "ci: [?! \"<<\": {b: 1}]\n", want{2, 6}},
+		// Any key directly after a flow mapping's `?` is withheld, as only white space or an
+		// empty key's `,`, `:` or `}` is read there.
+		"anchor after a question mark": {flowHook("?&k x: 1, y: *k"), want{1, 4}},
+		"alias after a question mark":  {"a: &k x\n" + flowHook("?*k : 1"), want{1, 5}},
+		"quote after a question mark":  {flowHook("?'x': 1"), want{1, 4}},
+		"plain after a question mark":  {flowHook("?x: 1, ?-y: 2"), want{2, 4}},
+		"anchored empty key after it":  {flowHook("?&k , y: 1"), want{1, 4}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1043,6 +1059,8 @@ func TestUnreadableYAML(t *testing.T) {
 		"colon inside a flow scalar":    {flowHook("args: [a:b]"), listed},
 		"JSON colon before a bracket":   {flowHook(`"args":["a"]`), listed},
 		"explicit keys in a flow map":   {hook("a") + "ci: {? b: c, ?, d: [e: f]}\n", listed},
+		"empty explicit keys in a map":  {hook("a") + "ci: {?: c, d: {?}}\n", listed},
+		"bang after a block question":   {strings.Replace(local, "name: n", "name: why?!", 1), listed},
 		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
 		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
 		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},

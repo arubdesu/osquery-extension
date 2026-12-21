@@ -57,9 +57,9 @@ func refusedText(data []byte) (count, line, limit int) {
 
 // rawPlaces returns the number of places in data, read as plain text with no comments or
 // scalars, where the text scans look for a disagreement, and the line of the first, or 0 and 0:
-// a `!` at the start of the file or after white space, a line break, `[`, `{`, `,` or `:`, a tab,
-// an escape refusedEscapes finds, a `?` after the first `[` or `{`, and a `:` followed by `[` or
-// `{`. A file with none has nothing any of the scans would count, so yaml.v3's refusal stands.
+// a `!` at the start of the file or after white space, a line break, `[`, `{`, `,`, `:` or `?`, a
+// tab, an escape refusedEscapes finds, a `?` after the first `[` or `{`, and a `:` followed by `[`
+// or `{`. A file with none has nothing any of the scans would count, so yaml.v3's refusal stands.
 func rawPlaces(data []byte) (count, line int) {
 	_, escapes := refusedEscapes(data)
 	first := -1
@@ -71,7 +71,7 @@ func rawPlaces(data []byte) (count, line int) {
 		place := false
 		switch char {
 		case '!':
-			place = offset == 0 || strings.IndexByte(" \t\n[{,:", data[offset-1]) >= 0 ||
+			place = offset == 0 || strings.IndexByte(" \t\n[{,:?", data[offset-1]) >= 0 ||
 				bytes.HasSuffix(data[:offset], []byte("\u0085")) ||
 				bytes.HasSuffix(data[:offset], []byte(" ")) ||
 				bytes.HasSuffix(data[:offset], []byte(" "))

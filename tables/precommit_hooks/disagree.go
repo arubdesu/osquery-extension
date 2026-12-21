@@ -18,18 +18,21 @@ import (
 // never as malformed:
 //   - a directive: a line that starts with `%`, counted before yaml.v3 reads the file
 //     (directiveLines).
-//   - a tag: a `!` at the start of the file or after white space, a line break, `[`, `{`, `,` or
-//     `:`, outside a comment and a quoted scalar (unreadableText).
+//   - a tag: a `!` at the start of the file or after white space, a line break, `[`, `{`, `,`, `:`
+//     or `?`, outside a comment and a quoted scalar (unreadableText). In a flow collection all
+//     three scanners read a `:` or `?` as an indicator with no white space after it, so a tag can
+//     follow either directly, as in `{?! "<<": x}`.
 //   - a tab outside a comment and a quoted scalar (unreadableText).
 //
 // When yaml.v3 loads the file, its quoted scalars, and its plain scalars on one line with a `!`,
 // are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
-// as is a flow plain scalar ending with `:`, a block scalar header followed by `#` or an explicit
-// key in a flow sequence (nodeDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
-// quote after white space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted
-// scalar directly or after spaces, and the file is then checked for text
-// yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement). Those two scans run
-// only on a file that uses the constructs fallback.go models (refusedText).
+// as is a flow plain scalar ending with `:`, a block scalar header followed by `#`, an explicit
+// key in a flow sequence, or a flow mapping's key directly after its `?` (nodeDisagreements).
+// When yaml.v3 refuses the file, a quoted scalar is taken to start at a quote after white space, a
+// line break, `[`, `{` or `,`, or after a `:` that follows a quoted scalar directly or after
+// spaces, and the file is then checked for text yaml.v3 refuses and one of PyYAML's loaders reads
+// (refusalDisagreement). Those two scans run only on a file that uses the constructs fallback.go
+// models (refusedText).
 //
 // The scan is one pass over the text. A comment is a `#` at the start of a line or after white
 // space, to the end of its line. Text in a block scalar or a plain scalar over more than one line
@@ -126,7 +129,7 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 			closed = offset + 1
 		}
 		blank = char == ' ' || char == '\t'
-		opener = blank || strings.ContainsRune("[{,:", char)
+		opener = blank || strings.ContainsRune("[{,:?", char)
 		offset += size
 	}
 	if count == 0 {
@@ -207,6 +210,13 @@ func (build *construction) unreadable(root *yaml.Node) (count, line int) {
 //     pure-Python loader leaves it for the next state (parse_flow_sequence_entry_mapping_key in
 //     parser.py), so `[?,: v]` loads in libyaml as [{None: "v"}] and is refused by the pure-Python
 //     loader. Every explicit key in a flow sequence is withheld, as a configuration needs none.
+//   - a key in a flow mapping that starts directly after an explicit key's `?`, such as
+//     `{?&a b: c}` or `{?'b': c}`. All three scanners read a `?` in a flow collection as the
+//     indicator whatever follows it (check_key in PyYAML's scanner.py, yaml_parser_fetch_next_token
+//     in libyaml's and yaml.v3's scanners), so a tag, an anchor, an alias, a quote, a bracket or a
+//     plain scalar can follow it directly. Only white space after the `?`, or the `,`, `:` or `}`
+//     after an empty key, as in `{?, a: b}`, is read here, and a key that starts with `!` there is
+//     a tag unreadableText finds.
 //
 // Aliases are not followed, so each node is read once. checkAnchors has bounded the depth, and
 // the recursion allocates nothing, so a long flow sequence costs no stack of its items.
@@ -215,9 +225,12 @@ func (build *construction) nodeDisagreements(node *yaml.Node, inFlow bool, place
 	case node == nil || node.Kind == yaml.AliasNode:
 	case node.Kind != yaml.ScalarNode:
 		inFlow = inFlow || node.Style&yaml.FlowStyle != 0
-		for _, child := range node.Content {
-			if node.Kind == yaml.SequenceNode && node.Style&yaml.FlowStyle != 0 &&
-				build.explicitKey(child) {
+		flow := node.Style&yaml.FlowStyle != 0
+		// A mapping in a flow sequence that starts at `?` is counted once, as a whole.
+		flowMapping := flow && node.Kind == yaml.MappingNode && !build.explicitKey(node)
+		for index, child := range node.Content {
+			if (flow && node.Kind == yaml.SequenceNode && build.explicitKey(child)) ||
+				(flowMapping && index%2 == 0 && build.keyAfterIndicator(child)) {
 				place(child.Line)
 			}
 			build.nodeDisagreements(child, inFlow, place)
@@ -239,6 +252,16 @@ func (build *construction) explicitKey(node *yaml.Node) bool {
 	}
 	offset, ok := build.offsetOf(node.Line, node.Column)
 	return ok && build.data[offset] == '?'
+}
+
+// keyAfterIndicator reports whether a flow mapping's key starts directly after a `?`, and is
+// neither an empty key, which yaml.v3 places at the `,`, `:` or `}` after the `?`, nor a key
+// starting with `!`. In a file yaml.v3 loads, a `?` right before a flow mapping's key is always
+// the explicit key's indicator, as a plain scalar in a flow collection ends at a `?`.
+func (build *construction) keyAfterIndicator(key *yaml.Node) bool {
+	offset, ok := build.offsetOf(key.Line, key.Column)
+	return ok && offset > 0 && build.data[offset-1] == '?' &&
+		strings.IndexByte("!,:}", build.data[offset]) < 0
 }
 
 // headerComment reports whether a block scalar's header, after any anchor, is followed by `#`
