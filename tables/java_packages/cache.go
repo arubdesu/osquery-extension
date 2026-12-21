@@ -151,13 +151,19 @@ func namedSet(names []string) map[string]struct{} {
 	return setOf(names...)
 }
 
-// listed notes what a listing left out and reports whether it is short.
+// listed notes what a listing left out and reports whether it is short. A folder the listing of
+// its parent named, or the probe found, and that is gone or no longer a directory when it is
+// opened, such as one Gradle's cache cleanup removed meanwhile, could not be listed, and is
+// counted as absent.
 func (scan *cacheScan) listed(err error, links int, truncated bool, limit int) bool {
 	if err != nil {
-		if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		switch class := fsscan.ClassifyError(err); {
+		case fsscan.IsNotDirectory(err):
+			scan.unreadable[fsscan.ClassAbsent]++
+		case class == fsscan.ClassRefusedPath:
 			scan.links++
-		} else {
-			scan.unreadable[fsscan.ClassifyError(err)]++
+		default:
+			scan.unreadable[class]++
 		}
 		return true
 	}
@@ -363,16 +369,13 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 // of the entry, so an entry the scan cannot stat is still counted. links counts the symbolic
 // links and the entries that are neither a file nor a directory, such as a Windows junction, a
 // FIFO or a socket, which the caller reports. pkg/fsscan's ListSubdirNames skips an entry it
-// cannot stat and counts only links, so it is not used. An absent directory, or one with a
-// regular file partway down its path, returns nothing and no error, and a refusal, such as a
-// link on the path, is an error.
+// cannot stat and counts only links, so it is not used. Every directory listed was found by the
+// probe or named by its parent's listing, so an absent directory, one with a regular file partway
+// down its path, and a refusal, such as a link on the path, are each an error.
 func listEntries(base, rel string, readLimit int, dirs bool) (names []string, links int,
 	truncated bool, err error) {
 	dir, err := fsscan.OpenBeneath(base, rel)
 	if err != nil {
-		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
-			return nil, 0, false, nil
-		}
 		return nil, 0, false, err
 	}
 	defer func() { _ = dir.Close() }()
