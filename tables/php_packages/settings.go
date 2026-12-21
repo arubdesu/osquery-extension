@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
 )
 
 // Composer reads four settings this table needs, `config.vendor-dir`, `config.allow-plugins`,
@@ -166,7 +168,7 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 			allow: allowLayer{state: layerUnknown}, lock: lockLayer{state: layerUnknown},
 			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
-	trimmed := data[jsonSpace(data, 0):]
+	trimmed := data[jsonscan.Space(data, 0):]
 	if !manifest && len(trimmed) > 0 && trimmed[0] == '[' {
 		// A list decodes to an array with no `config` key, which Config::merge reads as no
 		// settings after Factory::createConfig warns about the schema (Factory.php:189-190).
@@ -180,7 +182,7 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 			prefer: preferLayer{state: layerUnknown}, unparsed: true, opaque: true}
 	}
 	var layer settingsLayer
-	config := lastMember(trimmed, "config")
+	config := jsonscan.Member(trimmed, "config")
 	if len(config) > 0 && config[0] == '{' {
 		layer = readConfig(config)
 	}
@@ -192,7 +194,7 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 		layer.opaque = true
 		// Factory::createConfig reads auth.json from the `home` this file sets, and that auth.json
 		// is merged unfiltered, so it may set vendor-dir (Factory.php:184-218 at 2.11.4).
-		layer.vendorUnsure = len(config) > 0 && config[0] == '{' && lastMember(config, "home") != nil
+		layer.vendorUnsure = len(config) > 0 && config[0] == '{' && jsonscan.Member(config, "home") != nil
 	}
 	// validateSchema decodes the file with objects kept as objects, which refuses a key that starts
 	// with NUL, and then checks null against the schema, which fails, as it does for a number
@@ -217,17 +219,17 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 // readConfig reads the four values from a `config` object.
 func readConfig(config []byte) settingsLayer {
 	var layer settingsLayer
-	if vendor := lastMember(config, "vendor-dir"); vendor != nil {
+	if vendor := jsonscan.Member(config, "vendor-dir"); vendor != nil {
 		if text, ok := jsonString(vendor); ok {
 			layer.vendor = vendorLayer{state: layerSet, value: text}
 		} else {
 			layer.vendor = vendorLayer{state: layerUnknown}
 		}
 	}
-	if allow := lastMember(config, "allow-plugins"); allow != nil {
+	if allow := jsonscan.Member(config, "allow-plugins"); allow != nil {
 		layer.allow = readAllowPlugins(allow)
 	}
-	if lock := lastMember(config, "lock"); lock != nil {
+	if lock := jsonscan.Member(config, "lock"); lock != nil {
 		switch string(lock) {
 		case "true", "false":
 			layer.lock = lockLayer{state: layerSet, value: string(lock) == "true"}
@@ -235,7 +237,7 @@ func readConfig(config []byte) settingsLayer {
 			layer.lock = lockLayer{state: layerUnknown}
 		}
 	}
-	if prefer := lastMember(config, "preferred-install"); prefer != nil {
+	if prefer := jsonscan.Member(config, "preferred-install"); prefer != nil {
 		layer.prefer = readPreferredInstall(prefer)
 	}
 	return layer
@@ -313,7 +315,7 @@ func readAllowPlugins(raw []byte) allowLayer {
 	// the patterns past it, so an object of more than maxAllowRules string patterns is unknown
 	// without being taken as one Composer stops on.
 	integerKey := false
-	if !jsonMembers(raw, func(key string, _ []byte) bool {
+	if !jsonscan.Members(raw, func(key string, _ []byte) bool {
 		integerKey = integerKey || phpIntegerKey(key)
 		return true
 	}) {

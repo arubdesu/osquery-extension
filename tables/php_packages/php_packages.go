@@ -28,6 +28,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // PHPPackagesColumns returns the table schema, in the order js_packages uses: the package, how
@@ -149,7 +150,9 @@ func publish(r row) map[string]string {
 	}
 	published["plugin_api_version"] = check(entry.PluginAPIVersion, validPluginAPI)
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
-	published["resolved_host"] = check(entry.Host, validHost)
+	published["resolved_host"] = check(entry.Host, func(host string) bool {
+		return valuecheck.ValidHost(host, composerHost)
+	})
 	published["composer_plugin"], published["plugin_allowed"] = "", ""
 	if entry.Listed() {
 		published["composer_plugin"] = entry.plugin()

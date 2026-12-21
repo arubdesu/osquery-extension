@@ -6,13 +6,9 @@ import (
 	"math"
 	"strconv"
 	"unicode/utf8"
-)
 
-// The JSON member reader below is js_packages' (parse.go and parse_npm.go there), copied so this
-// table reads keys exactly as PHP's json_decode does: a key matches only when it is the same
-// bytes, and the last of a repeated key is the value kept. Go's encoding/json matches a struct
-// field's key case-insensitively, which json_decode does not, so no struct decoding is used. It
-// is a candidate to move to a shared package, with js_packages' copy.
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
+)
 
 // maxJSONDepth is PHP's json_decode default depth. The parser starts at depth 1 and refuses to
 // open an array or object once the depth has reached it (php_json_parser_init_ex and
@@ -25,10 +21,15 @@ const maxJSONDepth = 512
 // JsonFile::parseJson calls it: valid JSON (RFC 8259, which Go's json.Valid checks), valid UTF-8,
 // which Go's json.Valid does not check inside a string and json_decode refuses with
 // JSON_ERROR_UTF8, no unpaired UTF-16 surrogate escape, which json_decode refuses with
-// JSON_ERROR_UTF16 and Go reads as U+FFFD, and fewer than maxJSONDepth nested arrays and objects. Each check is
-// one linear pass that keeps nothing.
+// JSON_ERROR_UTF16 and Go reads as U+FFFD, and fewer than maxJSONDepth nested arrays and objects:
+// json_decode refuses a document at 512, so jsonscan.DeeperThan gets maxJSONDepth-1. Each check is
+// one linear pass that keeps nothing. Every caller then reads the document's members with
+// jsonscan, which matches a key only when it is the same bytes and keeps the last of a repeated
+// key, as json_decode does, where Go's encoding/json matches a struct field's key
+// case-insensitively.
 func phpJSONValid(data []byte) bool {
-	return utf8.Valid(data) && !jsonTooDeep(data) && json.Valid(data) && surrogatesPaired(data)
+	return utf8.Valid(data) && !jsonscan.DeeperThan(data, maxJSONDepth-1) && json.Valid(data) &&
+		surrogatesPaired(data)
 }
 
 // surrogatesPaired reports whether every \u escape in a high surrogate's range is followed by
@@ -97,37 +98,6 @@ func hexUnit(digits []byte) (uint16, bool) {
 	return unit, true
 }
 
-// jsonTooDeep reports whether a JSON document nests maxJSONDepth or more objects and arrays,
-// skipping brackets inside strings.
-func jsonTooDeep(data []byte) bool {
-	depth, inString, escaped := 0, false, false
-	for _, char := range data {
-		switch {
-		case escaped:
-			escaped = false
-		case inString:
-			switch char {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
-		case char == '"':
-			inString = true
-		case char == '{' || char == '[':
-			depth++
-			if depth >= maxJSONDepth {
-				return true
-			}
-		case char == '}' || char == ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-	}
-	return false
-}
-
 // jsonNULKey reports whether any object key in the JSON document data, at any depth, starts with
 // the NUL character. json_decode refuses such a key when it decodes objects as objects
 // (PHP_JSON_ERROR_INVALID_PROPERTY_NAME, ext/json/json_parser.y:269 at php-8.4.29), and accepts it
@@ -140,9 +110,9 @@ func jsonNULKey(data []byte) bool {
 			continue
 		}
 		nul := bytes.HasPrefix(data[index+1:], []byte(`\u0000`))
-		end := jsonSkip(data, index)
+		end := jsonscan.Skip(data, index)
 		if nul {
-			if next := jsonSpace(data, end); next < len(data) && data[next] == ':' {
+			if next := jsonscan.Space(data, end); next < len(data) && data[next] == ':' {
 				return true
 			}
 		}
@@ -164,7 +134,7 @@ func jsonInfinite(data []byte) bool {
 		return false
 	}
 	budget := 4*len(data) + 64
-	infinite, decided := retainedInfinite(data[jsonSpace(data, 0):], &budget)
+	infinite, decided := retainedInfinite(data[jsonscan.Space(data, 0):], &budget)
 	return infinite || !decided
 }
 
@@ -175,7 +145,7 @@ func anyInfinite(data []byte) bool {
 		char := data[index]
 		switch {
 		case char == '"':
-			index = jsonSkip(data, index) - 1
+			index = jsonscan.Skip(data, index) - 1
 		case char == '-' || char >= '0' && char <= '9':
 			end := index
 			for end < len(data) && bytes.IndexByte([]byte("+-.eE0123456789"), data[end]) >= 0 {
@@ -211,7 +181,7 @@ func retainedInfinite(value []byte, budget *int) (infinite, decided bool) {
 	switch value[0] {
 	case '[':
 		decided = true
-		jsonElements(value, func(element []byte) bool {
+		jsonscan.Elements(value, func(element []byte) bool {
 			infinite, decided = retainedInfinite(element, budget)
 			return !infinite && decided
 		})
@@ -234,7 +204,7 @@ func retainedInfiniteMember(value []byte, budget *int) (infinite, decided bool) 
 	var candidates []candidate
 	lastOf := map[string]int{}
 	position, overflow := 0, false
-	jsonMembers(value, func(key string, member []byte) bool {
+	jsonscan.Members(value, func(key string, member []byte) bool {
 		position++
 		if !anyInfinite(member) {
 			return true
@@ -264,7 +234,7 @@ func retainedInfiniteMember(value []byte, budget *int) (infinite, decided bool) 
 	// member after it has its key.
 	replaced := make([]bool, len(candidates))
 	position = 0
-	jsonMembers(value, func(key string, _ []byte) bool {
+	jsonscan.Members(value, func(key string, _ []byte) bool {
 		position++
 		if index, found := lastOf[key]; found && position > candidates[index].position {
 			replaced[index] = true
@@ -280,70 +250,6 @@ func retainedInfiniteMember(value []byte, budget *int) (infinite, decided bool) 
 		}
 	}
 	return false, true
-}
-
-// jsonMembers calls visit with the key and the raw value of each member of the JSON object data,
-// in order, until visit returns false, and reports false when data is not an object. data must be
-// valid JSON, which phpJSONValid checks once for the whole file, so the scan only finds where each
-// value ends. A value is a slice of data rather than a copy.
-func jsonMembers(data []byte, visit func(key string, value []byte) bool) bool {
-	index := jsonSpace(data, 0)
-	if index >= len(data) || data[index] != '{' {
-		return false
-	}
-	for index = jsonSpace(data, index+1); index < len(data) && data[index] != '}'; {
-		keyEnd := jsonSkip(data, index)
-		key, ok := jsonKey(data[index:keyEnd])
-		if !ok {
-			return false
-		}
-		start := jsonSpace(data, jsonSpace(data, keyEnd)+1)
-		end := jsonSkip(data, start)
-		if !visit(key, data[start:end]) {
-			return true
-		}
-		index = jsonSpace(data, end)
-		if index < len(data) && data[index] == ',' {
-			index = jsonSpace(data, index+1)
-		}
-	}
-	return true
-}
-
-// jsonKey decodes a member's key. A key with no escape and valid UTF-8 is its own text.
-func jsonKey(raw []byte) (string, bool) {
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' &&
-		bytes.IndexByte(raw, '\\') < 0 && utf8.Valid(raw) {
-		return string(raw[1 : len(raw)-1]), true
-	}
-	var key string
-	err := json.Unmarshal(raw, &key)
-	return key, err == nil
-}
-
-// jsonElements calls visit with each element of the JSON array data, as jsonMembers does for an
-// object's members, and reports false when data is not an array.
-func jsonElements(data []byte, visit func(element []byte) bool) bool {
-	index := jsonSpace(data, 0)
-	if index >= len(data) || data[index] != '[' {
-		return false
-	}
-	for index = jsonSpace(data, index+1); index < len(data) && data[index] != ']'; {
-		end := jsonSkip(data, index)
-		if !visit(data[index:end]) {
-			return true
-		}
-		index = jsonSpace(data, end)
-		if index < len(data) && data[index] == ',' {
-			index = jsonSpace(data, index+1)
-		}
-	}
-	return true
-}
-
-// jsonNull reports whether a raw JSON value is absent or null. PHP's isset is false for both.
-func jsonNull(value []byte) bool {
-	return value == nil || bytes.Equal(value, []byte("null"))
 }
 
 // jsonIsString reports whether a raw value is a JSON string, which json_decode makes a PHP string.
@@ -364,55 +270,6 @@ func jsonString(raw []byte) (string, bool) {
 	return text, true
 }
 
-// jsonSpace returns the index of the first byte at or after index that is not JSON whitespace.
-func jsonSpace(data []byte, index int) int {
-	for index < len(data) && (data[index] == ' ' || data[index] == '\t' || data[index] == '\n' ||
-		data[index] == '\r') {
-		index++
-	}
-	return index
-}
-
-// jsonSkip returns the index just past the valid JSON value that starts at index: a string to
-// its closing quote, an object or array to its matching bracket, counting brackets outside strings
-// as jsonTooDeep does, and a number or literal to the next delimiter.
-func jsonSkip(data []byte, index int) int {
-	depth, inString, escaped := 0, false, false
-	for position := index; position < len(data); position++ {
-		char := data[position]
-		switch {
-		case escaped:
-			escaped = false
-		case inString:
-			switch char {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-				if depth == 0 {
-					return position + 1
-				}
-			}
-		case char == '"':
-			inString = true
-		case char == '{' || char == '[':
-			depth++
-		case char == '}' || char == ']':
-			if depth == 0 {
-				return position
-			}
-			depth--
-			if depth == 0 {
-				return position + 1
-			}
-		case depth == 0 && (char == ',' || char == ' ' || char == '\t' || char == '\n' ||
-			char == '\r'):
-			return position
-		}
-	}
-	return len(data)
-}
-
 // phpArray is a JSON value json_decode turns into a PHP array: an object or an array. Its members
 // are visited in order with their keys, an array's keys being empty.
 func phpArray(raw []byte) bool {
@@ -425,7 +282,7 @@ func phpEmptyArray(raw []byte) bool {
 	if !phpArray(raw) {
 		return false
 	}
-	return jsonSpace(raw, 1) == len(raw)-1
+	return jsonscan.Space(raw, 1) == len(raw)-1
 }
 
 // phpValues calls visit with each value of a PHP array, in order: an array's elements or an
@@ -434,7 +291,7 @@ func phpEmptyArray(raw []byte) bool {
 // visit stops the walk by returning false. It reports false when raw is neither.
 func phpValues(raw []byte, limit int, visit func(value []byte) bool) bool {
 	if len(raw) > 0 && raw[0] == '[' {
-		return jsonElements(raw, visit)
+		return jsonscan.Elements(raw, visit)
 	}
 	members, _, ok := orderedMembers(raw, limit)
 	if !ok {
@@ -461,7 +318,7 @@ type member struct {
 // its last value.
 func orderedMembers(raw []byte, limit int) (members []member, exceeded, ok bool) {
 	position := map[string]int{}
-	ok = jsonMembers(raw, func(key string, value []byte) bool {
+	ok = jsonscan.Members(raw, func(key string, value []byte) bool {
 		if index, seen := position[key]; seen {
 			members[index].value = value
 			return true
@@ -477,19 +334,6 @@ func orderedMembers(raw []byte, limit int) (members []member, exceeded, ok bool)
 	return members, exceeded, ok
 }
 
-// lastMember returns the raw value of the last member named key, as json_decode keeps the last
-// of a repeated key, or nil.
-func lastMember(raw []byte, key string) []byte {
-	var found []byte
-	jsonMembers(raw, func(name string, value []byte) bool {
-		if name == key {
-			found = value
-		}
-		return true
-	})
-	return found
-}
-
 // maxFailingKeys bounds the keys phpValuesAll tracks in one object whose value fails the check, so
 // a crafted object cannot grow its map.
 const maxFailingKeys = 64
@@ -501,7 +345,7 @@ const maxFailingKeys = 64
 func phpValuesAll(raw []byte, check func(value []byte) bool) (all, decided bool) {
 	if raw[0] == '[' {
 		all = true
-		jsonElements(raw, func(element []byte) bool {
+		jsonscan.Elements(raw, func(element []byte) bool {
 			all = check(element)
 			return all
 		})
@@ -511,7 +355,7 @@ func phpValuesAll(raw []byte, check func(value []byte) bool) (all, decided bool)
 	// A key never in it has only passing values.
 	var lastPasses map[string]bool
 	decided = true
-	jsonMembers(raw, func(key string, value []byte) bool {
+	jsonscan.Members(raw, func(key string, value []byte) bool {
 		passes := check(value)
 		if _, tracked := lastPasses[key]; tracked || !passes {
 			if lastPasses == nil {

@@ -2,13 +2,14 @@ package php_packages
 
 import (
 	"bytes"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
 	"github.com/macadmins/osquery-extension/pkg/redact"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // phpEntry is one listed row: a package a lock file pins or an install record lists, or a
@@ -103,7 +104,6 @@ const (
 	maxVersionLen = 128
 	maxTypeLen    = 64
 	maxURLLen     = 2048
-	maxHostLen    = 253
 )
 
 // The kinds of location resolved_kind reports.
@@ -145,7 +145,6 @@ var (
 	shasumRe           = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	pluginAPIRe        = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
 	sha256Re           = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	hostRe             = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh, with a path
 	// relative to the user's home or an absolute one starting with one `/`.
 	// driveRe is a Windows drive-absolute path with forward slashes, as an artifact repository
@@ -161,19 +160,9 @@ var (
 	localPathRe = regexp.MustCompile(`^(?:/(?:[^/]|$)|/?[A-Za-z]:[\\/]|\.\.[\\/]|[A-Za-z0-9_.-]+[\\/])`)
 )
 
-// credentialFree reports whether no value contains a known credential format.
-func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
-}
-
 // validName reports whether a package name can be reported.
 func validName(name string) bool {
-	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // validVersion reports whether a version can be reported as written. It is printable ASCII, as
@@ -183,13 +172,13 @@ func validVersion(version string) bool {
 	return len(version) <= maxVersionLen && printableASCII(version) && (classicalVersionRe.MatchString(version) ||
 		dateVersionRe.MatchString(version) || branchVersionRe.MatchString(version) ||
 		devVersionRe.MatchString(version)) &&
-		credentialFree(version)
+		valuecheck.CredentialFree(version)
 }
 
 // validType reports whether a package type can be reported.
 func validType(packageType string) bool {
 	return len(packageType) <= maxTypeLen && typeRe.MatchString(packageType) &&
-		credentialFree(packageType)
+		valuecheck.CredentialFree(packageType)
 }
 
 // validReference reports whether a reference can be reported: a git commit ID, SHA-1 or SHA-256.
@@ -205,34 +194,13 @@ func validPluginAPI(version string) bool { return pluginAPIRe.MatchString(versio
 // validPharSHA256 reports whether a composer.phar digest can be reported.
 func validPharSHA256(digest string) bool { return sha256Re.MatchString(digest) }
 
-// validHost reports whether a host can be reported: lowercase DNS labels of 1 to 63 characters
-// with a letter or digit at each end, no `xn--` label and a last label that is not a number, or a
-// dotted-decimal IPv4 address as written, and a port from 1 to 65535 when there is one.
-func validHost(host string) bool {
-	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
-		return false
-	}
-	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
-		return false
-	}
-	labels := strings.Split(name, ".")
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.HasPrefix(label, "xn--") {
-			return false
-		}
-	}
-	// A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address for
-	// a URL parser such as curl's, which reads `0x7f000001` and `127.0.0.0x1` as 127.0.0.1.
-	last := labels[len(labels)-1]
-	hexadecimal := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
-	if !hexadecimal && strings.Trim(last, "0123456789") != "" {
-		return true
-	}
-	address, err := netip.ParseAddr(name)
-	return err == nil && address.Is4() && address.String() == name
-}
+// composerHost is the reading of a host before it is reported: lowercase DNS labels of 1 to 63
+// characters with a letter or digit at each end, no `xn--` label and a last label that is not a
+// number, or a dotted-decimal IPv4 address as written, and a port from 1 to 65535 when there is
+// one. A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address for
+// a URL parser such as curl's, which reads `0x7f000001` and `127.0.0.0x1` as 127.0.0.1, so such a
+// host is reported only in the dotted-decimal form.
+var composerHost = valuecheck.HostRules{URL: true}
 
 // packageMembers are the members of a package entry this table reads: the last of each key, as
 // json_decode keeps.
@@ -251,7 +219,7 @@ type packageMembers struct {
 // readMembers returns an entry's members, and reports false when it is not an object.
 func readMembers(raw []byte) (packageMembers, bool) {
 	var members packageMembers
-	ok := jsonMembers(raw, func(key string, value []byte) bool {
+	ok := jsonscan.Members(raw, func(key string, value []byte) bool {
 		switch key {
 		case "name":
 			members.name = value
@@ -325,38 +293,38 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		return phpEntry{}, false, true
 	}
 	members, _ := readMembers(raw)
-	if jsonNull(members.name) || !jsonIsString(members.name) || jsonNull(members.version) ||
+	if jsonscan.Null(members.name) || !jsonIsString(members.name) || jsonscan.Null(members.version) ||
 		phpArray(members.version) ||
-		!jsonNull(members.packageType) && !jsonIsString(members.packageType) {
+		!jsonscan.Null(members.packageType) && !jsonIsString(members.packageType) {
 		return phpEntry{}, false, true
 	}
 	var source, dist [3][]byte
-	if !jsonNull(members.source) {
+	if !jsonscan.Null(members.source) {
 		if members.source[0] != '{' {
 			return phpEntry{}, false, true
 		}
-		source = [3][]byte{lastMember(members.source, "type"), lastMember(members.source, "url"),
-			lastMember(members.source, "reference")}
-		if jsonNull(source[0]) || jsonNull(source[1]) || jsonNull(source[2]) ||
+		source = [3][]byte{jsonscan.Member(members.source, "type"),
+			jsonscan.Member(members.source, "url"), jsonscan.Member(members.source, "reference")}
+		if jsonscan.Null(source[0]) || jsonscan.Null(source[1]) || jsonscan.Null(source[2]) ||
 			!jsonIsString(source[0]) || !jsonIsString(source[1]) || phpArray(source[2]) {
 			return phpEntry{}, false, true
 		}
 	}
 	var shasum []byte
-	if !jsonNull(members.dist) {
+	if !jsonscan.Null(members.dist) {
 		if members.dist[0] != '{' {
 			return phpEntry{}, false, true
 		}
-		dist = [3][]byte{lastMember(members.dist, "type"), lastMember(members.dist, "url"),
-			lastMember(members.dist, "reference")}
-		shasum = lastMember(members.dist, "shasum")
-		if jsonNull(dist[0]) || jsonNull(dist[1]) || !jsonIsString(dist[0]) ||
-			!jsonIsString(dist[1]) || phpArray(dist[2]) || !jsonNull(shasum) && !jsonIsString(shasum) {
+		dist = [3][]byte{jsonscan.Member(members.dist, "type"),
+			jsonscan.Member(members.dist, "url"), jsonscan.Member(members.dist, "reference")}
+		shasum = jsonscan.Member(members.dist, "shasum")
+		if jsonscan.Null(dist[0]) || jsonscan.Null(dist[1]) || !jsonIsString(dist[0]) ||
+			!jsonIsString(dist[1]) || phpArray(dist[2]) || !jsonscan.Null(shasum) && !jsonIsString(shasum) {
 			return phpEntry{}, false, true
 		}
 	}
 	typed := checkTypedMembers(members)
-	if !jsonNull(members.installationSource) && !jsonIsString(members.installationSource) ||
+	if !jsonscan.Null(members.installationSource) && !jsonIsString(members.installationSource) ||
 		typed == schemaRefused {
 		return phpEntry{}, false, true
 	}
@@ -387,7 +355,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	if installed {
 		entry.LinksUnconfirmed = versionWithheld || !linksConfirmed(members, members.version)
 	}
-	if !jsonNull(members.packageType) {
+	if !jsonscan.Null(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
 		if validType(packageType) {
 			entry.Type = packageType
@@ -419,10 +387,10 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	// The source reference is the commit Composer checks out, and the dist reference the one its
 	// archive is built from. Packagist writes the same commit in both.
 	referenceRaw := source[2]
-	if members.source == nil || jsonNull(members.source) {
+	if members.source == nil || jsonscan.Null(members.source) {
 		referenceRaw = dist[2]
 	}
-	if !jsonNull(referenceRaw) {
+	if !jsonscan.Null(referenceRaw) {
 		reference, ok := jsonString(referenceRaw)
 		if ok && validReference(reference) {
 			entry.Reference = reference
@@ -431,7 +399,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		}
 	}
 	entry.ChecksumRecorded = "0"
-	if !jsonNull(shasum) {
+	if !jsonscan.Null(shasum) {
 		checksum, _ := jsonString(shasum)
 		switch {
 		case checksum == "":
@@ -469,16 +437,16 @@ func checkTypedMembers(members packageMembers) schemaResult {
 	// undecided is kept until every member is checked, so a member Composer refuses still refuses
 	// the file.
 	undecided := false
-	if !jsonNull(members.targetDir) && !jsonIsString(members.targetDir) {
+	if !jsonscan.Null(members.targetDir) && !jsonIsString(members.targetDir) {
 		return schemaRefused
 	}
 	for _, value := range [][]byte{members.autoload, members.autoloadDev, members.includePath,
 		members.phpExt} {
-		if !jsonNull(value) && !phpArray(value) {
+		if !jsonscan.Null(value) && !phpArray(value) {
 			return schemaRefused
 		}
 	}
-	if !jsonNull(members.bin) && !jsonIsString(members.bin) {
+	if !jsonscan.Null(members.bin) && !jsonIsString(members.bin) {
 		if !phpArray(members.bin) {
 			return schemaRefused
 		}
@@ -493,7 +461,8 @@ func checkTypedMembers(members packageMembers) schemaResult {
 		return schemaRefused
 	}
 	if len(members.archive) > 0 && members.archive[0] == '{' {
-		name, exclude := lastMember(members.archive, "name"), lastMember(members.archive, "exclude")
+		name := jsonscan.Member(members.archive, "name")
+		exclude := jsonscan.Member(members.archive, "exclude")
 		if !phpEmpty(name) && !jsonIsString(name) || !phpEmpty(exclude) && !phpArray(exclude) {
 			return schemaRefused
 		}
@@ -517,7 +486,8 @@ func checkTypedMembers(members packageMembers) schemaResult {
 	}
 	for _, location := range [][]byte{members.source, members.dist} {
 		if len(location) > 0 && location[0] == '{' {
-			if mirrors := lastMember(location, "mirrors"); !jsonNull(mirrors) && !phpArray(mirrors) {
+			mirrors := jsonscan.Member(location, "mirrors")
+			if !jsonscan.Null(mirrors) && !phpArray(mirrors) {
 				return schemaRefused
 			}
 		}
@@ -552,10 +522,10 @@ func stringAtKeyZero(links []byte) bool {
 	case len(links) == 0:
 		return false
 	case links[0] == '{':
-		return jsonIsString(lastMember(links, "0"))
+		return jsonIsString(jsonscan.Member(links, "0"))
 	case links[0] == '[':
 		first := false
-		jsonElements(links, func(element []byte) bool {
+		jsonscan.Elements(links, func(element []byte) bool {
 			first = jsonIsString(element)
 			return false
 		})
@@ -578,7 +548,7 @@ func branchAliasTargets(members packageMembers) schemaResult {
 		len(members.extra) == 0 || members.extra[0] != '{' {
 		return schemaPassed
 	}
-	targets := lastMember(members.extra, "branch-alias")
+	targets := jsonscan.Member(members.extra, "branch-alias")
 	if !phpArray(targets) || phpEmptyArray(targets) {
 		return schemaPassed
 	}
@@ -611,7 +581,7 @@ func pluginRegistrable(members packageMembers) (api, class bool) {
 	if len(members.extra) == 0 || members.extra[0] != '{' {
 		return api, false
 	}
-	value := lastMember(members.extra, "class")
+	value := jsonscan.Member(members.extra, "class")
 	switch {
 	case jsonIsString(value):
 		text, ok := jsonString(value)
@@ -632,7 +602,7 @@ func requiresPluginAPI(require []byte) bool {
 		return false
 	}
 	last := map[string][]byte{}
-	jsonMembers(require, func(key string, value []byte) bool {
+	jsonscan.Members(require, func(key string, value []byte) bool {
 		if asciiLower(key) == "composer-plugin-api" {
 			last[key] = value
 		}
@@ -694,9 +664,9 @@ func linksConfirmed(members packageMembers, version []byte) bool {
 		switch {
 		case len(links) == 0:
 		case links[0] == '{':
-			jsonMembers(links, func(_ string, value []byte) bool { return check(value) })
+			jsonscan.Members(links, func(_ string, value []byte) bool { return check(value) })
 		case links[0] == '[':
-			jsonElements(links, check)
+			jsonscan.Elements(links, check)
 		}
 		if !confirmed {
 			return false
@@ -732,7 +702,7 @@ func listsMirrors(location []byte) bool {
 	if len(location) == 0 || location[0] != '{' {
 		return false
 	}
-	mirrors := lastMember(location, "mirrors")
+	mirrors := jsonscan.Member(location, "mirrors")
 	if !phpArray(mirrors) || phpEmptyArray(mirrors) {
 		return false
 	}
@@ -743,14 +713,14 @@ func listsMirrors(location []byte) bool {
 // unpreferredMirror reports whether a mirror is an object with a string `url` and a `preferred`
 // of false.
 func unpreferredMirror(mirror []byte) bool {
-	return len(mirror) > 0 && mirror[0] == '{' && jsonIsString(lastMember(mirror, "url")) &&
-		string(lastMember(mirror, "preferred")) == "false"
+	return len(mirror) > 0 && mirror[0] == '{' && jsonIsString(jsonscan.Member(mirror, "url")) &&
+		string(jsonscan.Member(mirror, "preferred")) == "false"
 }
 
 // phpEmpty reports whether a raw value is one PHP's empty() takes as empty: absent, null, a falsy
 // scalar or an empty array.
 func phpEmpty(raw []byte) bool {
-	return jsonNull(raw) || phpFalsyScalar(raw) || phpEmptyArray(raw)
+	return jsonscan.Null(raw) || phpFalsyScalar(raw) || phpEmptyArray(raw)
 }
 
 // stringValues checks that every value of a JSON list or object is a string, as json_decode
@@ -803,7 +773,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		}
 		if distType == "path" {
 			entry.Kind = kindLocal
-			return credentialFree(location)
+			return valuecheck.CredentialFree(location)
 		}
 		scheme, rest, hasScheme := strings.Cut(location, "://")
 		if !hasScheme {
@@ -817,12 +787,12 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 				return false
 			}
 			entry.Kind = kindLocal
-			return credentialFree(location)
+			return valuecheck.CredentialFree(location)
 		}
 		if !hasScheme && (!strings.Contains(location, ":") || driveRe.MatchString(location)) &&
 			localPathRe.MatchString(location) {
 			entry.Kind = kindLocal
-			return credentialFree(location)
+			return valuecheck.CredentialFree(location)
 		}
 		return false
 	}
@@ -846,19 +816,19 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			return false
 		}
 		entry.Kind = kindGit
-		return credentialFree(location)
+		return valuecheck.CredentialFree(location)
 	}
 	if match := scpRe.FindStringSubmatch(location); match != nil && !hasScheme {
 		entry.Kind = kindGit
-		if len(location) > maxURLLen || !validHost(match[1]) {
+		if len(location) > maxURLLen || !valuecheck.ValidHost(match[1], composerHost) {
 			return false
 		}
 		entry.Host = match[1]
-		return credentialFree(location) && !strings.Contains(location, "?")
+		return valuecheck.CredentialFree(location) && !strings.Contains(location, "?")
 	}
 	if !hasScheme && !strings.Contains(location, ":") && localPathRe.MatchString(location) {
 		entry.Kind = kindGit
-		return credentialFree(location)
+		return valuecheck.CredentialFree(location)
 	}
 	return false
 }
@@ -871,7 +841,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 // Package::setDistType stores as null, is not modeled and reports false with no kind.
 func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 	installationSource []byte) bool {
-	if !installed || jsonNull(installationSource) {
+	if !installed || jsonscan.Null(installationSource) {
 		return locate(entry, source, dist)
 	}
 	from, _ := jsonString(installationSource)
@@ -903,11 +873,11 @@ func hostOf(entry *phpEntry, kind, location string) bool {
 		return false
 	}
 	parsed, err := url.Parse(location)
-	if err != nil || !validHost(parsed.Host) {
+	if err != nil || !valuecheck.ValidHost(parsed.Host, composerHost) {
 		return false
 	}
 	entry.Host = parsed.Host
-	clean := credentialFree(location) && redact.Secret(parsed.RawQuery) == parsed.RawQuery
+	clean := valuecheck.CredentialFree(location) && redact.Secret(parsed.RawQuery) == parsed.RawQuery
 	if parsed.User != nil {
 		clean = clean && redact.Secret(parsed.User.String()) == parsed.User.String()
 	}
@@ -975,12 +945,12 @@ func parseLock(data []byte) parseResult {
 		}
 		data = resolved
 	}
-	top := data[jsonSpace(data, 0):]
+	top := data[jsonscan.Space(data, 0):]
 	if len(top) == 0 || top[0] != '{' {
 		return parseResult{Malformed: true}
 	}
 	var packages, packagesDev, pluginAPI, aliases []byte
-	jsonMembers(top, func(key string, value []byte) bool {
+	jsonscan.Members(top, func(key string, value []byte) bool {
 		switch key {
 		case "packages":
 			packages = value
@@ -993,7 +963,7 @@ func parseLock(data []byte) parseResult {
 		}
 		return true
 	})
-	if jsonNull(packages) {
+	if jsonscan.Null(packages) {
 		return parseResult{Malformed: true}
 	}
 	if !phpArray(packages) {
@@ -1005,15 +975,16 @@ func parseLock(data []byte) parseResult {
 	if packages[0] == '{' && !phpEmptyArray(packages) {
 		return parseResult{Unsupported: true}
 	}
-	if !jsonNull(packagesDev) && (packagesDev[0] != '[' && !phpEmptyArray(packagesDev)) {
+	if !jsonscan.Null(packagesDev) && (packagesDev[0] != '[' && !phpEmptyArray(packagesDev)) {
 		return parseResult{Unsupported: true}
 	}
-	hasEntries := !phpEmptyArray(packages) || !jsonNull(packagesDev) && !phpEmptyArray(packagesDev)
-	if hasEntries && !jsonNull(aliases) && !phpArray(aliases) {
+	hasEntries := !phpEmptyArray(packages) ||
+		!jsonscan.Null(packagesDev) && !phpEmptyArray(packagesDev)
+	if hasEntries && !jsonscan.Null(aliases) && !phpArray(aliases) {
 		return parseResult{Malformed: true}
 	}
 	var result parseResult
-	result.NoDevList = jsonNull(packagesDev)
+	result.NoDevList = jsonscan.Null(packagesDev)
 	if hasEntries && phpArray(aliases) {
 		aliasState, targets := aliasesModeled(aliases)
 		switch {
@@ -1026,7 +997,7 @@ func parseLock(data []byte) parseResult {
 		}
 	}
 	var version string
-	if !jsonNull(pluginAPI) {
+	if !jsonscan.Null(pluginAPI) {
 		if text, ok := jsonString(pluginAPI); ok && validPluginAPI(text) {
 			version = text
 		} else {
@@ -1037,11 +1008,11 @@ func parseLock(data []byte) parseResult {
 		raw        []byte
 		dependency string
 	}{{packages, dependencyProd}, {packagesDev, dependencyDev}} {
-		if jsonNull(list.raw) || list.raw[0] != '[' {
+		if jsonscan.Null(list.raw) || list.raw[0] != '[' {
 			continue
 		}
 		malformed := false
-		jsonElements(list.raw, func(element []byte) bool {
+		jsonscan.Elements(list.raw, func(element []byte) bool {
 			if len(result.Entries)+result.Dropped >= maxEntriesPerFile {
 				result.Truncated = true
 				return false
@@ -1105,14 +1076,14 @@ func aliasesModeled(aliases []byte) (result aliasResult, targets map[string]stru
 			result = aliasRefused
 			return false
 		}
-		target := lastMember(alias, "package")
-		fieldsRead := jsonIsString(lastMember(alias, "alias")) &&
-			jsonIsString(lastMember(alias, "alias_normalized"))
+		target := jsonscan.Member(alias, "package")
+		fieldsRead := jsonIsString(jsonscan.Member(alias, "alias")) &&
+			jsonIsString(jsonscan.Member(alias, "alias_normalized"))
 		switch {
 		case target == nil || phpArray(target):
 			result = aliasRefused
 			return false
-		case jsonNull(target) || fieldsRead && jsonIsString(target):
+		case jsonscan.Null(target) || fieldsRead && jsonIsString(target):
 		case jsonIsString(target):
 			name, _ := jsonString(target)
 			if targets == nil {
@@ -1140,11 +1111,11 @@ func namesLoaded(targets map[string]struct{}, lists ...[]byte) bool {
 		return false
 	}
 	for _, list := range lists {
-		if found || jsonNull(list) || list[0] != '[' {
+		if found || jsonscan.Null(list) || list[0] != '[' {
 			continue
 		}
-		jsonElements(list, func(element []byte) bool {
-			if name, ok := jsonString(lastMember(element, "name")); ok {
+		jsonscan.Elements(list, func(element []byte) bool {
+			if name, ok := jsonString(jsonscan.Member(element, "name")); ok {
 				_, found = targets[asciiLower(name)]
 			}
 			return !found
@@ -1180,7 +1151,7 @@ func parseInstalled(data []byte, sourceFile string) parseResult {
 	if !phpJSONValid(data) {
 		return parseResult{Malformed: true}
 	}
-	top := data[jsonSpace(data, 0):]
+	top := data[jsonscan.Space(data, 0):]
 	if !phpArray(top) {
 		return parseResult{Malformed: true}
 	}
@@ -1190,10 +1161,10 @@ func parseInstalled(data []byte, sourceFile string) parseResult {
 	// does not match may be a dev one past the limit.
 	devNamesCut := false
 	if top[0] == '{' {
-		if candidate := lastMember(top, "packages"); !jsonNull(candidate) {
+		if candidate := jsonscan.Member(top, "packages"); !jsonscan.Null(candidate) {
 			packages = candidate
 		}
-		if names := lastMember(top, "dev-package-names"); !jsonNull(names) {
+		if names := jsonscan.Member(top, "dev-package-names"); !jsonscan.Null(names) {
 			if !phpArray(names) {
 				return parseResult{Malformed: true}
 			}

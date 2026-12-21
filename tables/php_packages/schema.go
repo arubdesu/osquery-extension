@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
 )
 
 // Factory::createComposer validates a composer.json against res/composer-schema.json with
@@ -162,7 +164,7 @@ const (
 // last of a repeated key is checked, as json_decode keeps it.
 func checkManifestSchema(top []byte) schemaResult {
 	result := checkMemberTypes(top, manifestMemberTypes, nil)
-	config := lastMember(top, "config")
+	config := jsonscan.Member(top, "config")
 	if result != schemaPassed || len(config) == 0 || config[0] != '{' {
 		return result
 	}
@@ -173,7 +175,7 @@ func checkManifestSchema(top []byte) schemaResult {
 		key       string
 		valueType jsonType
 	}{{"allow-plugins", typeBoolean}, {"preferred-install", typeString}} {
-		value := lastMember(config, rule.key)
+		value := jsonscan.Member(config, rule.key)
 		if len(value) == 0 || value[0] != '{' {
 			continue
 		}
@@ -192,7 +194,7 @@ func checkManifestSchema(top []byte) schemaResult {
 // names. Both have a fixed set of keys, so tracking the last value of each is bounded.
 func checkMemberTypes(raw []byte, types map[string]jsonType, enums map[string][]string) schemaResult {
 	last := map[string][]byte{}
-	jsonMembers(raw, func(key string, value []byte) bool {
+	jsonscan.Members(raw, func(key string, value []byte) bool {
 		_, typed := types[key]
 		_, enumerated := enums[key]
 		if typed || enumerated {
@@ -262,7 +264,7 @@ var homeConfigStringLists = map[string]bool{"github-protocols": true, "secure-sv
 //
 // The last of a repeated key is checked, as json_decode keeps it.
 func homeConfigMayStop(top []byte) bool {
-	if repositories := lastMember(top, "repositories"); repositories != nil &&
+	if repositories := jsonscan.Member(top, "repositories"); repositories != nil &&
 		!phpEmpty(repositories) {
 		if !phpArray(repositories) {
 			return true
@@ -278,7 +280,7 @@ func homeConfigMayStop(top []byte) bool {
 			return true
 		}
 	}
-	config := lastMember(top, "config")
+	config := jsonscan.Member(top, "config")
 	if config == nil || phpEmpty(config) {
 		return false
 	}
@@ -291,7 +293,7 @@ func homeConfigMayStop(top []byte) bool {
 		return false
 	}
 	stops := false
-	jsonMembers(config, func(key string, _ []byte) bool {
+	jsonscan.Members(config, func(key string, _ []byte) bool {
 		_, typed := configMemberTypes[key]
 		_, enumerated := configMemberEnums[key]
 		stops = !typed && !enumerated
@@ -301,7 +303,7 @@ func homeConfigMayStop(top []byte) bool {
 		return true
 	}
 	last := map[string][]byte{}
-	jsonMembers(config, func(key string, value []byte) bool {
+	jsonscan.Members(config, func(key string, value []byte) bool {
 		last[key] = value
 		return true
 	})
@@ -411,7 +413,7 @@ func parseJSONInteger(raw []byte) (int64, bool) {
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
 	last := map[string][]byte{}
-	jsonMembers(config, func(key string, value []byte) bool {
+	jsonscan.Members(config, func(key string, value []byte) bool {
 		_, typed := configMemberTypes[key]
 		_, enumerated := configMemberEnums[key]
 		if key != "home" && !typed && !enumerated {
@@ -447,7 +449,7 @@ func manifestConfigMayStop(config []byte) bool {
 			// Config::get('home') passes null to Platform::expandPath(string), a TypeError
 			// createGlobalComposer does not catch (Factory.php:330-335,447,507 and
 			// Config.php:468 at 2.11.4).
-			if jsonNull(value) {
+			if jsonscan.Null(value) {
 				return true
 			}
 			continue
@@ -477,7 +479,7 @@ func preferredInstallMayStop(value []byte) bool {
 	// A repeated key keeps its last value, as checkManifestSchema reads it, and its key whatever
 	// the value, so every key is checked and only the last values.
 	stops := false
-	jsonMembers(value, func(key string, _ []byte) bool {
+	jsonscan.Members(value, func(key string, _ []byte) bool {
 		stops = phpIntegerKey(key)
 		return !stops
 	})

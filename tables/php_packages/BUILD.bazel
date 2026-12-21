@@ -17,9 +17,11 @@ go_library(
     deps = [
         "//pkg/devclients",
         "//pkg/fsscan",
+        "//pkg/jsonscan",
         "//pkg/projectscan",
         "//pkg/redact",
         "//pkg/utils",
+        "//pkg/valuecheck",
         "@com_github_osquery_osquery_go//plugin/table",
     ],
 )
