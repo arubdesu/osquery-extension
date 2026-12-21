@@ -636,7 +636,8 @@ func urlIdentity(raw string) (string, bool) {
 		if number > 65535 {
 			return "", false
 		}
-		if !(scheme == "https" && number == 443 || scheme == "http" && number == 80) {
+		defaultPort := scheme == "https" && number == 443 || scheme == "http" && number == 80
+		if !defaultPort {
 			host += ":" + strconv.Itoa(number)
 		}
 	}
