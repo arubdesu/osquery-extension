@@ -1,0 +1,94 @@
+// Package tomlscan decodes a TOML file read from a project with BurntSushi/toml v1.6.0 after
+// checks that bound what the decode costs, so a crafted file is refused in linear passes that
+// keep nothing instead of exhausting the stack or memory of the process that reads it.
+//
+// BurntSushi/toml builds the whole document in memory and recurses once per nesting level, with
+// no limit of its own on either. Decode runs these checks first, in this order:
+//
+//   - The bytes are UTF-8. A file that is not, a UTF-16 byte order mark included, is malformed.
+//   - A carriage return that is not part of CRLF makes the file malformed, as TOML ends a line
+//     with LF or CRLF only and uv and Poetry refuse it, while the decoder ends a comment at one.
+//     ErrorLine is 1 when it is on the first line and 0 otherwise, as a syntax error on an
+//     earlier line would come first in the tools' report and is not looked for. With Options.UniversalNewlines it is read as a line feed instead, as
+//     Python's text mode reads a file such as pipenv's Pipfile: the scans read it as a line end
+//     in place, and only a file that passes them is copied with each written as a line feed into
+//     the string the decoder reads, the one copy a file with no such carriage return also has, so
+//     a file the limits refuse costs no copy and one that passes costs what EstimateDecodeBytes
+//     charges.
+//   - One leading UTF-8 byte order mark is skipped by the scans, as the decoder reads past it
+//     (`parser.parse`), so a table header after the mark is at the start of a line. A caller
+//     whose tool refuses the mark checks for it before calling Decode. A second mark is malformed
+//     at line 1, as the decoder reads it as a key character it refuses, and the toml crate (uv,
+//     Cargo) skips only one mark and refuses a second the same way.
+//   - CheckLimits scans the file once, outside strings and comments, for three limits: arrays,
+//     inline tables and table header brackets nested deeper than MaxDepth, a key or table header
+//     with more dots than MaxKeyDots, and more keys, key parts, array separators, inline tables
+//     and table headers than MaxValues.
+//   - EstimateDecodeBytes scans the file once more and returns an upper bound on what the decode
+//     allocates, which is refused above MaxDecodeBytes. The bound follows the decoder's parser
+//     and the constants in estimate.go, measured against v1.6.0, and a randomized test checks it
+//     against what the decoder allocates.
+//   - With Options.StrictOffsets, Options.RefuseYearZero or Options.LeapSeconds, a scan reads the
+//     file key by key and value by value, outside strings, comments, keys and headers, for the
+//     date-time values the decoder reads differently from the tool that reads the file. Go's
+//     time package, which the decoder parses a date-time with, takes an offset hour of 24 and a
+//     minute of 60, which toml_datetime (uv, Cargo), tomllib, tomli and tomlkit refuse
+//     (StrictOffsets), takes a year of 0000, which Python's `date` refuses (RefuseYearZero), and
+//     refuses a second of 60, which toml_datetime takes as a leap second (LeapSeconds, read from
+//     a copy with seconds 59, which is refused as past MaxDecodeBytes when the estimate plus the
+//     file's length, or twice its length with a byte order mark, which is put back in front of
+//     the copy in a second buffer, is past it). StrictOffsets also records a time whose hour,
+//     minute or second is out of range, which the decoder refuses itself but never reaches after a
+//     number past its range. A refused value makes the file malformed at its line, or at the
+//     decoder's error line when that comes first, and replaces a NumberUnreadable refusal, with
+//     no line when the value is on or after the number's line, as the decoder has not read the
+//     text between them.
+//   - With Options.RefuseRedefinitions, a scan reads the keys and headers for a key or table
+//     defined twice that the decoder accepts and the toml crate (uv, Cargo), tomllib, tomli and
+//     tomlkit refuse, such as `a.b = 1` and then `a = 2`, or `x = { a = 1 }` and then `x.b = 2`.
+//     With Options.RefuseDottedArrayTables it also refuses a dotted key whose path goes through
+//     an array of tables, `[[a.b]]`, `[a]` and then `b.c.d = 1`, which tomllib, tomli and tomlkit
+//     refuse and the toml crate reads into the array's last table.
+//     It keeps the keys of each table and only the last table of an array of tables, and runs
+//     before the decoder, so what it keeps is garbage by the time the decoder allocates. A
+//     document the decoder accepts is malformed at the line of that key or header, or of a
+//     refused date-time value before it, and Refusal.Redefinition tells the first apart.
+//
+// The date-time and definition scans may read a file the decoder refuses differently from
+// CheckLimits, such as a number followed by three apostrophes, which they read as a bare value
+// and CheckLimits as the start of a multi-line literal string, so each applies MaxDepth to the
+// arrays and inline tables it nests, and the definition scan also MaxKeyDots to each key and
+// MaxValues to the key parts and inline tables it keeps. A scan that passes one stops there. The
+// file gets the decoder's refusal when the decoder refuses it, and is refused as past that limit
+// when the decoder accepts it or when the stopped scan had begun a leap second copy.
+//
+// A file past a limit is reported as Refusal.Limit, never as malformed, because the tool that
+// wrote it may read it. A file the decoder refuses is malformed, with the line of its first
+// syntax error, except a number past int64 or float64, which is Refusal.NumberUnreadable, as the
+// tools that read these files may accept it.
+//
+// A file the decoder refuses at the end of its input has the line of its last byte, as the decoder
+// reports the line before it for an error such as an escape cut short.
+//
+// CheckLimits and EstimateDecodeBytes are exported for a caller that measures a file without
+// decoding it. Each reads a carriage return that is not part of CRLF as a line end in place, with
+// no copy of the input, and EstimateDecodeBytes skips one leading byte order mark, so each returns
+// what Decode computes for the same file with Options.UniversalNewlines. Neither checks the
+// encoding or refuses a carriage return, which only Decode does.
+//
+// Options sets each limit, and a zero field takes the package default. DecodeKeys also returns
+// the decoder's metadata, whose key list is in document order. TableList reads a decoded array of
+// tables in either of its TOML spellings.
+//
+// The options each tool's files take:
+//
+//   - uv.lock, Cargo.lock, Cargo.toml and .crates.toml, read with the toml crate and
+//     toml_datetime: StrictOffsets, LeapSeconds and RefuseRedefinitions.
+//   - poetry.lock, read with tomllib or tomli: StrictOffsets, RefuseYearZero, RefuseRedefinitions
+//     and RefuseDottedArrayTables, with a byte order mark refused by the caller first.
+//   - The Pipfile, read with tomlkit or tomllib in text mode: those options and
+//     UniversalNewlines.
+//
+// No table in this repository calls the package on the branch that adds it. The tables that read
+// these files switch from their own copies of this code on their own branches.
+package tomlscan

@@ -1,0 +1,31 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tomlscan",
+    srcs = [
+        "datetime.go",
+        "decode.go",
+        "definitions.go",
+        "doc.go",
+        "estimate.go",
+        "limits.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/pkg/tomlscan",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_burntsushi_toml//:toml"],
+)
+
+go_test(
+    name = "tomlscan_test",
+    srcs = [
+        "bounds_test.go",
+        "datetime_test.go",
+        "definitions_test.go",
+        "estimate_test.go",
+        "limits_test.go",
+        "norace_test.go",
+        "race_test.go",
+        "tools_test.go",
+    ],
+    embed = [":tomlscan"],
+)
