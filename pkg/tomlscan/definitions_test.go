@@ -43,7 +43,7 @@ func TestRedefinitionsRefused(t *testing.T) {
 	for name, testCase := range redefinitions {
 		data := []byte(testCase.text)
 		for _, dottedArrays := range []bool{false, true} {
-			if at, _ := redefinition(data, Options{RefuseDottedArrayTables: dottedArrays}); at < 0 || 1+strings.Count(testCase.text[:at], "\n") != testCase.line {
+			if at, end, _ := redefinition(data, Options{RefuseDottedArrayTables: dottedArrays}); at < 0 || end < at || 1+strings.Count(testCase.text[:at], "\n") != testCase.line {
 				t.Errorf("%s: redefinition at offset %d with dottedArrays %t, want line %d", name, at,
 					dottedArrays, testCase.line)
 			}
@@ -120,8 +120,12 @@ func TestDottedArrayTables(t *testing.T) {
 
 // TestRedefinitionLine: a redefinition is reported at the line of its key or header, counted past
 // a byte order mark and, with UniversalNewlines, at each carriage return that is not part of CRLF,
-// and a refused date-time value before it is the line given instead. A syntax error the decoder
-// refuses keeps its own refusal.
+// and a refused date-time value before it is the line given instead. A file the decoder refuses on
+// a later line is malformed at the redefinition's line, as tomllib, tomli and tomlkit refuse it
+// there first, with Redefinition set only beside a number past the decoder's range, which those
+// tools read. A file the decoder refuses on the same line or an earlier one, or on the line where
+// the redefined key's value ends or inside it, keeps the decoder's refusal, as tomllib and tomli
+// read a key's value before they check the key.
 func TestRedefinitionLine(t *testing.T) {
 	options := Options{StrictOffsets: true, RefuseRedefinitions: true, UniversalNewlines: true}
 	for data, want := range map[string]Refusal{
@@ -129,8 +133,16 @@ func TestRedefinitionLine(t *testing.T) {
 		"# c\ra.b = 1\ra = 2\n":                                   {Malformed: true, ErrorLine: 3, Redefinition: true},
 		"a.b = 1\nc = 1979-05-27T07:32:00+24:00\na = 2\n":         {Malformed: true, ErrorLine: 2},
 		"a.b = 1\na = 2\nc = 1979-05-27T07:32:00+24:00\n":         {Malformed: true, ErrorLine: 2, Redefinition: true},
-		"a.b = 1\na = 2\nc = \n":                                  {Malformed: true, ErrorLine: 3},
-		"a.b = 1\na = 2\nc = 99999999999999999999\n":              {NumberUnreadable: true, ErrorLine: 3},
+		"a.b = 1\na = 2\nc = \n":                                  {Malformed: true, ErrorLine: 2},
+		"a.b = 1\na = 2\nc = 99999999999999999999\n":              {Malformed: true, ErrorLine: 2, Redefinition: true},
+		"a.b = 1\na = 2\nc = 1\nc = 2\n":                          {Malformed: true, ErrorLine: 2},
+		"a.b = 1\nc = 1979-05-27T07:32:00+24:00\na = 2\nd = \n":   {Malformed: true, ErrorLine: 2},
+		"a.b = 1\na = 2 x\n":                                      {Malformed: true, ErrorLine: 2},
+		"c = \na.b = 1\na = 2\n":                                  {Malformed: true, ErrorLine: 1},
+		"a.b = 1\na = [\n1,\n]\nc = \n":                           {Malformed: true, ErrorLine: 2},
+		"a.b = 1\na = '''\nx\n":                                   {Malformed: true, ErrorLine: 3},
+		"a.b = 1\na = [\n1,\n] x\n":                               {Malformed: true, ErrorLine: 4},
+		"c = 99999999999999999999\na.b = 1\na = 2\n":              {NumberUnreadable: true, ErrorLine: 1},
 		"# a = 2\nx = 'a = 2'\na.b = 1\ny = '''\na = 2\n'''\n":    {},
 		"a = { b = 1 } # a.c = 2\r[d]\re.f = 1\r[d.e.g]\rh = 2\n": {},
 	} {
@@ -169,7 +181,7 @@ func TestDefinitionScanAllocation(t *testing.T) {
 		runtime.GC()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		at, passed := redefinition(data, Options{RefuseDottedArrayTables: true})
+		at, _, passed := redefinition(data, Options{RefuseDottedArrayTables: true})
 		runtime.ReadMemStats(&after)
 		allocated, estimate := after.TotalAlloc-before.TotalAlloc, EstimateDecodeBytes(data, MaxDecodeBytes)
 		if at >= 0 || passed != 0 || allocated > uint64(estimate) {

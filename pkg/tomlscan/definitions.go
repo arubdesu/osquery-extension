@@ -36,8 +36,9 @@ func newTable(implicit, dotted, inline bool) *node {
 }
 
 // redefinition returns the offset of the first key or header that defines a key or table twice in
-// a way the toml crate 1.1.5 refuses as `duplicate key` or `cannot extend value`, or -1, and the
-// limit it passed, or 0. It follows that crate's `document` and `on_inline_table`
+// a way the toml crate 1.1.5 refuses as `duplicate key` or `cannot extend value`, or of the point
+// it cannot follow, or -1, the offset just past that key's value or that header when it is a key
+// or header defined twice, or -1, and the limit it passed, or 0. It follows that crate's `document` and `on_inline_table`
 // (crates/toml/src/de/parser/document.rs and inline_table.rs):
 //   - a key assigned twice in one table, which includes a key that names a table a dotted key
 //     made: `a.b = 1` and then `a = 2`.
@@ -57,10 +58,11 @@ func newTable(implicit, dotted, inline bool) *node {
 // the array's last table. BurntSushi/toml v1.6.0 accepts some of them, such as `a.b = 1` and then
 // `a = 2`, or `note = { a = 1 }` and then `note.b = 2`.
 //
-// It runs after CheckLimits and its result is used only for a document the decoder accepts, so it
-// reads keys and skips values without checking their syntax. A document it cannot follow is
-// reported as refused at that point, so it withholds rather than lists. It keeps the keys of each
-// table but only the last table of an array of tables, so a lock file costs one package's keys. A
+// It runs after CheckLimits and reads keys and skips values without checking their syntax. For a
+// document the decoder accepts, a point it cannot follow is reported as refused, so it withholds
+// rather than lists. For a document the decoder refuses, only a key or header defined twice is
+// used (DecodeKeys), as a point the scan cannot follow is a syntax error the decoder refuses
+// itself. It keeps the keys of each table but only the last table of an array of tables, so a lock file costs one package's keys. A
 // carriage return that is not part of CRLF ends a comment or a single-line string (lineEnd), as
 // for scanValues.
 //
@@ -70,21 +72,22 @@ func newTable(implicit, dotted, inline bool) *node {
 // key and header, and MaxValues to the key parts and inline tables it reads. It stops at the
 // first limit it passes and returns it with -1, so its stack and what it keeps are bounded as
 // CheckLimits bounds the decoder's.
-func redefinition(data []byte, options Options) (int, int) {
+func redefinition(data []byte, options Options) (int, int, int) {
 	options = options.withDefaults()
-	scan := definitionScan{data: data, dottedArrays: options.RefuseDottedArrayTables, limits: options}
+	scan := definitionScan{data: data, dottedArrays: options.RefuseDottedArrayTables, limits: options, end: -1}
 	if at, ok := scan.document(); !ok {
 		if scan.passed != 0 {
-			return -1, scan.passed
+			return -1, -1, scan.passed
 		}
-		return min(at, len(data)), 0
+		return min(at, len(data)), min(scan.end, len(data)), 0
 	}
-	return -1, 0
+	return -1, -1, 0
 }
 
 // definitionScan is the state of one redefinition: the document, the offset read up to, whether
 // a dotted key may not go through an array of tables, the limits it applies, the nesting and the
-// key parts and inline tables read so far, and the limit it passed, or 0.
+// key parts and inline tables read so far, the limit it passed, or 0, and the offset just past the
+// key's value or the header it stopped at when that is a key or header defined twice, or -1.
 type definitionScan struct {
 	data          []byte
 	pos           int
@@ -92,6 +95,7 @@ type definitionScan struct {
 	limits        Options
 	depth, values int
 	passed        int
+	end           int
 }
 
 // enter counts one more array or inline table, nested one deeper, and reports false, with the
@@ -111,7 +115,8 @@ func (scan *definitionScan) enter(inlineTable bool) bool {
 }
 
 // document reads each expression of the document in turn, and returns the offset of the first one
-// that redefines a key, and false, or true when none does.
+// that redefines a key, with end set, or that it cannot follow, and false, or true when none
+// does.
 func (scan *definitionScan) document() (int, bool) {
 	root := newTable(false, false, false)
 	current := root
@@ -133,6 +138,7 @@ func (scan *definitionScan) document() (int, bool) {
 			}
 			parent := descend(root, path[:len(path)-1], false, false)
 			if parent == nil {
+				scan.end = scan.pos
 				return start, false
 			}
 			name, old := path[len(path)-1], parent.keys[path[len(path)-1]]
@@ -145,6 +151,7 @@ func (scan *definitionScan) document() (int, bool) {
 				old.last = newTable(false, false, false)
 				current = old.last
 			case array:
+				scan.end = scan.pos
 				return start, false
 			case old == nil:
 				current = newTable(false, false, false)
@@ -153,6 +160,7 @@ func (scan *definitionScan) document() (int, bool) {
 				old.implicit = false
 				current = old
 			default:
+				scan.end = scan.pos
 				return start, false
 			}
 			continue
@@ -169,6 +177,7 @@ func (scan *definitionScan) document() (int, bool) {
 		parent := descend(current, path[:len(path)-1], dotted, scan.dottedArrays)
 		name := path[len(path)-1]
 		if parent == nil || dotted && !parent.implicit || parent.keys[name] != nil {
+			scan.end = scan.pos
 			return start, false
 		}
 		parent.keys[name] = value
@@ -263,6 +272,7 @@ func (scan *definitionScan) value() (*node, int, bool) {
 				return nil, at, false
 			}
 			if !defineInline(table, path, value) {
+				scan.end = scan.pos
 				return nil, keyStart, false
 			}
 			scan.blank()

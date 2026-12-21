@@ -56,7 +56,18 @@
 //     It keeps the keys of each table and only the last table of an array of tables, and runs
 //     before the decoder, so what it keeps is garbage by the time the decoder allocates. A
 //     document the decoder accepts is malformed at the line of that key or header, or of a
-//     refused date-time value before it, and Refusal.Redefinition tells the first apart.
+//     refused date-time value before it, and Refusal.Redefinition tells the first apart. A file
+//     the decoder refuses on a line after the one that key's value or that header ends on is
+//     malformed at the key or header's line too, as tomllib and tomli stop there first, and
+//     Refusal.Redefinition is set when the decoder's error is a number past its range, which
+//     those tools read. A file the decoder refuses on that line or an earlier one keeps the
+//     decoder's refusal, as tomllib and tomli read a key's value before they check the key. A
+//     point the scan cannot follow is a syntax error the decoder refuses itself, not a
+//     redefinition. The toml crate checks the syntax of the whole file before it reads
+//     definitions and date-time values (`parse_document` in toml's de/parser/mod.rs), so where
+//     the decoder's later error is a syntax error the crate refuses too, the crate reports that
+//     line instead of a redefinition's or a refused date-time value's, a line that differs from
+//     Cargo's and uv's for a file every option set refuses.
 //
 // The date-time and definition scans may read a file the decoder refuses differently from
 // CheckLimits, such as a number followed by three apostrophes, which they read as a bare value
@@ -119,9 +130,10 @@
 // With Options.InlineEqualsBreaks, a file the decoder refuses as malformed is Refusal.Misread
 // instead when its first line end or comment inside an inline table between a key and `=` or
 // between `=` and the value, as in `{ version =` and then `"1.0" }` on the next line, is on the
-// decoder's error line or an earlier one, with no refused date-time value on an earlier line or
-// the same line. toml_parser 1.1.3 (Cargo) and 1.1.5 (uv) read a newline, white space or comment
-// token in every state of an inline table (`on_inline_table_open` in parser/document.rs), and
+// decoder's error line or an earlier one, with no refused date-time value or, with
+// Options.RefuseRedefinitions, redefinition on an earlier line or the same line. toml_parser 1.1.3
+// (Cargo) and 1.1.5 (uv) read a newline, white space or comment token in every state of an inline
+// table (`on_inline_table_open` in parser/document.rs), and
 // the toml crate skips each (`on_inline_table`), while the decoder refuses a line end or comment
 // after a key part (`lexKeyEnd`) or `=` (`lexValue`), and tomllib, tomli and tomlkit refuse it
 // too, so a file with one may be one the toml crate reads. A line end or comment there counts

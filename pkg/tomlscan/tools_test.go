@@ -27,29 +27,34 @@ var pythonOptions = map[string]Options{
 // token in every state of an inline table (`on_inline_table_open`, parser/document.rs L996-L1004)
 // and the toml crate skips each (`on_inline_table`, de/parser/inline_table.rs L77-L79), so the
 // first seven are withheld. A line end before or after a dot, a `}` after `=`, a line end beside
-// `=` outside an inline table, a syntax error on an earlier line, and a refused offset on an
-// earlier line or before the line end on the same line, are malformed at their line, as
-// toml_parser refuses each too, and a number past the decoder's range before it is unreadable.
+// `=` outside an inline table, a syntax error on an earlier line, and a refused offset or a
+// redefinition on an earlier line or before the line end on the same line, are malformed at their
+// line, as toml_parser or the toml crate refuses each too, and a number past the decoder's range
+// before it is unreadable. A redefinition after the line end is withheld, as the decoder does not
+// read past its error.
 var inlineBreaks = map[string]struct {
 	document string
 	line     int
 	want     Refusal
 }{
-	"a line end after a key":           {"[dependencies]\nfoo = { version\n= \"1.0\" }\n", 2, Refusal{Misread: true}},
-	"a line end after =":               {"[dependencies]\nfoo = { version =\n  \"1.0\" }\n", 2, Refusal{Misread: true}},
-	"a comment after a key":            {"[dependencies]\nfoo = { version # c\n= \"1.0\" }\n", 2, Refusal{Misread: true}},
-	"a comment after =":                {"[dependencies]\nfoo = { version = # c\n\n\"1.0\" }\n", 2, Refusal{Misread: true}},
-	"CRLF after =":                     {"[dependencies]\r\nfoo = { version =\r\n  \"1.0\" }\r\n", 2, Refusal{Misread: true}},
-	"in an array, a quoted dotted key": {"x = [{ a.\"b\"\n\n= 1 }]\n", 1, Refusal{Misread: true}},
-	"in a nested inline table":         {"x = { a = 1, b = { c =\n[2] } }\n", 1, Refusal{Misread: true}},
-	"a line end before a dot":          {"foo = { a\n.b = 1 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"a line end after a dot":           {"foo = { a.\nb = 1 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"a brace after =":                  {"x = { a =\n}\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"outside an inline table":          {"a =\n1\nb\n= 2\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"an error on an earlier line":      {"a = = 1\nx = { b\n= 2 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"an offset on an earlier line":     {"t = 1979-05-27T07:32:00+24:00\nx = { b\n= 2 }\n", 2, Refusal{Malformed: true, ErrorLine: 1}},
-	"an offset on the same line":       {"x = { t = 1979-05-27T07:32:00+24:00, b\n= 2 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
-	"a number on an earlier line":      {"n = 99999999999999999999\nx = { b\n= 2 }\n", 1, Refusal{NumberUnreadable: true, ErrorLine: 1}},
+	"a line end after a key":            {"[dependencies]\nfoo = { version\n= \"1.0\" }\n", 2, Refusal{Misread: true}},
+	"a line end after =":                {"[dependencies]\nfoo = { version =\n  \"1.0\" }\n", 2, Refusal{Misread: true}},
+	"a comment after a key":             {"[dependencies]\nfoo = { version # c\n= \"1.0\" }\n", 2, Refusal{Misread: true}},
+	"a comment after =":                 {"[dependencies]\nfoo = { version = # c\n\n\"1.0\" }\n", 2, Refusal{Misread: true}},
+	"CRLF after =":                      {"[dependencies]\r\nfoo = { version =\r\n  \"1.0\" }\r\n", 2, Refusal{Misread: true}},
+	"in an array, a quoted dotted key":  {"x = [{ a.\"b\"\n\n= 1 }]\n", 1, Refusal{Misread: true}},
+	"in a nested inline table":          {"x = { a = 1, b = { c =\n[2] } }\n", 1, Refusal{Misread: true}},
+	"a line end before a dot":           {"foo = { a\n.b = 1 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"a line end after a dot":            {"foo = { a.\nb = 1 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"a brace after =":                   {"x = { a =\n}\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"outside an inline table":           {"a =\n1\nb\n= 2\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"an error on an earlier line":       {"a = = 1\nx = { b\n= 2 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"an offset on an earlier line":      {"t = 1979-05-27T07:32:00+24:00\nx = { b\n= 2 }\n", 2, Refusal{Malformed: true, ErrorLine: 1}},
+	"an offset on the same line":        {"x = { t = 1979-05-27T07:32:00+24:00, b\n= 2 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"a number on an earlier line":       {"n = 99999999999999999999\nx = { b\n= 2 }\n", 1, Refusal{NumberUnreadable: true, ErrorLine: 1}},
+	"a redefinition on an earlier line": {"a.b = 1\na = 2\nx = { b\n= 2 }\n", 3, Refusal{Malformed: true, ErrorLine: 2}},
+	"a redefinition on the same line":   {"x = { a.b = 1, a = 2, c\n= 3 }\n", 1, Refusal{Malformed: true, ErrorLine: 1}},
+	"a redefinition on a later line":    {"x = { b\n= 2 }\na.b = 1\na = 2\n", 1, Refusal{Misread: true}},
 }
 
 // TestTomlCrateOptions: the refusal a file read with the toml crate's options gets where a check

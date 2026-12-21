@@ -57,7 +57,8 @@ type Options struct {
 	// RefuseRedefinitions refuses a document that defines a key or table twice in a way the toml
 	// crate (uv, Cargo), tomllib, tomli and tomlkit refuse and the decoder accepts, such as
 	// `a.b = 1` and then `a = 2` (redefinition). A document the decoder accepts is malformed at
-	// the line of that key or header.
+	// the line of that key or header, and so is a file the decoder refuses on a line after the
+	// one that key's value or that header ends on, as tomllib and tomli stop there first.
 	RefuseRedefinitions bool
 	// RefuseDottedArrayTables, with RefuseRedefinitions, also refuses a dotted key whose path
 	// goes through an array of tables, such as `[[a.b]]`, `[a]` and then `b.c.d = 1`, which
@@ -67,9 +68,9 @@ type Options struct {
 	// refuses on or after the line of a line end or comment inside an inline table between a key
 	// and `=` or between `=` and the value, as in `{ version =` and then `"1.0" }` on the next
 	// line, which the toml crate (uv, Cargo) accepts and the decoder, tomllib, tomli and tomlkit
-	// refuse. A refused date-time value on an earlier line or the same line keeps the file
-	// malformed at that line, and a number past the decoder's range before it keeps
-	// NumberUnreadable.
+	// refuse. A refused date-time value, or with RefuseRedefinitions a redefinition, on an earlier
+	// line or the same line keeps the file malformed at that line, and a number past the decoder's
+	// range before it keeps NumberUnreadable.
 	InlineEqualsBreaks bool
 }
 
@@ -100,10 +101,11 @@ type Refusal struct {
 	// line of the decoder's error, set with Malformed or NumberUnreadable when it is known, and 0
 	// otherwise. An error at the end of the input is on the line of the last byte.
 	ErrorLine int
-	// Redefinition is set with Malformed when the decoder accepts the file and ErrorLine is the
-	// line of a key or table defined twice (RefuseRedefinitions), with no refused date-time
-	// value before it, so a caller whose tool reads some such documents, as tomlkit reads a
-	// header that reopens a table dotted keys made after another header, can tell it apart.
+	// Redefinition is set with Malformed when the decoder accepts the file, or refuses it only
+	// for a number past its range on a later line, and ErrorLine is the line of a key or table
+	// defined twice (RefuseRedefinitions), with no refused date-time value before it, so a
+	// caller whose tool reads some such documents, as tomlkit reads a header that reopens a table
+	// dotted keys made after another header, can tell it apart.
 	Redefinition bool
 	// Limit is the limit the file passed, the value of the MaxDepth, MaxKeyDots, MaxValues or
 	// MaxDecodeBytes option in effect, or 0.
@@ -154,7 +156,12 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 //
 // With RefuseRedefinitions, a scan of the keys and headers runs after the value scan and before
 // the decoder, and a document the decoder accepts that defines a key or table twice is malformed
-// at the line of that key or header, or of a refused date-time value before it.
+// at the line of that key or header, or of a refused date-time value before it. A file the
+// decoder refuses on a line after the one that key's value or that header ends on is malformed at
+// the key or header's line too, unless a refused date-time value comes first, with Redefinition set
+// when the decoder's error is a number past its range. A file the decoder refuses on that line or
+// an earlier one keeps the decoder's refusal, as tomllib and tomli read a key's value before they
+// check the key, and a point the scan cannot follow is a syntax error the decoder refuses itself.
 //
 // A document the decoder accepts with no other refusal, that has a key/value pair whose last key
 // part is an empty basic or literal string, in a dotted key, inside an inline table or after a
@@ -164,7 +171,8 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 // With InlineEqualsBreaks, a file the decoder refuses as malformed with a line is scanned once
 // more for the first line end or comment inside an inline table between a key and `=` or between
 // `=` and the value (inlineEqualsBreak), and is Refusal.Misread when the decoder's line is that
-// line or a later one and no refused date-time value is on an earlier line or the same line.
+// line or a later one and no refused date-time value or redefinition is on an earlier line or the
+// same line.
 func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Refusal, bool) {
 	options = options.withDefaults()
 	// Writing a carriage return as a line feed keeps the bytes UTF-8 or not, so the check reads
@@ -215,11 +223,11 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 		}
 	}
 	// The definition scan runs before the decoder, so what it keeps is garbage by the time the
-	// decoder allocates, and its result is used only for a document the decoder accepts.
-	redefinedAt := -1
+	// decoder allocates. For a file the decoder refuses only a key or header defined twice is used.
+	redefinedAt, redefinedEnd := -1, -1
 	if options.RefuseRedefinitions {
 		var definitionsPassed int
-		redefinedAt, definitionsPassed = redefinition(scanned, options)
+		redefinedAt, redefinedEnd, definitionsPassed = redefinition(scanned, options)
 		passed = max(passed, definitionsPassed)
 	}
 	// The decoder reads a string, so the file is copied once for it, with each carriage return
@@ -252,6 +260,10 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 			refusedLine = quotesLine
 		}
 	}
+	redefinedLine := 0
+	if redefinedAt >= 0 {
+		redefinedLine = 1 + strings.Count(view[:redefinedAt], "\n")
+	}
 	var document map[string]any
 	meta, err := toml.Decode(text, &document)
 	if err != nil {
@@ -272,25 +284,44 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 				refusal.Malformed, refusal.NumberUnreadable = false, true
 			}
 		}
-		// A refused date-time or six closing quotes before the error is where the tool refuses the
-		// file. Beside a number the decoder cannot read, which the tool reads, the file is refused,
-		// but the decoder has not read the text after the number, which may have a syntax error the
-		// tool stops at first, so a refused date-time or six quotes on or after the number's line
-		// gives no line.
+		// A key or header defined twice whose value ends on a line before the decoder's error,
+		// which the decoder read past, is where tomllib and tomli refuse the file, unless a refused
+		// date-time or six closing quotes come first. They check a key after they read its value,
+		// so an error inside that value is theirs too, and the decoder's line stays. Beside a
+		// number the decoder cannot read, the tools refuse the file only for the redefinition, so
+		// Redefinition is set, as for a document the decoder accepts. A point the definition scan
+		// cannot follow is not a redefinition, as the decoder refuses that syntax error itself.
+		keyLine := 0
+		if redefinedEnd >= 0 && 1+strings.Count(view[:redefinedEnd], "\n") < refusal.ErrorLine {
+			keyLine = redefinedLine
+		}
+		firstLine, redefined := refusedLine, false
+		if keyLine > 0 && (firstLine == 0 || keyLine < firstLine) {
+			firstLine, redefined = keyLine, refusal.NumberUnreadable
+		}
+		// A refused date-time, six closing quotes or a redefinition before the error is where the
+		// tool refuses the file. Beside a number the decoder cannot read, which the tool reads, the
+		// file is refused, but the decoder has not read the text after the number, which may have a
+		// syntax error the tool stops at first, so a refused date-time or six quotes on or after the
+		// number's line gives no line.
 		switch {
-		case refusedLine > 0 && (refusal.ErrorLine == 0 || refusedLine < refusal.ErrorLine):
-			refusal = Refusal{Malformed: true, ErrorLine: refusedLine}
-		case refusedLine > 0 && refusal.NumberUnreadable:
+		case firstLine > 0 && (refusal.ErrorLine == 0 || firstLine < refusal.ErrorLine):
+			refusal = Refusal{Malformed: true, ErrorLine: firstLine, Redefinition: redefined}
+		case firstLine > 0 && refusal.NumberUnreadable:
 			refusal = Refusal{Malformed: true}
 		}
 		// The toml crate reads past a line end or comment beside an inline table's `=`, where the
-		// decoder stops, so it may accept the rest of the file. A refused date-time or six closing
-		// quotes on an earlier line or on the same line, before the line end or comment, is where
-		// it refuses the file.
+		// decoder stops, so it may accept the rest of the file. A refused date-time, six closing
+		// quotes or a redefinition on an earlier line or on the same line, before the line end or
+		// comment, is where it refuses the file, as a redefined key or header on the line of a
+		// line end or comment comes before it.
+		if redefinedEnd >= 0 && (firstLine == 0 || redefinedLine < firstLine) {
+			firstLine = redefinedLine
+		}
 		if options.InlineEqualsBreaks && refusal.Malformed && refusal.ErrorLine > 0 {
 			if at := inlineEqualsBreak(scanned); at >= 0 {
 				breakLine := 1 + strings.Count(view[:at], "\n")
-				if breakLine <= refusal.ErrorLine && (refusedLine == 0 || breakLine < refusedLine) {
+				if breakLine <= refusal.ErrorLine && (firstLine == 0 || breakLine < firstLine) {
 					refusal = Refusal{Misread: true}
 				}
 			}
@@ -303,11 +334,8 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 	}
 	// A redefinition before a refused date-time value is the line the tool refuses the file at.
 	redefined := false
-	if redefinedAt >= 0 {
-		redefinedLine := 1 + strings.Count(view[:redefinedAt], "\n")
-		if refusedLine == 0 || redefinedLine < refusedLine {
-			refusedLine, redefined = redefinedLine, true
-		}
+	if redefinedLine > 0 && (refusedLine == 0 || redefinedLine < refusedLine) {
+		refusedLine, redefined = redefinedLine, true
 	}
 	if refusedLine > 0 {
 		return nil, meta, Refusal{Malformed: true, ErrorLine: refusedLine, Redefinition: redefined}, false
