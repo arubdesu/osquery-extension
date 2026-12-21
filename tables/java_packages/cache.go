@@ -14,8 +14,8 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
-// Gradle downloads every module file a build resolves, the plugins and build script classpath
-// included, into one store in the Gradle user home, at
+// Gradle downloads every module file a build resolves from a remote repository, the plugins and
+// build script classpath included, into one store in the Gradle user home, at
 // caches/modules-2/files-2.1/<group>/<module>/<version>/<sha1>/<file> (v9.9.4):
 //
 //   - caches is DefaultCacheScopeMapping.GLOBAL_CACHE_DIR_NAME, and modules-2 the cross-version
@@ -28,6 +28,9 @@ import (
 //   - A plugin the plugins {} block requests resolves through a marker module whose group is the
 //     plugin ID and whose module is the ID with ".gradle.plugin" appended
 //     (ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX).
+//
+// Gradle reads a repository in a local folder, such as mavenLocal(), where it is, with in-memory
+// caches only (ExternalModuleComponentResolverFactory), so its files are not in the store.
 //
 // The Gradle user home is GradleUserHomeLookup's: the gradle.user.home system property, then
 // GRADLE_USER_HOME, then ~/.gradle. The first two, and the read-only cache GRADLE_RO_DEP_CACHE

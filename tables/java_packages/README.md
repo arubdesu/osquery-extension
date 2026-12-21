@@ -55,11 +55,13 @@ The per-configuration files under `gradle/dependency-locks/` that Gradle 6.3 and
 
 ## The Gradle cache
 
-Gradle downloads every module file a build resolves, its plugins and build script classpath included, into one store in the Gradle user home, at `caches/modules-2/files-2.1/<group>/<module>/<version>/<sha1>/<file>` (gradle/gradle at `v9.9.4`):
+Gradle downloads every module file a build resolves from a remote repository, its plugins and build script classpath included, into one store in the Gradle user home, at `caches/modules-2/files-2.1/<group>/<module>/<version>/<sha1>/<file>` (gradle/gradle at `v9.9.4`):
 
 - `caches` is `DefaultCacheScopeMapping.GLOBAL_CACHE_DIR_NAME`, and `modules-2` is the cross-version cache that `DefaultArtifactCacheMetadata` names with `CacheLayout.MODULES`. `files-2.1` is `CacheLayout.FILE_STORE`, whose version is the version of `MODULES` with `.1` appended.
 - `DefaultArtifactIdentifierFileStore` groups a file by group, module and version, and names it with the artifact's file name. `GroupedAndNamedUniqueFileStore` puts a folder between them named by the SHA-1 of the file's content: `HashCode.toString`'s lowercase hexadecimal, two digits for each byte, with the leading zeros removed (`stripLeadingZeros`). `file_sha1` restores them to 40 digits.
 - A plugin that the `plugins {}` block requests resolves through a marker module whose group is the plugin ID and whose module is the ID with `.gradle.plugin` appended (`ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX`). A cache row of a marker module reads `runs_at_build = 1`. The plugin's implementation module, which the marker module depends on, is a separate row that reads NULL, as the table does not read the marker's POM.
+
+A module from a local repository is not in this store, as [What the cache does not cover](#what-the-cache-does-not-cover) says.
 
 The Gradle user home is the one `GradleUserHomeLookup` returns: the `gradle.user.home` system property, then `GRADLE_USER_HOME`, then `~/.gradle`. The first two, and the read-only cache that `GRADLE_RO_DEP_CACHE` names (`ArtifactCachesProvider`), exist only in the environment of the process that ran Gradle, so only `~/.gradle` in each home is read, as `build_wrappers` reads only the default distribution folders. The `metadata-2.107` folder beside `files-2.1` is Kryo-encoded and is not read.
 
@@ -86,6 +88,7 @@ A home whose `files-2.1` path is longer than 1,024 bytes, the longest `project_p
 ### What the cache does not cover
 
 - A cache in another Gradle user home, the read-only cache, and Maven's `~/.m2/repository`.
+- A module a build resolves from a repository in a local folder, such as `mavenLocal()`, which reads `~/.m2/repository`, a `flatDir` folder, or a repository at a `file:` URL. Gradle reads its files where they are and keeps only in-memory caches for it (`ExternalModuleComponentResolverFactory` at `v9.9.4`), so they are not in `files-2.1`.
 - Which repository a module came from: no file the table reads records it, so there is no host column.
 - Which project downloaded a file.
 
