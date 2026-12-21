@@ -273,3 +273,19 @@ func TestSixClosingQuotesAreMalformed(t *testing.T) {
 		}
 	}
 }
+
+// TestARedefinitionBeforeANumberPastTheDecodersRange: the toml crate leaves a number as text until
+// a field reads it, so Cargo refuses a file with a key defined twice before a number past the
+// decoder's range at the key, and the file is malformed at the key's line, not a number this scan
+// cannot read.
+func TestARedefinitionBeforeANumberPastTheDecodersRange(t *testing.T) {
+	for name, text := range map[string]string{
+		"a key after a dotted key made it a table": "a.b = 1\na = 2\nn = 99999999999999999999\n",
+		"a dotted key extends an inline table":     "note = { a = 1 }\nnote.b = 2\nf = 1e400\n",
+	} {
+		result := parseText("version = 4\n" + text + "\n" + registryPackage("idna", "1.0.3"))
+		if !result.Malformed || result.NumberUnreadable || result.ErrorLine != 3 || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed at line 3", name, result)
+		}
+	}
+}
