@@ -194,7 +194,7 @@ func parsePipenv(data []byte) parseResult {
 			}
 		}
 	}
-	sources, supported, ok := readPipenvMeta(meta, wanted)
+	sources, supported, hashUnchecked, ok := readPipenvMeta(meta, wanted)
 	// Each source is read once, however many packages name it. A package that names no index
 	// installs from the first source, unless the Pipfile sets `install_search_all_sources`, which
 	// passes every source to pip for every package (`do_install_dependencies` in
@@ -276,6 +276,9 @@ func parsePipenv(data []byte) parseResult {
 		budget.mark(&gathered.result)
 		listing := gathered.finish()
 		listing.Unchecked += longIntegers
+		if hashUnchecked {
+			listing.Unchecked++
+		}
 		return listing
 	}
 	result := list(pipenvListOff)
@@ -1264,47 +1267,52 @@ type jsonSkipped struct{}
 func (*jsonSkipped) UnmarshalJSON([]byte) error { return nil }
 
 // readPipenvMeta reads `_meta`: whether its pipfile-spec is the one this table reads, a number
-// equal to 6 as Python compares it, and the URL of each named source that wanted has, and
-// reports whether plette's `Meta.validate` (plette/models/sections.py) accepts it: an object with
-// `hash`, `requires` and `sources` keys, a `requires` pletteRequiresOK accepts and a last
-// `sources` value readPipenvSources accepts. `_meta` is read as a stream, so nothing it has but
-// those values is kept.
-func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSources, bool, bool) {
-	sources := pipenvSources{byName: map[string]string{}}
+// equal to 6 as Python compares it, the URL of each named source that wanted has, and whether its
+// last `hash` is one pipenvHashRead does not accept, and reports whether plette's `Meta.validate`
+// (plette/models/sections.py) accepts it: an object with `hash`, `requires` and `sources` keys, a
+// `requires` pletteRequiresOK accepts and a last `sources` value readPipenvSources accepts.
+// `_meta` is read as a stream, so nothing it has but those values is kept.
+func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (sources pipenvSources,
+	supported, hashUnchecked, ok bool) {
+	sources = pipenvSources{byName: map[string]string{}}
 	// plette validates `_meta` only when the key is present, and pipenv then builds one of
 	// pipfile-spec 6 from the Pipfile, which this table does not read, so the file has no sources
 	// it can name.
 	if raw == nil {
-		return sources, true, true
+		return sources, true, false, true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return sources, false, false
+		return sources, false, false, false
 	}
-	supported, sourcesOK := false, true
+	sourcesOK := true
 	hasHash, hasRequires, hasSources, requiresOK := false, false, false, false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return sources, false, false
+			return sources, false, false, false
 		}
 		switch token {
 		case "hash":
-			// `Hash.validate` checks no field, so any value passes.
+			// `Hash.validate` checks no field, so plette accepts any value, and pipenv's own
+			// reads of it decide whether it installs. Python's json keeps the last of a
+			// repeated key.
 			hasHash = true
+			start := decoder.InputOffset()
 			if !skipJSONValue(decoder, raw) {
-				return sources, false, false
+				return sources, false, false, false
 			}
+			hashUnchecked = !pipenvHashRead(bytes.TrimLeft(raw[start:decoder.InputOffset()], " \t\r\n:"))
 		case "requires":
 			var value json.RawMessage
 			if decoder.Decode(&value) != nil {
-				return sources, false, false
+				return sources, false, false, false
 			}
 			hasRequires, requiresOK = true, pletteRequiresOK(value)
 		case "pipfile-spec":
 			var value json.RawMessage
 			if decoder.Decode(&value) != nil {
-				return sources, false, false
+				return sources, false, false, false
 			}
 			var number float64
 			supported = json.Unmarshal(value, &number) == nil && number == pipenvSpec
@@ -1313,15 +1321,50 @@ func readPipenvMeta(raw json.RawMessage, wanted map[string]struct{}) (pipenvSour
 			sources, hasSources = pipenvSources{byName: map[string]string{}}, true
 			var read bool
 			if sourcesOK, read = readPipenvSources(decoder, raw, wanted, &sources); !read {
-				return sources, false, false
+				return sources, false, false, false
 			}
 		default:
 			if !skipJSONValue(decoder, raw) {
-				return sources, false, false
+				return sources, false, false, false
 			}
 		}
 	}
-	return sources, supported, sourcesOK && hasHash && hasRequires && hasSources && requiresOK
+	return sources, supported, hashUnchecked,
+		sourcesOK && hasHash && hasRequires && hasSources && requiresOK
+}
+
+// pipenvHashRead reports whether pipenv reads a `_meta.hash` value in the form pipenv writes: an
+// object whose last `sha256` is a string or absent. pipenv reads
+// `_meta["hash"].get("sha256")` in `Lockfile.hash` (pipenv/utils/lockfile.py), which a plain
+// `pipenv install` runs, and `do_install_dependencies` (pipenv/routines/install.py), which
+// `pipenv sync` and `pipenv install --ignore-pipfile` run unless quiet or bare, also takes the
+// last six characters of a true one, so both fail on a value that is not an object, such as
+// null, and the second on a `sha256` such as a number or an object that is not empty. Any other
+// value is unchecked, a false or list `sha256` that pipenv reads included. It reads the value a
+// token at a time, so no value is copied.
+func pipenvHashRead(raw []byte) bool {
+	if jsonFirst(raw) != '{' {
+		return false
+	}
+	decoder := pipenvTokens(raw)
+	if _, err := decoder.ReadToken(); err != nil {
+		return false
+	}
+	read := true
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		// Python's json keeps the last of a repeated name.
+		if name.String() == "sha256" {
+			read = decoder.PeekKind() == '"'
+		}
+		if decoder.SkipValue() != nil {
+			return false
+		}
+	}
+	return read && decoder.PeekKind() == '}'
 }
 
 // pipenvOtherSpec reports whether `_meta` is an object whose last `pipfile-spec` is present and

@@ -644,6 +644,8 @@ func TestPipenvMetaIsStreamed(t *testing.T) {
 		"sources with no url": {`"sources": [`, `{},`, `{}]`, true},
 		"sources":             {`"sources": [`, `{"name": "s", "url": ""},`, `{"name": "t", "url": ""}]`, false},
 		"keys":                {`"sources": [], `, `"k": 0,`, `"k": 0`, false},
+		"hash keys":           {`"sources": [], "hash": {`, `"k": 0,`, `"sha256": 1}`, false},
+		"hash sha256 object":  {`"sources": [], "hash": {"sha256": {`, `"k": 0,`, `"k": 0}}`, false},
 	} {
 		data := []byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` + testCase.prefix +
 			strings.Repeat(testCase.element, size/len(testCase.element)) + testCase.last +
@@ -1168,6 +1170,52 @@ func TestPipenvVCSOrder(t *testing.T) {
 			` "version": "==1.0"}}`)))
 	if entry := byName(result)["pkg@1.0"]; entry.Host != "svn.example.com" {
 		t.Errorf("%+v, want pkg from svn.example.com", result)
+	}
+}
+
+// TestPipenvMetaHashForm: plette accepts any `_meta.hash`, while pipenv's `Lockfile.hash` and
+// `do_install_dependencies` read `_meta["hash"].get("sha256")` and take the last six characters
+// of a true one, so a plain `pipenv install` fails on a hash that is not an object and a default
+// `pipenv sync` also on a `sha256` such as a number. A hash outside pipenv's own form, an object
+// whose last `sha256` is a string or absent, is counted in `values_unchecked` in every listing,
+// with the packages listed.
+func TestPipenvMetaHashForm(t *testing.T) {
+	for hash, unchecked := range map[string]bool{
+		`{"sha256": "x"}`: false, `{}`: false, `{"md5": 1}`: false,
+		`{"sha256": 1, "sha256": "x"}`: false, `{"sha256": "x", "sha256": 1}`: true,
+		`null`: true, `"x"`: true, `[]`: true, `["x"]`: true, `1`: true, `true`: true,
+		`{"sha256": 12345678}`: true, `{"sha256": true}`: true, `{"sha256": {"a": 1}}`: true,
+		`{"sha256": 1e999}`: true, `{"sha256": 1}`: true,
+		// pipenv reads these, and only the form it writes is checked.
+		`{"sha256": null}`: true, `{"sha256": [1]}`: true,
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": ` + hash + `, "pipfile-spec": 6, ` +
+			`"requires": {}, "sources": [{"name": "pypi", "url": "https://pypi.org/simple", ` +
+			`"verify_ssl": true}]}, "default": {"requests": {"version": "==2.32.3"}}, "develop": {}}`))
+		want := 0
+		if unchecked {
+			want = 1
+		}
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != want ||
+			result.SearchAll == nil || result.SearchAll.Unchecked != want {
+			t.Errorf("%s: %+v, want requests listed and %d unchecked in each listing", hash, result, want)
+		}
+	}
+	// The last `hash` is the one pipenv reads.
+	for meta, want := range map[string]int{`"hash": null, "hash": {}`: 0, `"hash": {}, "hash": null`: 1} {
+		result := parsePipenv([]byte(`{"_meta": {` + meta + `, "pipfile-spec": 6, "requires": {}, ` +
+			`"sources": []}, "default": {"demo": {"version": "==1.0"}}, "develop": {}}`))
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != want {
+			t.Errorf("%s: %+v, want demo listed and %d unchecked", meta, result, want)
+		}
+	}
+	// The count is a finding, so the file's rows are incomplete.
+	parsed := parseFile(pipenvLockFile, []byte(`{"_meta": {"hash": null, "pipfile-spec": 6, `+
+		`"requires": {}, "sources": []}, "default": {"demo": {"version": "==1.0"}}, "develop": {}}`))
+	if parsed.Unusable || !slices.ContainsFunc(parsed.Findings, func(finding projectscan.Warning) bool {
+		return finding.Code == warnValuesUnchecked && finding.Count == 1
+	}) {
+		t.Errorf("%+v, want a %s finding with count 1", parsed, warnValuesUnchecked)
 	}
 }
 
