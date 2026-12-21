@@ -347,7 +347,8 @@ const (
 // dropped by both. Both refuse a value that is not an object, a type outside the three, a
 // missing, empty or non-string command, a missing or non-string url, and a field of another
 // type. An empty cwd, which only the CLI refuses, a url string clineURLAccepted does not pass,
-// which both may still accept, and a transport object with a clineProtoKey key are unconfirmed.
+// which both may still accept, a transport object with a clineProtoKey key and a type outside
+// the three that contains clineEnvReference are unconfirmed.
 func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 	keys, ok := clineObject(raw)
 	if !ok {
@@ -390,9 +391,19 @@ func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 		}
 		return nestedBothAccept
 	default:
+		// McpHub expands ${env:NAME} in every string before its schema check, the nested arm
+		// first, so such a type can name a form only the extension then loads.
+		if strings.Contains(typ, clineEnvReference) {
+			return nestedUnconfirmed
+		}
 		return nestedBothRefuse
 	}
 }
+
+// clineEnvReference starts the ${env:NAME} reference McpHub's expandEnvironmentVariables
+// (envExpansion.ts at cline/cline v4.1.26) replaces with that variable's value before the schema
+// check, and the CLI does not.
+const clineEnvReference = "${env:"
 
 // clineProtoKey is the key zod 4.3.6's $ZodRecord skips before checking a value, so a record
 // both readers parse never has it, whatever its value. In any other object McpHub reads, it is

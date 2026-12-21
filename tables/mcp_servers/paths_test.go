@@ -490,6 +490,11 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"entry null __proto__", `{"__proto__":null,"command":"npx"}`, "counted"},
 		{"transport __proto__ beside a flat command", `{"transport":{"__proto__":{"type":"stdio","command":"other-bin"}},"command":"npx","args":["-y","example-pkg@1.0.0"]}`, "counted"},
 		{"transport string __proto__ beside a flat command", `{"transport":{"__proto__":"x"},"command":"npx"}`, "counted"},
+		// McpHub expands ${env:NAME} in a nested type before trying the nested form first, and
+		// the CLI does not, so the entry is counted rather than checked as a flat entry.
+		{"nested type env reference beside a flat command", `{"transport":{"type":"${env:T}","command":"other-bin"},"command":"npx","args":["-y","example-pkg@1.0.0"]}`, "counted"},
+		{"nested type with an inner env reference beside a flat url", `{"transport":{"type":"s${env:T}","url":"https://other.test/mcp"},"url":"https://example.test/mcp"}`, "counted"},
+		{"nested type outside the three beside a flat command", `{"transport":{"type":"http","command":"other-bin"},"command":"npx"}`, "stdio"},
 		// The extension and the CLI on macOS and Linux spawn the command as one executable, the
 		// CLI on Windows through a shell that splits it, so a command with white space or a
 		// double quote is counted.
