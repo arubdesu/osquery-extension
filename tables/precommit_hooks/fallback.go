@@ -49,7 +49,7 @@ func refusedText(data []byte) (count, line, limit int) {
 		count, line = rawPlaces(data)
 		return count, line, 0
 	}
-	if count, line = unreadableText(data, nil, true); count > 0 {
+	if count, line = unreadableText(data, nil, nil, true); count > 0 {
 		return count, line, 0
 	}
 	return refusalDisagreement(data)

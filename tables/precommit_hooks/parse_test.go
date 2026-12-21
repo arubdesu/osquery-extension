@@ -919,6 +919,9 @@ func TestUnreadableYAML(t *testing.T) {
 		return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks:\n  - id: " + id + "\n"
 	}
 	local := "repos:\n- repo: local\n  hooks:\n  - id: h\n    name: n\n    entry: e\n    language: python\n"
+	hooks := func(list string) string {
+		return "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: " + list + "\n"
+	}
 	type want struct{ count, line int }
 	for name, testCase := range map[string]struct {
 		data string
@@ -1020,6 +1023,10 @@ func TestUnreadableYAML(t *testing.T) {
 		"quote after a question mark":  {flowHook("?'x': 1"), want{1, 4}},
 		"plain after a question mark":  {flowHook("?x: 1, ?-y: 2"), want{2, 4}},
 		"anchored empty key after it":  {flowHook("?&k , y: 1"), want{1, 4}},
+		// Outside a flow collection a `#` after another character is text, in the plain scalars
+		// `x,#y` and `x [#y`, and the pure-Python loader refuses the tab after it.
+		"tab after a comma and a hash":   {hook("a") + "    name: x,#y\tz\n", want{1, 6}},
+		"tab after a bracket and a hash": {hook("a") + "    name: x [#y\tz\n", want{1, 6}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1061,6 +1068,18 @@ func TestUnreadableYAML(t *testing.T) {
 		"explicit keys in a flow map":   {hook("a") + "ci: {? b: c, ?, d: [e: f]}\n", listed},
 		"empty explicit keys in a map":  {hook("a") + "ci: {?: c, d: {?}}\n", listed},
 		"bang after a block question":   {strings.Replace(local, "name: n", "name: why?!", 1), listed},
+		// All three scanners skip a comment wherever the next token can start, so a `#` directly
+		// after a closing quote or a flow indicator starts one, and its `!` and tab are not read.
+		"comment right after a flow bracket":    {hooks("[# !important\n    {id: a}]"), listed},
+		"comment right after a flow brace":      {hooks("[{# !x\t\n    id: a}]"), listed},
+		"comment right after a flow comma":      {hooks("[{id: a},# !x\t\n    ]"), listed},
+		"comment right after a closing bracket": {hooks("[{id: a}]# !x\t"), listed},
+		"comment right after a closing brace":   {hooks("[{id: a}# !x\t\n    ]"), listed},
+		"comment right after a closing quote":   {hook("'a'# !x\t"), listed},
+		"comment after a quoted key's colon":    {hooks("[{'id':# !x\t\n    a}]"), listed},
+		"comment after a flow question mark":    {hooks("[{?# !x\t\n    id: a}]"), listed},
+		"comment after an anchored bracket":     {hooks("&h # c\n    [# !x\t\n    {id: a}]"), listed},
+		"comment after a quoted bracket":        {hooks("[{id: a, name: \"]\"},# !x\t\n    ]"), listed},
 		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
 		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
 		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},

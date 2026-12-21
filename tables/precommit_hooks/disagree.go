@@ -35,9 +35,17 @@ import (
 // models (refusedText).
 //
 // The scan is one pass over the text. A comment is a `#` at the start of a line or after white
-// space, to the end of its line. Text in a block scalar or a plain scalar over more than one line
-// is read as if it were outside one, so a file with a tab in one, or a `!` in one where a tag can
-// start, is withheld too.
+// space, to the end of its line. When yaml.v3 loads the file, a `#` directly after a quoted
+// scalar's closing quote, after a flow collection's `[`, `{`, `,`, `]` or `}`, or after a `:` or
+// `?` that follows one of those directly in a flow collection, starts one too, as all three
+// scanners skip a comment wherever the next token can start (scan_to_next_token in PyYAML's
+// scanner.py, yaml_parser_scan_to_next_token in libyaml's scanner.c and yaml.v3's scannerc.go).
+// The flow collections are found from yaml.v3's nodes (flowStarts). Inside one, all three end a
+// plain scalar at `[`, `{`, `,`, `]` and `}`, and an anchor or alias name has none of them, so
+// each one outside a comment and a quoted scalar is an indicator. A `#` after any other
+// character, as in the plain scalar `x,#y` outside a flow collection, is text. Text in a block
+// scalar or a plain scalar over more than one line is read as if it were outside one, so a file
+// with a tab in one, or a `!` in one where a tag can start, is withheld too.
 
 // span is the offsets of a scalar: a quoted one from its opening quote to after its closing one,
 // or a plain one on one line, which plain is set for.
@@ -72,10 +80,12 @@ func directiveLines(data []byte) (count, line int) {
 
 // unreadableText returns the number of tags and tabs outside comments and the quoted spans in
 // data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
-// after its first character is text. When detect is set, spans is ignored and a quote after white
-// space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted scalar directly or
-// after spaces, starts a quoted scalar (quoteStart).
-func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
+// after its first character is text. flows is the offsets of the `[` and `{` that start flow
+// collections, in order, after which a `#` directly after an indicator or a closing quote starts a
+// comment too. When detect is set, spans and flows are ignored and a quote after white space, a
+// line break, `[`, `{` or `,`, or after a `:` that follows a quoted scalar directly or after
+// spaces, starts a quoted scalar (quoteStart).
+func unreadableText(data []byte, spans []span, flows []int, detect bool) (count, line int) {
 	first := -1
 	mark := func(offset int) {
 		if count++; first < 0 {
@@ -83,11 +93,16 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 		}
 	}
 	// blank is set after white space or a line break, and opener where a tag can start. closed is
-	// the offset after the last quoted scalar and any spaces after it.
-	blank, opener, closed := true, true, -1
+	// the offset after the last quoted scalar and any spaces after it. depth is the number of flow
+	// collections open, and ended is set directly after a closing quote or a flow indicator, where
+	// all three scanners start a comment at a `#`.
+	blank, opener, closed, depth, ended := true, true, -1, 0, false
 	for offset := 0; offset < len(data); {
 		for !detect && len(spans) > 0 && spans[0].start < offset {
 			spans = spans[1:]
+		}
+		for !detect && len(flows) > 0 && flows[0] < offset {
+			flows = flows[1:]
 		}
 		if !detect && len(spans) > 0 && spans[0].start == offset {
 			if spans[0].plain {
@@ -97,6 +112,9 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 					}
 				}
 			}
+			// A plain scalar on one line is followed by white space, a line break or an indicator,
+			// so only a quoted scalar can be followed directly by a `#`.
+			ended = !spans[0].plain
 			offset = spans[0].end
 			spans = spans[1:]
 			blank, opener = false, false
@@ -108,10 +126,10 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 		}
 		switch {
 		case strings.ContainsRune(lineBreaks, char):
-			blank, opener = true, true
+			blank, opener, ended = true, true, false
 			offset += size
 			continue
-		case char == '#' && blank:
+		case char == '#' && (blank || ended):
 			if end := bytes.IndexAny(data[offset:], lineBreaks); end >= 0 {
 				offset += end
 			} else {
@@ -128,6 +146,19 @@ func unreadableText(data []byte, spans []span, detect bool) (count, line int) {
 		if char == ' ' && offset == closed {
 			closed = offset + 1
 		}
+		// A `[` or `{` that flows names, or any inside a flow collection, opens one. In a flow
+		// collection a `:` or `?` directly after an indicator or a closing quote is an indicator
+		// too, as all three read either there as one with no white space after it.
+		indicator := false
+		switch {
+		case (char == '[' || char == '{') && (depth > 0 || (len(flows) > 0 && flows[0] == offset)):
+			depth, indicator = depth+1, true
+		case (char == ']' || char == '}') && depth > 0:
+			depth, indicator = depth-1, true
+		case depth > 0:
+			indicator = char == ',' || (ended && (char == ':' || char == '?'))
+		}
+		ended = indicator
 		blank = char == ' ' || char == '\t'
 		opener = blank || strings.ContainsRune("[{,:?", char)
 		offset += size
@@ -183,7 +214,8 @@ func (build *construction) unreadable(root *yaml.Node) (count, line int) {
 			line = at
 		}
 	}
-	if count, line = unreadableText(build.data, build.quotedSpans(root), false); count == 0 {
+	spans, flows := build.quotedSpans(root), build.flowStarts(root)
+	if count, line = unreadableText(build.data, spans, flows, false); count == 0 {
 		eachNode(root, func(node *yaml.Node) {
 			if node.Style&yaml.TaggedStyle != 0 {
 				place(node.Line)
@@ -314,6 +346,35 @@ func (build *construction) quotedSpans(root *yaml.Node) []span {
 	})
 	slices.SortFunc(spans, func(left, right span) int { return left.start - right.start })
 	return spans
+}
+
+// flowStarts returns the offset of the `[` or `{` that starts each flow collection under root, in
+// order and once each, as a flow mapping of one pair in a flow sequence starts where its key does.
+// A collection is placed at its anchor when it has one, which is skipped with any white space and
+// comments after it. One placed at a tag has no offset, and a tag withholds the file anyway, as
+// does a quoted scalar with no span, so the quoted scalars in each collection found are skipped
+// whole. Aliases are not followed, so each collection is read once.
+func (build *construction) flowStarts(root *yaml.Node) []int {
+	var starts []int
+	eachNode(root, func(node *yaml.Node) {
+		if (node.Kind != yaml.SequenceNode && node.Kind != yaml.MappingNode) ||
+			node.Style&yaml.FlowStyle == 0 {
+			return
+		}
+		offset, ok := build.offsetOf(node.Line, node.Column)
+		if !ok {
+			return
+		}
+		text := build.data[offset:]
+		if text[0] == '&' {
+			text = skipSpace(text[bytesUntil(text, separators):])
+		}
+		if len(text) > 0 && (text[0] == '[' || text[0] == '{') {
+			starts = append(starts, len(build.data)-len(text))
+		}
+	})
+	slices.Sort(starts)
+	return slices.Compact(starts)
 }
 
 // eachNode calls visit with each node under root, root included. Aliases are not followed.
