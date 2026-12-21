@@ -234,6 +234,21 @@ func TestCoordinateConstraintMatchesWithoutCase(t *testing.T) {
 	}
 }
 
+// TestCoordinateConstraintInACredentialFormatMatchesWithoutCase: a value that only the credential
+// check refuses, such as an access key ID, lists a cache group named the same in lowercase, which
+// passes the check, for SQLite to keep under COLLATE NOCASE.
+func TestCoordinateConstraintInACredentialFormatMatchesWithoutCase(t *testing.T) {
+	keyID := "AKIA" + strings.Repeat("ABCD", 4)
+	group := strings.ToLower(keyID)
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, group, "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{"group_id": {keyID}}))
+	want := []string{group + ":lib:1.0 " + cacheFolder + " "}
+	if got := packages(rows); !slices.Equal(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("rows = %q, warnings %q, want %q", got, warnings(rows), want)
+	}
+}
+
 // TestCoordinateConstraintLabelsWithTheValueEveryTermNames: osquery passes an IN term's values
 // and an = term's value on the same column as one list, so group_id IN ('A', 'Org.Example') AND
 // group_id = 'Org.Example' names Org.Example twice, and a diagnostic row reports it, which both

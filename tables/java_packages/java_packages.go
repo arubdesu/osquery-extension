@@ -201,10 +201,11 @@ func lockfileInCache(r row) bool {
 // namedCoordinates returns the values equality constraints on column name that a row can have,
 // as foldName compares them, sorted, and the value a diagnostic row reports in the column. It
 // returns nil when the query does not constrain the column to equality, or when the label is
-// empty, which only diagnostic rows have, so that they report the whole cache. A value outside
-// the grammar once its trailing spaces are removed matches no folder by any collation foldName
-// covers, so a constraint that names only such values gives an empty list, and the cache is not
-// listed.
+// empty, which only diagnostic rows have, so that they report the whole cache. A value that
+// differs only in ASCII case from no name in the grammar once its trailing spaces are removed
+// matches no folder by any collation foldName covers, so a constraint that names only such values
+// gives an empty list, and the cache is not listed. A value that only the credential check
+// refuses is in the list, as NOCASE can match it to a folder whose name passes.
 //
 // osquery passes each = term on the column, and each value of an IN list, to the table as one
 // equality constraint, without the term it came from or the collation that compares it
@@ -287,7 +288,7 @@ func namedCoordinates(queryContext table.QueryContext, column string) (folded []
 	}
 	folded = []string{}
 	for value := range named {
-		if trimmed := strings.TrimRight(value, " "); trimmed != "" && validCoordinate(trimmed) {
+		if trimmed := strings.TrimRight(value, " "); trimmed != "" && foldableCoordinate(trimmed) {
 			folded = append(folded, foldName(trimmed))
 		}
 	}
