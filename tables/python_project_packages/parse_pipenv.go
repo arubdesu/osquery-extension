@@ -2223,8 +2223,9 @@ const (
 	pipfileTooManyValues
 	pipfileNumberUnreadable
 	// pipfileRedefinition is a Pipfile this scan refused only for a key or table defined twice,
-	// which pipenv's tomlkit 0.15.0 reads in some orders, such as `a.b = 1`, `[a.c]` and then
-	// `[a]`, and returns without its stricter tomllib fallback, so its setting is not known.
+	// or for one and a later number past the decoder's range, which pipenv's tomlkit 0.15.0 reads
+	// in some orders, such as `a.b = 1`, `[a.c]` and then `[a]`, and returns without its stricter
+	// tomllib fallback, so its setting is not known.
 	pipfileRedefinition
 	// pipfileMisread is a Pipfile the decoder reads differently from pipenv's tomlkit 0.15.0 and
 	// tomllib, which read it (tomlscan.Refusal.Misread), so its setting is not known.
@@ -2239,8 +2240,8 @@ const (
 // file that is not UTF-8 or TOML, or whose `pipenv` is not a table, which pipenv fails on, is
 // unusable.
 // A file past a scan limit, with a number the decoder refuses, or refused only for a key or table
-// defined twice, may be one pipenv reads, so it is told apart from an unusable one
-// (parsePipfileResult).
+// defined twice, or for one and a later number the decoder refuses, may be one pipenv reads, so it
+// is told apart from an unusable one (parsePipfileResult).
 func parsePipfile(data []byte) pipfileSetting {
 	return parsePipfileResult(data).Pipfile
 }

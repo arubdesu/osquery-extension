@@ -87,7 +87,9 @@ type parseResult struct {
 	// error is reported only once the number is changed.
 	NumberUnreadable bool
 	// Redefinition is set with Malformed for a TOML file refused only for a key or table defined
-	// twice (tomlscan.Refusal.Redefinition), which parsePipfileResult tells apart.
+	// twice, or for one and a number past the decoder's range on a later line
+	// (tomlscan.Refusal.Redefinition), which parsePipfileResult tells apart. ErrorLine is that key
+	// or header's line.
 	Redefinition bool
 	// Misread is a TOML file the decoder reads differently from the tool that reads it, which
 	// accepts it (tomlscan.Refusal.Misread), such as one with an empty quoted key as the last part
