@@ -76,7 +76,7 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	previous := ""
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
-		afterBlank := strings.Trim(previous, " \t") == ""
+		afterBlank := blankLine(previous)
 		previous = line
 		if fence != "" {
 			if closesFence(line, fence) {
@@ -103,7 +103,7 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 				strings.Trim(line, delimiterChars) != "" || !delimiterRow(cells) {
 				t.Errorf("%s: catalog header is not followed by a three-cell delimiter row: %s",
 					readme, line)
-				paragraph = strings.TrimSpace(line) != ""
+				paragraph = !blankLine(line)
 				continue
 			}
 			inTable, paragraph = true, false
@@ -114,7 +114,7 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// block. Its rows need no leading or trailing pipe, so every other line is a row and
 		// is checked, rather than only the lines that start with a pipe.
 		if inTable {
-			if strings.TrimSpace(line) != "" && !startsBlock(line) {
+			if !blankLine(line) && !startsBlock(line) {
 				checkRow(line)
 				continue
 			}
@@ -149,7 +149,7 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 		// A heading, a thematic break and an indented code line outside a paragraph leave no
 		// paragraph open, and nor does a blank line. A line indented four columns or more in a
 		// paragraph continues it, even one that would be a heading or a thematic break unindented.
-		paragraph = strings.TrimSpace(line) != "" && (columns >= 4 && paragraph ||
+		paragraph = !blankLine(line) && (columns >= 4 && paragraph ||
 			columns < 4 && !atxHeading(trimmed) && !thematicBreak.MatchString(trimmed))
 		// The header is matched by its cells, as the rows are, so a header without outer pipes
 		// or with other spacing still starts a checked table. A line indented four columns or
@@ -187,6 +187,13 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 // markdownSpace is the white space cmark-gfm trims from a table cell, its cmark_isspace. Go's
 // strings.TrimSpace also trims U+00A0 and other Unicode spaces, which a rendered cell keeps.
 const markdownSpace = " \t\n\v\f\r"
+
+// blankLine reports whether line is blank as cmark-gfm reads it: S_find_first_nonspace skips only
+// spaces and tabs before the line end. A line of U+00A0, a vertical tab or a form feed is not
+// blank, so it does not end a table, a paragraph or an HTML block that a blank line ends.
+func blankLine(line string) bool {
+	return strings.Trim(line, " \t") == ""
+}
 
 // delimiterChars are the characters a delimiter row may hold.
 const delimiterChars = " \t|:-"
@@ -426,7 +433,7 @@ func htmlBlockEnds(line, end string) bool {
 	lower := strings.ToLower(line)
 	switch end {
 	case endAtBlankLine:
-		return strings.TrimSpace(line) == ""
+		return blankLine(line)
 	case endAtRawTextClose:
 		return slices.ContainsFunc(rawTextTags, func(tag string) bool {
 			return strings.Contains(lower, "</"+tag+">")

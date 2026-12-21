@@ -133,6 +133,11 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"delimiter with no-break spaces", catalogHeader + "\n| \u00a0---\u00a0 | --- | --- |\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"sentence ending in a no-break space", header + "| `one` | the first sentence\u00a0 | none |\n| `two` | the second sentence | none |\n", true},
 		{"header with a no-break space", "| Code\u00a0| Sentence | Details |\n| --- | --- | --- |\n| `one` | a wrong sentence | none |\n| `two` | the second sentence | none |\n", true},
+		// cmark-gfm's blank line has only spaces and tabs, so a line of U+00A0 or a form feed
+		// keeps a table or an HTML block open, and the rows after it are checked.
+		{"row after a no-break space line", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\u00a0\n| `one` | a wrong sentence | none |\n", true},
+		{"row after a form feed line", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\f\n| `one` | a wrong sentence | none |\n", true},
+		{"fence after a no-break space line in a div block", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<div>\n\u00a0\n```\n\n" + header + "| `one` | a wrong sentence | none |\n\n```\n", true},
 		// The scanner does not follow a fence's container, so a fence in a block quote or a list
 		// item, or one never closed, fails.
 		{"fence in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> ```\n> code\n> ```\n", true},
