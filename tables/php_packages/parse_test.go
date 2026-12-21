@@ -626,6 +626,32 @@ func TestAnUnmodeledAliasIsCounted(t *testing.T) {
 	}
 }
 
+// TestARefusedEntryDecidesBeforeUndecidedAliases: Locker loads every entry of packages and
+// packages-dev before it reads aliases, so an entry ArrayLoader refuses makes the file malformed
+// beside aliases whose outcome is not modeled, and those aliases make it unsupported otherwise.
+func TestARefusedEntryDecidesBeforeUndecidedAliases(t *testing.T) {
+	const undecided = `[{"package":1,"alias":1}]`
+	for lists, want := range map[string]string{
+		`"packages":[{"version":"1.0.0"}],"packages-dev":[]`:                                         "malformed",
+		`"packages":[{"name":"a/b","version":"1.0.0"},{"name":"c/d"}],"packages-dev":[]`:             "malformed",
+		`"packages":[{"name":"a/b","version":"1.0.0"}],"packages-dev":[{"name":"c/d","version":[]}]`: "malformed",
+		`"packages":[{"name":"a/b","version":"1.0.0"}],"packages-dev":[]`:                            "unsupported",
+		`"packages":[{"name":"Not A Name","version":"1.0.0"}],"packages-dev":[]`:                     "unsupported",
+	} {
+		got := parseLock([]byte(`{` + lists + `,"aliases":` + undecided + `}`))
+		outcome := fmt.Sprintf("%+v", got)
+		switch {
+		case got.Malformed && !got.Unsupported && len(got.Entries) == 0:
+			outcome = "malformed"
+		case got.Unsupported && !got.Malformed && len(got.Entries) == 0:
+			outcome = "unsupported"
+		}
+		if outcome != want {
+			t.Errorf("%s: %s, want %s", lists, outcome, want)
+		}
+	}
+}
+
 // TestParseLockReadsAContentHashConflict: the one merge conflict parseJson resolves is read.
 func TestParseLockReadsAContentHashConflict(t *testing.T) {
 	document := "{\n<<<<<<< HEAD\n    \"content-hash\": \"aa\",\n=======\n    \"content-hash\": \"bb\",\n" +

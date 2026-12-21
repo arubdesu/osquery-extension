@@ -1140,7 +1140,9 @@ func phpFalsyScalar(raw []byte) bool {
 // packages by a run without dev requirements, so it is unsupported too. Once a package is loaded,
 // Locker iterates `aliases` with foreach, which warns on a scalar, and Composer's ErrorHandler
 // throws the warning, so a non-null scalar `aliases` beside any package is malformed. An alias
-// aliasesModeled does not take is counted in DroppedValues.
+// aliasesModeled does not take is counted in DroppedValues. Locker loads every entry before it
+// reads `aliases` (Locker.php:196-219), so undecided aliases make the file unsupported only when
+// no entry is refused.
 func parseLock(data []byte) parseResult {
 	if !phpJSONValid(data) {
 		resolved, found := resolveContentHashConflict(data)
@@ -1189,13 +1191,14 @@ func parseLock(data []byte) parseResult {
 	}
 	var result parseResult
 	result.NoDevList = jsonscan.Null(packagesDev)
+	aliasesUndecided := false
 	if hasEntries && phpArray(aliases) {
 		aliasState, targets := aliasesModeled(aliases)
 		switch {
 		case aliasState == aliasRefused || namesLoaded(targets, packages, packagesDev):
 			return parseResult{Malformed: true}
 		case aliasState == aliasUndecided:
-			return parseResult{Unsupported: true}
+			aliasesUndecided = true
 		case aliasState == aliasUnmodeled:
 			result.DroppedValues++
 		}
@@ -1236,6 +1239,9 @@ func parseLock(data []byte) parseResult {
 		if malformed {
 			return parseResult{Malformed: true}
 		}
+	}
+	if aliasesUndecided {
+		return parseResult{Unsupported: true}
 	}
 	return result
 }
