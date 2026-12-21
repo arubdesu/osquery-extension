@@ -63,7 +63,8 @@ func TestParseLockfileReadsWhatGradleReads(t *testing.T) {
 
 // TestParseLockfileRefusesWhatGradleRefuses: a line String.split does not give two parts on =, a
 // notation it does not give three parts on :, and bytes that are not UTF-8 make the file
-// malformed at the line Gradle reads them on.
+// malformed at the line Gradle reads them on. Gradle reads every line before it converts a
+// notation, so a later line without = is the one refused.
 func TestParseLockfileRefusesWhatGradleRefuses(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
@@ -79,6 +80,8 @@ func TestParseLockfileRefusesWhatGradleRefuses(t *testing.T) {
 		{"two colons", "g:m=a\n", 1},
 		{"four colons", "g:m:1:x=a\n", 1},
 		{"empty notation", "=a\n", 1},
+		{"a line without = after a short notation", "g:m=runtimeClasspath\nbroken\n", 2},
+		{"a short notation after a good one", "g:m:1=a\ng:m=a\ng:m:2=a\n", 2},
 		{"a byte order mark before the header", "\ufeff" + header, 1},
 		{"invalid UTF-8 after a CR", "g:m:1=a\r\xff\n", 2},
 	} {

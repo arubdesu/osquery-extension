@@ -110,7 +110,8 @@ type lockResult struct {
 // parts, and Gradle refuses the file unless that gives two parts. The second part's lock IDs are
 // split on , the same way, and each is mapped to the first part, the module notation. When Gradle
 // resolves a configuration it splits each notation its lock ID maps to on : and refuses one that
-// does not give three parts, group, module and version. A notation no lock ID maps to, such as
+// does not give three parts, group, module and version, after it has read every line, so a line
+// that does not split on = is refused first wherever it is. A notation no lock ID maps to, such as
 // one whose lock IDs are all empty, is never split, so it is neither checked nor listed. The same
 // notation on several lines, or notations that split to the same parts, are one entry with every
 // lock ID.
@@ -128,7 +129,11 @@ func parseLockfile(data []byte) lockResult {
 	// lockIDs are each entry's lock IDs, which can repeat between compactions.
 	var lockIDs [][]string
 	var unclean []bool
-	line := 0
+	// notationLine is the first line whose notation does not split into three parts. Gradle reads
+	// every line before it converts a notation (readUniqueLockFile, then loadLockState), so a later
+	// line that does not split on = is the one it refuses, and the rest of the file is checked for
+	// one.
+	line, notationLine := 0, 0
 	for rest := data; len(rest) > 0; {
 		end := bytes.IndexAny(rest, "\r\n")
 		text := rest
@@ -150,13 +155,17 @@ func parseLockfile(data []byte) lockResult {
 		if !ok {
 			return lockResult{Malformed: true, ErrorLine: line}
 		}
+		if notationLine > 0 {
+			continue
+		}
 		kept, valid, nonEmpty := readLockIDs(ids, lineIDs)
 		if !nonEmpty {
 			continue
 		}
 		group, module, version, ok := splitThree(notation, ':')
 		if !ok {
-			return lockResult{Malformed: true, ErrorLine: line}
+			notationLine = line
+			continue
 		}
 		// Gradle converts each notation to a module identifier and collects them in a set
 		// (DefaultDependencyLockingProvider.loadLockState), so notations that split to the same
@@ -190,6 +199,9 @@ func parseLockfile(data []byte) lockResult {
 		if unclean[position] {
 			lockIDs[position] = nil
 		}
+	}
+	if notationLine > 0 {
+		return lockResult{Malformed: true, ErrorLine: notationLine}
 	}
 	listed := result.Entries[:0]
 	for position, entry := range result.Entries {
