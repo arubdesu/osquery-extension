@@ -162,6 +162,41 @@ func TestDecodeIsBounded(t *testing.T) {
 	}
 }
 
+// TestDuplicateKeyReserve: a key or table defined twice under a long table name of `\e` escapes,
+// whose path the decoder builds three more times and formats into its error before it stops,
+// allocates at most the estimate with each tool's options, and a file whose estimate without the
+// reserve is just under MaxDecodeBytes, which allocates past it to decode, is refused before it is
+// decoded.
+func TestDuplicateKeyReserve(t *testing.T) {
+	name := `"` + strings.Repeat(`\e`, 21845) + `"`
+	for label, document := range map[string]string{
+		"a key under a header":           "[" + name + "]\na = 1\na = 2\n",
+		"a key under an array of tables": "[[" + name + "]]\na = 1\na = 2\n",
+		"a header":                       "[" + name + "]\n[" + name + "]\n",
+		"a long key":                     name + " = 1\n" + name + " = 2\n",
+	} {
+		if raceEnabled {
+			break
+		}
+		data := []byte(document)
+		estimate := EstimateDecodeBytes(data, MaxDecodeBytes)
+		for _, options := range []Options{{}, tomlCrateOptions, pythonOptions["poetry.lock"]} {
+			runtime.GC()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, refusal, ok := Decode(data, options)
+			runtime.ReadMemStats(&after)
+			if allocated := after.TotalAlloc - before.TotalAlloc; ok || !refusal.Malformed || allocated > uint64(estimate) {
+				t.Errorf("%s, %+v: %+v, %d bytes allocated, estimated %d", label, options, refusal, allocated, estimate)
+			}
+		}
+	}
+	large := "#" + strings.Repeat("a", 5_800_000) + "\n[\"" + strings.Repeat(`\e`, 1398101) + "\"]\na = 1\na = 2\n"
+	if _, refusal, ok := Decode([]byte(large), Options{}); ok || refusal != (Refusal{Limit: MaxDecodeBytes}) {
+		t.Errorf("a duplicate under a 2.8 MB name: %+v, want past MaxDecodeBytes", refusal)
+	}
+}
+
 // TestKeyWhiteSpaceNotCharged: white space around a dotted key or header is not part of the key
 // the decoder builds, so it costs only its bytes in the file.
 func TestKeyWhiteSpaceNotCharged(t *testing.T) {

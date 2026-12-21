@@ -32,6 +32,13 @@ const (
 	valueByteCost    = 16
 	wordByteCost     = 48
 	floatByteCost    = 80
+	// duplicateBuilds is the builds of the costliest path charged once more for the document, for
+	// the key or table defined twice the decoder stops at. `setValue` builds that key's path for
+	// `isArray`, for `isImplicit` and for the error message (parse.go L635-L651), and `current`
+	// builds its context's path for the error's last key (L111, L686-L693), then formats both into
+	// strings. Three charged builds of the costliest path, each above what one build costs, cover
+	// them, as TestDuplicateKeyReserve measures under a table name of `\e` escapes.
+	duplicateBuilds = 3
 )
 
 // keyPath is a key path as the decoder's string building costs it: the bytes it allocates to
@@ -48,6 +55,8 @@ type keyPath struct{ cost, parts int }
 //   - a key with m parts, under the header, inline table or array it is in: the same 4m-3 times.
 //   - an inline table or value array directly after its key: four times, once to mark it and
 //     three times when the key's value replaces the mark, and once as an element of an array.
+//   - a key or table defined twice, which stops the decoder: three more times for the costliest
+//     path, once for the document (duplicateBuilds).
 //
 // Each adds sliceBytes a part for the path's slices and a fixed size for its maps and entries.
 // The file is copied about five times as it is read, and split into lines for an error's
@@ -92,9 +101,11 @@ func estimateDecodeBytes(data []byte, ceiling int) int {
 	}
 	// charge adds a path built times times, and its slices: a key or header of k parts, built
 	// 4k-3 times, copies its context into up to three new slices for each implied table
-	// (`addImplicitContext`) and three more for itself.
+	// (`addImplicitContext`) and three more for itself. peak is the most one build costs.
+	peak := 0
 	charge := func(at keyPath, times int) {
 		total += times*at.cost + sliceBytes*(1+times/4)*at.parts
+		peak = max(peak, at.cost)
 	}
 	// open charges a value array or inline table, built four times directly after its key and
 	// once as an element of an array, and makes its path the context of the values inside it.
@@ -114,7 +125,7 @@ func estimateDecodeBytes(data []byte, ceiling int) int {
 		}
 		valueStart = false
 	}
-	for index := 0; index < len(data) && total <= ceiling; index++ {
+	for index := 0; index < len(data) && total+duplicateBuilds*peak <= ceiling; index++ {
 		char := data[index]
 		if char == '\r' && lineEnd(data, index) {
 			char = '\n'
@@ -211,7 +222,7 @@ func estimateDecodeBytes(data []byte, ceiling int) int {
 		}
 		lineStart = false
 	}
-	return total
+	return total + duplicateBuilds*peak
 }
 
 // isDatetime reports whether a bare value is read as a date or time: digits followed by a `-`
