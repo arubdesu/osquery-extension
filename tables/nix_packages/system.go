@@ -193,10 +193,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		}
 		return []row{{ProjectPath: perUserDir, Warning: projectscan.Warning{Code: projectscan.WarnRosterQueryFailed}}}
 	}
-	accounts := map[string]fsscan.UserHome{}
-	for _, home := range homes.Homes {
-		accounts[home.Name] = home
-	}
+	accounts, ambiguous := rosterByName(homes)
 	var rows []row
 	unattributed := 0
 	for _, name := range names {
@@ -222,7 +219,7 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		// no warning about it. A constraint that names this directory and not the per-user one gets
 		// the count under this directory alone, so it is not repeated under the other requested
 		// directories, which want(dir) implies is a name publishedSystemPath accepts.
-		if !rostered || !validPerUserName(name) {
+		if !rostered || ambiguous[name] || !validPerUserName(name) {
 			switch {
 			case want(perUserDir) && scope.userFilter != nil:
 				rows = append(rows, row{ProjectPath: perUserDir, User: name, Warning: projectscan.Warning{
@@ -264,6 +261,32 @@ func perUserRows(scope systemScope, want func(string) bool, proceed, inBudget fu
 		rows = append(rows, truncatedRows(scope, names, perUserDir)...)
 	}
 	return rows
+}
+
+// rosterByName returns the roster's accounts whose home the scan reads by name, and the names
+// the roster lists more than once with a different uid, identity or home, counting the accounts
+// it skips. osquery's users table on Linux returns each /etc/passwd line, so a name can repeat,
+// and a login takes the first line of the name, an order fsscan.ListUserHomes does not keep. For
+// such a name, which account owns the per-user directory and which home's user profile link sets
+// `default_profile` is not established, so the directory is left unattributed.
+func rosterByName(homes fsscan.UserHomes) (map[string]fsscan.UserHome, map[string]bool) {
+	accounts := map[string]fsscan.UserHome{}
+	ambiguous := map[string]bool{}
+	for _, home := range homes.Homes {
+		if first, seen := accounts[home.Name]; seen && first != home {
+			ambiguous[home.Name] = true
+		}
+		accounts[home.Name] = home
+	}
+	for _, omissions := range [][]fsscan.Omission{homes.Skipped, homes.NonLogin} {
+		for _, omitted := range omissions {
+			account, seen := accounts[omitted.Name]
+			if seen && (account.ID != omitted.ID || account.UID != omitted.UID || account.Path != omitted.Path) {
+				ambiguous[omitted.Name] = true
+			}
+		}
+	}
+	return accounts, ambiguous
 }
 
 // truncatedRows reports a per-user listing that stopped at the cap under the per-user directory,

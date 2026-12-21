@@ -88,8 +88,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnProfilesTruncated: "this Nix profiles directory has more entries or profiles than this " +
 		"scan reads, so profiles past the limit are not listed",
 	warnProfilesUnattributed: "per-user Nix profiles are not listed because the directory's name " +
-		"is not an account in the roster whose home this scan reads, or the profile link's owner " +
-		"is not that account",
+		"is not an account in the roster whose home this scan reads, the roster lists that name " +
+		"with more than one uid or home, or the profile link's owner is not that account",
 	warnManifestMalformed: "Nix refuses this manifest.json, so none of this profile's packages " +
 		"are listed",
 	warnManifestUnsupported: "this manifest.json declares a version outside 1 to 3, which Nix " +

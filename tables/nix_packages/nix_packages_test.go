@@ -493,6 +493,76 @@ func TestPerUserNameWithUnderscore(t *testing.T) {
 	}
 }
 
+// TestPerUserNameTheRosterRepeats: a per-user directory whose name the roster lists twice, with
+// two homes whose user profile links name different profiles or with two uids, is counted as
+// unattributed with no uid, not listed under the last of them.
+func TestPerUserNameTheRosterRepeats(t *testing.T) {
+	uid, uuid := testutil.Account()
+	for name, otherUID := range map[string]string{"two homes": uid, "two uids": uid + "1"} {
+		t.Run(name, func(t *testing.T) {
+			nixRoot(t)
+			first, second := filepath.Join(t.TempDir(), "alice1"), filepath.Join(t.TempDir(), "alice2")
+			perUser := filepath.Join(nixStateDir, systemProfilesRel, "per-user", "alice")
+			generationIn(t, perUser, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+			generationIn(t, perUser, "work", 1, "7c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+			for home, profile := range map[string]string{first: "profile", second: "work"} {
+				if err := os.MkdirAll(home, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				symlink(t, filepath.Join(perUser, profile), filepath.Join(home, userProfileLink))
+			}
+			clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {
+				{"uid": uid, "uuid": uuid, "username": "alice", "directory": first, "shell": "/bin/zsh"},
+				{"uid": otherUID, "uuid": uuid, "username": "alice", "directory": second, "shell": "/bin/zsh"},
+			}}}
+			for _, qc := range []table.QueryContext{{}, constrained("user", "alice")} {
+				rows := run(t, clienter, qc)
+				if generations, packages := bySource(rows, sourceGeneration), bySource(rows, sourceProfile); len(generations)+len(packages) != 0 {
+					t.Errorf("generation rows %v, package rows %v, want none", generations, packages)
+				}
+				var unattributed []map[string]string
+				for _, r := range rows {
+					if strings.Contains(r["warning"], "not listed because the directory's name") {
+						unattributed = append(unattributed, r)
+					}
+				}
+				if len(unattributed) != 1 || unattributed[0]["uid"] != "" || unattributed[0]["scan_complete"] != "0" ||
+					!strings.HasSuffix(unattributed[0]["warning"], "[count=1]") {
+					t.Errorf("unattributed rows = %v, want one with count 1 and no uid", unattributed)
+				}
+			}
+		})
+	}
+}
+
+// TestRosterByName: a name the roster lists again with the same uid and home is attributed, and
+// one it lists again with another uid, identity or home, among the accounts it skips too, is not.
+func TestRosterByName(t *testing.T) {
+	alice := fsscan.UserHome{Name: "alice", ID: "501", UID: "501", Path: "/Users/alice"}
+	for name, test := range map[string]struct {
+		homes     fsscan.UserHomes
+		ambiguous bool
+	}{
+		"once":         {fsscan.UserHomes{Homes: []fsscan.UserHome{alice}}, false},
+		"same twice":   {fsscan.UserHomes{Homes: []fsscan.UserHome{alice, alice}}, false},
+		"another home": {fsscan.UserHomes{Homes: []fsscan.UserHome{alice, {Name: "alice", ID: "501", UID: "501", Path: "/Users/a"}}}, true},
+		"skipped uid": {fsscan.UserHomes{Homes: []fsscan.UserHome{alice},
+			Skipped: []fsscan.Omission{{Name: "alice", ID: "502", UID: "502", Path: "/Users/alice"}}}, true},
+		"non-login home": {fsscan.UserHomes{Homes: []fsscan.UserHome{alice},
+			NonLogin: []fsscan.Omission{{Name: "alice", ID: "501", UID: "501", Path: "/var/empty"}}}, true},
+		"non-login same": {fsscan.UserHomes{Homes: []fsscan.UserHome{alice},
+			NonLogin: []fsscan.Omission{{Name: "alice", ID: "501", UID: "501", Path: "/Users/alice"}}}, false},
+		"skipped other": {fsscan.UserHomes{Homes: []fsscan.UserHome{alice},
+			Skipped: []fsscan.Omission{{Name: "bob", ID: "502", UID: "502"}}}, false},
+	} {
+		accounts, ambiguous := rosterByName(test.homes)
+		if _, rostered := accounts["alice"]; !rostered || ambiguous["alice"] != test.ambiguous || ambiguous["bob"] {
+			t.Errorf("%s: accounts %v ambiguous %v, want alice rostered and ambiguous %v", name, accounts,
+				ambiguous, test.ambiguous)
+		}
+	}
+}
+
 // TestPublishedSystemPath: only the system profiles directories are reported for a row with no
 // home.
 func TestPublishedSystemPath(t *testing.T) {
