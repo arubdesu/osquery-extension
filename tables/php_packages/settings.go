@@ -203,12 +203,12 @@ func readSettings(data []byte, manifest bool) settingsLayer {
 	// a `config` member Config::merge or Config::get may stop on, an `allow-plugins` key
 	// json_decode stores as an integer reaches BasePackage::packageNameToRegexp(string) in
 	// PluginManager's constructor (PluginManager.php:95,761-764 at 2.11.4), or
-	// repositoryTypeMayStop finds a repository whose constructor may throw. Each is taken as a
+	// repositoriesMayStop finds a repository entry outside the forms it checked. Each is taken as a
 	// refusal, which leaves the lock file's rows incomplete.
 	if manifest && (checkManifestSchema(trimmed) != schemaPassed || jsonNULKey(trimmed) ||
 		jsonInfinite(trimmed) ||
 		len(config) > 0 && config[0] == '{' && manifestConfigMayStop(config) ||
-		layer.allow.integerKey || repositoryTypeMayStop(trimmed)) {
+		layer.allow.integerKey || repositoriesMayStop(trimmed)) {
 		layer.allow = allowLayer{state: layerUnknown}
 		layer.lock = lockLayer{state: layerUnknown}
 		layer.prefer = preferLayer{state: layerUnknown}

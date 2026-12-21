@@ -8,6 +8,7 @@ go_library(
         "json.go",
         "parse.go",
         "php_packages.go",
+        "repositories.go",
         "schema.go",
         "settings.go",
         "warnings.go",

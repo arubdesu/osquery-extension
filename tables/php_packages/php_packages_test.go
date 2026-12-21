@@ -555,12 +555,14 @@ func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 	}
 }
 
-// TestARepositoryComposerMayStopOnIsReported: a composer.json repository of type pear, whose
-// constructor always throws, or artifact, whose constructor throws without PHP's zip extension,
-// stops Composer when it creates the root package's repositories, before it loads any plugin, so
-// the composer.json is taken as refused: the plugin's plugin_allowed is withheld and counted and
-// every lock file and install record row is incomplete. A type a later repeated key replaces, in
-// the entry or in a named `repositories` object, does not count.
+// TestARepositoryComposerMayStopOnIsReported: a composer.json repository outside the forms the
+// table checked, such as one of type pear, whose constructor always throws, artifact, whose
+// constructor throws without PHP's zip extension, forgejo, which RepositoryFactory::manager does
+// not register, or a vcs one with `only-branches`, may stop Composer when it creates the root
+// package's repositories, before it loads any plugin, so the composer.json is taken as refused:
+// the plugin's plugin_allowed is withheld and counted and every lock file and install record row
+// is incomplete. A type a later repeated key replaces, in the entry or in a named `repositories`
+// object, does not count.
 func TestARepositoryComposerMayStopOnIsReported(t *testing.T) {
 	const allow = `"config":{"allow-plugins":{"composer/installers":true}}`
 	for repositories, refused := range map[string]bool{
@@ -571,6 +573,8 @@ func TestARepositoryComposerMayStopOnIsReported(t *testing.T) {
 		`[{"type":"pear","type":"vcs","url":"https://git.corp.example.com/a.git"}]`:                false,
 		`{"x":{"type":"pear","url":"u"},"x":{"type":"path","url":"../lib"}}`:                       false,
 		`[{"type":"composer","url":"https://packagist.corp.example.com"},{"packagist.org":false}]`: false,
+		`[{"type":"forgejo","url":"https://codeberg.org/vendor/pkg"}]`:                             true,
+		`[{"type":"vcs","url":"https://git.corp.example.com/a.git","only-branches":["main"]}]`:     true,
 	} {
 		home, _ := projectWith(t, map[string]string{
 			manifestFile:         `{` + allow + `,"repositories":` + repositories + `}`,
@@ -595,18 +599,24 @@ func TestARepositoryComposerMayStopOnIsReported(t *testing.T) {
 	}
 	// In the Composer home's composer.json the throw stops only the global install, which
 	// createGlobalComposer catches, and the home is unsure.
-	home, _ := projectWith(t, map[string]string{manifestFile: `{` + allow + `}`,
-		lockFile: lockWith(monologEntry)})
-	composerHome := filepath.Join(home, composerHomeRel())
-	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile),
-		`{`+allow+`,"repositories":[{"type":"pear","url":"https://pear.corp.example.com"}]}`)
-	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
-		installedWith(nil, installersEntry))
-	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
-		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
-	if got := packages(rows); !reflect.DeepEqual(got, want) {
-		t.Errorf("home composer.json: packages = %v, warnings %v", got, warnings(rows))
+	for _, repository := range []string{`{"type":"pear","url":"https://pear.corp.example.com"}`,
+		`{"type":"forgejo","url":"https://codeberg.org/vendor/pkg"}`} {
+		home, _ := projectWith(t, map[string]string{manifestFile: `{` + allow + `}`,
+			lockFile: lockWith(monologEntry)})
+		composerHome := filepath.Join(home, composerHomeRel())
+		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile),
+			`{`+allow+`,"repositories":[`+repository+`]}`)
+		testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+			installedWith(nil, installersEntry))
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+			"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+		if got := packages(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("home composer.json %s: packages = %v, warnings %v", repository, got, warnings(rows))
+		}
+		if !hasWarning(rows, manifestFile, warnSettingsUnusable) {
+			t.Errorf("home composer.json %s: warnings = %v", repository, warnings(rows))
+		}
 	}
 }
 

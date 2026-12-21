@@ -1221,6 +1221,90 @@ func TestAPreferredInstallOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
 	}
 }
 
+// TestARepositoryOutsideTheCheckedFormsMayStopComposer: a composer.json is refused unless every
+// `repositories` entry disables a repository or is an object of a type RepositoryFactory::manager
+// registers with only the members the table checked for it, each in a form the constructors take,
+// on the last of a repeated key. The type matches exactly, as createRepository looks it up, so
+// case and white space count and a JSON escape does not.
+func TestARepositoryOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
+	const git = `"url":"https://git.corp.example.com/a.git"`
+	for repositories, refused := range map[string]bool{
+		`[{"type":"forgejo","url":"https://codeberg.org/vendor/pkg"}]`:                  true,
+		`{"private":{"type":"forgejo",` + git + `}}`:                                    true,
+		`[{"type":"vcs",` + git + `,"type":"forgejo"}]`:                                 true,
+		`[{"type":"pear","url":"https://pear.corp.example.com"}]`:                       true,
+		`[{"type":"artifact","url":"./zips"}]`:                                          true,
+		`[{"type":"filesystem",` + git + `}]`:                                           true,
+		`[{"type":"VCS",` + git + `}]`:                                                  true,
+		`[{"type":" vcs",` + git + `}]`:                                                 true,
+		`[{"type":"vcs\n",` + git + `}]`:                                                true,
+		`[{"type":1,` + git + `}]`:                                                      true,
+		`[{"type":null,` + git + `}]`:                                                   true,
+		`[{` + git + `}]`:                                                               true,
+		`["https://git.corp.example.com/a.git"]`:                                        true,
+		`[null]`:                                                                        true,
+		`[true]`:                                                                        true,
+		`[1]`:                                                                           true,
+		`[[]]`:                                                                          true,
+		`[{"packagist.org":false,"wpackagist":false}]`:                                  true,
+		`[{"type":"vcs",` + git + `},{"type":"hg"}]`:                                    true,
+		`[{"type":"vcs"}]`:                                                              true,
+		`[{"type":"vcs","url":1}]`:                                                      true,
+		`[{"type":"git","url":"~/src/a"}]`:                                              true,
+		`[{"type":"vcs",` + git + `,"only-branches":["main"]}]`:                         true,
+		`[{"type":"vcs",` + git + `,"exclude-branches":"main"}]`:                        true,
+		`[{"type":"github",` + git + `,"no-api":true}]`:                                 true,
+		`[{"type":"vcs",` + git + `,"name":"corp"}]`:                                    true,
+		`[{"type":"vcs",` + git + `,"packagist":false}]`:                                true,
+		`[{"type":"vcs",` + git + `,"only":["corp/*"],"exclude":[]}]`:                   true,
+		`[{"type":"vcs",` + git + `,"only":"corp/*"}]`:                                  true,
+		`[{"type":"vcs",` + git + `,"only":[1]}]`:                                       true,
+		`[{"type":"vcs",` + git + `,"exclude":{"a":"corp/old"}}]`:                       true,
+		`[{"type":"vcs",` + git + `,"canonical":"yes"}]`:                                true,
+		`[{"type":"vcs",` + git + `,"canonical":null}]`:                                 true,
+		`[{"type":"composer","url":"packagist.corp.example.com"}]`:                      true,
+		`[{"type":"composer","url":"https://"}]`:                                        true,
+		`[{"type":"composer","url":"https:///packages.json"}]`:                          true,
+		`[{"type":"composer","url":"https://packagist.corp.example.com:8443"}]`:         true,
+		`[{"type":"composer","url":"https://user@packagist.corp.example.com"}]`:         true,
+		`[{"type":"composer","url":"HTTPS://packagist.corp.example.com"}]`:              true,
+		`[{"type":"composer","url":"https://packagist.corp.example.com","filter":"x"}]`: true,
+		`[{"type":"composer","url":"https://packagist.corp.example.com","options":{}}]`: true,
+		`[{"type":"path"}]`:                                                             true,
+		`[{"type":"path","url":"../lib","options":"x"}]`:                                true,
+		`[{"type":"path","url":"../lib","options":[]}]`:                                 true,
+		`[{"type":"package"}]`:                                                          true,
+		`[{"type":"package","package":"corp/a"}]`:                                       true,
+		`[{"type":"package","package":{},"url":"https://corp.example.com"}]`:            true,
+		`[]`:                        false,
+		`{}`:                        false,
+		`[{"packagist.org":false}]`: false,
+		`{"packagist.org":false,"0":{"wpackagist":false}}`:                                    false,
+		`[{"type":"vcs",` + git + `}]`:                                                        false,
+		`[{"type":"git",` + git + `},{"type":"github",` + git + `}]`:                          false,
+		`[{"type":"gitlab",` + git + `},{"type":"bitbucket",` + git + `}]`:                    false,
+		`[{"type":"git-bitbucket",` + git + `},{"type":"hg",` + git + `}]`:                    false,
+		`[{"type":"svn",` + git + `},{"type":"fossil",` + git + `}]`:                          false,
+		`[{"type":"perforce","url":"perforce.corp.example.com:1666"}]`:                        false,
+		`[{"type":"v\u0063s",` + git + `}]`:                                                   false,
+		`[{"type":"forgejo",` + git + `,"type":"vcs"}]`:                                       false,
+		`[{"type":"vcs","url":1,` + git + `}]`:                                                false,
+		`{"a":{"type":"forgejo",` + git + `},"a":{"type":"vcs",` + git + `}}`:                 false,
+		`[{"type":"vcs",` + git + `,"canonical":false,"exclude":["corp/old"]}]`:               false,
+		`[{"type":"composer","url":"https://packagist.corp.example.com/"}]`:                   false,
+		`[{"type":"composer","url":"http://packagist.corp.example.com/p?x#y"}]`:               false,
+		`[{"type":"composer","url":"https://wpackagist.org","only":["wpackagist-plugin/*"]}]`: false,
+		`[{"type":"path","url":"packages/*","options":{"symlink":true}}]`:                     false,
+		`[{"type":"path","url":""}]`:                                                          false,
+		`[{"type":"package","package":{"name":"corp/a","version":"1.0.0"}}]`:                  false,
+		`[{"type":"package","package":[]}]`:                                                   false,
+	} {
+		if got := readSettings([]byte(`{"repositories":`+repositories+`}`), true); got.refused != refused {
+			t.Errorf("%s: refused %v, want %v", repositories, got.refused, refused)
+		}
+	}
+}
+
 // TestLinkConstraintForms: an install record's entry is confirmed only when every string link
 // constraint has a form VersionParser::parseConstraints accepts, as the real fixtures write them,
 // and any other form, refused or not modeled, leaves it unconfirmed.
