@@ -81,6 +81,8 @@ Gradle writes a marker named after a file with `.fslck` appended while it stores
 
 A storage check is made on `files-2.1` only, not on each folder below it, so a network mount inside the cache is listed.
 
+A home whose `files-2.1` path is longer than 1,024 bytes, the longest `project_path` a query can name, has its cache left unread, and one `gradle_cache_path_too_long` row with an empty `project_path` reports it, so no row is reported with a `project_path` that a query naming it would not return.
+
 ### What the cache does not cover
 
 - A cache in another Gradle user home, the read-only cache, and Maven's `~/.m2/repository`.
@@ -143,6 +145,7 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `gradle_cache_unreadable` | the cache | folders that could not be listed, with `count=` and `reason=` |
 | `gradle_cache_links` | the cache | links and other entries that are neither a file nor a directory, with `count=`, not followed |
 | `gradle_cache_in_progress` | the cache | Gradle's in-progress markers, with `count=`. Neither the marker nor the file it names is listed |
+| `gradle_cache_path_too_long` | the cache | the `files-2.1` path is longer than the longest `project_path` a query can name, with `limit=`, and the cache is not read. `project_path` is empty |
 
 The read failures (`source_unreadable`, `source_too_large`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder`), the project discovery codes, the `project_path` codes and the account codes are the ones `js_packages` reports, with the same sentences in this table's words.
 

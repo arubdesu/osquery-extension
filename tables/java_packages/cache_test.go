@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -149,6 +150,33 @@ func TestCacheRowsCountAFolderThatVanishes(t *testing.T) {
 		if r.Warning.Code == warnCacheUnreadable && (r.Warning.Count != 1 || r.Warning.Class != fsscan.ClassAbsent) {
 			t.Errorf("warning = %+v, want count 1 and reason absent", r.Warning)
 		}
+	}
+}
+
+// TestCacheRowsWithholdACacheWithAnUnnamablePath: a files-2.1 folder whose path is longer than a
+// project_path a query can name is not read, and its one row has an empty project_path, so no
+// row reports a path that a query naming it would not return.
+func TestCacheRowsWithholdACacheWithAnUnnamablePath(t *testing.T) {
+	home := t.TempDir()
+	for len(filepath.Join(home, filepath.FromSlash(cacheFolder))) <= devclients.MaxProjectPathLen {
+		home = filepath.Join(home, strings.Repeat("h", 200))
+	}
+	// The path is too long to create on macOS, so the probe and the listings stand for a cache
+	// with one file.
+	originalSeams, originalDirs, originalFiles := seams, listSubdirNames, listFiles
+	t.Cleanup(func() { seams, listSubdirNames, listFiles = originalSeams, originalDirs, originalFiles })
+	seams.ProbeProject = func(string, string) error { return nil }
+	tree := map[string]string{"files-2.1": "g", "g": "m", "m": "1", "1": jarSHA1Dir}
+	listSubdirNames = func(_, rel string, _ int) ([]string, int, bool, error) {
+		return []string{tree[filepath.Base(rel)]}, 0, false, nil
+	}
+	listFiles = func(string, string, int) ([]string, int, bool, error) {
+		return []string{"m-1.jar"}, 0, false, nil
+	}
+	rows := cacheRows(homeScope(home), nil, nil)
+	if len(rows) != 1 || rows[0].Entry.Listed() || rows[0].ProjectPath != "" ||
+		rows[0].Warning.Code != warnCachePathTooLong {
+		t.Errorf("rows = %+v, want one %s row with no project_path", rows, warnCachePathTooLong)
 	}
 }
 

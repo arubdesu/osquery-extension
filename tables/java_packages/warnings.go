@@ -21,7 +21,10 @@ const (
 	// in the cache, which the scan does not follow.
 	warnCacheLinks warnCode = "gradle_cache_links"
 	// warnCacheInProgress is a file in the cache with Gradle's in-progress marker beside it.
-	warnCacheInProgress  warnCode = "gradle_cache_in_progress"
+	warnCacheInProgress warnCode = "gradle_cache_in_progress"
+	// warnCachePathTooLong is a home's Gradle cache whose path is longer than a project_path a
+	// query can name.
+	warnCachePathTooLong warnCode = "gradle_cache_path_too_long"
 	warnEntriesTruncated warnCode = "entries_truncated"
 	warnEntriesDropped   warnCode = "entries_dropped"
 	warnValuesDropped    warnCode = "values_dropped"
@@ -53,6 +56,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"file while it stores it, so the file may be partly written and may not have the " +
 		"SHA-1 its folder names, and neither it nor the marker is listed, and the rows of its " +
 		"version folder are incomplete",
+	warnCachePathTooLong: "this account's Gradle cache folder has a path longer than the " +
+		"longest project_path a query can name, so it was not read, and the files Gradle " +
+		"downloaded for this account are not listed",
 	warnEntriesDropped: "entries in this lock file or Gradle cache have a group, module, " +
 		"version, file name or SHA-1 folder name outside the grammar this table reports, longer " +
 		"than it reports, or containing a known credential format, and are not listed",
