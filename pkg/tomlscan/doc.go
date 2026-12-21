@@ -79,9 +79,9 @@
 // the sixth with any options, as TOML allows at most two quotes before the closing three, and
 // toml_parser 1.1.3 and 1.1.5 (`lex_ml_basic_string` closes the string after at most five quotes),
 // tomllib, tomli and tomlkit (`_parse_string`) refuse the file at that quote. The decoder refuses
-// most such files itself, but reads six quotes after an escaped backslash, as in `a = """x\""""""`,
-// as a string ending in three quotes (`lexMultilineString` takes the backslash before the run as
-// the escape of its first quote). The line is taken as a refused date-time value's is: the
+// most such files itself, but reads six quotes after an escaped backslash, as in
+// `a = """x\\""""""`, as a string ending in three quotes (`lexMultilineString` takes the backslash
+// before the run as the escape of its first quote). The line is taken as a refused date-time value's is: the
 // decoder's error line when that comes first, and no line when it is on or after the line of a
 // number past the decoder's range.
 //
