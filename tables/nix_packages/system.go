@@ -3,6 +3,7 @@ package nix_packages
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -314,9 +315,14 @@ func perUserEntryIsFile(name string) bool {
 	return err == nil && !info.IsDir()
 }
 
+// perUserNameRe is the form of a per-user directory name this table reports. Nix names the
+// directory after the account, and an account name may start with `_`, as macOS service accounts
+// and the useradd default on Linux allow.
+var perUserNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$`)
+
 // validPerUserName reports whether a per-user directory's name can be reported in project_path.
 func validPerUserName(name string) bool {
-	return profileNameRe.MatchString(name) && valuecheck.CredentialFree(name)
+	return perUserNameRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // publishedSystemPath is the project_path of a row with no home: one of the system profiles

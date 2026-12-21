@@ -467,6 +467,32 @@ func TestPerUserProfileOwnedByAnotherAccount(t *testing.T) {
 	}
 }
 
+// TestPerUserNameWithUnderscore: a per-user directory of a rostered account whose name starts with
+// `_` is attributed to that account, not counted as unattributed.
+func TestPerUserNameWithUnderscore(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "_alice")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perUser := filepath.Join(nixStateDir, systemProfilesRel, "per-user", "_alice")
+	generationIn(t, perUser, "profile", 1, "6c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	rows := run(t, roster(map[string]string{"_alice": home}), table.QueryContext{})
+	generations := bySource(rows, sourceGeneration)
+	if len(generations) != 1 || generations[0]["user"] != "_alice" || generations[0]["project_path"] != perUser {
+		t.Errorf("generation rows = %v", generations)
+	}
+	if packages := bySource(rows, sourceProfile); len(packages) != 1 || packages[0]["user"] != "_alice" {
+		t.Errorf("package rows = %v", packages)
+	}
+	if joined := strings.Join(warnings(rows), "\n"); strings.Contains(joined, "not listed because the directory's name") {
+		t.Errorf("warnings = %s", joined)
+	}
+	if got := publishedSystemPath(perUser); got != perUser {
+		t.Errorf("publishedSystemPath(%q) = %q", perUser, got)
+	}
+}
+
 // TestPublishedSystemPath: only the system profiles directories are reported for a row with no
 // home.
 func TestPublishedSystemPath(t *testing.T) {
