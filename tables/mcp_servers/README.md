@@ -325,7 +325,7 @@ The first finding a row gets is its warning, with its sentence and details. Each
 
 1. Parsing the entry. A Codex entry that supplies an HTTP header value literally gets `env_header_literal_value` with its count, and environment variable names it drops add `env_key_dropped`. A JSON entry that drops names gets `env_key_dropped` with its count.
 2. Identity inference, after `scan_complete` is set from the warning so far: `unknown_launcher_option` and `identity_dropped`.
-3. A Claude Code plugin's merge: `plugin_version_superseded` or `plugin_selection_unknown` when the row is merged from a version the client would not load, and then `plugin_declaration_shadowed` when a later declaration in the plugin fails, or is not read and no read established that it is absent.
+3. A Claude Code plugin's merge: `plugin_version_superseded` or `plugin_selection_unknown` when the row is merged from a version the client would not load, and then `plugin_declaration_shadowed` when a later declaration in the plugin fails, or is not read and no read established that it is absent. A row still holding a definition from the root `.mcp.json` read is not marked, and loses a mark an earlier source gave it, when the last such declaration that may redefine it is a declared `./.mcp.json` that has no read of its own, or whose own read refused the path, and that root read succeeded, since the client loads that same file last.
 4. Building the output row, where each column check that empties a column adds its code: `command_basename_dropped`, `identity_dropped`, `server_name_unrepresentable`, `source_context_path_dropped`, `url_endpoint_dropped`, `env_key_dropped` and `user_id_dropped`.
 5. Rendering, which writes the warning's sentence, its details, and then `also=`.
 
