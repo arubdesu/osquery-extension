@@ -1114,7 +1114,8 @@ const (
 // so a missing one (a warning) or one that is not a string makes Locker throw. targets has the
 // string `package` of each alias with such an `alias` or `alias_normalized`, which refuses the
 // file when it names a loaded package. A `package` that is neither a string nor null is a PHP
-// array key this table does not model.
+// array key this table does not model. An undecided alias does not stop the check, as a later
+// alias that refuses the file refuses it whatever Locker does with the earlier one.
 func aliasesModeled(aliases []byte) (result aliasResult, targets map[string]struct{}) {
 	visited := 0
 	phpValues(aliases, maxEntriesPerFile+1, func(alias []byte) bool {
@@ -1142,8 +1143,7 @@ func aliasesModeled(aliases []byte) (result aliasResult, targets map[string]stru
 			targets[name] = struct{}{}
 		case !fieldsRead:
 			result = aliasUndecided
-			return false
-		default:
+		case result != aliasUndecided:
 			result = aliasUnmodeled
 		}
 		return true

@@ -581,7 +581,8 @@ func TestANonStringVersionIsWithheld(t *testing.T) {
 // alias_normalized, is counted, and the packages are still listed. An alias naming a loaded
 // package, in any ASCII letter case of the package's name, with an alias or alias_normalized
 // CompleteAliasPackage refuses or none, refuses the file, and one naming no loaded package is
-// never read. One whose package is neither a string nor null, with such an alias, is unsupported.
+// never read. One whose package is neither a string nor null, with such an alias, is unsupported,
+// unless a later alias refuses the file.
 func TestAnUnmodeledAliasIsCounted(t *testing.T) {
 	entry := `{"name":"A/b","version":"1.0.0"}`
 	type outcome struct {
@@ -599,7 +600,10 @@ func TestAnUnmodeledAliasIsCounted(t *testing.T) {
 		`[{"package":"c/d"},{"package":"a/b","alias":[]}]`:                   {malformed: true},
 		`[{"package":1,"alias":"1.1","alias_normalized":"1.1.0.0"}]`:         {dropped: 1},
 		`[{"package":1,"alias":1,"alias_normalized":"1.1.0.0"}]`:             {unsupported: true},
-		`[{"package":true}]`: {unsupported: true},
+		`[{"package":true}]`:                                                                 {unsupported: true},
+		`[{"package":123,"alias":1},"not-an-object"]`:                                        {malformed: true},
+		`[{"package":123,"alias":1},{"package":"a/b","alias":1}]`:                            {malformed: true},
+		`[{"package":123,"alias":1},{"package":1,"alias":"1","alias_normalized":"1.0.0.0"}]`: {unsupported: true},
 	} {
 		got := parseLock([]byte(`{"packages":[` + entry + `],"aliases":` + aliases + `}`))
 		listed := 1
