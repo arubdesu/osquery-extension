@@ -991,6 +991,12 @@ func TestUnreadableYAML(t *testing.T) {
 		// with one counts every tab and every `:` before a bracket, quoted scalars included.
 		"tab in an unclosed JSON value": {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\":\"a\tb\"}]}\n", want{3, 1}},
 		"tab in a spaced unclosed JSON": {"{\"repos\":[{\"repo\":\"local\",\"hooks\":[{\"id\":\"h1\",\"entry\" :\"a\tb\"}]}\n", want{3, 1}},
+		// Round 31: libyaml and yaml.v3 consume the `,` or `]` after an empty explicit key in a
+		// flow sequence, and the pure-Python loader does not, so it refuses the first two, which
+		// libyaml loads. Every explicit key in a flow sequence is withheld.
+		"empty explicit key then a value": {hook("a") + "ci: {x: [?,: value]}\n", want{1, 6}},
+		"explicit key closing a sequence": {hook("a") + "ci: {x: [? ], y]}\n", want{1, 6}},
+		"explicit keys in flow sequences": {hook("a") + "ci: [[? b], c, ? d: e]\n", want{2, 6}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
@@ -1029,6 +1035,7 @@ func TestUnreadableYAML(t *testing.T) {
 		"block URL with a query":        {strings.Replace(local, "entry: e", "entry: e\n    args:\n    - https://example.com/?a=b", 1), listed},
 		"colon inside a flow scalar":    {flowHook("args: [a:b]"), listed},
 		"JSON colon before a bracket":   {flowHook(`"args":["a"]`), listed},
+		"explicit keys in a flow map":   {hook("a") + "ci: {? b: c, ?, d: [e: f]}\n", listed},
 		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
 		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
 		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},

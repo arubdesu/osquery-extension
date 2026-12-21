@@ -24,8 +24,8 @@ import (
 //
 // When yaml.v3 loads the file, its quoted scalars, and its plain scalars on one line with a `!`,
 // are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
-// as is a flow plain scalar ending with `:` or a block scalar header followed by `#`
-// (scalarDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
+// as is a flow plain scalar ending with `:`, a block scalar header followed by `#` or an explicit
+// key in a flow sequence (nodeDisagreements). When yaml.v3 refuses the file, a quoted scalar is taken to start at a
 // quote after white space, a line break, `[`, `{` or `,`, or after a `:` that follows a quoted
 // scalar directly or after spaces, and the file is then checked for text
 // yaml.v3 refuses and one of PyYAML's loaders reads (refusalDisagreement). Those two scans run
@@ -187,12 +187,12 @@ func (build *construction) unreadable(root *yaml.Node) (count, line int) {
 			}
 		})
 	}
-	build.scalarDisagreements(root, false, place)
+	build.nodeDisagreements(root, false, place)
 	return count, line
 }
 
-// scalarDisagreements calls place with the line of each untagged scalar under root that the
-// loaders read differently, and that unreadableText does not find:
+// nodeDisagreements calls place with the line of each untagged node under root that the loaders
+// read differently, and that unreadableText does not find:
 //   - a plain scalar in a flow collection whose value ends with `:`. yaml.v3 ends a plain scalar
 //     at a `:` only before white space or a line break, so `{extra: b:}` is "extra": "b:" and
 //     `{extra:}` has the key "extra:". libyaml refuses a `:` before `,`, `?`, `[`, `]`, `{` or `}`
@@ -201,16 +201,26 @@ func (build *construction) unreadable(root *yaml.Node) (count, line int) {
 //   - a block scalar whose header is followed by `#` with no space, such as `|#c`. yaml.v3 and
 //     libyaml read the `#` as a comment, and the pure-Python loader refuses it ("expected
 //     chomping or indentation indicators").
+//   - a mapping in a flow sequence that starts at an explicit key's `?`, such as `[? a]` or
+//     `[?,: v]`. When the next token is `:`, `,` or `]`, libyaml 0.2.5 and yaml.v3 consume it with
+//     the empty key (yaml_parser_parse_flow_sequence_entry_mapping_key in parser.c), and the
+//     pure-Python loader leaves it for the next state (parse_flow_sequence_entry_mapping_key in
+//     parser.py), so `[?,: v]` loads in libyaml as [{None: "v"}] and is refused by the pure-Python
+//     loader. Every explicit key in a flow sequence is withheld, as a configuration needs none.
 //
-// Aliases are not followed, so each scalar is read once. checkAnchors has bounded the depth, and
+// Aliases are not followed, so each node is read once. checkAnchors has bounded the depth, and
 // the recursion allocates nothing, so a long flow sequence costs no stack of its items.
-func (build *construction) scalarDisagreements(node *yaml.Node, inFlow bool, place func(line int)) {
+func (build *construction) nodeDisagreements(node *yaml.Node, inFlow bool, place func(line int)) {
 	switch {
 	case node == nil || node.Kind == yaml.AliasNode:
 	case node.Kind != yaml.ScalarNode:
 		inFlow = inFlow || node.Style&yaml.FlowStyle != 0
 		for _, child := range node.Content {
-			build.scalarDisagreements(child, inFlow, place)
+			if node.Kind == yaml.SequenceNode && node.Style&yaml.FlowStyle != 0 &&
+				build.explicitKey(child) {
+				place(child.Line)
+			}
+			build.nodeDisagreements(child, inFlow, place)
 		}
 	case node.Style&yaml.TaggedStyle != 0:
 	case inFlow && plain(node) && strings.HasSuffix(node.Value, ":"):
@@ -218,6 +228,17 @@ func (build *construction) scalarDisagreements(node *yaml.Node, inFlow bool, pla
 	case node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 && build.headerComment(node):
 		place(node.Line)
 	}
+}
+
+// explicitKey reports whether node is a mapping whose source starts with `?`, which in a flow
+// sequence is a mapping yaml.v3 starts at an explicit key's indicator. A mapping with an implicit
+// key starts at its key, and an anchor or tag before `?` there is refused by all three loaders.
+func (build *construction) explicitKey(node *yaml.Node) bool {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return false
+	}
+	offset, ok := build.offsetOf(node.Line, node.Column)
+	return ok && build.data[offset] == '?'
 }
 
 // headerComment reports whether a block scalar's header, after any anchor, is followed by `#`
