@@ -413,3 +413,68 @@ func TestEmptyKeyScanAllocatesNothing(t *testing.T) {
 		t.Errorf("%+v %v, want misread", refusal, ok)
 	}
 }
+
+// TestSixClosingQuotes: a multi-line basic string closed by six quotes after an escaped backslash,
+// which the decoder reads as ending in three quotes, is malformed at the sixth quote's line with
+// any options, as toml_parser 1.1.3 and 1.1.5, tomllib, tomli and tomlkit refuse it there. A
+// syntax error on an earlier line keeps the decoder's line, a later one gives the quotes' line,
+// and on or after the line of a number past the decoder's range the file is malformed with no
+// line. Five quotes, an escaped quote and five quotes, and six quotes in a comment or literal
+// string are read, and six quotes the decoder refuses itself keep its refusal. With the toml
+// crate's options a refused offset or a redefinition on an earlier line comes first, and a line
+// end beside an inline table's `=` keeps the quotes' refusal after them and is withheld before.
+func TestSixClosingQuotes(t *testing.T) {
+	for _, options := range []Options{{}, tomlCrateOptions, pythonOptions["poetry.lock"], pythonOptions["Pipfile"]} {
+		for name, testCase := range map[string]struct {
+			document string
+			want     Refusal
+		}{
+			"one line":                 {`a = """x\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"four backslashes":         {"a = 1\nb = \"\"\"\nline\nend" + `\\\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 4}},
+			"CRLF":                     {`a = """x\\""""""` + "\r\nb = 1\r\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"in an array":              {`a = ["""x\\"""""", 1]` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"a later syntax error":     {`a = """x\\""""""` + "\nb = = 1\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"an earlier syntax error":  {"b = = 1\n" + `a = """x\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"a later number":           {`a = """x\\""""""` + "\nn = 99999999999999999999\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"an earlier number":        {"n = 99999999999999999999\n" + `a = """x\\""""""` + "\n", Refusal{Malformed: true}},
+			"refused by the decoder":   {`a = """x""""""` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"seven after a backslash":  {`a = """x\\"""""""` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+			"after a multi-line value": {"a = [\n  1,\n]\n" + `b = """x\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 4}},
+		} {
+			if _, refusal, ok := Decode([]byte(testCase.document), options); ok || refusal != testCase.want {
+				t.Errorf("%s, %+v: %+v %v, want %+v", name, options, refusal, ok, testCase.want)
+			}
+			if limit := CheckLimits([]byte(testCase.document), options); limit != 0 {
+				t.Errorf("%s: CheckLimits %d, want 0", name, limit)
+			}
+		}
+		for name, testCase := range map[string]struct {
+			document string
+			want     string
+		}{
+			"five quotes":               {`a = """x\\"""""` + "\n", `x\""`},
+			"an escaped quote and five": {`a = """x\""""""` + "\n", `x"""`},
+			"in a comment":              {`# a = """x\\""""""` + "\na = '\"\"\"\"\"\"'\n", `""""""`},
+			"in a multi-line literal":   {`a = '''x\\""""""'''` + "\n", `x\\""""""`},
+		} {
+			document, refusal, ok := Decode([]byte(testCase.document), options)
+			if !ok || document["a"] != testCase.want {
+				t.Errorf("%s, %+v: %q %+v %v, want %q", name, options, document["a"], refusal, ok, testCase.want)
+			}
+		}
+	}
+	for name, testCase := range map[string]struct {
+		document string
+		want     Refusal
+	}{
+		"an earlier refused offset": {"t = 1979-05-27T07:32:00+24:00\n" + `a = """x\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 1}},
+		"an earlier redefinition":   {"a.b = 1\na = 2\n" + `c = """x\\""""""` + "\n", Refusal{Malformed: true, ErrorLine: 2, Redefinition: true}},
+		"a later redefinition":      {`c = """x\\""""""` + "\na.b = 1\na = 2\n", Refusal{Malformed: true, ErrorLine: 1}},
+		"an inline break after":     {`a = """x\\""""""` + "\nx = { b\n= 2 }\n", Refusal{Malformed: true, ErrorLine: 1}},
+		"an inline break before":    {"x = { b\n= 2 }\n" + `a = """x\\""""""` + "\n", Refusal{Misread: true}},
+	} {
+		if _, refusal, ok := Decode([]byte(testCase.document), tomlCrateOptions); ok || refusal != testCase.want {
+			t.Errorf("%s: %+v %v, want %+v", name, refusal, ok, testCase.want)
+		}
+	}
+}

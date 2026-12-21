@@ -21,7 +21,7 @@ package tomlscan
 // with such a carriage return. Without UniversalNewlines Decode refuses such a file as malformed
 // before it checks the limits. A leading UTF-8 byte order mark has no byte the scan counts.
 func CheckLimits(data []byte, options Options) int {
-	limit, _ := checkLimits(data, options)
+	limit, _, _ := checkLimits(data, options)
 	return limit
 }
 
@@ -35,10 +35,19 @@ func CheckLimits(data []byte, options Options) int {
 // spaces and tabs come before on its line, as an array value comes after `=` on its key's line.
 // The lookahead reads only the spaces and tabs after such a string, which the scan then reads
 // again, so the scan stays linear and allocates nothing.
-func checkLimits(data []byte, options Options) (int, bool) {
+//
+// It also returns the offset of the sixth quote of the first multi-line basic string closed by a
+// run of six or more quotes, or -1. TOML allows at most two quotes before the closing three, and
+// toml_parser 1.1.3 and 1.1.5 (`lex_ml_basic_string` closes the string after at most five),
+// tomllib, tomli and tomlkit 0.15.0 (`_parse_string` refuses a run of six) refuse such a file at
+// that quote. The decoder refuses one too, except six quotes after an escaped backslash, which it
+// reads as the string's last three characters and its end (`lexMultilineString` takes a
+// backslash before the run as the escape of its first quote), so Decode refuses that file itself.
+func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotesAt int) {
 	options = options.withDefaults()
 	depth, values, keyDots := 0, 0, 0
-	emptyKey, header, lineStart := false, false, true
+	header, lineStart := false, true
+	quotesAt = -1
 	for index := 0; index < len(data); index++ {
 		char := data[index]
 		atLineStart := lineStart
@@ -53,7 +62,10 @@ func checkLimits(data []byte, options Options) (int, bool) {
 		case ' ', '\t':
 			lineStart = atLineStart
 		case '"', '\'':
-			end := skipString(data, index)
+			end, run := closeString(data, index)
+			if quotesAt < 0 && char == '"' && run >= 6 {
+				quotesAt = end - run + 6
+			}
 			if !emptyKey && (keyDots > 0 || depth > 0 || header) && end == index+1 &&
 				end < len(data) && data[end] == char {
 				emptyKey = assigned(data, end+1)
@@ -67,7 +79,7 @@ func checkLimits(data []byte, options Options) (int, bool) {
 			values++
 			keyDots = 0
 			if depth > options.MaxDepth {
-				return options.MaxDepth, emptyKey
+				return options.MaxDepth, emptyKey, quotesAt
 			}
 		case ']', '}':
 			if depth > 0 {
@@ -84,14 +96,14 @@ func checkLimits(data []byte, options Options) (int, bool) {
 			values++
 			keyDots++
 			if keyDots > options.MaxKeyDots {
-				return options.MaxKeyDots, emptyKey
+				return options.MaxKeyDots, emptyKey, quotesAt
 			}
 		}
 		if values > options.MaxValues {
-			return options.MaxValues, emptyKey
+			return options.MaxValues, emptyKey, quotesAt
 		}
 	}
-	return 0, emptyKey
+	return 0, emptyKey, quotesAt
 }
 
 // assigned reports whether the bytes from index are spaces or tabs and then `=`, so that the key
@@ -107,6 +119,13 @@ func assigned(data []byte, index int) bool {
 // string, with backslash escapes, or a literal string, each single-line or multi-line. A
 // single-line string ends at its closing quote or at the end of its line (lineEnd).
 func skipString(data []byte, index int) int {
+	end, _ := closeString(data, index)
+	return end
+}
+
+// closeString is skipString that also returns the number of quotes in the run that closes a
+// multi-line string, three or more, or 0 for a single-line string or one with no end.
+func closeString(data []byte, index int) (int, int) {
 	quote := data[index]
 	escapes := quote == '"'
 	if index+2 < len(data) && data[index+1] == quote && data[index+2] == quote {
@@ -123,11 +142,11 @@ func skipString(data []byte, index int) int {
 				run++
 			}
 			if run >= 3 {
-				return position + run - 1
+				return position + run - 1, run
 			}
 			position += run - 1
 		}
-		return len(data)
+		return len(data), 0
 	}
 	for position := index + 1; position < len(data); position++ {
 		switch char := data[position]; {
@@ -136,10 +155,10 @@ func skipString(data []byte, index int) int {
 				position++
 			}
 		case char == quote || lineEnd(data, position):
-			return position
+			return position, 0
 		}
 	}
-	return len(data)
+	return len(data), 0
 }
 
 // lineEnd reports whether the byte at index ends a line: a line feed, or a carriage return that is

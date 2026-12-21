@@ -91,7 +91,8 @@ func (options Options) withDefaults() Options {
 // Misread and a non-zero Limit is set.
 type Refusal struct {
 	// Malformed is a file that is not UTF-8, has a carriage return that is not part of CRLF
-	// without UniversalNewlines, or that the decoder refuses.
+	// without UniversalNewlines, has a multi-line basic string closed by six or more quotes, or
+	// that the decoder refuses.
 	Malformed bool
 	// NumberUnreadable is a number the decoder refuses as past the range of int64 or float64.
 	NumberUnreadable bool
@@ -147,6 +148,10 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 // with a byte order mark, which puts the mark back in front of the copy in a second buffer, the
 // estimate plus twice the file's length.
 //
+// A multi-line basic string closed by six or more quotes, which the limits scan finds, makes the
+// file malformed at the line of the sixth, as a refused date-time value does, whether or not the
+// decoder reads it.
+//
 // With RefuseRedefinitions, a scan of the keys and headers runs after the value scan and before
 // the decoder, and a document the decoder accepts that defines a key or table twice is malformed
 // at the line of that key or header, or of a refused date-time value before it.
@@ -182,7 +187,7 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 		return nil, toml.MetaData{}, refusal, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
-	limit, emptyKey := checkLimits(scanned, options)
+	limit, emptyKey, quotesAt := checkLimits(scanned, options)
 	if limit != 0 {
 		return nil, toml.MetaData{}, Refusal{Limit: limit}, false
 	}
@@ -239,6 +244,14 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 	if refusedAt >= 0 {
 		refusedLine = 1 + strings.Count(view[:refusedAt], "\n")
 	}
+	// Every tool refuses a multi-line basic string closed by six or more quotes at the sixth, which
+	// the decoder may read, so the file is refused at its line as at a refused date-time value.
+	if quotesAt >= 0 {
+		quotesLine := 1 + strings.Count(view[:quotesAt], "\n")
+		if refusedLine == 0 || quotesLine < refusedLine {
+			refusedLine = quotesLine
+		}
+	}
 	var document map[string]any
 	meta, err := toml.Decode(text, &document)
 	if err != nil {
@@ -259,10 +272,11 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 				refusal.Malformed, refusal.NumberUnreadable = false, true
 			}
 		}
-		// A refused date-time before the error is the one the tool refuses the file at. Beside a
-		// number the decoder cannot read, which the tool reads, the file is refused, but the
-		// decoder has not read the text after the number, which may have a syntax error the tool
-		// stops at first, so a refused date-time on or after the number's line gives no line.
+		// A refused date-time or six closing quotes before the error is where the tool refuses the
+		// file. Beside a number the decoder cannot read, which the tool reads, the file is refused,
+		// but the decoder has not read the text after the number, which may have a syntax error the
+		// tool stops at first, so a refused date-time or six quotes on or after the number's line
+		// gives no line.
 		switch {
 		case refusedLine > 0 && (refusal.ErrorLine == 0 || refusedLine < refusal.ErrorLine):
 			refusal = Refusal{Malformed: true, ErrorLine: refusedLine}
@@ -270,8 +284,9 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 			refusal = Refusal{Malformed: true}
 		}
 		// The toml crate reads past a line end or comment beside an inline table's `=`, where the
-		// decoder stops, so it may accept the rest of the file. A refused date-time on an earlier
-		// line or on the same line, before the line end or comment, is where it refuses the file.
+		// decoder stops, so it may accept the rest of the file. A refused date-time or six closing
+		// quotes on an earlier line or on the same line, before the line end or comment, is where
+		// it refuses the file.
 		if options.InlineEqualsBreaks && refusal.Malformed && refusal.ErrorLine > 0 {
 			if at := inlineEqualsBreak(scanned); at >= 0 {
 				breakLine := 1 + strings.Count(view[:at], "\n")
