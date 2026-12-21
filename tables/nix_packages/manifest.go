@@ -481,21 +481,21 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 	queryKind := ""
 	switch {
 	case hasScheme && defaultForgeHosts[scheme] != "":
-		segments := nonEmpty(strings.Split(rest, "/"))
-		if len(segments) < 2 || strings.HasPrefix(rest, "//") || strings.Contains(rest, "%") {
+		owner, repo, ref, segments, fits := forgePath(rest)
+		if !fits || segments < 2 || strings.HasPrefix(rest, "//") || strings.Contains(rest, "%") {
 			return inputModel{}, false
 		}
 		put("type", scheme)
-		put("owner", segments[0])
-		put("repo", segments[1])
+		put("owner", owner)
+		put("repo", repo)
 		switch {
-		case len(segments) == 3 && revRe.MatchString(segments[2]):
-			put("rev", segments[2])
-		case len(segments) == 3 && anyCaseRevRe.MatchString(segments[2]):
+		case segments == 3 && revRe.MatchString(ref):
+			put("rev", ref)
+		case segments == 3 && anyCaseRevRe.MatchString(ref):
 			// revRegex in url-parts.hh accepts either case, so Nix reads this as a revision.
 			return inputModel{}, false
-		case len(segments) >= 3:
-			put("ref", strings.Join(segments[2:], "/"))
+		case segments >= 3:
+			put("ref", ref)
 		}
 		queryKind = typeGitHub
 	case hasScheme && scheme == "path":
@@ -551,7 +551,9 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 // attribute the path already set, and a boolean other than 0 or 1, which is how Nix writes one in
 // a URL, are unmodeled.
 func addQuery(attrs map[string]json.RawMessage, rawQuery string, rules map[string]attrRule) bool {
-	for _, param := range strings.Split(rawQuery, "&") {
+	for remaining := rawQuery; remaining != ""; {
+		param, after, _ := strings.Cut(remaining, "&")
+		remaining = after
 		if param == "" {
 			continue
 		}
@@ -620,14 +622,37 @@ func isHex(char byte) bool {
 	return char >= '0' && char <= '9' || char >= 'a' && char <= 'f' || char >= 'A' && char <= 'F'
 }
 
-// nonEmpty returns the segments that are not empty, as pathSegments(skipEmpty) does in
-// GitArchiveInputScheme::inputFromURL.
-func nonEmpty(segments []string) []string {
-	kept := segments[:0:0]
-	for _, segment := range segments {
-		if segment != "" {
-			kept = append(kept, segment)
+// forgePath reads the path of a `github:`, `gitlab:` or `sourcehut:` reference as
+// GitArchiveInputScheme::inputFromURL in src/libfetchers/github.cc does, with empty segments
+// skipped as pathSegments(skipEmpty) skips them: the first two segments are the owner and the
+// repository, and the others, joined by `/`, the ref or revision. It returns the number of
+// segments. The path is read in place, so a path of many segments allocates only the ref, and a
+// ref longer than refForm accepts stops the read with fits false, as modelInput refuses that ref.
+func forgePath(rest string) (owner, repo, ref string, segments int, fits bool) {
+	var built strings.Builder
+	for remaining := rest; remaining != ""; {
+		segment, after, _ := strings.Cut(remaining, "/")
+		remaining = after
+		if segment == "" {
+			continue
+		}
+		segments++
+		switch segments {
+		case 1:
+			owner = segment
+		case 2:
+			repo = segment
+		default:
+			separator := ""
+			if segments > 3 {
+				separator = "/"
+			}
+			if built.Len()+len(separator)+len(segment) > maxRefLen {
+				return "", "", "", segments, false
+			}
+			built.WriteString(separator)
+			built.WriteString(segment)
 		}
 	}
-	return kept
+	return owner, repo, built.String(), segments, true
 }

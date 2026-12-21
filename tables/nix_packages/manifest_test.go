@@ -391,6 +391,66 @@ func TestParseManifestManyOutputsAllocation(t *testing.T) {
 	}
 }
 
+// TestParseManifestLongReferenceAllocation: a manifest at the size cap whose one element has a
+// forge reference of many path segments, or of many empty query parameters, in its locked or
+// original reference is parsed within maxParseAllocation. The element is listed, without a source
+// when the reference is not modeled. Nix skips an empty query parameter, so the original
+// `github:a/b?&&...` is the modeled `github:a/b`.
+func TestParseManifestLongReferenceAllocation(t *testing.T) {
+	build := func(locked, original string) []byte {
+		return []byte(`{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(locked, original)) + `}}`)
+	}
+	fill := func(prefix, unit string) string {
+		room := maxManifestSize - len(build(lockedRipgrep, "flake:nixpkgs")) - len(prefix) - 8
+		return prefix + strings.Repeat(unit, room/len(unit))
+	}
+	parse := func(data []byte) manifestResult { return parseManifest(data, testStore) }
+	for name, test := range map[string]struct {
+		data      []byte
+		unchecked int
+	}{
+		"locked segments":     {build(fill("github:a/b/", "a/"), "flake:nixpkgs"), 1},
+		"locked empty":        {build(fill("github:a/b/", "/"), "flake:nixpkgs"), 1},
+		"locked parameters":   {build(fill("github:a/b?", "&"), "flake:nixpkgs"), 1},
+		"original segments":   {build(lockedRipgrep, fill("github:a/b/", "a/")), 1},
+		"original parameters": {build(lockedRipgrep, fill("github:a/b?", "&")), 0},
+	} {
+		result, allocated := allocatedBy(parse, test.data)
+		if result.Malformed || result.Unmodeled || len(result.Entries) != 1 || result.Unchecked != test.unchecked {
+			t.Errorf("%s: %+v, want one row and unchecked %d", name, result, test.unchecked)
+		}
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxParseAllocation)
+		}
+	}
+}
+
+// TestForgePath: a forge reference's path skips empty segments, joins the segments after the
+// repository into the ref, and stops at a ref longer than refForm accepts.
+func TestForgePath(t *testing.T) {
+	longest := strings.Repeat("a", maxRefLen-2) + "/b"
+	for path, want := range map[string]struct {
+		owner, repo, ref string
+		segments         int
+		fits             bool
+	}{
+		"":                      {"", "", "", 0, true},
+		"o":                     {"o", "", "", 1, true},
+		"o//r/":                 {"o", "r", "", 2, true},
+		"o/r//v1///x/":          {"o", "r", "v1/x", 4, true},
+		"o/r/" + longest:        {"o", "r", longest, 4, true},
+		"o/r/" + longest + "c":  {"", "", "", 4, false},
+		"o/r/" + longest + "/c": {"", "", "", 5, false},
+	} {
+		owner, repo, ref, segments, fits := forgePath(path)
+		if owner != want.owner || repo != want.repo || ref != want.ref || segments != want.segments ||
+			fits != want.fits {
+			t.Errorf("forgePath(%.40q) = %q %q %.40q %d %v, want %+v", path, owner, repo, ref, segments, fits,
+				want)
+		}
+	}
+}
+
 // TestParseManifestRefAndLastModified: a profile row reports the locked reference's lastModified,
 // and the original's ref when the locked reference has none, as the README says.
 func TestParseManifestRefAndLastModified(t *testing.T) {

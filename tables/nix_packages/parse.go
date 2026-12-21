@@ -122,6 +122,9 @@ var (
 	nix32Alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
 )
 
+// maxRefLen is the longest branch or tag name refForm accepts.
+const maxRefLen = 255
+
 // generationFits reports whether a generation number is one the BIGINT generation column holds:
 // a non-negative integer written with no leading zero, up to 9223372036854775807, the largest
 // int64.
@@ -140,7 +143,7 @@ func validRef(ref string) bool {
 // accepts. A name in this form that contains a credential format is still a name Nix reads, so
 // the input is listed and the name is left out and counted.
 func refForm(ref string) bool {
-	if len(ref) > 255 || !refRe.MatchString(ref) {
+	if len(ref) > maxRefLen || !refRe.MatchString(ref) {
 		return false
 	}
 	for _, component := range strings.Split(ref, "/") {
