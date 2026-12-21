@@ -1324,6 +1324,39 @@ func TestAStopBeforeAListing(t *testing.T) {
 	}
 }
 
+// TestAStopBeforeAClassPathListing: a stop after the maven-core jar is read lists none of the
+// other directories on Maven's class path.
+func TestAStopBeforeAClassPathListing(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/"
+	home := filepath.Join(t.TempDir(), "alice")
+	homeLayout(t, home, map[string]string{
+		m + "apache-maven-3.9.6-bin.zip":                              "zip",
+		m + "apache-maven-3.9.6/lib/maven-core-3.9.6.jar":             jarWith(t, mavenBuildEntry, "version=3.9.6\n"),
+		m + "apache-maven-3.9.6/conf/logging/simplelogger.properties": "org.slf4j.simpleLogger.defaultLogLevel=info\n",
+		m + "apache-maven-3.9.6/lib/ext/README.txt":                   "readme",
+	})
+	saved := listDirNames
+	t.Cleanup(func() { listDirNames = saved })
+	var listings []string
+	listDirNames = func(base, rel string, limit int) ([]string, bool, error) {
+		listings = append(listings, filepath.ToSlash(rel))
+		return saved(base, rel, limit)
+	}
+	// The first check after lib is listed is the one before the maven-core jar is read.
+	calls := 0
+	distributionRows(stopAfter(home, func() bool {
+		if slices.Contains(listings, m+"apache-maven-3.9.6/lib") {
+			calls++
+		}
+		return calls > 1
+	}))
+	for _, rel := range listings {
+		if strings.Contains(rel, "/conf/") || strings.Contains(rel, "/lib/") {
+			t.Errorf("listed %s after the stop", rel)
+		}
+	}
+}
+
 // TestAnUnreadLibKeepsTheTopDirectoryVersion: when lib cannot be listed, the top directory's name
 // is still compared with the name's version, so gradle-8.4 under gradle-8.5-bin, or
 // apache-maven-3.9.5 under apache-maven-3.9.6-bin, lists neither version and is counted in

@@ -296,15 +296,15 @@ var maxClassPathBytes int64 = 64 << 20
 // in any case, as a regular file there is loaded as a jar and a case-insensitive filesystem finds
 // the file in any case. Every other *.jar must be a jar jarEntry reads whose central directory
 // has no such entry. A listing that fails or is cut short, a jar it cannot read, and reading more
-// than maxClassPathBytes of jars leave the version undecided.
+// than maxClassPathBytes of jars leave the version undecided, and so does a stop, which the query
+// is checked for before each listing.
 func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
 	logging := filepath.Join(distRel, "conf", "logging")
-	if _, truncated, err := listDirNames(scan.scope.Home, logging, maxLibEntries); err != nil || truncated {
+	if _, ok := scan.classPathNames(logging); !ok {
 		return false
 	}
-	messages, truncated, err := listDirNames(scan.scope.Home,
-		filepath.Join(logging, "org", "apache", "maven", "messages"), maxLibEntries)
-	if err != nil || truncated {
+	messages, ok := scan.classPathNames(filepath.Join(logging, "org", "apache", "maven", "messages"))
+	if !ok {
 		return false
 	}
 	for _, name := range messages {
@@ -314,12 +314,22 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 	}
 	budget := maxClassPathBytes
 	for _, dir := range mavenExtDirs {
-		names, truncated, err := listDirNames(scan.scope.Home, filepath.Join(distRel, dir), maxLibEntries)
-		if err != nil || truncated || !scan.jarsClear(filepath.Join(distRel, dir), names, "", &budget) {
+		names, ok := scan.classPathNames(filepath.Join(distRel, dir))
+		if !ok || !scan.jarsClear(filepath.Join(distRel, dir), names, "", &budget) {
 			return false
 		}
 	}
 	return scan.jarsClear(filepath.Join(distRel, "lib"), libNames, core, &budget)
+}
+
+// classPathNames lists a directory on Maven's class path. ok is false when the query stopped
+// before the listing, or the listing failed or was cut short.
+func (scan *folderScan) classPathNames(dirRel string) (names []string, ok bool) {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return nil, false
+	}
+	names, truncated, err := listDirNames(scan.scope.Home, dirRel, maxLibEntries)
+	return names, err == nil && !truncated
 }
 
 // jarsClear reports whether no *.jar in dirRel other than skip has build.properties, each jar
