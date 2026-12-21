@@ -691,7 +691,8 @@ func TestMavenPathSettings(t *testing.T) {
 
 // TestGradlePathSettings: the Gradle wrapper converts its distributionPath and zipStorePath paths
 // with File.toPath on each run, which refuses a NUL character on every system and other
-// characters on some, so the file is refused or undecided and lists no row.
+// characters on some, so the file is refused or undecided and lists no row. A drive is put after
+// the base directory's path, which Windows refuses and macOS and Linux accept, so it is undecided.
 func TestGradlePathSettings(t *testing.T) {
 	gradleURL := "distributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n"
 	for name, testCase := range map[string]struct {
@@ -703,13 +704,16 @@ func TestGradlePathSettings(t *testing.T) {
 		"NUL beside a word":   {"networkTimeout=ten\nzipStorePath=\\u0000\n", warnPropertiesRefused},
 		"reserved on Windows": {"zipStorePath=a|b\n", warnPropertiesUndecided},
 		"outside ASCII":       {"distributionPath=caf\\u00e9/dists\n", warnPropertiesUndecided},
+		"store on a drive":    {"zipStorePath=C:\\\\g\\\\dists\n", warnPropertiesUndecided},
+		"drive relative":      {"zipStorePath=C:dists\n", warnPropertiesUndecided},
+		"dists on a drive":    {"distributionPath=C:/g/dists\n", warnPropertiesUndecided},
 	} {
 		parsedFile := parseGradle([]byte(gradleURL + testCase.setting))
 		if !parsedFile.Unusable || len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != testCase.status {
 			t.Errorf("%s: got %+v, want %s", name, parsedFile, testCase.status)
 		}
 	}
-	if parsedFile := parseGradle([]byte(gradleURL + "distributionPath=wrapper/dists\nzipStorePath=C:\\\\g\\\\dists\n")); parsedFile.Unusable ||
+	if parsedFile := parseGradle([]byte(gradleURL + "distributionPath=wrapper/dists\nzipStorePath=\\\\g\\\\dists\n")); parsedFile.Unusable ||
 		len(parsedFile.Findings) != 0 || parsedFile.Value.entry.Version != "8.5" {
 		t.Errorf("portable paths: got %+v", parsedFile)
 	}
