@@ -21,11 +21,20 @@ const (
 	keyValidateURL        = "validateDistributionUrl"
 	keyWrapperSHA256      = "wrapperSha256Sum"
 	keyWrapperVersion     = "wrapperVersion"
+	keyNetworkTimeout     = "networkTimeout"
+	keyRetries            = "retries"
+	keyRetryBackOff       = "retryBackOffMs"
 )
+
+// gradleNumberKeys are the settings the Gradle wrapper reads with Integer.parseInt at v9.9.4
+// (WrapperExecutor.getProperty), which throws for a value that is not a number. networkTimeout
+// is read from Gradle 7.6, and retries and retryBackOffMs from Gradle 9.5, and earlier wrappers
+// ignore them.
+var gradleNumberKeys = []string{keyNetworkTimeout, keyRetries, keyRetryBackOff}
 
 var (
 	gradleKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
-		keyValidateURL: {}}
+		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {}}
 	mavenKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyWrapperSHA256: {}, keyWrapperVersion: {}}
 )
@@ -201,7 +210,11 @@ func refusedOrUndecided(status propertiesStatus) projectscan.Parsed[parsed] {
 }
 
 // parseGradle reads gradle-wrapper.properties as WrapperExecutor does at Gradle v9.9.4. A file
-// without distributionUrl is refused, as readDistroUrl throws.
+// without distributionUrl is refused, as readDistroUrl throws. A file with a number setting that
+// Integer.parseInt may refuse is undecided, as the wrapper releases that read the setting throw
+// and the earlier ones ignore it. The number accepted is an optional sign and ASCII digits within
+// the int range, which every Java release reads alike. parseInt also accepts digits outside
+// ASCII, which are undecided here and not modeled.
 func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, gradleKeys)
 	if status != propertiesRead {
@@ -210,6 +223,13 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	rawURL, hasURL := values[keyDistributionURL]
 	if !hasURL {
 		return refusedOrUndecided(propertiesRefused)
+	}
+	for _, key := range gradleNumberKeys {
+		if setting, set := values[key]; set {
+			if _, err := strconv.ParseInt(setting, 10, 32); err != nil {
+				return refusedOrUndecided(propertiesUndecided)
+			}
+		}
 	}
 	entry := wrapperEntry{Tool: toolGradle, Source: sourceProject, SourceFile: gradlePropertiesFile}
 	dropped := 0

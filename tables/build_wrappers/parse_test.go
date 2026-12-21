@@ -291,6 +291,34 @@ func TestParseGradle(t *testing.T) {
 	}
 }
 
+// TestGradleNumberSettings: Gradle 7.6 and later read networkTimeout, and 9.5 and later retries
+// and retryBackOffMs, with Integer.parseInt and refuse the file when it throws, and earlier
+// wrappers ignore them, so a value parseInt may refuse makes the file undecided.
+func TestGradleNumberSettings(t *testing.T) {
+	url := "distributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n"
+	for name, setting := range map[string]string{
+		"word":            "networkTimeout=ten\n",
+		"trailing space":  "networkTimeout=10000 \n",
+		"empty":           "retries=\n",
+		"decimal":         "retryBackOffMs=1.5\n",
+		"past int":        "networkTimeout=2147483648\n",
+		"escaped digit":   "retries=\\u0661\n",
+		"later one wrong": "retries=1\nretries=x\n",
+	} {
+		parsedFile := parseGradle([]byte(url + setting))
+		if !parsedFile.Unusable || len(parsedFile.Findings) != 1 ||
+			parsedFile.Findings[0].Code != warnPropertiesUndecided {
+			t.Errorf("%s: got %+v, want undecided", name, parsedFile)
+		}
+	}
+	parsedFile := parseGradle([]byte(url + "networkTimeout=10000\nretries=+3\nretryBackOffMs=-1\n" +
+		"networkTimeoutMs=ten\n"))
+	if entry := parsedFile.Value.entry; parsedFile.Unusable || len(parsedFile.Findings) != 0 ||
+		entry.Version != "8.5" {
+		t.Errorf("numbers: got %+v, findings %v", entry, parsedFile.Findings)
+	}
+}
+
 // TestParseMaven: values reported only where the jar's reading and the scripts' agree, and the
 // keys they disagree on counted.
 func TestParseMaven(t *testing.T) {

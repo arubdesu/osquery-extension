@@ -38,7 +38,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"it is listed only when it is a Maven file in which an mvnw script still finds a " +
 		"distributionUrl, with distribution_url_credential read from the scripts' URLs",
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
-		"differently, so its URL and checksum values are not reported, and it is listed only " +
+		"differently, or it sets networkTimeout, retries or retryBackOffMs to a value that is not " +
+		"a number, which later Gradle wrappers refuse and earlier ones ignore, so its URL and " +
+		"checksum values are not reported, and it is listed only " +
 		"when it is a Maven file in which an mvnw script still finds a distributionUrl, with " +
 		"distribution_url_credential 1 when a script's URL has a credential and NULL otherwise",
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
