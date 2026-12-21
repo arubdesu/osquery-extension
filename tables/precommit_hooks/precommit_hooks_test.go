@@ -286,6 +286,13 @@ func TestPublicationRules(t *testing.T) {
 			t.Errorf("%s = %q, a value outside its form was reported", column, published[column])
 		}
 	}
+	// The host grammar refuses a port with a leading zero when the location is read, and again
+	// when the row is reported.
+	for host, want := range map[string]string{"example.com:022": "", "example.com:22": "example.com:22"} {
+		if got := publish(row{Home: home, Entry: hookEntry{RepoHost: host}})["repo_host"]; got != want {
+			t.Errorf("repo_host %q was reported as %q, want %q", host, got, want)
+		}
+	}
 	clone := filepath.Join(home, ".cache", "pre-commit", "repoabcdefgh")
 	if got := publish(row{Home: home, Entry: hookEntry{CachePath: clone}})["cache_path"]; got != clone {
 		t.Errorf("cache_path = %q, want %q", got, clone)

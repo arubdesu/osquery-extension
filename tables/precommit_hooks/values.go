@@ -304,8 +304,9 @@ func authorityLocation(kind, authority string, users, passwords, clean bool) (lo
 // getaddrinfo with no AI_IDN flag (git_tcp_connect_sock). curl 8.24.0 converts only a host with a
 // non-ASCII byte (peer_parse_host in lib/peer.c), and OpenSSH 10.6p2 refuses only a leading `-`,
 // white space, control characters and shell metacharacters in it (ssh_valid_hostname in
-// readconf.c) before its own getaddrinfo call.
-var precommitHost = valuecheck.HostRules{Punycode: true}
+// readconf.c) before its own getaddrinfo call. A port with a leading zero is refused, as
+// authorityLocation refuses it, so publish checks the same port grammar again.
+var precommitHost = valuecheck.HostRules{Punycode: true, RefuseZeroLedPort: true}
 
 // locate builds the location for a host. A host that fails its check, an uppercase one or an
 // IPv6 literal included, is left out and counted, and the kind is still reported.
