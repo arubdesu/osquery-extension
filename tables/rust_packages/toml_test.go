@@ -224,3 +224,35 @@ func TestANumberBeforeThreeApostrophesIsBounded(t *testing.T) {
 		t.Errorf("manifest: verdict %d, want unresolved", verdict)
 	}
 }
+
+// TestTOMLRefusalsFollowCargosOrder: toml_parser refuses a carriage return that is not part of
+// CRLF anywhere in a file, and toml_datetime refuses an offset hour past 23 when the value is
+// parsed, while the toml crate keeps a number as text until a field reads it, so such a file is
+// malformed, never past a limit or a number this scan cannot read: with no line for a carriage
+// return after line 1, which an error on an earlier line would come before in Cargo's report, at
+// a refused date-time's line when it comes before a key the decoder refuses as defined twice or a
+// number past the decoder's range, and with no line for a refused time on or after such a number,
+// whose text the decoder did not read. An error at the end of the file is on the line of its last
+// byte.
+func TestTOMLRefusalsFollowCargosOrder(t *testing.T) {
+	offset := "1979-05-27T07:32:00+24:00"
+	deep := strings.Repeat("[", tomlscan.MaxDepth+1) + strings.Repeat("]", tomlscan.MaxDepth+1)
+	for name, testCase := range map[string]struct {
+		text string
+		line int
+	}{
+		"a carriage return after line 1":                 {"a = 1\n# c\rb = 2\n", 0},
+		"a carriage return after a number past int64":    {"x = 99999999999999999999\n# c\rb = 2\n", 0},
+		"a carriage return after nesting past the limit": {"x = " + deep + "\n# c\rb = 2\n", 0},
+		"a refused offset before a number past int64":    {"a = " + offset + "\nb = 99999999999999999999\n", 2},
+		"a refused offset before a key defined twice":    {"a = " + offset + "\na = 2\n", 2},
+		"an hour past 23 after a number past int64":      {"a = 99999999999999999999\nb = 25:00:00\n", 0},
+		"an escape cut short at the end of the file":     {"a = 1\nb = \"\\", 3},
+	} {
+		result := parseText("version = 4\n" + testCase.text)
+		if !result.Malformed || result.NumberUnreadable || result.TooManyValues || result.ErrorLine != testCase.line ||
+			len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed at line %d", name, result, testCase.line)
+		}
+	}
+}
