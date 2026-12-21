@@ -578,7 +578,7 @@ func (shared *poetrySharedFiles) hashes(name string, file bool) (checkedList, bo
 }
 
 // poetryPackageSource is a package's [package.source] table, with reference the commit a git
-// source resolved, and identity every field Poetry compares, each as written.
+// source checks out, and identity every field Poetry compares, each as written.
 type poetryPackageSource struct {
 	kind, url, reference, subdirectory, identity string
 }
@@ -673,15 +673,18 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 		}
 	}
 	// Poetry 1.0 writes the commit it resolved as `reference`, and later versions as
-	// `resolved_reference`, keeping `reference` for the one requested.
-	if _, resolved := table["resolved_reference"]; !resolved {
+	// `resolved_reference`, keeping `reference` for the one requested. Poetry 2.5.3 checks out
+	// `resolved_reference or reference` (`Executor._prepare_git_archive`), so a
+	// `resolved_reference` Python reads as false, such as "", false or 0, leaves `reference` as
+	// the commit.
+	if !pythonTrue(table["resolved_reference"]) {
 		source.reference = requested
 	}
 	return source, typed, true
 }
 
 // poetryLocation reads a package's source as a kind and a host, with the source as written as its
-// identity: for git with the URL as poetryGitURL writes it and the commit it resolved, and with the
+// identity: for git with the URL as poetryGitURL writes it and the commit it checks out, and with the
 // subdirectory Poetry builds the package from, which is never reported. A package with no source comes from PyPI or the source
 // Poetry treats as primary, which the file does not name.
 func poetryLocation(source poetryPackageSource) (resolution, bool, string) {

@@ -1817,6 +1817,43 @@ func TestPoetryReferenceAsCommit(t *testing.T) {
 	}
 }
 
+// TestPoetryFalseResolvedReference: Poetry 2.5.3 checks out `resolved_reference or reference`
+// (`Executor._prepare_git_archive`), so a `resolved_reference` Python reads as false leaves the
+// `reference` as the commit: two records with two references are two rows, each with its own
+// groups, and two with one reference are one row, in every lock-version.
+func TestPoetryFalseResolvedReference(t *testing.T) {
+	git := func(group, version, reference, resolved string) string {
+		groups := `category = "` + group + `"`
+		if version == "2.1" {
+			groups = `groups = ["` + group + `"]`
+		}
+		return poetryPackage("demo", "1.0", groups, `files = []`,
+			"[package.source]\ntype = \"git\"\nurl = \"https://github.com/o/r.git\"\nreference = \""+
+				reference+"\"\nresolved_reference = "+resolved)
+	}
+	for _, version := range []string{"1.1", "2.0", "2.1"} {
+		for _, resolved := range []string{`""`, `false`, `0`, `[]`} {
+			name := version + " " + resolved
+			apart := parsePoetry([]byte(poetryLock(version, git("main", version, "main", resolved),
+				git("dev", version, "v1", resolved))))
+			got := map[string]string{}
+			for _, entry := range apart.Entries {
+				got[strings.Join(entry.Groups, ",")] = entry.DependencyType + " " + entry.Host
+			}
+			if apart.Malformed || apart.DroppedValues != 0 || len(apart.Entries) != 2 ||
+				got["main"] != dependencyTypeProd+" github.com" ||
+				got["dev"] != dependencyTypeDev+" github.com" {
+				t.Errorf("%s, two references: %+v, want a main and a dev row", name, apart)
+			}
+			together := parsePoetry([]byte(poetryLock(version, git("main", version, "main", resolved),
+				git("dev", version, "main", `""`))))
+			if together.Malformed || len(together.Entries) != 1 {
+				t.Errorf("%s, one reference: %+v, want one row", name, together)
+			}
+		}
+	}
+}
+
 // TestUVPathComponents: uv compares a path by its components, so a dependency on `vendor/./demo`
 // names the package at `vendor/demo`, while `..` and a leading `.` are kept.
 func TestUVPathComponents(t *testing.T) {
