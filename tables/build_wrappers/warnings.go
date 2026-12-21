@@ -56,9 +56,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"they could change are incomplete",
 	warnInstallUndecided: "a distribution directory in this folder has a marker, directory or " +
 		"jar that is a symbolic link or could not be read, or files that do not settle the " +
-		"answer, such as markers for only some of its locks, two jars of one kind, or a jar that " +
-		"is not a zip, so whether the wrapper reuses it, or the version its files state, is not " +
-		"reported",
+		"answer, such as markers for only some of its locks, two jars of one kind, a jar that is " +
+		"not a zip, or a jar with a copy of its version file for later Java releases, so whether " +
+		"the wrapper reuses it, or the version its files state, is not reported",
 	warnVersionDiffers: "a distribution in this folder has names or files that state different " +
 		"versions, so the versions that disagree are not reported",
 	warnHashUnavailable: "this process cannot compute MD5, as under GODEBUG=fips140=only, so " +

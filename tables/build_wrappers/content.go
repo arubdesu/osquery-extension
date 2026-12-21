@@ -38,10 +38,12 @@ const (
 	maxReceiptBytes = 64 << 10
 )
 
-// gradleReceiptEntry and mavenBuildEntry are the version files inside the jars.
+// gradleReceiptEntry and mavenBuildEntry are the version files inside the jars, and
+// versionedPrefix starts the copies a multi-release jar has for later Java releases.
 const (
 	gradleReceiptEntry = "org/gradle/build-receipt.properties"
 	mavenBuildEntry    = "org/apache/maven/messages/build.properties"
+	versionedPrefix    = "META-INF/versions/"
 )
 
 var (
@@ -280,7 +282,12 @@ func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 
 // jarEntry reads one entry of a jar in dirRel, at most maxReceiptBytes, from its central
 // directory. found is false when the jar has no such entry, and read is false when the jar could
-// not be read, is not a zip, names the entry more than once, or the entry is too large.
+// not be read, is not a zip, names the entry more than once, has a copy of it under
+// META-INF/versions/, or the entry is too large. Gradle and Maven load the entry as a class path
+// resource, and from Java 9 JarFile.getEntry returns the copy for the highest release up to the
+// running one in a multi-release jar (getVersionedEntry at jdk-21-ga). Which copy a Java release
+// loads is not modeled, so the jar is not read. ZipFile collects the releases from names with
+// META-INF/ and versions/ in any case, so a copy counts with either in any case.
 func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return nil, false, false
@@ -295,6 +302,10 @@ func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, fo
 	}
 	var entry *zip.File
 	for _, file := range archive.File {
+		if len(file.Name) > len(versionedPrefix) && strings.EqualFold(file.Name[:len(versionedPrefix)], versionedPrefix) &&
+			strings.HasSuffix(file.Name, "/"+entryName) {
+			return nil, false, false
+		}
 		if file.Name != entryName {
 			continue
 		}
