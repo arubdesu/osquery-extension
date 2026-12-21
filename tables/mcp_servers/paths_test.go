@@ -204,6 +204,53 @@ func TestClineSharedSettingsAreRead(t *testing.T) {
 	}
 }
 
+// TestClineEmptyDocumentsHaveNoRow: McpHub reads a Cline 4 file whose text, trimmed as
+// JavaScript's trim trims it, is empty, {} or {"mcpServers":{}} as no servers before JSON.parse,
+// and the CLI loads no server from it either, so it has no row, with a byte-order mark or U+00A0
+// around it too. Any other document without mcpServers, such as an empty object with white space
+// inside its braces, fails both readers' schemas and is parse_failed.
+func TestClineEmptyDocumentsHaveNoRow(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body  string
+		parseFailed bool
+		shape       parseShape
+	}{
+		{"zero bytes", "", false, shapeNone},
+		{"white space only", " \r\n\t", false, shapeNone},
+		{"byte-order mark only", "\ufeff", false, shapeNone},
+		{"empty object", "{}", false, shapeNone},
+		{"empty object between a byte-order mark and JavaScript white space", "\ufeff\u00a0{}\u2028",
+			false, shapeNone},
+		{"empty envelope", `{"mcpServers":{}}`, false, shapeNone},
+		{"empty envelope after a byte-order mark", "\ufeff" + `{"mcpServers":{}}` + "\n", false,
+			shapeNone},
+		{"newline inside the braces", "{\n}", true, shapeUnknown},
+		{"space inside the braces", "{ }", true, shapeUnknown},
+		{"byte-order mark before a spaced empty object", "\ufeff{ }", true, shapeNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			var rows []Server
+			for _, row := range discoverForTest("alice", home) {
+				if row.SourcePath == filepath.Join(home, rel) {
+					rows = append(rows, row)
+				}
+			}
+			if !tc.parseFailed {
+				if len(rows) != 0 {
+					t.Errorf("rows = %+v, want none", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Warning.Code != warnParseFailed || rows[0].ScanComplete ||
+				tc.shape != shapeNone && rows[0].Warning.Shape != tc.shape {
+				t.Errorf("rows = %+v, want one parse_failed row with shape %q", rows, tc.shape)
+			}
+		})
+	}
+}
+
 // TestAByteOrderMarkIsStrippedForOtherClients: only the Cline 4 file refuses a leading
 // byte-order mark; another client's file, such as Cursor's, is read with the mark stripped.
 func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
