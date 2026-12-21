@@ -243,7 +243,7 @@ func TestMavenListingCutShortWithADecidedInstall(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	long := strings.Repeat("a", 64)
 	m := ".m2/wrapper/dists/apache-maven-3.9.6/" + long + "/"
-	homeLayout(t, home, map[string]string{m + "bin/mvn.cmd": "@echo off",
+	homeLayout(t, home, map[string]string{m + "bin/mvn.cmd": "@echo off", m + "bin/m2.conf": stockM2Conf,
 		m + "lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry, "version=3.9.6\n"), "elsewhere": ""})
 	if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+"NOTICE"))); err != nil {
 		t.Fatal(err)
@@ -263,9 +263,11 @@ func TestMavenRootBesideAnArchive(t *testing.T) {
 	got, _ := homeRows(t, map[string]string{
 		m + "1a1a1a1a/apache-maven-3.9.6-bin.zip":      "zip",
 		m + "1a1a1a1a/bin/mvn":                         "#!/bin/sh",
+		m + "1a1a1a1a/bin/m2.conf":                     stockM2Conf,
 		m + "1a1a1a1a/lib/maven-core-3.9.6.jar":        core,
 		m + "2b2b2b2b/apache-maven-3.9.6-bin.zip.part": "zip",
 		m + "2b2b2b2b/bin/mvn":                         "#!/bin/sh",
+		m + "2b2b2b2b/bin/m2.conf":                     stockM2Conf,
 		m + "2b2b2b2b/lib/maven-core-3.9.6.jar":        core,
 	}, "distribution_hash", "distribution_version", "installed")
 	want := []string{"1a1a1a1a 3.9.6 ", "2b2b2b2b 3.9.6 "}
@@ -289,6 +291,7 @@ func TestMavenRootBesideALinkedArchive(t *testing.T) {
 		m + maven + "/1a1a1a1a/bin/mvn":                  "#!/bin/sh",
 		m + maven + "/1a1a1a1a/lib/maven-core-3.8.1.jar": core("3.8.1"),
 		m + maven + "/2b2b2b2b/bin/mvn":                  "#!/bin/sh",
+		m + maven + "/2b2b2b2b/bin/m2.conf":              stockM2Conf,
 		m + maven + "/2b2b2b2b/lib/maven-core-3.9.6.jar": core("3.9.6"),
 		m + mvnd + "/3c3c3c3c/bin/mvnd":                  "#!/bin/sh",
 		m + mvnd + "/3c3c3c3c/lib/maven-core-3.9.6.jar":  core("3.9.6"),

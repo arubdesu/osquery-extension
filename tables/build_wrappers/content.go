@@ -294,11 +294,75 @@ var maxClassPathBytes int64 = 64 << 20
 // (BootstrapMainStarter.findLauncherJar at maven-wrapper-3.3.4).
 const mavenLauncherPrefix = "plexus-classworlds-"
 
+// mavenStockConf is what ConfigurationParser reads from bin/m2.conf at maven-3.9.0 to
+// maven-3.9.16, which every one of those tags has with the same bytes: its lines other than
+// blank and comment lines, each trimmed. The distribution's file has CRLF line ends (the dos
+// lineEnding of *.conf in apache-maven/src/main/assembly/component.xml).
+var mavenStockConf = []string{
+	"main is org.apache.maven.cli.MavenCli from plexus.core",
+	"set maven.conf default ${maven.home}/conf",
+	"[plexus.core]",
+	"load       ${maven.conf}/logging",
+	"optionally ${maven.home}/lib/ext/redisson/*.jar",
+	"optionally ${maven.home}/lib/ext/hazelcast/*.jar",
+	"optionally ${maven.home}/lib/ext/*.jar",
+	"load       ${maven.home}/lib/*.jar",
+}
+
+// mavenConfStock reports whether distRel/bin/m2.conf, the configuration every Maven runner
+// passes to the launcher as classworlds.conf (BootstrapMainStarter at maven-wrapper-3.3.4, mvn
+// and mvn.cmd at maven-3.9.11), states the stock 3.9 class path, mavenStockConf, which
+// mavenClassPathClear checks. A file of at most maxReceiptBytes and what is left of budget is
+// read, and its bytes are taken from budget. A file that is absent, cannot be read, is larger, or
+// has any other line, such as another load line, a Maven 4 configuration with
+// ${user.home}/.m2/ext/*.jar, or the 3.0 to 3.8 one, leaves the version undecided, and so does a
+// stop.
+func (scan *folderScan) mavenConfStock(distRel string, budget *int64) bool {
+	if scan.stopped = !scan.scope.Continue(); scan.stopped {
+		return false
+	}
+	raw, err := fsscan.ReadProjectFile(scan.scope.Home, filepath.Join(distRel, "bin"), "m2.conf",
+		seams.ReadOpts(min(maxReceiptBytes, *budget), scan.scope.Owner))
+	if err != nil {
+		return false
+	}
+	*budget -= int64(len(raw))
+	return classworldsLinesAre(raw, mavenStockConf)
+}
+
+// classworldsLinesAre reports whether the lines ConfigurationParser.parse at
+// plexus-classworlds-2.9.0, as at 2.6.0, which Maven 3.9.0 ships, acts on in a configuration are
+// want, in order: each line BufferedReader.readLine returns, ended by CR, LF or CRLF, with
+// String.trim removing every character up to U+0020 at both ends, other than an empty line and
+// one that starts with #. The bytes are compared undecoded: each byte up to 0x20 is one such
+// character in UTF-8, and Java's decoder reads no CR or LF as part of another character, so a
+// line has the same text either way, and one with a byte outside ASCII matches no line of want.
+func classworldsLinesAre(raw []byte, want []string) bool {
+	matched := 0
+	for len(raw) > 0 {
+		end := bytes.IndexAny(raw, "\r\n")
+		if end < 0 {
+			end = len(raw)
+		}
+		line := bytes.TrimFunc(raw[:end], func(char rune) bool { return char <= ' ' })
+		raw = raw[min(end+1, len(raw)):]
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if matched == len(want) || string(line) != want[matched] {
+			return false
+		}
+		matched++
+	}
+	return matched == len(want)
+}
+
 // mavenClassPathClear reports whether no entry of Maven's class path other than core, the one
-// maven-core jar in lib, can hold build.properties. The launcher jar in boot is on the class
-// path of the class loader that is the parent of the plexus.core realm (Launcher.mainWithExitCode
-// and Configurator at plexus-classworlds-2.9.0), and ClassRealm.getResource asks that parent
-// first. m2.conf at maven-3.9.11 then loads ${maven.home}/conf/logging, lib/ext/redisson/*.jar,
+// maven-core jar in lib, can hold build.properties. bin/m2.conf must be the stock 3.9 one
+// (mavenConfStock). The launcher jar in boot is on the class path of the class loader that is the
+// parent of the plexus.core realm (Launcher.mainWithExitCode and Configurator at
+// plexus-classworlds-2.9.0), and ClassRealm.getResource asks that parent first. m2.conf at
+// maven-3.9.11 then loads ${maven.home}/conf/logging, lib/ext/redisson/*.jar,
 // lib/ext/hazelcast/*.jar, lib/ext/*.jar and lib/*.jar into the realm, the globs matched by
 // suffix only (ConfigurationParser.loadGlob at plexus-classworlds-2.9.0), and
 // CLIReportingUtils.getBuildProperties reads the first copy of
@@ -309,10 +373,13 @@ const mavenLauncherPrefix = "plexus-classworlds-"
 // compared in any case, as a regular file there is loaded as a jar and a case-insensitive
 // filesystem finds the file in any case. Every other *.jar must be such a jar as well. A listing
 // that fails or is cut short, a jar it cannot read, and reading more than maxClassPathBytes of
-// jars and manifests leave the version undecided, and so does a stop, which the query is checked
-// for before each listing.
+// m2.conf, jars and manifests leave the version undecided, and so does a stop, which the query is
+// checked for before each listing.
 func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
 	budget := maxClassPathBytes
+	if !scan.mavenConfStock(distRel, &budget) {
+		return false
+	}
 	boot := filepath.Join(distRel, "boot")
 	bootNames, ok := scan.classPathNames(boot)
 	if !ok {

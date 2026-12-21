@@ -242,6 +242,19 @@ func jarWith(t *testing.T, name, content string) string {
 	return buffer.String()
 }
 
+// stockM2Conf is bin/m2.conf as the Maven 3.9.0 to 3.9.16 archives have it, with CRLF line ends.
+var stockM2Conf = strings.ReplaceAll(`main is org.apache.maven.cli.MavenCli from plexus.core
+
+set maven.conf default ${maven.home}/conf
+
+[plexus.core]
+load       ${maven.conf}/logging
+optionally ${maven.home}/lib/ext/redisson/*.jar
+optionally ${maven.home}/lib/ext/hazelcast/*.jar
+optionally ${maven.home}/lib/ext/*.jar
+load       ${maven.home}/lib/*.jar
+`, "\n", "\r\n")
+
 // gradleLib is the lib directory of an extracted Gradle distribution: the launcher jar, and a
 // base-services jar whose receipt states version.
 func gradleLib(t *testing.T, dir, base, version string) map[string]string {
@@ -263,23 +276,24 @@ func TestListsDistributionsInTheHome(t *testing.T) {
 	// only-mvnw.cmd names its directory with the URL's SHA-256.
 	cmdHash := strings.Repeat("0a", 32)
 	layout := map[string]string{
-		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.ok":  "",
-		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.lck": "",
-		g + "gradle-8.6-all/abc123/gradle-8.6-all.zip.part":              "partial",
-		g + "gradle-8.4-bin/def456/gradle-8.4-bin.zip.ok":                "",
-		g + "corp-gradle-8.5-a1b2/ghi789/corp-gradle-8.5-a1b2.zip.ok":    "",
-		g + "gradle-8.5-bin/NOT_A_HASH/gradle-8.5":                       "/",
-		g + "gradle-8.7-bin/jkl012/gradle-8.7-bin.zip.ok":                "",
-		g + "gradle-8.7-bin/jkl012/gradle-8.7/lib":                       "/",
-		g + "gradle-8.8-bin/mno345/gradle-8.8-bin.zip.ok":                "",
-		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6-bin.zip": "zip",
-		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/bin":     "/",
+		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.ok":      "",
+		g + "gradle-8.5-bin/" + gradle85Hash + "/gradle-8.5-bin.zip.lck":     "",
+		g + "gradle-8.6-all/abc123/gradle-8.6-all.zip.part":                  "partial",
+		g + "gradle-8.4-bin/def456/gradle-8.4-bin.zip.ok":                    "",
+		g + "corp-gradle-8.5-a1b2/ghi789/corp-gradle-8.5-a1b2.zip.ok":        "",
+		g + "gradle-8.5-bin/NOT_A_HASH/gradle-8.5":                           "/",
+		g + "gradle-8.7-bin/jkl012/gradle-8.7-bin.zip.ok":                    "",
+		g + "gradle-8.7-bin/jkl012/gradle-8.7/lib":                           "/",
+		g + "gradle-8.8-bin/mno345/gradle-8.8-bin.zip.ok":                    "",
+		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6-bin.zip":     "zip",
+		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/bin/m2.conf": stockM2Conf,
 		m + "apache-maven-3.9.6-bin/1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": jarWith(t,
 			mavenBuildEntry, "version=3.9.6\n"),
 		m + "apache-maven-3.9.9/7f8e9d0c/bin/mvn":    "#!/bin/sh",
 		m + "apache-maven-3.9.9/7f8e9d0c/lib":        "/",
 		m + "apache-maven-3.9.9/7f8e9d0c/mvnw.url":   "https://never.read.example.com/",
 		m + "corp-maven/" + cmdHash + "/bin/mvn.cmd": "@echo off",
+		m + "corp-maven/" + cmdHash + "/bin/m2.conf": stockM2Conf,
 		m + "corp-maven/" + cmdHash + "/lib/maven-core-3.9.11.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.11\n"),
 	}
@@ -490,12 +504,14 @@ func TestMavenLayouts(t *testing.T) {
 		// The jar's one directory is named bin, and its files state 3.9.6.
 		m + "apache-maven-3.9.6-bin/1a1a1a1a/apache-maven-3.9.6-bin.zip":                  "zip",
 		m + "apache-maven-3.9.6-bin/1a1a1a1a/bin/lib/maven-core-3.9.6.jar":                core("3.9.6"),
+		m + "apache-maven-3.9.6-bin/1a1a1a1a/bin/bin/m2.conf":                             stockM2Conf,
 		m + "apache-maven-3.9.6-bin/2b2b2b2b/bin":                                         "/",
 		m + "apache-maven-3.9.6-bin/2b2b2b2b/lib/maven-core-9.9.9.jar":                    core("9.9.9"),
 		m + "apache-maven-3.9.6-bin/2b2b2b2b/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": core("3.9.6"),
 		// No file of the jar's is there: the archive can be in another zipStorePath, and
 		// only-mvnw can have moved part of a distribution, so installed is NULL.
 		m + "apache-maven-3.9.6-bin/3c3c3c3c/apache-maven-3.9.6/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		m + "apache-maven-3.9.6-bin/3c3c3c3c/apache-maven-3.9.6/bin/m2.conf":              stockM2Conf,
 		// A tar.gz names the directory apache-maven-3.9.6-bin.tar.
 		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6-bin.tar.gz": "tgz",
 		m + "apache-maven-3.9.6-bin.tar/4d4d4d4d/apache-maven-3.9.6/lib":        "/",
@@ -503,6 +519,7 @@ func TestMavenLayouts(t *testing.T) {
 		// directory is named like mvnd still states the Maven version.
 		m + "corp-maven/6f6f6f6f/corp-maven.zip":                             "zip",
 		m + "corp-maven/6f6f6f6f/maven-mvnd-custom/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		m + "corp-maven/6f6f6f6f/maven-mvnd-custom/bin/m2.conf":              stockM2Conf,
 		// An mvnd distribution the only-script mvnw moved into place.
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/bin/mvnd.sh": "#!/bin/sh",
 		m + "maven-mvnd-1.0.2-darwin-aarch64/5e5e5e5e/mvn/bin":     "/",
@@ -1067,6 +1084,7 @@ func TestMvndLayouts(t *testing.T) {
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/apache-maven-3.9.6-bin.zip": "zip",
 		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/lib/maven-core-3.9.6.jar": jarWith(t, mavenBuildEntry,
 			"version=3.9.6\n"),
+		m + "apache-maven-3.9.6-bin/1b1b1b1b/mvn/bin/m2.conf": stockM2Conf,
 	}, "distribution_hash", "tool", "version", "distribution_version", "installed")
 	want := []string{"1a0b0c0d mvnd   ", "1b1b1b1b maven 3.9.6 3.9.6 1", "394eba24 mvnd 1.0.2  "}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -1162,8 +1180,8 @@ func TestMavenCoreJarWithALineFeed(t *testing.T) {
 // lib/ext/redisson, lib/ext/hazelcast, lib/ext and lib *.jar, so a copy anywhere but the
 // maven-core jar, an entry there that cannot be read, or more jars than the read cap leaves the
 // version unreported. A boot entry is any name that starts with plexus-classworlds- in any case,
-// as mvn.cmd takes any such file, U+017F for s included. A stock distribution, with other jars in lib and boot and only
-// README.txt files, simplelogger.properties and plexus-classworlds.license beside them, and a
+// as mvn.cmd takes any such file, U+017F for s included. A stock distribution, with the stock bin/m2.conf, other jars in lib
+// and boot and only README.txt files, simplelogger.properties and plexus-classworlds.license beside them, and a
 // .JAR name in lib, which Maven does not load, keep it, and so does a manifest without
 // Class-Path. A jar whose manifest has Class-Path, in any case, or that has META-INF/INDEX.LIST
 // may add a jar with a copy, so it leaves the version unreported as well.
@@ -1200,6 +1218,7 @@ func TestMavenClassPathCopies(t *testing.T) {
 		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
 		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
 		layout[home+"boot/plexus-classworlds.license"] = "license"
+		layout[home+"bin/m2.conf"] = stockM2Conf
 		for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
 			layout[home+dir+"README.txt"] = "readme"
 		}
@@ -1245,6 +1264,57 @@ func TestMavenClassPathCopies(t *testing.T) {
 	}
 	if got, _ := homeRows(t, stockOnly, "distribution_hash", "distribution_version", "scan_complete"); strings.Join(got, "\n") != "1a1a1a1a  0" {
 		t.Errorf("past the read cap: rows = %q, want the version unreported", strings.Join(got, "\n"))
+	}
+}
+
+// TestMavenConf: every Maven runner reads bin/m2.conf, which states the class path, so the version
+// is reported only when the file has the stock 3.9 lines as ConfigurationParser reads them,
+// whatever its line ends, blank and comment lines, and spaces and tabs around a line. Another
+// directory on the class path, such as ${maven.conf}/alternate or ${maven.home}/extra/*.jar, the
+// 3.8 configuration, the Maven 4 one, which loads ${user.home}/.m2/ext/*.jar, a file over 64 KiB,
+// one that is not a regular file, and no file leave the version unreported.
+func TestMavenConf(t *testing.T) {
+	m := ".m2/wrapper/dists/"
+	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
+	layout := map[string]string{".m2/ext/override.jar": copyJar}
+	dist := func(version, hash, conf string) string {
+		root := m + "apache-maven-" + version + "-bin/" + hash + "/"
+		home := root + "apache-maven-" + version + "/"
+		layout[root+"apache-maven-"+version+"-bin.zip"] = "zip"
+		layout[home+"lib/maven-core-"+version+".jar"] = jarWith(t, mavenBuildEntry, "version="+version+"\n")
+		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		if conf != "" {
+			layout[home+"bin/m2.conf"] = conf
+		}
+		return home
+	}
+	libLine := "load       ${maven.home}/lib/*.jar"
+	dist("3.9.6", "1a1a1a1a", stockM2Conf)
+	dist("3.9.6", "2b2b2b2b", "# a comment\n\n"+strings.ReplaceAll(strings.ReplaceAll(stockM2Conf, "\r\n", " \t\r"),
+		"[plexus.core]", "\t[plexus.core]"))
+	layout[dist("3.9.6", "3c3c3c3c", strings.Replace(stockM2Conf, "${maven.conf}/logging", "${maven.conf}/alternate", 1))+
+		"conf/alternate/org/apache/maven/messages/build.properties"] = "version=3.9.7\n"
+	layout[dist("3.9.6", "4d4d4d4d", strings.Replace(stockM2Conf, libLine,
+		"load       ${maven.home}/extra/*.jar\r\n"+libLine, 1))+"extra/override.jar"] = copyJar
+	dist("3.9.6", "5e5e5e5e", "")
+	dist("3.9.6", "6f6f6f6f", strings.NewReplacer("optionally ${maven.home}/lib/ext/redisson/*.jar\r\n", "",
+		"optionally ${maven.home}/lib/ext/hazelcast/*.jar\r\n", "").Replace(stockM2Conf))
+	dist("3.9.6", "7a7a7a7a", stockM2Conf+"#"+strings.Repeat("x", maxReceiptBytes)+"\r\n")
+	layout[dist("3.9.6", "8b8b8b8b", "")+"bin/m2.conf"] = "/"
+	dist("4.0.0-rc-7", "9c9c9c9c", strings.NewReplacer(
+		"org.apache.maven.cli.MavenCli", "org.apache.maven.cling.MavenCling",
+		"${maven.home}/conf\r\n", "${maven.home}/conf\r\nset maven.installation.conf default ${maven.conf}\r\n",
+		"optionally ${maven.home}/lib/ext/*.jar\r\n",
+		"optionally ${user.home}/.m2/ext/*.jar\r\noptionally ${maven.home}/lib/ext/*.jar\r\n",
+		libLine, "load       ${maven.home}/lib/maven-*.jar\r\n"+libLine).Replace(stockM2Conf))
+	got, warns := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete")
+	want := []string{"1a1a1a1a 3.9.6 1", "2b2b2b2b 3.9.6 1", "3c3c3c3c  0", "4d4d4d4d  0", "5e5e5e5e  0",
+		"6f6f6f6f  0", "7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c  0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=7]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting seven distributions", warns)
 	}
 }
 
@@ -1520,8 +1590,10 @@ func TestMavenTimestampedSnapshotHome(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
 		m + snapshot + "/1a1a1a1a/bin/mvn":                                                           "#!/bin/sh",
 		m + snapshot + "/1a1a1a1a/lib/maven-core-4.1.0-SNAPSHOT.jar":                                 core("4.1.0-SNAPSHOT"),
+		m + snapshot + "/1a1a1a1a/bin/m2.conf":                                                       stockM2Conf,
 		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                      "zip",
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-SNAPSHOT.jar": core("4.1.0-SNAPSHOT"),
+		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/bin/m2.conf":                       stockM2Conf,
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                           "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.0.0-SNAPSHOT.jar":                                 core("4.0.0-SNAPSHOT"),
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
@@ -1543,6 +1615,7 @@ func TestMavenTimestampedSnapshotJarName(t *testing.T) {
 	got, found := homeRows(t, map[string]string{
 		m + snapshot + "-bin/2b2b2b2b/" + snapshot + "-bin.zip":                                               "zip",
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250710.120440-1.jar": core,
+		m + snapshot + "-bin/2b2b2b2b/apache-maven-4.1.0-SNAPSHOT/bin/m2.conf":                                stockM2Conf,
 		m + snapshot + "-bin/3c3c3c3c/" + snapshot + "-bin.zip":                                               "zip",
 		m + snapshot + "-bin/3c3c3c3c/apache-maven-4.1.0-SNAPSHOT/lib/maven-core-4.1.0-20250711.000000-2.jar": core,
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
@@ -1567,6 +1640,7 @@ func TestMavenTimestampedSnapshotsDiffer(t *testing.T) {
 		m + snapshot + "-bin/2b2b2b2b/apache-maven-" + other + "/lib/maven-core-4.1.0-SNAPSHOT.jar": core("4.1.0-SNAPSHOT"),
 		m + snapshot + "/3c3c3c3c/bin/mvn":                                                          "#!/bin/sh",
 		m + snapshot + "/3c3c3c3c/lib/maven-core-4.1.0-20250710.120440-1.jar":                       core("4.1.0-20250710.120440-1"),
+		m + snapshot + "/3c3c3c3c/bin/m2.conf":                                                      stockM2Conf,
 	}, "distribution_hash", "version", "distribution_version", "installed", "scan_complete")
 	want := []string{"1a1a1a1a    0", "2b2b2b2b   1 0",
 		"3c3c3c3c 4.1.0-20250710.120440-1 4.1.0-20250710.120440-1  0"}
