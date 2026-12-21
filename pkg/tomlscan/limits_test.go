@@ -310,3 +310,87 @@ func TestHeaderBracketsCountAsDepth(t *testing.T) {
 		}
 	}
 }
+
+// TestEmptyKeys: with any options, a document whose key/value pair has an empty basic or literal
+// string as the last part of a dotted key or inside an inline table is misread, as BurntSushi/toml
+// v1.6.0 records the value's type on the table that contains the key (`setType`), which can
+// replace that table or the array around it. An empty key that is the only part of its key outside
+// inline tables, an empty first or middle key part, an empty header part and an empty string value
+// are read. A syntax error, a redefinition and a limit come first. CheckLimits is unchanged.
+func TestEmptyKeys(t *testing.T) {
+	mark := "\xef\xbb\xbf"
+	misread := map[string]string{
+		"a dotted key, then another":          "[d]\nalias.package = \"real\"\nalias.\"\" = []\nalias.version = \"1.0\"\n",
+		"a literal key":                       "[d]\nalias.package = \"real\"\nalias.'' = []\nalias.version = \"1.0\"\n",
+		"a dotted key at the top":             "a.\"\" = 1\n",
+		"spaces and a tab":                    "a . ''  \t= []\na.v = 2\n",
+		"CRLF":                                "a.\"\" = []\r\na.v = 2\r\n",
+		"a byte order mark":                   mark + "a.\"\" = 1\n",
+		"an empty first and last part":        "\"\".'' = []\n\"\".x = 1\n",
+		"an inline table":                     "x = {\"\" = 1}\n",
+		"an inline table in an array":         "x = [{\"\" = 1}, 2]\n",
+		"an inline table in a nested array":   "x = [[{'' = 1}], 2]\n",
+		"a dotted key in an inline table":     "t = {a.\"\" = [], a.b = 1}\n",
+		"a nested inline table":               "t = {u = {'' = 1}, v = [3]}\n",
+		"an inline table under a header":      "[[p]]\nx = [ { \"\" = 1 } , \"s\" ]\n",
+		"a dotted key in an inline table key": "x = [{a.\"\" = 1}, 2]\n",
+	}
+	read := map[string]string{
+		"a key on its own at the top":          "\"\" = []\nb = 1\n",
+		"a key on its own under a header":      "[a]\np = 1\n\"\" = []\n[a.b]\nc = 1\n",
+		"a key on its own in an array table":   "[[a]]\n'' = []\nx = 1\n[[a]]\n\"\" = 1\n",
+		"an inline table value":                "[h]\n\"\" = {b = 1}\nc = 2\n",
+		"a first part":                         "\"\".b = []\n\"\".c = 1\n",
+		"a middle part":                        "a.\"\".b = []\na.''.c = 1\na.d = 2\n",
+		"a header's last part":                 "[a.\"\"]\nx = []\n[a.b]\ny = 1\n",
+		"a header's middle part":               "[a.''.b]\nx = []\n[a.\"\".c]\ny = 1\n",
+		"an array header's last part":          "[[a.\"\"]]\nx = []\n[[a.\"\"]]\ny = 1\n",
+		"an array header's middle part":        "[[a.\"\".b]]\nx = []\n",
+		"a header of one empty part":           "[\"\"]\nx = 1\n[''.b]\ny = 2\n",
+		"string values":                        "a = [\"\", '']\nb = \"\"\nc = {d = ''}\ne = [\"\" , '' ]\n",
+		"text in comments and strings":         "# a.\"\" = 1\nb = \"x.\\\"\\\" = 1\"\nc = '''\na.\"\" = 1\n'''\n",
+		"a key ending in an escaped quote":     "a.\"\\\"\" = 1\n",
+		"a string value followed by a comment": "a = {b = \"\" } # = 1\n",
+	}
+	for _, options := range []Options{{}, tomlCrateOptions, {UniversalNewlines: true}} {
+		for name, document := range misread {
+			if _, refusal, ok := Decode([]byte(document), options); ok || refusal != (Refusal{Misread: true}) {
+				t.Errorf("%s, %+v: %+v %v, want misread", name, options, refusal, ok)
+			}
+			if limit := CheckLimits([]byte(document), options); limit != 0 {
+				t.Errorf("%s, %+v: CheckLimits %d, want 0", name, options, limit)
+			}
+		}
+		for name, document := range read {
+			if _, refusal, ok := Decode([]byte(document), options); !ok {
+				t.Errorf("%s, %+v: %+v, want read", name, options, refusal)
+			}
+		}
+	}
+	for name, testCase := range map[string]struct {
+		document string
+		options  Options
+		want     Refusal
+	}{
+		"a syntax error":  {"a.\"\" = 1\nb = = 2\n", Options{}, Refusal{Malformed: true, ErrorLine: 2}},
+		"a redefinition":  {"x = {\"\" = 1}\nx.b = 2\n", tomlCrateOptions, Refusal{Malformed: true, ErrorLine: 2, Redefinition: true}},
+		"a refused value": {"a.\"\" = 1\nb = 0000-01-01\n", Options{RefuseYearZero: true}, Refusal{Malformed: true, ErrorLine: 2}},
+		"a limit":         {"a.\"\" = [[[1]]]\n", Options{MaxDepth: 2}, Refusal{Limit: 2}},
+	} {
+		if _, refusal, ok := Decode([]byte(testCase.document), testCase.options); ok || refusal != testCase.want {
+			t.Errorf("%s: %+v %v, want %+v", name, refusal, ok, testCase.want)
+		}
+	}
+}
+
+// TestEmptyKeyScanAllocatesNothing: looking for an empty key costs CheckLimits no allocation,
+// however many empty strings and spaces the document has, and the document is misread.
+func TestEmptyKeyScanAllocatesNothing(t *testing.T) {
+	data := []byte("a = [" + strings.Repeat("\"\"        , ", 10000) + "1]\nb.\"\"    = 1\n")
+	if allocs := testing.AllocsPerRun(10, func() { CheckLimits(data, Options{}) }); allocs != 0 {
+		t.Errorf("CheckLimits: %v allocations, want 0", allocs)
+	}
+	if _, refusal, ok := Decode(data, Options{}); ok || refusal != (Refusal{Misread: true}) {
+		t.Errorf("%+v %v, want misread", refusal, ok)
+	}
+}

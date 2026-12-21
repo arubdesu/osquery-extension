@@ -21,8 +21,22 @@ package tomlscan
 // with such a carriage return. Without UniversalNewlines Decode refuses such a file as malformed
 // before it checks the limits. A leading UTF-8 byte order mark has no byte the scan counts.
 func CheckLimits(data []byte, options Options) int {
+	limit, _ := checkLimits(data, options)
+	return limit
+}
+
+// checkLimits is CheckLimits that also reports whether the document has a key/value pair whose
+// last key part is an empty basic or literal string, in a dotted key or inside an inline table,
+// which Decode refuses as Refusal.Misread. It takes an empty single-line string followed by spaces
+// or tabs and `=` as one when a dot of the same key comes before it or a bracket or brace is open,
+// as in a document the decoder accepts a value is followed by a line end, `,`, `]`, `}` or a
+// comment, and a table header's brackets close before any `=`. The lookahead reads only the
+// spaces and tabs after such a string, which the scan then reads again, so the scan stays linear
+// and allocates nothing.
+func checkLimits(data []byte, options Options) (int, bool) {
 	options = options.withDefaults()
 	depth, values, keyDots := 0, 0, 0
+	emptyKey := false
 	for index := 0; index < len(data); index++ {
 		char := data[index]
 		switch char {
@@ -32,13 +46,18 @@ func CheckLimits(data []byte, options Options) int {
 			}
 			keyDots = 0
 		case '"', '\'':
-			index = skipString(data, index)
+			end := skipString(data, index)
+			if !emptyKey && (keyDots > 0 || depth > 0) && end == index+1 && end < len(data) &&
+				data[end] == char {
+				emptyKey = assigned(data, end+1)
+			}
+			index = end
 		case '[', '{':
 			depth++
 			values++
 			keyDots = 0
 			if depth > options.MaxDepth {
-				return options.MaxDepth
+				return options.MaxDepth, emptyKey
 			}
 		case ']', '}':
 			if depth > 0 {
@@ -54,14 +73,23 @@ func CheckLimits(data []byte, options Options) int {
 			values++
 			keyDots++
 			if keyDots > options.MaxKeyDots {
-				return options.MaxKeyDots
+				return options.MaxKeyDots, emptyKey
 			}
 		}
 		if values > options.MaxValues {
-			return options.MaxValues
+			return options.MaxValues, emptyKey
 		}
 	}
-	return 0
+	return 0, emptyKey
+}
+
+// assigned reports whether the bytes from index are spaces or tabs and then `=`, so that the key
+// part before them is the last part of a key/value pair's key.
+func assigned(data []byte, index int) bool {
+	for index < len(data) && (data[index] == ' ' || data[index] == '\t') {
+		index++
+	}
+	return index < len(data) && data[index] == '='
 }
 
 // skipString returns the index of the last byte of the string that starts at index: a basic

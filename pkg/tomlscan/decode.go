@@ -79,8 +79,8 @@ func (options Options) withDefaults() Options {
 	return options
 }
 
-// Refusal is why Decode did not return a document. At most one of Malformed, NumberUnreadable and
-// a non-zero Limit is set.
+// Refusal is why Decode did not return a document. At most one of Malformed, NumberUnreadable,
+// Misread and a non-zero Limit is set.
 type Refusal struct {
 	// Malformed is a file that is not UTF-8, has a carriage return that is not part of CRLF
 	// without UniversalNewlines, or that the decoder refuses.
@@ -99,6 +99,12 @@ type Refusal struct {
 	// Limit is the limit the file passed, the value of the MaxDepth, MaxKeyDots, MaxValues or
 	// MaxDecodeBytes option in effect, or 0.
 	Limit int
+	// Misread is a document the decoder accepts and may read differently from the tools that
+	// read these files, which accept it: one with a key/value pair whose last key part is an
+	// empty basic or literal string, in a dotted key or inside an inline table, with no other
+	// refusal. It is neither malformed nor past a limit, and a caller reports it as withheld and
+	// counted.
+	Misread bool
 }
 
 // utf8BOM is the UTF-8 byte order mark the decoder reads past at the start of a file.
@@ -133,6 +139,10 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 // With RefuseRedefinitions, a scan of the keys and headers runs after the value scan and before
 // the decoder, and a document the decoder accepts that defines a key or table twice is malformed
 // at the line of that key or header, or of a refused date-time value before it.
+//
+// A document the decoder accepts with no other refusal, that has a key/value pair whose last key
+// part is an empty basic or literal string, in a dotted key or inside an inline table, which the
+// limits scan finds, is Refusal.Misread.
 func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Refusal, bool) {
 	options = options.withDefaults()
 	// Writing a carriage return as a line feed keeps the bytes UTF-8 or not, so the check reads
@@ -155,7 +165,8 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 		return nil, toml.MetaData{}, refusal, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
-	if limit := CheckLimits(scanned, options); limit != 0 {
+	limit, emptyKey := checkLimits(scanned, options)
+	if limit != 0 {
 		return nil, toml.MetaData{}, Refusal{Limit: limit}, false
 	}
 	cost := estimateDecodeBytes(scanned, options.MaxDecodeBytes)
@@ -257,6 +268,12 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 	}
 	if refusedLine > 0 {
 		return nil, meta, Refusal{Malformed: true, ErrorLine: refusedLine, Redefinition: redefined}, false
+	}
+	// For an empty last key part the decoder records the value's type on the table that contains
+	// the key (`setType`), so a later dotted key through that table can replace it, and an array
+	// with such an inline table can keep only its inline tables.
+	if emptyKey {
+		return nil, meta, Refusal{Misread: true}, false
 	}
 	return document, meta, Refusal{}, true
 }
