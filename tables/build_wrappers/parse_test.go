@@ -455,6 +455,17 @@ func TestMavenReadersOnWindows(t *testing.T) {
 			distRecorded: "0", wrapRecorded: "0"},
 		"checksum after an ANSI no-break space": {data: "distributionUrl=" + url + "\n\xa0distributionSha256Sum=" + sum + "\n",
 			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		// Each decoding of a file with no byte order mark is read on its own: Windows-1252 reads
+		// C2 A0 as the name Â and E2 80 83 as three letters, where UTF-8 trims both, and UTF-8
+		// reads A0 as U+FFFD, where Windows-1252 trims it.
+		"line UTF-8 refuses and ANSI reads": {data: "DistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n\xc2\xa0=x\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"em space line ANSI reads": {data: "DistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n\xe2\x80\x83=x\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"line ANSI refuses and UTF-8 reads": {data: "DistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n\xa0=x\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"URL only ANSI reads":  {data: "DistributionUrl=\xc2\xa0\n", distRecorded: "0", wrapRecorded: "0"},
+		"URL only UTF-8 reads": {data: "DistributionUrl=\xa0\n", distRecorded: "0", wrapRecorded: "0"},
 		"wrapper checksum after a space FOR /F keeps": {data: "distributionUrl=" + url + "\nwrapperSha256Sum= " + sum + "\n",
 			host: "repo.maven.apache.org", distRecorded: "0"},
 	} {

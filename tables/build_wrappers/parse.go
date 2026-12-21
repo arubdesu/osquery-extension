@@ -993,17 +993,29 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 
 // powerShellFindsValue reports whether ConvertFrom-StringData, as only-mvnw.cmd runs it, reads a
 // value for key that is not empty: a line whose trimmed name is the key in any case, set once, in
-// a file with no line it refuses for lacking = or starting with it. A name set twice elsewhere, which it also refuses,
-// is not checked, so a file it refuses can be listed, with its values counted as readers that
-// differ and not reported.
+// a file with no line it refuses for lacking = or starting with it. A name set twice elsewhere,
+// which it also refuses, is not checked, so a file it refuses can be listed, with its values
+// counted as readers that differ and not reported. A file with no byte order mark is read twice,
+// as a single-byte ANSI code page decodes it and as UTF-8, each with its own whitespace, and the
+// value is found when either reading finds it, so a file the two readings disagree on, such as
+// one with the line <0xC2 0xA0>=x, which UTF-8 reads as a line that starts with = and
+// Windows-1252 as the name Â, is listed with its values counted as readers that differ.
 func powerShellFindsValue(data []byte, key string) bool {
-	found, count := false, 0
 	text, _ := powerShellText(data)
-	ansi := powerShellANSI(data)
+	if powerShellANSI(data) && powerShellReadingFinds(text, key, ansiTrim) {
+		return true
+	}
+	return powerShellReadingFinds(text, key, bytes.TrimSpace)
+}
+
+// powerShellReadingFinds is powerShellFindsValue for one decoding of text, whose whitespace trim
+// removes.
+func powerShellReadingFinds(text []byte, key string, trim func([]byte) []byte) bool {
+	found, count := false, 0
 	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
-		line = powerShellTrim(line, ansi)
+		line = trim(line)
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
@@ -1012,12 +1024,26 @@ func powerShellFindsValue(data []byte, key string) bool {
 		if !hasEquals || len(name) == 0 {
 			return false
 		}
-		if asciiEqualFold(powerShellTrim(name, ansi), key) {
+		if asciiEqualFold(trim(name), key) {
 			count++
-			found = len(powerShellTrim(value, ansi)) > 0
+			found = len(trim(value)) > 0
 		}
 	}
 	return found && count == 1
+}
+
+// ansiTrim removes the bytes String.Trim removes from text a single-byte Windows ANSI code page
+// decodes, one character per byte: ASCII whitespace and 0xA0, a no-break space in every such code
+// page. Every other byte outside ASCII decodes to a character String.Trim keeps there.
+func ansiTrim(text []byte) []byte {
+	isSpace := func(char byte) bool { return char == ' ' || char >= '\t' && char <= '\r' || char == 0xa0 }
+	for len(text) > 0 && isSpace(text[0]) {
+		text = text[1:]
+	}
+	for len(text) > 0 && isSpace(text[len(text)-1]) {
+		text = text[:len(text)-1]
+	}
+	return text
 }
 
 // ascii reports whether text has only ASCII bytes.
