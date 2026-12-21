@@ -723,6 +723,64 @@ func TestVersionedCopyOfTheVersionFile(t *testing.T) {
 	}
 }
 
+// TestTrailingSlashCopyOfTheVersionFile: ZipFile.getEntry returns the entry named with a / after
+// the name when the jar has no entry of the exact name, and reads its data, so a receipt or
+// build.properties entry with a / after it, at the base or under META-INF/versions/, lists no
+// distribution_version, counted in distribution_install_undecided. A directory entry of another
+// name, as real jars have, changes nothing.
+func TestTrailingSlashCopyOfTheVersionFile(t *testing.T) {
+	// Go's zip writer writes no data for a name ending in /, so each such entry is written with
+	// ~ in place of its last character and renamed in the archive's bytes.
+	slashJar := func(entries ...string) string {
+		var buffer bytes.Buffer
+		archive := zip.NewWriter(&buffer)
+		for index := 0; index+1 < len(entries); index += 2 {
+			name := entries[index]
+			if strings.HasSuffix(name, "/") && entries[index+1] != "" {
+				name = strings.TrimSuffix(name, "/") + "~"
+			}
+			file, err := archive.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write([]byte(entries[index+1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(buffer.String(), "properties~", "properties/")
+	}
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	layout := map[string]string{}
+	for hash, jar := range map[string]string{
+		"ddd444": slashJar(gradleReceiptEntry+"/", "baseVersion=8.4\nversionNumber=8.4\n"),
+		"eee555": slashJar("META-INF/MANIFEST.MF", "Multi-Release: true\n",
+			gradleReceiptEntry, "baseVersion=8.5\nversionNumber=8.5\n",
+			"META-INF/versions/17/"+gradleReceiptEntry+"/", "baseVersion=8.6\nversionNumber=8.6\n"),
+		"fff666": slashJar("org/gradle/", "", gradleReceiptEntry, "baseVersion=8.5\nversionNumber=8.5\n"),
+	} {
+		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
+		layout[g+hash+"/gradle-8.5/lib/gradle-launcher-8.5.jar"] = ""
+		layout[g+hash+"/gradle-8.5/lib/gradle-base-services-8.5.jar"] = jar
+	}
+	layout[m+"2b2b2b2b/apache-maven-3.9.6-bin.zip"] = "zip"
+	layout[m+"2b2b2b2b/apache-maven-3.9.6/bin/mvn"] = "#!/bin/sh"
+	layout[m+"2b2b2b2b/apache-maven-3.9.6/lib/maven-core-3.9.6.jar"] = slashJar("META-INF/MANIFEST.MF",
+		"Multi-Release: true\n", mavenBuildEntry, "version=3.9.6\n",
+		"META-INF/versions/17/"+mavenBuildEntry+"/", "version=3.8.1\n")
+	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{"2b2b2b2b 3.9.6  1 0", "ddd444 8.5  1 0", "eee555 8.5  1 0", "fff666 8.5 8.5 1 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
 // TestGradleReceiptResultIgnoresJarOrder: an unreadable earlier candidate does not hide a later
 // receipt, so a later receipt that disagrees with its jar's name, or one that states another
 // version than the directory's name, counts in distribution_version_differs and empties version,

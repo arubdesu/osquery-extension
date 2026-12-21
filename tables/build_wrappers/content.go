@@ -287,7 +287,10 @@ func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 // resource, and from Java 9 JarFile.getEntry returns the copy for the highest release up to the
 // running one in a multi-release jar (getVersionedEntry at jdk-21-ga). Which copy a Java release
 // loads is not modeled, so the jar is not read. ZipFile collects the releases from names with
-// META-INF/ and versions/ in any case, so a copy counts with either in any case.
+// META-INF/ and versions/ in any case, so a copy counts with either in any case. ZipFile.getEntry
+// also returns the entry named with a / after the name when the jar has no entry of the exact
+// name, and reads its data (getEntryPos and getZipEntry at jdk-21-ga), so such an entry, at the
+// base or under META-INF/versions/, leaves the jar unread as well.
 func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return nil, false, false
@@ -302,8 +305,9 @@ func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, fo
 	}
 	var entry *zip.File
 	for _, file := range archive.File {
-		if len(file.Name) > len(versionedPrefix) && strings.EqualFold(file.Name[:len(versionedPrefix)], versionedPrefix) &&
-			strings.HasSuffix(file.Name, "/"+entryName) {
+		name := strings.TrimSuffix(file.Name, "/")
+		if len(name) > len(versionedPrefix) && strings.EqualFold(name[:len(versionedPrefix)], versionedPrefix) &&
+			strings.HasSuffix(name, "/"+entryName) || file.Name == entryName+"/" {
 			return nil, false, false
 		}
 		if file.Name != entryName {
