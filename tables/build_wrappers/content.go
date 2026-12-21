@@ -3,11 +3,13 @@ package build_wrappers
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
@@ -290,7 +292,8 @@ func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 // META-INF/ and versions/ in any case, so a copy counts with either in any case. ZipFile.getEntry
 // also returns the entry named with a / after the name when the jar has no entry of the exact
 // name, and reads its data (getEntryPos and getZipEntry at jdk-21-ga), so such an entry, at the
-// base or under META-INF/versions/, leaves the jar unread as well.
+// base or under META-INF/versions/, leaves the jar unread as well. So does any entry whose
+// metadata javaRefusesEntry reports, as Java checks every entry when it opens the jar.
 func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
 		return nil, false, false
@@ -305,6 +308,9 @@ func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, fo
 	}
 	var entry *zip.File
 	for _, file := range archive.File {
+		if javaRefusesEntry(file) {
+			return nil, false, false
+		}
 		name := strings.TrimSuffix(file.Name, "/")
 		if len(name) > len(versionedPrefix) && strings.EqualFold(name[:len(versionedPrefix)], versionedPrefix) &&
 			strings.HasSuffix(name, "/"+entryName) || file.Name == entryName+"/" {
@@ -334,4 +340,43 @@ func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, fo
 		return nil, false, false
 	}
 	return data, true, true
+}
+
+// javaRefusesEntry reports whether Java refuses a jar for the metadata of file, one entry of its
+// central directory. ZipFile checks every entry when it opens a jar, whichever entry the class
+// path then reads, so a refused entry beside the version file means the jar is not on the class
+// path. Java 8 and Java 21 refuse an entry with the encryption flag set or a compression method
+// other than stored or deflated (readCEN in zip_util.c in jdk8u, checkAndAddEntry at jdk-21-ga).
+// Java 21 also refuses a name or comment that is not UTF-8, decoded with the UTF-8 coder a
+// JarFile uses, and an extra field that javaRefusesExtra reports, which Java 8 reads, so the two
+// releases read such a jar differently.
+func javaRefusesEntry(file *zip.File) bool {
+	return file.Flags&1 != 0 || file.Method != zip.Store && file.Method != zip.Deflate ||
+		!utf8.ValidString(file.Name) || !utf8.ValidString(file.Comment) || javaRefusesExtra(file.Extra)
+}
+
+// javaRefusesExtra reports whether an extra field is outside the form this table reads as one
+// Java 21 accepts (checkExtraFields and checkZip64ExtraFieldValues at jdk-21-ga): whole blocks,
+// each a 2-byte tag, a 2-byte size and that many bytes, where a Zip64 block, tag 1, has 8, 16, 24
+// or 28 bytes and its first two 8-byte values, the sizes, are not negative. Java accepts a last
+// block that ends up to 2 bytes past the field, and reads a size only when the central directory
+// field for it is 0xFFFFFFFF, so this is stricter than Java, which a crafted field can make a
+// false undecided.
+func javaRefusesExtra(extra []byte) bool {
+	for len(extra) > 0 {
+		if len(extra) < 4 {
+			return true
+		}
+		tag, size := binary.LittleEndian.Uint16(extra), int(binary.LittleEndian.Uint16(extra[2:]))
+		block := extra[4:]
+		if size > len(block) {
+			return true
+		}
+		if tag == 1 && (size != 8 && size != 16 && size != 24 && size != 28 ||
+			block[7]&0x80 != 0 || size >= 16 && block[15]&0x80 != 0) {
+			return true
+		}
+		extra = block[size:]
+	}
+	return false
 }

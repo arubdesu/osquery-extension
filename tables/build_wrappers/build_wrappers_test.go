@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -780,6 +782,77 @@ func TestTrailingSlashCopyOfTheVersionFile(t *testing.T) {
 		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
 	}
 }
+
+// TestJarJavaRefusesLeavesTheVersionUndecided: Java checks every entry of a jar's central
+// directory when it opens the jar, so an entry beside the version file with the encryption flag
+// set, a compression method other than stored or deflated, a name or comment that is not UTF-8,
+// or an extra field Java 21 refuses lists no distribution_version, counted in
+// distribution_install_undecided. An entry with a UTF-8 name and well-formed extra blocks, as real
+// jars have, changes nothing.
+func TestJarJavaRefusesLeavesTheVersionUndecided(t *testing.T) {
+	// jarBeside returns a jar with the version file entry, content, and another entry, header.
+	jarBeside := func(entry, content string, header zip.FileHeader) string {
+		var buffer bytes.Buffer
+		archive := zip.NewWriter(&buffer)
+		archive.RegisterCompressor(99, func(out io.Writer) (io.WriteCloser, error) { return nopWriteCloser{out}, nil })
+		for _, file := range []zip.FileHeader{{Name: entry, Method: zip.Deflate}, header} {
+			writer, err := archive.CreateHeader(&file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.String()
+	}
+	zip64 := func(size int, first uint64) []byte {
+		block := binary.LittleEndian.AppendUint16(binary.LittleEndian.AppendUint16(nil, 1), uint16(size))
+		block = binary.LittleEndian.AppendUint64(block, first)
+		return append(block, make([]byte, size-8)...)
+	}
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	receipt := "baseVersion=8.5\nversionNumber=8.5\n"
+	layout := map[string]string{}
+	for hash, header := range map[string]zip.FileHeader{
+		"aaa111": {Name: "other.bin", Method: 99},
+		"bbb222": {Name: "other.bin", Method: zip.Store, Flags: 1},
+		"ccc333": {Name: "other\xff.bin", Method: zip.Store},
+		"ddd444": {Name: "other.bin", Method: zip.Store, Comment: "\xff"},
+		"eee555": {Name: "other.bin", Method: zip.Store, Extra: zip64(12, 0)},
+		"fff666": {Name: "other.bin", Method: zip.Store, Extra: zip64(8, 1<<63)},
+		"ggg777": {Name: "other.bin", Method: zip.Store, Extra: []byte{0x99, 0x99, 0x10, 0x00, 0x00}},
+		"hhh888": {Name: "caf\u00e9.bin", Method: zip.Store,
+			Extra: append([]byte{0xfe, 0xca, 0x00, 0x00}, zip64(8, 5)...)},
+	} {
+		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
+		layout[g+hash+"/gradle-8.5/lib/gradle-launcher-8.5.jar"] = ""
+		layout[g+hash+"/gradle-8.5/lib/gradle-base-services-8.5.jar"] = jarBeside(gradleReceiptEntry, receipt, header)
+	}
+	layout[m+"2b2b2b2b/apache-maven-3.9.6-bin.zip"] = "zip"
+	layout[m+"2b2b2b2b/apache-maven-3.9.6/bin/mvn"] = "#!/bin/sh"
+	layout[m+"2b2b2b2b/apache-maven-3.9.6/lib/maven-core-3.9.6.jar"] = jarBeside(mavenBuildEntry, "version=3.9.6\n",
+		zip.FileHeader{Name: "other.bin", Method: 99})
+	got, found := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{"2b2b2b2b 3.9.6  1 0", "aaa111 8.5  1 0", "bbb222 8.5  1 0", "ccc333 8.5  1 0",
+		"ddd444 8.5  1 0", "eee555 8.5  1 0", "fff666 8.5  1 0", "ggg777 8.5  1 0", "hhh888 8.5 8.5 1 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=7]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
+// nopWriteCloser writes its entry's bytes as they are, for a compression method Java does not
+// read.
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
 
 // TestGradleReceiptResultIgnoresJarOrder: an unreadable earlier candidate does not hide a later
 // receipt, so a later receipt that disagrees with its jar's name, or one that states another
