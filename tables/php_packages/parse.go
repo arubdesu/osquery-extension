@@ -1043,15 +1043,14 @@ func parseLock(data []byte) parseResult {
 	return result
 }
 
-// aliasResult is what aliasesModeled decided about a lock file's `aliases`.
+// aliasResult is what aliasesModeled decided about a lock file's `aliases`. The zero value means
+// every alias is one Locker reads without an error.
 type aliasResult int
 
 const (
-	// aliasRead: every alias is one Locker reads without an error.
-	aliasRead aliasResult = iota
 	// aliasUnmodeled: an alias with string `alias` and `alias_normalized` has a `package` that is
 	// not a string, so whether Locker adds it is not modeled.
-	aliasUnmodeled
+	aliasUnmodeled aliasResult = iota + 1
 	// aliasRefused: an alias makes Locker throw, so Composer refuses the file.
 	aliasRefused
 	// aliasUndecided: an alias whose `package` is neither a string nor null has an `alias` or
