@@ -39,7 +39,7 @@ func TestDeeperThan(t *testing.T) {
 }
 
 // TestMembersWithEscapedKeys: a key written with escapes is decoded, so a key with an escaped
-// quote keeps it, and a key that does not decode makes the object unread.
+// quote keeps it, and a key that does not decode makes Members report false.
 func TestMembersWithEscapedKeys(t *testing.T) {
 	var keys []string
 	ok := Members([]byte(`{"a\"b": 1, "p\u0061ckages": 2, "plain": 3}`), func(key string, _ []byte) bool {
@@ -60,6 +60,41 @@ func TestKey(t *testing.T) {
 	for raw, want := range map[string]string{`"a"`: "a", `"ab"`: "ab", `"é"`: "é", "\"\xff\"": "�", `"\u00e9"`: "é"} {
 		if got, ok := Key([]byte(raw)); !ok || got != want {
 			t.Errorf("Key(%q) = %q, %v, want %q", raw, got, ok, want)
+		}
+	}
+}
+
+// TestKeySurrogates: a key with an unpaired UTF-16 surrogate escape is refused, as Go's decoder
+// reads it as U+FFFD where JSON.parse keeps it apart from `"\ufffd"`, and a surrogate pair, an
+// escaped backslash before `ud800` and U+FFFD itself are read. Members skips such a member, visits
+// the others and reports false, also when visit stops it, and Member finds the member named
+// U+FFFD whichever of the two comes last.
+func TestKeySurrogates(t *testing.T) {
+	for _, raw := range []string{`"\ud800"`, `"\udc00"`, `"a\uDBFF"`, `"\ud800\u0041"`, `"\ud800\ud800\udc00"`,
+		`"\ud800x"`, `"\udfff\ud800"`, `"\u00e9\ud800\n"`} {
+		if key, ok := Key([]byte(raw)); ok {
+			t.Errorf("Key(%s) = %q, true, want refused", raw, key)
+		}
+	}
+	for raw, want := range map[string]string{`"\ud83d\ude00"`: "\U0001F600", `"\uD83D\uDE00"`: "\U0001F600",
+		`"\ufffd"`: "\ufffd", `"\\ud800"`: `\ud800`, `"\u00e9\ud800\udc00"`: "\u00e9\U00010000"} {
+		if got, ok := Key([]byte(raw)); !ok || got != want {
+			t.Errorf("Key(%s) = %q, %v, want %q", raw, got, ok, want)
+		}
+	}
+	for _, data := range []string{`{"\ufffd": 1, "\ud800": 2, "a": 3}`, `{"\ud800": 2, "\ufffd": 1, "a": 3}`} {
+		var keys []string
+		if Members([]byte(data), func(key string, _ []byte) bool {
+			keys = append(keys, key)
+			return true
+		}) || !reflect.DeepEqual(keys, []string{"\ufffd", "a"}) {
+			t.Errorf("%s: keys %q, want U+FFFD and a, and false", data, keys)
+		}
+		if Members([]byte(data), func(key string, _ []byte) bool { return key != "a" }) {
+			t.Errorf("%s: true after a stop, want false", data)
+		}
+		if got := string(Member([]byte(data), "\ufffd")); got != "1" {
+			t.Errorf("%s: Member(U+FFFD) = %q, want 1", data, got)
 		}
 	}
 }
