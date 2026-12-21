@@ -2250,10 +2250,11 @@ func TestEveryWarningHasASentence(t *testing.T) {
 }
 
 // TestTheRecordUncheckedSentenceNamesEachCause: php_lockfile_install_record_unchecked also names a
-// plugin without the members registerPackage needs and a constraint the table does not check, so
-// an operator does not look only at allow-plugins.
+// plugin without the members registerPackage needs, a constraint and an autoload the table does
+// not check, so an operator does not look only at allow-plugins.
 func TestTheRecordUncheckedSentenceNamesEachCause(t *testing.T) {
-	for _, cause := range []string{"extra.class", "composer-plugin-api", "dependency constraint"} {
+	for _, cause := range []string{"extra.class", "composer-plugin-api", "dependency constraint",
+		"autoload"} {
 		if !strings.Contains(warnSentences[warnLockfileRecordUnchecked], cause) {
 			t.Errorf("the sentence does not name %s", cause)
 		}
@@ -2405,7 +2406,8 @@ func TestAnUnsureHomeIsReportedOnlyBesideRows(t *testing.T) {
 // install record, and the global install's beside a Composer home with a composer.json, and runs
 // isPluginAllowed on each plugin before it reads composer.lock, so the lock file's rows are
 // complete only when each record was fully read and every plugin in it is allowed or denied,
-// and incomplete beside one php_lockfile_install_record_unchecked otherwise.
+// and, beside a plugin not refused in either record, every package in both has an autoload in the
+// confirmed forms, and incomplete beside one php_lockfile_install_record_unchecked otherwise.
 func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	deprecated := strings.Replace(installersEntry, "composer/installers",
 		"composer/package-versions-deprecated", 1)
@@ -2419,6 +2421,13 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	linked := func(links string) string {
 		return strings.Replace(monologEntry, `"type":"library",`, `"type":"library",`+links+`,`, 1)
 	}
+	autoloaded := func(entry, autoload string) string {
+		return `{"autoload":` + autoload + `,` + entry[1:]
+	}
+	nested := `{"psr-4":{"A\\":[["src/"]]}}`
+	confirmedForms := `{"psr-4":{"Composer\\Installers\\":"src/Composer/Installers","\\":["src/",""]},` +
+		`"psr-0":{"Twig_":"lib/","":["x"]},"classmap":["src/",""],"files":["bootstrap.php"],` +
+		`"exclude-from-classmap":["/Tests/"],"psr-5":[[1]],"files":["helpers.php"]}`
 	for name, testCase := range map[string]struct {
 		manifest, pluginAPI, installed string
 		// homeManifest and homeInstalled are the Composer home's composer.json and install
@@ -2486,6 +2495,35 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 		"a global installer with no class": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", homeManifest: `{"config":{"allow-plugins":true}}`,
 			homeInstalled: installedWith(nil, installer), incomplete: true},
+		"an allowed plugin with a nested autoload path": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(installersEntry, nested)),
+			incomplete: true},
+		"a denied plugin with a nested autoload path": {manifest: `{"config":{"allow-plugins":false}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(installersEntry, nested))},
+		"an allowed plugin with confirmed autoload forms": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(installersEntry, confirmedForms))},
+		"a PSR-4 prefix without a separator beside an allowed plugin": {
+			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, installersEntry,
+				autoloaded(monologEntry, `{"psr-4":{"Monolog":"src"}}`)), incomplete: true},
+		"a classmap pattern beside an allowed plugin": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, installersEntry,
+				autoloaded(monologEntry, `{"classmap":["src/*/"]}`)), incomplete: true},
+		"a PSR-4 list beside an allowed plugin": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, installersEntry,
+				autoloaded(monologEntry, `{"psr-4":["src/"]}`)), incomplete: true},
+		"a nested autoload path and no plugin": {manifest: `{"config":{"allow-plugins":true}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(monologEntry, nested))},
+		"a nested autoload path beside a denied plugin": {manifest: `{"config":{"allow-plugins":false}}`,
+			pluginAPI: "2.6.0", installed: installedWith(nil, installersEntry, autoloaded(monologEntry, nested))},
+		"a global nested autoload path beside an allowed plugin": {
+			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, installersEntry), homeManifest: `{}`,
+			homeInstalled: installedWith(nil, autoloaded(monologEntry, nested)), incomplete: true},
+		"a nested autoload path beside an allowed global plugin": {
+			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, autoloaded(monologEntry, nested)), homeManifest: allowInstallers,
+			homeInstalled: installedWith(nil, installersEntry), incomplete: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lock := strings.Replace(lockWith(monologEntry), `"2.6.0"`, strconv.Quote(testCase.pluginAPI), 1)
@@ -2552,6 +2590,27 @@ func TestAComposerHomeProjectChecksItsOwnInstallRecord(t *testing.T) {
 	}
 }
 
+// TestAComposerHomeProjectChecksItsOwnAutoloads: Composer run in the Composer home loads the
+// home's install record before composer.lock, so an allowed plugin there with an autoload path
+// that is an array, which registerPackage stops on, leaves the home's lock file incomplete, while
+// its install record's rows stay complete.
+func TestAComposerHomeProjectChecksItsOwnAutoloads(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, `{"autoload":{"psr-4":{"A\\":[["src/"]]}},`+installersEntry[1:]))
+	claudeList(t, home, composerHome)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) ||
+		!hasWarning(rows, lockFile, warnLockfileRecordUnchecked) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
 // TestAHomeComposerJSONReadThroughALinkStaysLinked: a home composer.json the read followed as a
 // symbolic link leaves the home unsure even when a later lstat finds a regular file, as when the
 // link was replaced in between, since the target's directory was not looked at.
@@ -2587,10 +2646,10 @@ func TestAHomeComposerJSONReadThroughALinkStaysLinked(t *testing.T) {
 	}
 }
 
-// TestGlobalSureFollowsTheGlobalRowsPredicate: once a project's scan finds an auth.json beside the
+// TestGlobalRecordFollowsTheGlobalRowsPredicate: once a project's scan finds an auth.json beside the
 // Composer home's composer.json, or does not read it, the global rows withhold plugin_allowed, so a
 // later project's lock file does not reuse the global decision cached before.
-func TestGlobalSureFollowsTheGlobalRowsPredicate(t *testing.T) {
+func TestGlobalRecordFollowsTheGlobalRowsPredicate(t *testing.T) {
 	layer := readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)
 	for name, testCase := range map[string]struct {
 		manifest parseResult
@@ -2602,12 +2661,12 @@ func TestGlobalSureFollowsTheGlobalRowsPredicate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := &homeState{dirs: []composerHome{{rel: ".composer", exists: true, manifest: layer,
-				manifestPresent: true}}, globalChecked: true, globalOK: true}
+				manifestPresent: true}}, globalChecked: true, global: recordCheck{sure: true}}
 			state.useManifest(".composer", testCase.manifest, testCase.auth, testCase.auth)
 			settings, _ := globalSettings(newReporter(""), state.dirs[0], state.unsure, homeReported{})
-			sure := state.globalSure(t.TempDir(), "alice", fsscan.ClassNone, func() bool { return true })
+			sure := state.globalRecord(t.TempDir(), "alice", fsscan.ClassNone, func() bool { return true }).sure
 			if sure == settings.homeUnsure {
-				t.Errorf("globalSure %v, global rows homeUnsure %v", sure, settings.homeUnsure)
+				t.Errorf("globalRecord sure %v, global rows homeUnsure %v", sure, settings.homeUnsure)
 			}
 		})
 	}

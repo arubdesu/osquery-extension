@@ -244,9 +244,11 @@ func projectRows(states homeStates,
 		// composer.lock (Factory.php:444-457 and PluginManager.php:107-117,542-586 at 2.11.4).
 		// recordsSure is set when each was fully read and lists no plugin that no allow-plugins
 		// value or rule decides or whose registration members pluginRegistrable does not confirm,
-		// the extra.class only on a plugin not refused, as installed reports it. The skip of a local plugin the root
-		// package no longer requires is not modeled, so such a plugin leaves the rows
-		// incomplete too.
+		// the extra.class only on a plugin not refused, as installed reports it, and, when any
+		// of them lists a plugin not refused, none of them lists a package whose autoload
+		// autoloadConfirmed does not confirm, as recordsComplete decides. The skip of a local
+		// plugin the root package no longer requires is not modeled, so such a plugin leaves the
+		// rows incomplete too.
 		checkRecords := lock.Present && !notSelected
 		recordsSure := true
 		homeRead := state.homeRead(scope.Home, scope.Owner, scope.Storage, dir.rel, scope.Continue)
@@ -255,7 +257,7 @@ func projectRows(states homeStates,
 			// home's install record, with the project's merged settings, and no other global
 			// install (Factory.php:329,446). The read is kept for the global install's rows.
 			recordsSure = !dir.unread &&
-				newReporter("").installed(settings, settings.allow, homeRead, true)
+				recordsComplete(newReporter("").installed(settings, settings.allow, homeRead, true))
 		}
 		switch {
 		case !isHome:
@@ -264,15 +266,19 @@ func projectRows(states homeStates,
 			// only beside an install record row.
 			composerFiles := manifest.Present || manifest.Noted || lock.Present || lock.Noted
 			before := len(report.rows)
-			projectSure := report.installed(settings, settings.allow, read, !composerFiles)
+			projectRecord := report.installed(settings, settings.allow, read, !composerFiles)
 			if len(report.rows) > before {
 				reportHome()
 			}
 			// An unsure home already leaves every row incomplete beside its findings, and its
 			// global install record is not looked at for the lock file.
 			if checkRecords {
-				recordsSure = projectSure && (state.unsure ||
-					state.globalSure(scope.Home, scope.Owner, scope.Storage, scope.Continue))
+				globalRecord := recordCheck{sure: true}
+				if !state.unsure {
+					globalRecord = state.globalRecord(scope.Home, scope.Owner, scope.Storage,
+						scope.Continue)
+				}
+				recordsSure = recordsComplete(projectRecord, globalRecord)
 			}
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
@@ -533,17 +539,17 @@ func (report *reporter) installedPluginBlocks() {
 // vendorDirRel accepts, is not followed: php_vendor_dir_unread says so, beside the finding about
 // the settings file that made it unknown or a values_dropped row about the one that set it,
 // unless quiet is set, for a project with no composer.json or composer.lock, which reports only
-// an install record it found. It reports whether the install record was fully read, absent or
-// read with no entry dropped and none past the limit, below a vendor-dir no unread settings file
-// can move, and every plugin it lists has a plugin_allowed of 1 or 0, the composer-plugin-api
-// requirement pluginRegistrable confirms and, unless plugin_allowed is 0, the extra.class it
-// confirms, with no package's type withheld. Composer loads that
-// record's plugins before it reads composer.lock, and stops on one it cannot read, on a plugin no
-// rule decides, or on a plugin registerPackage refuses (PluginManager::loadInstalledPlugins and
-// registerPackage at 2.11.4).
+// an install record it found. Its recordCheck is sure when the install record was fully read,
+// absent or read with no entry dropped and none past the limit, below a vendor-dir no unread
+// settings file can move, and every plugin it lists has a plugin_allowed of 1 or 0, the
+// composer-plugin-api requirement pluginRegistrable confirms and, unless plugin_allowed is 0, the
+// extra.class it confirms, with no package's type withheld. Composer loads that record's plugins
+// before it reads composer.lock, and stops on one it cannot read, on a plugin no rule decides, or
+// on a plugin registerPackage refuses (PluginManager::loadInstalledPlugins and registerPackage at
+// 2.11.4).
 func (report *reporter) installed(settings merged, allow allowLayer,
 	read func(rel string) (data []byte, finding *projectscan.Warning, present, stopped bool),
-	quiet bool) (sure bool) {
+	quiet bool) recordCheck {
 	unread := row{ProjectPath: report.path, SourceFile: installedOtherFile,
 		Warning: projectscan.Warning{Code: warnVendorDirUnread}}
 	if settings.vendor.state == layerUnknown {
@@ -551,7 +557,7 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 			report.rows = append(report.rows, unread)
 			report.blame(settings.vendorFrom, settingVendor)
 		}
-		return false
+		return recordCheck{}
 	}
 	rel, ok := vendorDirRel(settings.vendor.value)
 	if !ok {
@@ -560,7 +566,7 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 				SourceFile: settings.vendorSetBy,
 				Warning:    projectscan.Warning{Code: warnValuesDropped, Count: 1}})
 		}
-		return false
+		return recordCheck{}
 	}
 	sourceFile := installedOtherFile
 	if rel == "vendor" {
@@ -570,29 +576,62 @@ func (report *reporter) installed(settings merged, allow allowLayer,
 		"installed.json"))
 	switch {
 	case stopped:
-		return false
+		return recordCheck{}
 	case !present && finding == nil:
 		if settings.vendorUnsure && !quiet {
 			// The install record may be below another vendor-dir the home's settings give.
 			report.rows = append(report.rows, unread)
 			report.blame(homeConfigFile, settingVendor)
 		}
-		return !settings.vendorUnsure
+		return recordCheck{sure: !settings.vendorUnsure}
 	case finding != nil:
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: *finding})
-		return false
+		return recordCheck{}
 	}
 	result := parseInstalled(data, sourceFile)
 	if result.Malformed {
 		report.rows = append(report.rows, row{ProjectPath: report.path, SourceFile: sourceFile,
 			Warning: projectscan.Warning{Code: warnInstalledMalformed}})
-		return false
+		return recordCheck{}
 	}
 	settings.allow = allow
 	if settings.vendorUnsure {
 		report.blame(homeConfigFile, settingVendor)
 	}
 	undecided := report.entries(result, sourceFile, settings, settings.vendorUnsure)
-	return !undecided && !settings.vendorUnsure && !result.Truncated && result.Dropped == 0
+	check := recordCheck{sure: !undecided && !settings.vendorUnsure && !result.Truncated &&
+		result.Dropped == 0}
+	// entries set each plugin's plugin_allowed in place.
+	for _, entry := range result.Entries {
+		check.registers = check.registers || entry.plugin() == "1" && entry.PluginAllowed != "0"
+		check.autoloadUnconfirmed = check.autoloadUnconfirmed || entry.AutoloadUnconfirmed
+	}
+	return check
+}
+
+// recordCheck is what installed reports about an install record for a lock file's rows: sure as
+// installed describes it, registers when the record lists a plugin whose plugin_allowed is not 0,
+// and autoloadUnconfirmed when it lists a package whose `autoload` autoloadConfirmed does not
+// confirm. registerPackage reads the autoload of the plugin it loads and of each package the
+// plugin requires, found in the project's install record, the root package or the global
+// install's, and may stop on one (PluginManager.php:247-286 at 2.11.4).
+type recordCheck struct {
+	sure, registers, autoloadUnconfirmed bool
+}
+
+// recordsComplete reports whether a lock file's rows can be complete as far as the install records
+// Composer loads before it are concerned: each is sure, and, when any of them lists a plugin that
+// is not refused, none of them lists a package whose autoload is not confirmed. Which packages a
+// plugin requires is not modeled, so every package of every record counts.
+func recordsComplete(records ...recordCheck) bool {
+	registers, unconfirmed := false, false
+	for _, record := range records {
+		if !record.sure {
+			return false
+		}
+		registers = registers || record.registers
+		unconfirmed = unconfirmed || record.autoloadUnconfirmed
+	}
+	return !registers || !unconfirmed
 }

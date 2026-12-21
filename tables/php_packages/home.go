@@ -113,8 +113,9 @@ type homeState struct {
 	// file's path below it, so every project's lock file and the global install's rows are
 	// decided from one read of its install record. homeRows drops them.
 	reads map[string]keptRead
-	// globalChecked is set once globalSure is decided, as globalOK.
-	globalChecked, globalOK bool
+	// globalChecked is set once globalRecord is decided, as global.
+	globalChecked bool
+	global        recordCheck
 }
 
 // keptRead is one read of a file below a Composer home, as readBelow returns it.
@@ -145,33 +146,34 @@ func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, di
 	}
 }
 
-// globalSure reports whether every project's lock file can be complete as far as the Composer
-// home's global install is concerned. Composer loads the global install's plugins, with the
+// globalRecord reports what the Composer home's global install gives every project's lock file,
+// as recordsComplete decides with it. Composer loads the global install's plugins, with the
 // global install's own allow-plugins, before any project's composer.lock, and stops on an install
 // record it cannot read or on a plugin no rule decides (Factory::createComposer and
 // PluginManager::loadInstalledPlugins at 2.11.4), but only when the home has a composer.json, as
-// Factory::createGlobalComposer gives no global install without one. So it is set when the home
+// Factory::createGlobalComposer gives no global install without one. So it is sure when the home
 // Composer uses is absent or has no composer.json, or its install record is fully read with every
-// plugin decided, as installed reports it. An unsure home reports false, and its findings already
-// leave every row incomplete. So does a home globalUnsure reports, the predicate the global rows
-// withhold plugin_allowed by, checked on every call, so a project scanned after a project's scan
-// made the home unsure does not reuse the decision the first read gave.
-func (state *homeState) globalSure(home, owner string, storage fsscan.ErrClass,
-	continueReads func() bool) bool {
+// plugin decided, as installed reports it. An unsure home reports a record that is not sure, and
+// its findings already leave every row incomplete. So does a home globalUnsure reports, the
+// predicate the global rows withhold plugin_allowed by, checked on every call, so a project
+// scanned after a project's scan made the home unsure does not reuse the decision the first read
+// gave.
+func (state *homeState) globalRecord(home, owner string, storage fsscan.ErrClass,
+	continueReads func() bool) recordCheck {
 	if len(state.dirs) != 1 || globalUnsure(state.unsure, state.dirs[0]) {
-		return false
+		return recordCheck{}
 	}
 	if !state.globalChecked {
 		state.globalChecked = true
 		dir := state.dirs[0]
-		state.globalOK = true
+		state.global = recordCheck{sure: true}
 		if dir.exists && dir.manifestPresent {
 			settings, allow := globalSettings(newReporter(""), dir, false, homeReported{})
-			state.globalOK = newReporter("").installed(settings, allow,
+			state.global = newReporter("").installed(settings, allow,
 				state.homeRead(home, owner, storage, dir.rel, continueReads), false)
 		}
 	}
-	return state.globalOK
+	return state.global
 }
 
 // fileFinding is a finding about one of a Composer home's settings files.
@@ -826,7 +828,7 @@ func globalSettings(report *reporter, dir composerHome, unsure bool,
 // and its rows incomplete: the account's homes are unsure (accountUnsure), the home is unsure, as
 // after a project's scan found an auth.json beside its composer.json or did not read it, or a
 // project's scan read its composer.json differently from the home's own read. globalSettings, for
-// the global rows, and globalSure, for every project's lock file, both decide with it, so the two
+// the global rows, and globalRecord, for every project's lock file, both decide with it, so the two
 // cannot disagree.
 func globalUnsure(accountUnsure bool, dir composerHome) bool {
 	return accountUnsure || dir.unsure() || dir.manifestChanged

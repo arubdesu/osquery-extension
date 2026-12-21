@@ -1290,6 +1290,57 @@ func TestInstalledScalarVersionLeavesTheRecordUnconfirmed(t *testing.T) {
 	}
 }
 
+// TestAutoloadForms: each autoload form registerPackage reads at 2.11.4 is confirmed only in the
+// forms autoloadConfirmed lists, so one Composer may stop on, such as a path that is an array, a
+// PSR-4 prefix without a trailing backslash or a namespace key PHP stores as an integer, is not,
+// and a member parseAutoloadsType skips is. Only an install record's entry is marked.
+func TestAutoloadForms(t *testing.T) {
+	for autoload, want := range map[string]bool{
+		`null`:     true,
+		`[]`:       true,
+		`["src/"]`: true,
+		`{}`:       true,
+		`{"psr-4":{"A\\B\\":"src/","\\":["a",""]}}`:                           true,
+		`{"psr-4":{"\\A\\":"src/"}}`:                                          true,
+		`{"psr-4":{"A\\":"x"},"psr-4":"skipped"}`:                             true,
+		`{"psr-4":{"A\\":[["src/"]]}}`:                                        false,
+		`{"psr-4":{"A":"src/"}}`:                                              false,
+		`{"psr-4":{"A\\":1}}`:                                                 false,
+		`{"psr-4":{"A\\":{"x":"src/"}}}`:                                      false,
+		`{"psr-4":["src/"]}`:                                                  false,
+		`{"psr-4":{"A\\":[["x"]],"A\\":"src/"}}`:                              true,
+		`{"psr-4":{"A\\":"src/","A\\":[["x"]]}}`:                              false,
+		`{"psr-4":{"A\\":"a\u0000b"}}`:                                        false,
+		`{"psr-0":{"Twig_":"lib/","":"x","Foo":["a"]}}`:                       true,
+		`{"psr-0":{"5":"lib/"}}`:                                              false,
+		`{"psr-0":{"\\5":"lib/"}}`:                                            false,
+		`{"psr-0":{"-1":"lib/"}}`:                                             false,
+		`{"classmap":["src/",""],"exclude-from-classmap":["/Tests/","**/x"]}`: true,
+		`{"classmap":["src/*/"]}`:                                             false,
+		`{"classmap":["src/\u002a"]}`:                                         false,
+		`{"classmap":[["src/"]]}`:                                             false,
+		`{"classmap":{"a":"src/"}}`:                                           false,
+		`{"files":["a.php"]}`:                                                 true,
+		`{"files":[""]}`:                                                      false,
+		`{"files":[1]}`:                                                       false,
+		`{"exclude-from-classmap":[1]}`:                                       false,
+		`{"files":"a.php","classmap":5,"psr-0":true,"psr-4":null,"exclude-from-classmap":{}}`: true,
+		`{"psr-5":[[1]],"other":{"a":[[1]]}}`:                                                 true,
+	} {
+		if got := autoloadConfirmed([]byte(autoload)); got != want {
+			t.Errorf("%s: confirmed %v, want %v", autoload, got, want)
+		}
+	}
+	entry := `{"name":"a/b","version":"1.0.0","autoload":{"psr-4":{"A\\":[["src/"]]}}}`
+	installed := parseInstalled([]byte(`{"packages":[`+entry+`],"dev":true,"dev-package-names":[]}`),
+		installedDefaultFile)
+	lock := parseLock([]byte(`{"packages":[` + entry + `],"packages-dev":[]}`))
+	if len(installed.Entries) != 1 || !installed.Entries[0].AutoloadUnconfirmed ||
+		len(lock.Entries) != 1 || lock.Entries[0].AutoloadUnconfirmed {
+		t.Errorf("install record %+v, lock file %+v", installed.Entries, lock.Entries)
+	}
+}
+
 // TestPluginAPIRequirementInAnyCase: parseLinks lowercases each string-valued link target, so a
 // composer-plugin's composer-plugin-api requirement in another ASCII letter case is confirmed, and
 // one whose only value is not a string, or whose key folds only outside ASCII, is not.

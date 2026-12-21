@@ -52,6 +52,9 @@ type phpEntry struct {
 	// does not confirm, or a version that is not a string, either of which may make Composer
 	// refuse the record.
 	LinksUnconfirmed bool
+	// AutoloadUnconfirmed is set on an install record's entry whose `autoload` autoloadConfirmed
+	// does not confirm, which may make Composer stop when it loads a plugin.
+	AutoloadUnconfirmed bool
 }
 
 // Listed reports whether the entry describes a package or a composer.phar.
@@ -363,6 +366,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	// withheld version leaves the record unconfirmed whatever version_normalized says.
 	if installed {
 		entry.LinksUnconfirmed = versionWithheld || !linksConfirmed(members, members.version)
+		entry.AutoloadUnconfirmed = !autoloadConfirmed(members.autoload)
 	}
 	if !jsonscan.Null(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
@@ -623,6 +627,137 @@ func requiresPluginAPI(require []byte) bool {
 		}
 	}
 	return false
+}
+
+// autoloadKinds are the `autoload` members AutoloadGenerator::parseAutoloads reads at 2.11.4.
+var autoloadKinds = [...]string{"psr-0", "psr-4", "classmap", "files", "exclude-from-classmap"}
+
+// autoloadConfirmed reports whether an install record entry's `autoload` is in a form the
+// registration of a plugin reads without stopping. registerPackage passes the autoload of the
+// plugin and of each package it requires to parseAutoloads and createLoader before it loads the
+// class, and includes each `files` path (PluginManager.php:247-286,356-375 at 2.11.4).
+// parseAutoloadsType skips a member that is absent, null or not an array, and otherwise reads each
+// key and each path of it (AutoloadGenerator.php:1300-1368). AutoloadGenerator.php declares
+// strict_types, so a `psr-0` or `psr-4` key PHP stores as an integer is a TypeError from ltrim, an
+// `exclude-from-classmap` path that is not a string one from strtr and a `files` path one from
+// getFileIdentifier, and a path that is an array is a warning Composer's ErrorHandler throws when
+// it is joined to the install path. ClassLoader::addPsr4 throws on a prefix that is not empty and
+// does not end in a backslash, and a `classmap` path with `*` that matches no directory is a
+// DirectoryNotFoundException from symfony/finder, which createLoader does not catch
+// (ClassLoader.php:246-251, AutoloadGenerator.php:685-691, Finder::in at v5.4.45). The forms
+// confirmed are: an `autoload` that is absent, null or a list, which has none of these members, or
+// an object whose last value of each autoloadKinds member is absent, null, not an array or empty,
+// or else, for `psr-4`, an object whose keys, without their leading backslashes, are empty or end
+// in a backslash, for `psr-0`, an object whose keys, without them, are empty or start with an
+// ASCII letter or `_`, each with a path or a list of paths as its last value, and for the others,
+// a list of paths. A path is a string with no NUL character, not empty for `files` and with no `*`
+// for `classmap`. Any other form is not confirmed, whether Composer reads it or not. Whether the
+// files a path names exist, and what the code in them does, is not checked.
+func autoloadConfirmed(autoload []byte) bool {
+	if jsonscan.Null(autoload) || autoload[0] == '[' {
+		return true
+	}
+	if autoload[0] != '{' {
+		return false
+	}
+	var values [len(autoloadKinds)][]byte
+	jsonscan.Members(autoload, func(key string, value []byte) bool {
+		for index, kind := range autoloadKinds {
+			if key == kind {
+				values[index] = value
+			}
+		}
+		return true
+	})
+	for index, kind := range autoloadKinds {
+		value := values[index]
+		if !phpArray(value) || phpEmptyArray(value) {
+			continue
+		}
+		switch kind {
+		case "psr-0", "psr-4":
+			if !namespacesConfirmed(value, kind == "psr-4") {
+				return false
+			}
+		default:
+			if value[0] != '[' {
+				return false
+			}
+			all := true
+			jsonscan.Elements(value, func(path []byte) bool {
+				all = autoloadPathConfirmed(path, kind)
+				return all
+			})
+			if !all {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// namespacesConfirmed reports whether a non-empty `psr-0` or `psr-4` member is an object whose
+// keys and last values autoloadConfirmed confirms.
+func namespacesConfirmed(namespaces []byte, psr4 bool) bool {
+	if namespaces[0] != '{' {
+		return false
+	}
+	keys := true
+	jsonscan.Members(namespaces, func(key string, _ []byte) bool {
+		prefix := strings.TrimLeft(key, `\`)
+		switch {
+		case prefix == "":
+		case psr4:
+			keys = strings.HasSuffix(prefix, `\`)
+		default:
+			first := prefix[0]
+			keys = first == '_' || first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z'
+		}
+		return keys
+	})
+	if !keys {
+		return false
+	}
+	all, decided := phpValuesAll(namespaces, func(paths []byte) bool {
+		if jsonIsString(paths) {
+			return autoloadPathConfirmed(paths, "")
+		}
+		if len(paths) == 0 || paths[0] != '[' {
+			return false
+		}
+		listed := true
+		jsonscan.Elements(paths, func(path []byte) bool {
+			listed = autoloadPathConfirmed(path, "")
+			return listed
+		})
+		return listed
+	})
+	return all && decided
+}
+
+// autoloadPathConfirmed reports whether a raw value is a path autoloadConfirmed confirms for the
+// autoload member kind. A string with no escape is checked in place.
+func autoloadPathConfirmed(raw []byte, kind string) bool {
+	if !jsonIsString(raw) {
+		return false
+	}
+	text := raw[1 : len(raw)-1]
+	if bytes.IndexByte(raw, '\\') >= 0 {
+		decoded, ok := jsonString(raw)
+		if !ok {
+			return false
+		}
+		text = []byte(decoded)
+	}
+	switch {
+	case bytes.IndexByte(text, 0) >= 0:
+		return false
+	case kind == "files":
+		return len(text) > 0
+	case kind == "classmap":
+		return bytes.IndexByte(text, '*') < 0
+	}
+	return true
 }
 
 // The link constraint forms linksConfirmed confirms, each one composer/semver 3.6.0's
