@@ -1211,7 +1211,9 @@ func TestMavenCoreJarWithALineFeed(t *testing.T) {
 // and boot and only README.txt files, simplelogger.properties and plexus-classworlds.license beside them, and a
 // .JAR name in lib, which Maven does not load, keep it, and so does a manifest without
 // Class-Path. A jar whose manifest has Class-Path, in any case, or that has META-INF/INDEX.LIST
-// may add a jar with a copy, so it leaves the version unreported as well.
+// may add a jar with a copy, so it leaves the version unreported as well. So does such a maven-core
+// jar, as Java skips a jar whose Class-Path manifest is malformed, which leaves Maven without
+// maven-core, while a maven-core manifest without Class-Path keeps the version.
 func TestMavenClassPathCopies(t *testing.T) {
 	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
 	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
@@ -1269,15 +1271,21 @@ func TestMavenClassPathCopies(t *testing.T) {
 	layout[stock("e1e1e1e1")+"lib/ext/corp.jar"] = jarOf("META-INF/INDEX.LIST", "JarIndex-Version: 1.0\r\n")
 	layout[stock("f2f2f2f2")+"boot/plexus-classworlds-2.9.0.jar"] = jarOf("meta-inf/Manifest.MF",
 		"Manifest-Version: 1.0\r\nCLASS-PATH: ../lib/corp/build.jar\r\n")
+	layout[stock("f3f3f3f3")+"lib/maven-core-3.9.6.jar"] = jarOf(mavenBuildEntry, "version=3.9.6\n",
+		"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nClass-Path: extra.jar\r\nBrokenHeader\r\n")
+	layout[stock("f4f4f4f4")+"lib/maven-core-3.9.6.jar"] = jarOf(mavenBuildEntry, "version=3.9.6\n",
+		"META-INF/INDEX.LIST", "JarIndex-Version: 1.0\r\n")
+	layout[stock("f5f5f5f5")+"lib/maven-core-3.9.6.jar"] = jarOf(mavenBuildEntry, "version=3.9.6\n",
+		"META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nImplementation-Version: 3.9.6\r\n")
 	got, warns := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete")
 	want := []string{"1a1a1a1a 3.9.6 1", "2b2b2b2b  0", "3c3c3c3c  0", "4d4d4d4d  0", "5e5e5e5e  0", "6f6f6f6f  0",
 		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1", "adadadad  0", "bebebebe  0", "cfcfcfcf  0",
-		"d0d0d0d0  0", "e1e1e1e1  0", "f2f2f2f2  0"}
+		"d0d0d0d0  0", "e1e1e1e1  0", "f2f2f2f2  0", "f3f3f3f3  0", "f4f4f4f4  0", "f5f5f5f5 3.9.6 1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=13]") {
-		t.Errorf("warnings = %q, want distribution_install_undecided counting thirteen distributions", warns)
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=15]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting fifteen distributions", warns)
 	}
 	// The stock distribution's jars past the read cap leave its version unreported.
 	saved := maxClassPathBytes

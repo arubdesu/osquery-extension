@@ -252,10 +252,14 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.undecided = true
 		return content
 	}
-	// The maven-core jar and its build.properties are taken from the distribution's read budget,
-	// maxClassPathBytes, before the rest of the class path is read.
-	build, size, found, read := scan.jarEntryWithin(filepath.Join(distRel, "lib"), jars[0], mavenBuildEntry,
-		min(maxJarSize, maxClassPathBytes))
+	// The maven-core jar, its build.properties and its manifest are taken from the distribution's
+	// read budget, maxClassPathBytes, before the rest of the class path is read.
+	archive, size, opened := scan.openJar(filepath.Join(distRel, "lib"), jars[0], min(maxJarSize, maxClassPathBytes))
+	if !opened {
+		content.undecided = true
+		return content
+	}
+	build, found, read := jarEntryIn(archive, mavenBuildEntry)
 	if !read || !found {
 		content.undecided = true
 		return content
@@ -275,7 +279,13 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.differs = true
 		return content
 	}
-	if !scan.mavenClassPathClear(distRel, names, jars[0], maxClassPathBytes-size-int64(len(build))) {
+	// The maven-core jar passes the manifest checks the other class path jars pass. URLClassPath
+	// parses the manifest of a jar whose manifest mentions Class-Path and skips the jar when the
+	// manifest is malformed (getLoader and JarLoader.getClassPath at jdk-21-ga), and Maven then has
+	// neither this build.properties nor maven-core's classes, without which MavenCli stops before
+	// it reports a version (CliRequest at maven-3.9.11).
+	budget := maxClassPathBytes - size - int64(len(build))
+	if jarAddsClassPath(archive, &budget) || !scan.mavenClassPathClear(distRel, names, jars[0], budget) {
 		content.undecided = true
 		return content
 	}
@@ -586,19 +596,11 @@ func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 // base or under META-INF/versions/, leaves the jar unread as well. So does any entry whose
 // metadata javaRefusesEntry reports, as Java checks every entry when it opens the jar.
 func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
-	data, _, found, read = scan.jarEntryWithin(dirRel, jar, entryName, maxJarSize)
-	return data, found, read
-}
-
-// jarEntryWithin is jarEntry for a jar of at most maxSize bytes, and size is the bytes read.
-func (scan *folderScan) jarEntryWithin(dirRel, jar, entryName string, maxSize int64) (data []byte, size int64,
-	found, read bool) {
-	archive, size, opened := scan.openJar(dirRel, jar, maxSize)
+	archive, _, opened := scan.openJar(dirRel, jar, maxJarSize)
 	if !opened {
-		return nil, size, false, false
+		return nil, false, false
 	}
-	data, found, read = jarEntryIn(archive, entryName)
-	return data, size, found, read
+	return jarEntryIn(archive, entryName)
 }
 
 // openJar reads a jar in dirRel of at most maxSize bytes in full and opens it as a zip. size is
