@@ -121,6 +121,23 @@ func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 	}
 }
 
+// TestCacheRowsCountAFolderInASHA1Folder: a folder inside a SHA-1 folder, where Gradle stores a
+// file, is counted in gradle_cache_links and not read, and the rows of its version folder are
+// incomplete.
+func TestCacheRowsCountAFolderInASHA1Folder(t *testing.T) {
+	home := t.TempDir()
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, filepath.Join("extra", "m-1.pom"))
+	cacheFile(t, home, "h", "m", "1", jarSHA1Dir, "m-1.jar")
+	rows := cacheRows(homeScope(home), nil, nil)
+	listed, findings := cacheSummary(rows)
+	want := []string{"g:m:1 m-1.jar " + jarSHA1Dir + " false", "h:m:1 m-1.jar " + jarSHA1Dir + " true"}
+	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheLinks)}) ||
+		rows[len(rows)-1].Warning.Count != 1 {
+		t.Errorf("rows = %q, findings %q, want %q and one gradle_cache_links", listed, findings, want)
+	}
+}
+
 // TestCacheRowsCountAFolderThatVanishes: a version folder its module's listing named and that is
 // gone, or a regular file, when it is opened, as Gradle's cache cleanup can leave it, is counted
 // as absent, and the rows of the module's other versions are incomplete.

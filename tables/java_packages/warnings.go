@@ -17,8 +17,8 @@ const (
 	warnCacheElsewhere warnCode = "gradle_cache_stored_elsewhere"
 	// warnCacheUnreadable is a folder in the cache that exists and could not be listed.
 	warnCacheUnreadable warnCode = "gradle_cache_unreadable"
-	// warnCacheLinks is a symbolic link, or another entry that is neither a file nor a directory,
-	// in the cache, which the scan does not follow.
+	// warnCacheLinks is a symbolic link, a folder inside a SHA-1 folder, or another entry that is
+	// neither a file nor a directory, in the cache, which the scan does not follow.
 	warnCacheLinks warnCode = "gradle_cache_links"
 	// warnCacheInProgress is a file in the cache with Gradle's in-progress marker beside it.
 	warnCacheInProgress warnCode = "gradle_cache_in_progress"
@@ -51,9 +51,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"files Gradle downloaded for this account are not listed",
 	warnCacheUnreadable: "folders in this Gradle cache could not be listed, so the files " +
 		"below them are not listed, and the rows of the folders that contain them are incomplete",
-	warnCacheLinks: "this Gradle cache has symbolic links, or entries that are neither a file " +
-		"nor a directory, which this scan does not follow, so what they lead to is not listed, " +
-		"and the rows of the folders that contain them are incomplete",
+	warnCacheLinks: "this Gradle cache has symbolic links, folders inside a SHA-1 folder, or " +
+		"entries that are neither a file nor a directory, which this scan does not follow, so " +
+		"what they lead to or contain is not listed, and the rows of the folders that contain " +
+		"them are incomplete",
 	warnCacheInProgress: "files in this Gradle cache have the marker Gradle writes beside a " +
 		"file while it stores it, so the file may be partly written and may not have the " +
 		"SHA-1 its folder names, and neither it nor the marker is listed, and the rows of its " +

@@ -406,7 +406,8 @@ func listDirectories(base, rel string, readLimit int) ([]string, int, bool, erro
 
 // listRegularFiles lists the regular files directly inside rel, which is relative to base, and
 // every entry that may be an in-progress marker whatever its type, as listEntries does. Any other
-// directory is skipped, as Gradle stores none in a SHA-1 folder.
+// directory is counted with the links, as Gradle stores files in a SHA-1 folder and the scan does
+// not read below it.
 func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, error) {
 	return listEntries(base, rel, readLimit, false)
 }
@@ -432,7 +433,8 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 // truncated reports that the directory held more. Each entry's type is the one the directory
 // listing gives, without a stat of the entry, so an entry the scan cannot stat is still counted.
 // links counts the symbolic links and the entries that are neither a file nor a directory, such as
-// a Windows junction, a FIFO or a socket, which the caller reports. pkg/fsscan's ListSubdirNames
+// a Windows junction, a FIFO or a socket, and the directories when it lists files, which the
+// caller reports. pkg/fsscan's ListSubdirNames
 // skips an entry it cannot stat and counts only links, so it is not used. Every directory listed
 // was found by the probe or named by its parent's listing, so an absent directory, one with a
 // regular file partway down its path, and a refusal, such as a link on the path, are each an
@@ -466,7 +468,7 @@ func listEntries(base, rel string, readLimit int, dirs bool) (names []string, li
 		switch kind := entryType(entry); {
 		case kind == fs.ModeDir && dirs, kind.IsRegular() && !dirs:
 			names = append(names, entry.Name())
-		case kind == fs.ModeDir, kind.IsRegular():
+		case kind.IsRegular():
 		default:
 			links++
 		}
