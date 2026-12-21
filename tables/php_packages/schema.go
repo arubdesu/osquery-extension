@@ -400,6 +400,14 @@ func parseJSONInteger(raw []byte) (int64, bool) {
 	return value, err == nil
 }
 
+// credentialMaps are the `config` members BaseIO::loadConfiguration walks by key before any
+// plugin or composer.lock is loaded, passing each key to checkAndSetAuthentication(string), a
+// TypeError under strict_types for a key json_decode stores as an integer (BaseIO.php:95,116-208
+// and Factory.php:362-365 at 2.11.4). The schema names no rule for their keys, so it allows one.
+var credentialMaps = map[string]bool{"bitbucket-oauth": true, "github-oauth": true,
+	"gitlab-oauth": true, "gitlab-token": true, "forgejo-token": true, "http-basic": true,
+	"bearer": true, "custom-headers": true, "client-certificate": true}
+
 // manifestConfigMayStop reports whether Composer may stop on a composer.json `config` object it
 // does not refuse for its schema, before it loads any plugin or composer.lock, in a form the
 // schema check does not cover: a member whose key the schema does not list, such as an integer
@@ -407,9 +415,10 @@ func parseJSONInteger(raw []byte) (int64, bool) {
 // strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
 // removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
 // or float `cache-files-maxsize`, a string configStringMayStop finds, with `cache-files-maxsize` not
-// checked when the file's `cache-files-ttl` gives no file cache, or a `preferred-install`
-// preferredInstallMayStop finds, such as one with an integer key. The last
-// of a repeated key is checked, as json_decode keeps it.
+// checked when the file's `cache-files-ttl` gives no file cache, a `preferred-install`
+// preferredInstallMayStop finds, such as one with an integer key, or an object a member
+// credentialMaps names with an integer key. The last of a repeated key is checked, as json_decode
+// keeps it.
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
 	last := map[string][]byte{}
@@ -456,11 +465,26 @@ func manifestConfigMayStop(config []byte) bool {
 		}
 		if text, isString := jsonString(value); isString && configStringMayStop(key, text) ||
 			maxSizeNumberMayStop(key, value) ||
-			key == "preferred-install" && preferredInstallMayStop(value) {
+			key == "preferred-install" && preferredInstallMayStop(value) ||
+			credentialMaps[key] && integerKeyed(value) {
 			return true
 		}
 	}
 	return false
+}
+
+// integerKeyed reports whether value is a JSON object with a key json_decode stores as an integer,
+// a repeated key included.
+func integerKeyed(value []byte) bool {
+	if len(value) == 0 || value[0] != '{' {
+		return false
+	}
+	found := false
+	jsonscan.Members(value, func(key string, _ []byte) bool {
+		found = phpIntegerKey(key)
+		return !found
+	})
+	return found
 }
 
 // preferredInstallMayStop reports whether value, a `preferred-install` that is a PHP array, is
@@ -478,10 +502,5 @@ func preferredInstallMayStop(value []byte) bool {
 	}
 	// A repeated key keeps its last value, as checkManifestSchema reads it, and its key whatever
 	// the value, so every key is checked and only the last values.
-	stops := false
-	jsonscan.Members(value, func(key string, _ []byte) bool {
-		stops = phpIntegerKey(key)
-		return !stops
-	})
-	return stops || stringValues(value) != schemaPassed
+	return integerKeyed(value) || stringValues(value) != schemaPassed
 }
