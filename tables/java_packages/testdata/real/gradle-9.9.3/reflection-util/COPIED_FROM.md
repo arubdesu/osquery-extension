@@ -10,4 +10,4 @@
 - File sizes: 4696, 1620 and 454 bytes
 - Tool version: the wrapper at the pinned commit names Gradle 9.9.3 (`gradle/wrapper/gradle-wrapper.properties`). The commit is dated 2026-12-03
 - Covers: a project lock file with 67 entries and an `empty=` line with three lock IDs, a build script classpath lock file with 27 entries, two of them plugin markers, and a settings classpath lock file with 5 entries, one of them a settings plugin marker
-- Copyright line: none in the repository's `LICENSE` at the pinned commit, which is the Apache License 2.0 text alone. The repository is owned by cronn GmbH
+- Copyright line: Copyright 2016 cronn GmbH (line 189 of the repository's `LICENSE` at the pinned commit, where the Apache License 2.0 appendix names the copyright owner)
