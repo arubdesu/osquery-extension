@@ -289,6 +289,25 @@ func TestNamedCacheWithoutTheNamedGroupIsEmpty(t *testing.T) {
 	}
 }
 
+// TestCacheFolderIsNotAProject: a lock file in a home's files-2.1 folder, which Gradle never
+// writes, lists nothing, whether a query names the folder or a client records it, and the folder
+// returns the cache's rows alone.
+func TestCacheFolderIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "com.foo", "bar", "1.0", jarSHA1Dir, "bar-1.0.jar")
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	testutil.WriteFile(t, filepath.Join(cachePath, projectLockfile), "demo:wrong:2=runtimeClasspath\n")
+	testutil.WriteFile(t, filepath.Join(cachePath, buildscriptLockfile), "broken\n")
+	claudeList(t, home, cachePath)
+	want := []string{"com.foo:bar:1.0 " + cacheFolder + " "}
+	for _, qc := range []table.QueryContext{equals(map[string][]string{"project_path": {cachePath}}), {}} {
+		rows := run(t, roster(map[string]string{"alice": home}), qc)
+		if got := packages(rows); !slices.Equal(got, want) || len(warnings(rows)) != 0 {
+			t.Errorf("constraints %v: rows = %q, warnings %q, want %q", qc.Constraints, got, warnings(rows), want)
+		}
+	}
+}
+
 // TestNamedCacheInAnUnreadHomeKeepsItsRow: naming a home's files-2.1 folder with a group, when
 // the home could not be read or the query stopped before it, keeps the project_path_without_rows
 // row, the one row with the named path, so the query does not read as "not in the cache".
