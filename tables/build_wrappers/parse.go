@@ -73,7 +73,7 @@ const (
 
 // The version grammars, each the forms the project's releases have: Gradle's releases, release
 // candidates, milestones and nightly snapshots (8.5, 8.6-rc-1, 8.6-milestone-1,
-// 8.6-20231120230000+0000), and 1.0-milestone-2a and 1.0-milestone-8a, the published Gradle
+// 8.6-20231120230000+0000), with at most one of a qualifier and a nightly stamp, and 1.0-milestone-2a and 1.0-milestone-8a, the published Gradle
 // versions outside those forms (services.gradle.org/distributions), Maven's releases and pre-releases (3.9.6, 4.0.0-rc-4,
 // 4.0.0-alpha-13, 3.9.7-SNAPSHOT, and a timestamped snapshot build, 4.1.0-20250710.120440-1,
 // which names a snapshot archive and which the only-script mvnw supports at
@@ -81,7 +81,7 @@ const (
 // version outside these is a custom distribution, whose version this table does not report.
 var (
 	gradleVersionRe = regexp.MustCompile(
-		`^([0-9]+\.[0-9]+(\.[0-9]+)?(-(rc|milestone|preview)-[0-9]+)?(-[0-9]{14}\+[0-9]{4})?|1\.0-milestone-[28]a)$`)
+		`^([0-9]+\.[0-9]+(\.[0-9]+)?(-(rc|milestone)-[0-9]+|-[0-9]{14}\+[0-9]{4})?|1\.0-milestone-[28]a)$`)
 	mavenVersionRe = regexp.MustCompile(
 		`^[0-9]+(\.[0-9]+){0,3}(-(alpha|beta|rc|RC|M)-?[0-9]+)?(-SNAPSHOT|-[0-9]{8}\.[0-9]{6}-[0-9]+)?$`)
 	// mavenSnapshotBuildRe is the timestamp and build number of a Maven snapshot archive's

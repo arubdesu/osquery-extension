@@ -163,19 +163,22 @@ func TestReadURLKeepsOnlyTheHost(t *testing.T) {
 
 // TestDistributionNames: the names the wrappers give a distribution, read as tool, version and
 // type, and names they do not recognize refused, including the "gradle-8" Gradle's
-// removeExtension makes of a URL ending gradle-8.5-bin with no extension.
+// removeExtension makes of a URL ending gradle-8.5-bin with no extension, and Gradle versions
+// outside the published forms, a preview and a qualifier before a nightly stamp.
 func TestDistributionNames(t *testing.T) {
 	for name, want := range map[string]distribution{
-		"gradle-8.5-bin":                     {toolGradle, "8.5", typeBin},
-		"gradle-8.10.2-all":                  {toolGradle, "8.10.2", typeAll},
-		"gradle-8.6-rc-1-bin":                {toolGradle, "8.6-rc-1", typeBin},
-		"gradle-8.6-20231120230000+0000-bin": {toolGradle, "8.6-20231120230000+0000", typeBin},
-		"gradle-1.0-milestone-8a-bin":        {toolGradle, "1.0-milestone-8a", typeBin},
-		"gradle-1.0-milestone-2a-all":        {toolGradle, "1.0-milestone-2a", typeAll},
-		"gradle-1.0-milestone-9a-bin":        {},
-		"gradle-8.5-corp-bin":                {},
-		"gradle-8":                           {},
-		"gradle-8.5":                         {},
+		"gradle-8.5-bin":                          {toolGradle, "8.5", typeBin},
+		"gradle-8.10.2-all":                       {toolGradle, "8.10.2", typeAll},
+		"gradle-8.6-rc-1-bin":                     {toolGradle, "8.6-rc-1", typeBin},
+		"gradle-8.6-20231120230000+0000-bin":      {toolGradle, "8.6-20231120230000+0000", typeBin},
+		"gradle-1.0-milestone-8a-bin":             {toolGradle, "1.0-milestone-8a", typeBin},
+		"gradle-1.0-milestone-2a-all":             {toolGradle, "1.0-milestone-2a", typeAll},
+		"gradle-1.0-milestone-9a-bin":             {},
+		"gradle-8.6-preview-1-bin":                {},
+		"gradle-8.6-rc-1-20231120230000+0000-bin": {},
+		"gradle-8.5-corp-bin":                     {},
+		"gradle-8":                                {},
+		"gradle-8.5":                              {},
 	} {
 		got, ok := gradleDistribution(name)
 		if ok != (want != distribution{}) || got != want {

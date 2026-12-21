@@ -69,7 +69,7 @@ Of `distributionUrl` the table reports the host, whether a part looks like a cre
 
 | Tool | Version forms |
 | --- | --- |
-| `gradle` | releases, release candidates, milestones and nightly snapshots: `8.5`, `8.6-rc-1`, `8.6-milestone-1`, `8.6-20231120230000+0000`, and `1.0-milestone-2a` and `1.0-milestone-8a`, the published versions outside those forms |
+| `gradle` | releases, release candidates, milestones and nightly snapshots: `8.5`, `8.6-rc-1`, `8.6-milestone-1`, `8.6-20231120230000+0000`, and `1.0-milestone-2a` and `1.0-milestone-8a`, the published versions outside those forms. Another qualifier, such as `8.6-preview-1`, or a qualifier before a nightly stamp, such as `8.6-rc-1-20231120230000+0000`, is a custom name |
 | `maven` | releases and pre-releases: `3.9.6`, `4.0.0-rc-4`, `4.0.0-alpha-13`, `3.9.7-SNAPSHOT`, and the timestamped build that names a snapshot archive, `4.1.0-20250710.120440-1`, which the only-script mvnw supports at maven-wrapper-3.3.4 |
 | `mvnd` | `1.0.2`, `2.0.0-rc-3`, `1.0-m8-m39` |
 
