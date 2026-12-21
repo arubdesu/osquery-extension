@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -44,6 +45,32 @@ const pluginMarkerSuffix = ".gradle.plugin"
 // Gradle's search leaves out the marker and the file it names, and a lookup deletes both, as the
 // file may be partly written.
 const inProgressSuffix = ".fslck"
+
+// markerName reports whether name ends in inProgressSuffix in any ASCII case. Gradle asks the
+// volume whether a path with the file's name and the suffix exists
+// (DefaultPathKeyFileStore.isInProgressFile at v9.9.4), and macOS and Windows volumes match names
+// without regard to case. strings.EqualFold matches a 6-byte suffix only to ASCII, as a rune that
+// folds to an ASCII letter is longer than one byte.
+func markerName(name string) bool {
+	return len(name) >= len(inProgressSuffix) &&
+		strings.EqualFold(name[len(name)-len(inProgressSuffix):], inProgressSuffix)
+}
+
+// mayBeMarker reports whether an entry of a SHA-1 folder can be the marker of a file beside it: a
+// name that markerName matches, or a name with a byte outside ASCII, which a volume's Unicode case
+// folding or normalization can match to a marker's ASCII name, as APFS matches KELVIN SIGN
+// (U+212A) to K.
+func mayBeMarker(name string) bool {
+	if markerName(name) {
+		return true
+	}
+	for index := range len(name) {
+		if name[index] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
 
 // The caps on what one listing reads: groups in the store, modules in a group, versions in a
 // module, SHA-1 folders in a version and files in a SHA-1 folder. Gradle stores one file per
@@ -290,18 +317,20 @@ func (scan *cacheScan) readHashes(rel string, base packageEntry) bool {
 			continue
 		}
 		sha1 := strings.Repeat("0", 40-len(hash)) + hash
+		// The volume decides which file a marker names, and Gradle stores one file in a SHA-1
+		// folder, so a folder with an entry that may be a marker lists none of its files.
+		withheld := slices.ContainsFunc(files, mayBeMarker)
 		for _, name := range files {
-			if strings.HasSuffix(name, inProgressSuffix) {
+			switch {
+			case markerName(name):
 				scan.inProgress++
 				short = true
 				continue
-			}
-			if slices.Contains(files, name+inProgressSuffix) {
+			case !validFileName(name):
+				scan.dropped++
 				short = true
 				continue
-			}
-			if !validFileName(name) {
-				scan.dropped++
+			case withheld:
 				short = true
 				continue
 			}
@@ -375,7 +404,7 @@ func listDirectories(base, rel string, readLimit int) ([]string, int, bool, erro
 }
 
 // listRegularFiles lists the regular files directly inside rel, which is relative to base, and
-// every entry with an in-progress marker's name whatever its type, as listEntries does. A
+// every entry that may be an in-progress marker whatever its type, as listEntries does. Any other
 // directory is skipped, as Gradle stores none in a SHA-1 folder.
 func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, error) {
 	return listEntries(base, rel, readLimit, false)
@@ -395,17 +424,18 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 	return kind
 }
 
-// listEntries lists the directories, or the regular files and the in-progress markers, directly
-// inside rel, which is relative to base, sorted. A marker is any entry whose name ends in
-// inProgressSuffix, of any type, as Gradle asks only whether a path with the marker's name exists
-// (DefaultPathKeyFileStore.isInProgressFile at v9.9.4). At most readLimit entries are read, and truncated reports that the
-// directory held more. Each entry's type is the one the directory listing gives, without a stat
-// of the entry, so an entry the scan cannot stat is still counted. links counts the symbolic
-// links and the entries that are neither a file nor a directory, such as a Windows junction, a
-// FIFO or a socket, which the caller reports. pkg/fsscan's ListSubdirNames skips an entry it
-// cannot stat and counts only links, so it is not used. Every directory listed was found by the
-// probe or named by its parent's listing, so an absent directory, one with a regular file partway
-// down its path, and a refusal, such as a link on the path, are each an error.
+// listEntries lists the directories, or the regular files and the entries that may be in-progress
+// markers, directly inside rel, which is relative to base, sorted. An entry mayBeMarker matches is
+// listed whatever its type, as Gradle asks only whether a path with the marker's name exists
+// (DefaultPathKeyFileStore.isInProgressFile at v9.9.4). At most readLimit entries are read, and
+// truncated reports that the directory held more. Each entry's type is the one the directory
+// listing gives, without a stat of the entry, so an entry the scan cannot stat is still counted.
+// links counts the symbolic links and the entries that are neither a file nor a directory, such as
+// a Windows junction, a FIFO or a socket, which the caller reports. pkg/fsscan's ListSubdirNames
+// skips an entry it cannot stat and counts only links, so it is not used. Every directory listed
+// was found by the probe or named by its parent's listing, so an absent directory, one with a
+// regular file partway down its path, and a refusal, such as a link on the path, are each an
+// error.
 func listEntries(base, rel string, readLimit int, dirs bool) (names []string, links int,
 	truncated bool, err error) {
 	dir, err := fsscan.OpenBeneath(base, rel)
@@ -428,7 +458,7 @@ func listEntries(base, rel string, readLimit int, dirs bool) (names []string, li
 		entries, truncated = entries[:readLimit], true
 	}
 	for _, entry := range entries {
-		if !dirs && strings.HasSuffix(entry.Name(), inProgressSuffix) {
+		if !dirs && mayBeMarker(entry.Name()) {
 			names = append(names, entry.Name())
 			continue
 		}

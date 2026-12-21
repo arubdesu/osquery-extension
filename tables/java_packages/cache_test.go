@@ -294,6 +294,47 @@ func TestCacheRowsWithholdFilesAnyMarkerNames(t *testing.T) {
 	}
 }
 
+// TestCacheRowsWithholdFilesAVolumeCanMatchAMarkerTo: Gradle asks the volume whether a file's
+// marker exists, and macOS and Windows volumes match names without regard to case, APFS also
+// through Unicode case folding and normalization. So a marker in any ASCII case, and an entry
+// with a byte outside ASCII, a directory included, withhold the files of their SHA-1 folder, and
+// the rows of the version folder are incomplete.
+func TestCacheRowsWithholdFilesAVolumeCanMatchAMarkerTo(t *testing.T) {
+	for _, testCase := range []struct {
+		marker  string
+		dir     bool
+		finding projectscan.Code
+	}{
+		{marker: "m-1.jar.FSLCK", finding: warnCacheInProgress},
+		{marker: "M-1.jar.fslck", finding: warnCacheInProgress},
+		{marker: "m-1.jar.FSLCK", dir: true, finding: warnCacheInProgress},
+		{marker: "m-1.jar.fslcK", finding: warnEntriesDropped},
+		{marker: "m-1.jar.fslcK", dir: true, finding: warnEntriesDropped},
+	} {
+		home := t.TempDir()
+		cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+		marker := testCase.marker
+		if testCase.dir {
+			marker = filepath.Join(marker, "x")
+		}
+		cacheFile(t, home, "g", "m", "1", jarSHA1Dir, marker)
+		cacheFile(t, home, "g", "m", "1", strippedSHA1, "m-1.pom")
+		cacheFile(t, home, "g", "m", "2", jarSHA1Dir, "m-2.jar")
+		rows := cacheRows(homeScope(home), nil, nil)
+		listed, findings := cacheSummary(rows)
+		want := []string{"g:m:1 m-1.pom " + restoredSHA1 + " false", "g:m:2 m-2.jar " + jarSHA1Dir + " true"}
+		if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(testCase.finding)}) {
+			t.Errorf("%q (directory %v): rows = %q, findings %q, want %q and %s", testCase.marker,
+				testCase.dir, listed, findings, want, testCase.finding)
+		}
+		for _, r := range rows {
+			if r.Warning.Code != "" && r.Warning.Count != 1 {
+				t.Errorf("%q (directory %v): count = %d, want 1", testCase.marker, testCase.dir, r.Warning.Count)
+			}
+		}
+	}
+}
+
 // fakeEntry is a directory entry with a fixed type.
 type fakeEntry struct{ kind fs.FileMode }
 
