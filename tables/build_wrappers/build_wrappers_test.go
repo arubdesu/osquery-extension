@@ -1157,11 +1157,14 @@ func TestMavenCoreJarWithALineFeed(t *testing.T) {
 	}
 }
 
-// TestMavenClassPathCopies: Maven reads the first build.properties on its class path, conf/logging
-// and every lib/ext/redisson, lib/ext/hazelcast, lib/ext and lib *.jar, so a copy anywhere but
-// the maven-core jar, an entry there that cannot be read, or more jars than the read cap leaves
-// the version unreported. A stock distribution, with other jars in lib and only README.txt files
-// and simplelogger.properties beside them, and a .JAR name, which Maven does not load, keep it.
+// TestMavenClassPathCopies: Maven reads the first build.properties on its class path, the
+// launcher jar in boot, which the realm's parent class loader has, then conf/logging and every
+// lib/ext/redisson, lib/ext/hazelcast, lib/ext and lib *.jar, so a copy anywhere but the
+// maven-core jar, an entry there that cannot be read, or more jars than the read cap leaves the
+// version unreported. A boot entry is any name that starts with plexus-classworlds- in any case,
+// as mvn.cmd takes any such file, U+017F for s included. A stock distribution, with other jars in lib and boot and only
+// README.txt files, simplelogger.properties and plexus-classworlds.license beside them, and a
+// .JAR name in lib, which Maven does not load, keep it.
 func TestMavenClassPathCopies(t *testing.T) {
 	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
 	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
@@ -1174,6 +1177,8 @@ func TestMavenClassPathCopies(t *testing.T) {
 		layout[home+"lib/guava-33.2.1-jre.jar"] = jarWith(t, "com/google/common/base/Strings.class", "class")
 		layout[home+"lib/jansi-native/README.txt"] = "native"
 		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
+		layout[home+"boot/plexus-classworlds.license"] = "license"
 		for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
 			layout[home+dir+"README.txt"] = "readme"
 		}
@@ -1189,14 +1194,17 @@ func TestMavenClassPathCopies(t *testing.T) {
 	delete(layout, stock("8b8b8b8b")+"conf/logging/simplelogger.properties")
 	layout[m+"8b8b8b8b/apache-maven-3.9.6/conf/logging"] = copyJar
 	layout[stock("9c9c9c9c")+"lib/corp.JAR"] = copyJar
+	layout[stock("adadadad")+"boot/plexus-classworlds-2.9.0.jar"] = copyJar
+	layout[stock("bebebebe")+"boot/PLEXUS-CLASSWORLDS-2.8.0.jar.bak"] = "not a zip"
+	layout[stock("cfcfcfcf")+"boot/plexu\u017f-classworlds-2.8.0.jar"] = copyJar
 	got, warns := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete")
 	want := []string{"1a1a1a1a 3.9.6 1", "2b2b2b2b  0", "3c3c3c3c  0", "4d4d4d4d  0", "5e5e5e5e  0", "6f6f6f6f  0",
-		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1"}
+		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1", "adadadad  0", "bebebebe  0", "cfcfcfcf  0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=7]") {
-		t.Errorf("warnings = %q, want distribution_install_undecided counting seven distributions", warns)
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=10]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting ten distributions", warns)
 	}
 	// The stock distribution's jars past the read cap leave its version unreported.
 	saved := maxClassPathBytes

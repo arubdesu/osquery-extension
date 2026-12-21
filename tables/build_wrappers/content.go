@@ -286,19 +286,45 @@ var mavenExtDirs = []string{filepath.Join("lib", "ext", "redisson"), filepath.Jo
 // the lib of a stock Maven 3.9 distribution. A variable so tests can lower it.
 var maxClassPathBytes int64 = 64 << 20
 
-// mavenClassPathClear reports whether no entry of the plexus.core realm other than core, the one
-// maven-core jar in lib, can hold build.properties. m2.conf at maven-3.9.11 loads
-// ${maven.home}/conf/logging, then lib/ext/redisson/*.jar, lib/ext/hazelcast/*.jar, lib/ext/*.jar
-// and lib/*.jar, the globs matched by suffix only (ConfigurationParser.loadGlob at
-// plexus-classworlds-2.9.0), and CLIReportingUtils.getBuildProperties reads the first copy of
+// mavenLauncherPrefix starts the name of the launcher jar in boot that each Maven runner puts on
+// the class path: mvn the shell glob boot/plexus-classworlds-*.jar (apache-maven/src/bin/mvn at
+// maven-3.9.11), mvn.cmd the last match of boot\plexus-classworlds-*, whatever follows, in any
+// case (mvn.cmd), and the wrapper jar the first plexus-classworlds-*.jar in the directory's order
+// (BootstrapMainStarter.findLauncherJar at maven-wrapper-3.3.4).
+const mavenLauncherPrefix = "plexus-classworlds-"
+
+// mavenClassPathClear reports whether no entry of Maven's class path other than core, the one
+// maven-core jar in lib, can hold build.properties. The launcher jar in boot is on the class
+// path of the class loader that is the parent of the plexus.core realm (Launcher.mainWithExitCode
+// and Configurator at plexus-classworlds-2.9.0), and ClassRealm.getResource asks that parent
+// first. m2.conf at maven-3.9.11 then loads ${maven.home}/conf/logging, lib/ext/redisson/*.jar,
+// lib/ext/hazelcast/*.jar, lib/ext/*.jar and lib/*.jar into the realm, the globs matched by
+// suffix only (ConfigurationParser.loadGlob at plexus-classworlds-2.9.0), and
+// CLIReportingUtils.getBuildProperties reads the first copy of
 // org/apache/maven/messages/build.properties on that class path, so a copy in any other entry can
-// state the version Maven reports. conf/logging must be a directory with no such file, compared
-// in any case, as a regular file there is loaded as a jar and a case-insensitive filesystem finds
-// the file in any case. Every other *.jar must be a jar jarEntry reads whose central directory
-// has no such entry. A listing that fails or is cut short, a jar it cannot read, and reading more
-// than maxClassPathBytes of jars leave the version undecided, and so does a stop, which the query
-// is checked for before each listing.
+// state the version Maven reports. Every boot entry whose name starts with mavenLauncherPrefix in
+// any case must be a jar jarEntry reads whose central directory has no such entry. conf/logging
+// must be a directory with no such file, compared in any case, as a regular file there is loaded
+// as a jar and a case-insensitive filesystem finds the file in any case. Every other *.jar must
+// be a jar jarEntry reads whose central directory has no such entry. A listing that fails or is
+// cut short, a jar it cannot read, and reading more than maxClassPathBytes of jars leave the
+// version undecided, and so does a stop, which the query is checked for before each listing.
 func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
+	budget := maxClassPathBytes
+	boot := filepath.Join(distRel, "boot")
+	bootNames, ok := scan.classPathNames(boot)
+	if !ok {
+		return false
+	}
+	var launchers []string
+	for _, name := range bootNames {
+		if hasPrefixFold(name, mavenLauncherPrefix) {
+			launchers = append(launchers, name)
+		}
+	}
+	if !scan.classPathJarsClear(boot, launchers, &budget) {
+		return false
+	}
 	logging := filepath.Join(distRel, "conf", "logging")
 	if _, ok := scan.classPathNames(logging); !ok {
 		return false
@@ -312,7 +338,6 @@ func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, c
 			return false
 		}
 	}
-	budget := maxClassPathBytes
 	for _, dir := range mavenExtDirs {
 		names, ok := scan.classPathNames(filepath.Join(distRel, dir))
 		if !ok || !scan.jarsClear(filepath.Join(distRel, dir), names, "", &budget) {
@@ -335,15 +360,38 @@ func (scan *folderScan) classPathNames(dirRel string) (names []string, ok bool) 
 // jarsClear reports whether no *.jar in dirRel other than skip has build.properties, each jar
 // read in full from what is left of budget.
 func (scan *folderScan) jarsClear(dirRel string, names []string, skip string, budget *int64) bool {
+	var jars []string
 	for _, name := range names {
-		if name == skip || !strings.HasSuffix(name, ".jar") {
-			continue
+		if name != skip && strings.HasSuffix(name, ".jar") {
+			jars = append(jars, name)
 		}
+	}
+	return scan.classPathJarsClear(dirRel, jars, budget)
+}
+
+// classPathJarsClear reports whether each of names in dirRel is a jar with no build.properties,
+// each read in full from what is left of budget.
+func (scan *folderScan) classPathJarsClear(dirRel string, names []string, budget *int64) bool {
+	for _, name := range names {
 		_, size, found, read := scan.jarEntryWithin(dirRel, name, mavenBuildEntry, min(maxJarSize, *budget))
 		*budget -= size
 		if !read || found {
 			return false
 		}
+	}
+	return true
+}
+
+// hasPrefixFold reports whether text starts with prefix under Unicode simple case folding, rune
+// by rune, so U+017F, whose uppercase is S, matches s, as a case-insensitive file name match may
+// read it.
+func hasPrefixFold(text, prefix string) bool {
+	for _, want := range prefix {
+		got, size := utf8.DecodeRuneInString(text)
+		if size == 0 || !strings.EqualFold(string(got), string(want)) {
+			return false
+		}
+		text = text[size:]
 	}
 	return true
 }
