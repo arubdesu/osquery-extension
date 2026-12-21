@@ -958,6 +958,12 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 		"file URL with a drive":     {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"path of segments":          {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"drive and two slashes":     {"file:///C://apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		// UnixUriUtils.fromUri removes one / from the end of a file:/// path, java.io.File
+		// removes all of them from a file:/ path, and Paths.get(String) from getPath.
+		"file URL with a trailing slash": {"file:///tmp/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"file:/ with two slashes":        {"file:/tmp/apache-maven-3.9.6-bin.zip//", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"two trailing slashes":           {"https://h.example.com/apache-maven-3.9.6-bin.zip//", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
+		"trailing escaped slash":         {"https://h.example.com/apache-maven-3.9.6-bin.zip%2F", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 	} {
 		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
 		if entry.Tool != testCase.tool || entry.Version != testCase.version ||
@@ -973,10 +979,14 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 // Paths.get refuses on every system, list no name and are counted in values_dropped, so the row
 // is incomplete. So does a path Paths.get on Windows refuses or reads with another file name: a
 // colon, a backslash, a segment ending in a space, a leading //, or a file: drive with no / after
-// it or nothing after its slashes. Gradle's java.io.File refuses
-// a file name with a NUL, so that lists no version.
+// it or nothing after its slashes. So does a file:/// path that ends in two slashes once decoded
+// or in %2F, whose file name keeps a / on macOS and Linux and not on Windows. Gradle's
+// java.io.File refuses a file name with a NUL, so that lists no version.
 func TestMavenURLWithoutAFileName(t *testing.T) {
-	for _, url := range []string{"https://h.example.com/repo:mirror/apache-maven-3.9.6-bin.zip",
+	for _, url := range []string{"file:///tmp/apache-maven-3.9.6-bin.zip//", "file:///tmp/apache-maven-3.9.6-bin.zip%2F",
+		"file:///tmp/apache-maven-3.9.6-bin.zip%2f/", "file:///tmp/apache-maven-3.9.6-bin.zip/%2F",
+		"file:///tmp/apache-maven-3.9.6-bin.zip///",
+		"https://h.example.com/repo:mirror/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com/a%5Capache-maven-3.9.6-bin.zip", "https://h.example.com/a%20/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com//share/apache-maven-3.9.6-bin.zip", "file:///tmp/a*/apache-maven-3.9.6-bin.zip",
 		"../apache-maven-3.9.6-bin.zip", "https://h.example.com/caf%C3%A9/apache-maven-3.9.6-bin.zip",
@@ -1013,7 +1023,8 @@ func TestRelativeGradleURL(t *testing.T) {
 // refuses drops its host as well, which counts a second value.
 func TestMvndURLWithoutAFileName(t *testing.T) {
 	for url, dropped := range map[string]int{"https://[::1x]/maven-mvnd-1.0.2-bin.zip": 2,
-		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip": 1, "file:///C:maven-mvnd-1.0.2-bin.zip": 1} {
+		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip": 1, "file:///C:maven-mvnd-1.0.2-bin.zip": 1,
+		"file:///tmp/maven-mvnd-1.0.2-bin.zip//": 1} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)
 		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != dropped ||
