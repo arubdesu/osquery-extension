@@ -41,6 +41,9 @@ type poetryPackageKey struct {
 	versionKnown                       bool
 	kind, url, subdirectory, reference poetryField
 	resolved                           poetryField
+	// gitURL is a git url in the allowlist (poetryPlainGit) as `ParsedUrl.url` writes it
+	// (poetryGitURL), and empty for any other url or source type.
+	gitURL string
 }
 
 // poetryRecord is one lock-version 2.1 record: the candidate it gives, its groups and its
@@ -69,6 +72,11 @@ func poetryKeyOf(table map[string]any, name, version string) poetryPackageKey {
 	source, _ := table["source"].(map[string]any)
 	key.kind, key.url, key.subdirectory = source["type"], source["url"], source["subdirectory"]
 	key.reference, key.resolved = source["reference"], source["resolved_reference"]
+	if location, ok := key.url.(string); ok && key.kind == "git" {
+		if _, plain := poetryPlainGit(location); plain {
+			key.gitURL = poetryGitURL(location)
+		}
+	}
 	return key
 }
 
@@ -114,9 +122,10 @@ func poetryVersionKey(version string) (string, bool) {
 
 // poetrySamePackage reports whether Python's dict takes a record with key later as equal to the
 // stored key earlier: equal, unequal, or undecided when it depends on what this table does not
-// see. A git url Python reads as true is compared after `ParsedUrl.parse` rewrites it, and a
-// `file` or `directory` url after Poetry resolves it on the disk, so two that differ as written
-// are undecided.
+// see. A git url Python reads as true is compared as `ParsedUrl.url` writes it, which gitURL has
+// for two urls in the allowlist, so two that differ as written are undecided unless both are in
+// it, and a `file` or `directory` url is compared after Poetry resolves it on the disk, so two
+// that differ as written are undecided.
 func poetrySamePackage(earlier, later *poetryPackageKey) int {
 	if earlier.name != later.name {
 		return poetryKeyUnequal
@@ -173,8 +182,13 @@ func poetrySamePackage(earlier, later *poetryPackageKey) int {
 				nones++
 			}
 		case index == 0 && kind == "git" && pythonTrue(pair[0]) && pythonTrue(pair[1]):
-			// `ParsedUrl.url` may write two URLs alike.
-			urlUndecided = true
+			switch {
+			case earlier.gitURL == "" || later.gitURL == "":
+				// `ParsedUrl.url` may write a URL outside the allowlist as it writes another.
+				urlUndecided = true
+			case earlier.gitURL != later.gitURL:
+				return poetryKeyUnequal
+			}
 		default:
 			return poetryKeyUnequal
 		}

@@ -483,10 +483,33 @@ func TestPoetryLockedPackagesReplace(t *testing.T) {
 			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				git("https://github.com/o/a.git", `resolved_reference = "abc"`)),
 			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
-				git("https://github.com/o/b.git", `resolved_reference = "abc"`)),
+				git("https://github.com//o/b.git", `resolved_reference = "abc"`)),
 			poetryPackage("demo", "1.0", `groups = ["test"]`, hash("c"),
 				git("https://github.com/o/a.git", `resolved_reference = "abc"`))},
 			map[string]want{"demo@a": {"test", dependencyTypeDev, "a"}, "demo@b": {"", "", "b"}}, 2},
+		// `PackageSpecification` keeps a git url as `ParsedUrl.url` writes it, so two urls in the
+		// allowlist are compared that way: a scp-like url and the `ssh://` url it is written as
+		// are one package, and two other urls are two (Gemini).
+		"scp-like and ssh git urls": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("git@github.com:o/r.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
+				git("ssh://git@github.com/o/r.git", `resolved_reference = "abc"`))},
+			map[string]want{"demo@a": {"dev", dependencyTypeDev, "a"}}, 0},
+		"git urls in the allowlist that differ": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("https://github.com/o/a.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
+				git("https://github.com/o/b.git", `resolved_reference = "abc"`))},
+			map[string]want{"demo@a": {"main", dependencyTypeProd, "a"},
+				"demo@b": {"dev", dependencyTypeDev, "b"}}, 0},
+		"scp-like git url and one outside the allowlist": {[]string{
+			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
+				git("git@github.com:o/r.git", `resolved_reference = "abc"`)),
+			poetryPackage("demo", "1.0", `groups = ["dev"]`, hash("b"),
+				git("ssh://git@GitHub.com/o/r.git", `resolved_reference = "abc"`))},
+			// The second host is withheld too, as its url is outside the allowlist.
+			map[string]want{"demo@a": {"", "", "a"}, "demo@b": {"", "", "b"}}, 5},
 		"directory urls written differently": {[]string{
 			poetryPackage("demo", "1.0", `groups = ["main"]`, hash("a"),
 				"[package.source]\ntype = \"directory\"\nurl = \"demo\""),
