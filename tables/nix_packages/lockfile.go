@@ -337,7 +337,8 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	node.inputs = inputs
 	original, originalForm := inputAttrs(fields["original"])
 	var locked map[string]json.RawMessage
-	lockedForm, infoForm := formModeled, formModeled
+	var lockedForm form
+	infoForm := formModeled
 	effective := map[string]json.RawMessage(nil)
 	// jsonToAttrs iterates items(), which gives nothing for null, an empty object or an empty
 	// array, so such an `info` lays nothing over `locked` and the node is read as one without it.
