@@ -123,7 +123,8 @@ var crlf = []byte{'\r', '\n'}
 // has a CRLF after the one right after the opening quotes, if any, which the decoder
 // (`stripFirstNewline` in parse.go) and the tools trim. tomllib and tomli (`loads` in _parser.py)
 // and Python's text mode read every other CRLF in the file as a line feed, strings included, and
-// the decoder keeps it in the string.
+// the decoder keeps it in the string unless it is in the white space after a line-ending
+// backslash, which this does not look for.
 func crlfInside(body []byte) bool {
 	return bytes.Contains(bytes.TrimPrefix(body, crlf), crlf)
 }

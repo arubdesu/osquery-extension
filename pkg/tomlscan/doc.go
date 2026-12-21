@@ -133,14 +133,15 @@
 // there is one, is Refusal.Misread too, and reported the same way. tomllib and tomli 2.5.0 write
 // each CRLF in the file as a line feed before they parse it, strings included (`loads` in
 // _parser.py), and pipenv reads the Pipfile in Python's text mode, which does the same, while the
-// decoder keeps every CRLF in a multi-line string but one right after the opening quotes
-// (`stripFirstNewline` in parse.go). So `x = """a`, CRLF, `b"""` is "a\r\nb" to the decoder and
-// "a\nb" to Poetry and pipenv. The toml crate (uv, Cargo) keeps the CRLF as the decoder does
+// decoder keeps a CRLF in a multi-line string, except one right after the opening quotes
+// (`stripFirstNewline` in parse.go) or in the white space after a line-ending backslash
+// (`stripEscapedNewlines`). So `x = """a`, CRLF, `b"""` is "a\r\nb" to the decoder and "a\nb" to
+// Poetry and pipenv. The toml crate (uv, Cargo) keeps the CRLF as the decoder does
 // (`decode_ml_basic_string` and `decode_ml_literal_string` in toml_parser's decoder/string.rs), so
 // its options leave CRLFAsLF off. Only the string's bytes are checked, so a CRLF in the white space
-// after a line-ending backslash, which the decoder drops too, is withheld as well. The limits scan
-// finds each string's end already, reads each multi-line string once more until it finds a CRLF,
-// and allocates nothing.
+// after a line-ending backslash is withheld as well, although the decoder drops it too. The limits
+// scan finds each string's end already, reads each multi-line string once more until it finds a
+// CRLF, and allocates nothing.
 //
 // With Options.InlineEqualsBreaks, a file the decoder refuses as malformed is Refusal.Misread
 // instead when its first line end or comment inside an inline table between a key and `=` or
