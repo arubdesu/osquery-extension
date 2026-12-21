@@ -658,26 +658,19 @@ var linkConstraintRe = regexp.MustCompile(`^` + linkGroup + `( ?\|\|? ?` + linkG
 // parseConstraints refuses, and FilesystemRepository::initialize loads each entry outside its try,
 // so Composer stops while it loads the record, before it reads composer.lock (ArrayLoader.php:61-77,
 // 384-424 and FilesystemRepository.php:117-119 at 2.11.4). A value that is not a string is
-// skipped, as parseLinks skips it. Every value of a repeated key is checked, so a refused earlier
-// value json_decode drops still leaves the entry unconfirmed.
+// skipped, as parseLinks skips it. For a repeated key, only the last value, which json_decode
+// keeps, is checked, as phpValuesAll checks it, and an object with more failing keys than it
+// tracks is unconfirmed.
 func linksConfirmed(members packageMembers, version []byte) bool {
-	confirmed := true
 	check := func(value []byte) bool {
-		if jsonIsString(value) {
-			confirmed = linkConstraintOK(value, version)
-		}
-		return confirmed
+		return !jsonIsString(value) || linkConstraintOK(value, version)
 	}
 	for _, links := range [][]byte{members.require, members.requireDev, members.conflict,
 		members.provide, members.replace} {
-		switch {
-		case len(links) == 0:
-		case links[0] == '{':
-			jsonscan.Members(links, func(_ string, value []byte) bool { return check(value) })
-		case links[0] == '[':
-			jsonscan.Elements(links, check)
+		if len(links) == 0 || links[0] != '{' && links[0] != '[' {
+			continue
 		}
-		if !confirmed {
+		if all, decided := phpValuesAll(links, check); !all || !decided {
 			return false
 		}
 	}

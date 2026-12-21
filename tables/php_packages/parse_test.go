@@ -1229,13 +1229,45 @@ func TestLinkConstraintForms(t *testing.T) {
 		`{"require":{"a/b":"^1.0","c/d":1},"conflict":["<2.0"]}`: true,
 		`{"require-dev":{"a/b":"nope"}}`:                         false,
 		`{"provide":["nope"]}`:                                   false,
-		`{"replace":{"a/b":"nope","a/b":"^1.0"}}`:                false,
+		`{"replace":{"a/b":"^1.0","a/b":"nope"}}`:                false,
 		`{"require":"nope"}`:                                     true,
 	} {
 		members, _ := readMembers([]byte(document))
 		if got := linksConfirmed(members, []byte(`"1.0.0"`)); got != want {
 			t.Errorf("%s: confirmed %v, want %v", document, got, want)
 		}
+	}
+}
+
+// TestLinksConfirmedReadsTheLastOfARepeatedKey: json_decode keeps the last value of a repeated
+// link key, which is the one ArrayLoader::parseLinks passes to createLink, so a refused earlier
+// value does not leave the entry unconfirmed in any of the five link fields, a refused last value
+// does, and an object with more failing keys than phpValuesAll tracks is unconfirmed.
+func TestLinksConfirmedReadsTheLastOfARepeatedKey(t *testing.T) {
+	for _, field := range []string{"require", "require-dev", "conflict", "provide", "replace"} {
+		for links, want := range map[string]bool{
+			`{"c/d":"nope","c/d":"^1.0"}`: true,
+			`{"c/d":"^1.0","c/d":"nope"}`: false,
+			`{"c/d":"nope","c/d":1}`:      true,
+			`{"c/d":"nope","C/D":"^1.0"}`: false,
+		} {
+			document := `{"` + field + `":` + links + `}`
+			members, _ := readMembers([]byte(document))
+			if got := linksConfirmed(members, []byte(`"1.0.0"`)); got != want {
+				t.Errorf("%s: confirmed %v, want %v", document, got, want)
+			}
+		}
+	}
+	var many strings.Builder
+	for index := 0; index <= maxFailingKeys; index++ {
+		fmt.Fprintf(&many, `"c/d%d":"nope",`, index)
+	}
+	for index := 0; index <= maxFailingKeys; index++ {
+		fmt.Fprintf(&many, `"c/d%d":"^1.0",`, index)
+	}
+	members, _ := readMembers([]byte(`{"require":{` + strings.TrimSuffix(many.String(), ",") + `}}`))
+	if linksConfirmed(members, []byte(`"1.0.0"`)) {
+		t.Error("an object past the failing key limit is confirmed")
 	}
 }
 
