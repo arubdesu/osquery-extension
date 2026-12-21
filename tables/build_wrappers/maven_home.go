@@ -108,7 +108,7 @@ func jarReading(listed bool, dirs int, unsure bool, archives, temps []string, te
 
 // mavenLayout decides which wrappers can run against a Maven URL directory, sets installed, and
 // reads the version its files state: the directory's own when only a script can run or it is a
-// root with no file the jar writes, and its one directory's otherwise. It returns whether
+// root, bin beside another directory, and its one directory's otherwise. It returns whether
 // installed is undecided.
 func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, listed bool,
 	entry *wrapperEntry) (undecided bool, content distributionContent) {
@@ -153,11 +153,11 @@ func (scan *folderScan) mavenLayout(name, hash, hashRel string, dirs []string, l
 	installed := mavenInstalled(readings)
 	entry.Installed = installedBit(installed == readingReuses)
 	// A root, bin beside another directory, is read as a root whatever files the jar writes are
-	// beside it, as the jar fails on more than one directory and only-mvnw runs the root. An
-	// mvnd distribution keeps its embedded Maven in mvn, not in lib, so its files are read only
-	// to find whether they are Maven's, which inspect checks.
+	// beside it, a symbolic link or a listing cut short included, as the jar fails on more than one
+	// directory and only-mvnw runs the root. An mvnd distribution keeps its embedded Maven in mvn,
+	// not in lib, so its files are read only to find whether they are Maven's, which inspect checks.
 	switch {
-	case !jarRuns, bin && !filesUnsure:
+	case !jarRuns, bin:
 		content = scan.mavenContent(hashRel, "")
 	case listed && len(dirs) == 1:
 		content = scan.mavenContent(filepath.Join(hashRel, dirs[0]), dirs[0])

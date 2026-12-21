@@ -274,6 +274,42 @@ func TestMavenRootBesideAnArchive(t *testing.T) {
 	}
 }
 
+// TestMavenRootBesideALinkedArchive: a root, bin beside another directory, is read as a root when
+// a file the jar writes beside it is a symbolic link as well, so a maven-core version or an mvnd
+// name that disagrees with Maven's files counts in distribution_version_differs.
+func TestMavenRootBesideALinkedArchive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symbolic link needs a privilege the test account may not have")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	m := ".m2/wrapper/dists/"
+	maven, mvnd := "apache-maven-3.9.6", "maven-mvnd-1.0.2-darwin-aarch64"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	homeLayout(t, home, map[string]string{
+		m + maven + "/1a1a1a1a/bin/mvn":                  "#!/bin/sh",
+		m + maven + "/1a1a1a1a/lib/maven-core-3.8.1.jar": core("3.8.1"),
+		m + maven + "/2b2b2b2b/bin/mvn":                  "#!/bin/sh",
+		m + maven + "/2b2b2b2b/lib/maven-core-3.9.6.jar": core("3.9.6"),
+		m + mvnd + "/3c3c3c3c/bin/mvnd":                  "#!/bin/sh",
+		m + mvnd + "/3c3c3c3c/lib/maven-core-3.9.6.jar":  core("3.9.6"),
+		"elsewhere": "",
+	})
+	for _, rel := range []string{maven + "/1a1a1a1a/" + maven + ".zip", maven + "/2b2b2b2b/" + maven + ".zip",
+		mvnd + "/3c3c3c3c/" + mvnd + ".zip"} {
+		if err := os.Symlink(filepath.Join(home, "elsewhere"), filepath.Join(home, filepath.FromSlash(m+rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "tool", "version", "distribution_version", "installed",
+		"scan_complete")
+	want := []string{"1a1a1a1a maven    0", "2b2b2b2b maven 3.9.6 3.9.6  0", "3c3c3c3c     0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") ||
+		!strings.Contains(found, warnSentences[warnVersionDiffers]+" [count=2]") ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=3]") {
+		t.Errorf("rows:\n%s\nwant:\n%s\nwarnings: %s", strings.Join(got, "\n"), strings.Join(want, "\n"), found)
+	}
+}
+
 // TestMavenBinBesideALinkIsUndecided: a link the scan refuses is not an observed directory, so a
 // bin directory beside it alone can still be the jar's one directory, and installed is NULL.
 func TestMavenBinBesideALinkIsUndecided(t *testing.T) {
