@@ -20,7 +20,8 @@ const catalogHeader = "| Code | Sentence | Details |"
 // and is not checked. A catalog header indented four columns or more fails, because it can be
 // a table in a list item as well as an indented code block, and so does a fenced code block or
 // an HTML block that starts in a block quote or a list item or on a line indented one to three
-// columns, because it ends with a container this check does not follow.
+// columns, because it ends with a container this check does not follow. A carriage return that is
+// not part of a CRLF line ending fails, because cmark-gfm ends a line there.
 func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[K]string,
 	unreachable ...K) {
 	t.Helper()
@@ -77,6 +78,12 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 	// a table above or text in an HTML block whose start the scanner misjudged.
 	previous := ""
 	for line := range strings.Lines(string(data)) {
+		// cmark-gfm's S_parser_feed ends a line at a lone carriage return as well as at a line
+		// feed, and strings.Lines splits only at a line feed, so a lone carriage return fails
+		// rather than hiding the lines it ends inside one.
+		if strings.Contains(strings.TrimSuffix(line, "\r\n"), "\r") {
+			t.Errorf("%s: carriage return outside a CRLF line ending: %q", readme, line)
+		}
 		line = strings.TrimRight(line, "\r\n")
 		afterBlank := blankLine(previous)
 		previous = line

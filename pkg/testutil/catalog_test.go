@@ -39,7 +39,8 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
 // a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block or an HTML block, such as a comment, a <pre>
 // element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A fenced code block or an HTML block in a block quote, after a list marker or indented one to three columns fails. A header indented four columns or more fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
-// a table in GitHub-flavored Markdown, and fails.
+// a table in GitHub-flavored Markdown, and fails. A carriage return outside a CRLF line ending
+// fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
 	header := catalogHeader + "\n| --- | --- | --- |\n"
@@ -163,6 +164,12 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"no delimiter", catalogHeader + "\n| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"no delimiter beside a valid table", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader + "\n\n", true},
 		{"header on the last line", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n" + catalogHeader, true},
+		// cmark-gfm ends a line at a lone carriage return, so one fails, while CRLF line endings
+		// are read as line feeds.
+		{"CRLF line endings", catalogHeader + "\r\n| --- | --- | --- |\r\n| `one` | the first sentence | none |\r\n| `two` | the second sentence | none |\r\n", false},
+		{"catalog after a comment on lone carriage returns", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n<!--\r-->\r\r" + catalogHeader + "\n| --- | --- | --- |\n| one | a different sentence | none |\n", true},
+		{"catalog after a heading on lone carriage returns", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n## Extra\r" + catalogHeader + "\r| --- | --- | --- |\r| `one` | a wrong sentence | none |\n", true},
+		{"carriage return before a CRLF line ending", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\nnote\r\r\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			readme := filepath.Join(t.TempDir(), "README.md")
