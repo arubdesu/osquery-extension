@@ -1281,7 +1281,7 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 		return false
 	}
 	for _, key := range []string{"resolution-markers", "supported-markers", "required-markers"} {
-		if !uvMarkerList(document[key]) {
+		if !uvMarkerList(document[key], unchecked) {
 			return false
 		}
 	}
@@ -1390,11 +1390,11 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 			return false
 		}
 		for _, requirement := range requires {
-			url, ok := pep508Requirement(requirement)
+			unsure, ok := pep508Requirement(requirement)
 			if !ok {
 				return false
 			}
-			if url {
+			if unsure {
 				*unchecked++
 			}
 		}
@@ -1494,7 +1494,7 @@ func uvStructTables(value any) ([]map[string]any, int, bool) {
 // default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
 func uvPackageNames(table map[string]any, unchecked *int) bool {
 	if !uvDefaultGroups(table["default-groups"]) || !uvGroupRequiresPython(table["group-requires-python"]) ||
-		!uvMarkerList(table["resolution-markers"]) {
+		!uvMarkerList(table["resolution-markers"], unchecked) {
 		return false
 	}
 	value, present := table["metadata"]
@@ -1673,7 +1673,7 @@ func uvRequirementNames(table map[string]any, unchecked *int) bool {
 func uvRequirementRead(table map[string]any, unchecked *int) (ok, registry bool) {
 	name, ok := table["name"].(string)
 	if !ok || !nameRe.MatchString(name) || !uvNames(table["extras"]) || !uvNames(table["groups"]) ||
-		!uvMarker(table["marker"], false) {
+		!uvMarker(table["marker"], false, unchecked) {
 		return false, false
 	}
 	ok, unsure, registry := uvRequirementSpecifier(table)
@@ -1866,14 +1866,14 @@ var uvWildcardRe = regexp.MustCompile(`^(?i)v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*$`)
 
 // pep508Requirement reports whether uv's PEP 508 parser reads a requirement string
 // (`parse_pep508_requirement` in crates/uv-pep508/src/lib.rs), and whether it is the `name @ url`
-// form, whose URL this table does not read. After the name and extras (pep508NameEnd) and white
+// form, whose URL this table does not read, or has a marker nested deeper than uvMarkerDepth. After the name and extras (pep508NameEnd) and white
 // space comes `@` and a URL, a parenthesized list of version specifiers, a list of them starting
 // with an operator character and ending at `;` or the end, or nothing. A list may end in a comma.
 // After white space, `;` starts a marker that runs to the end, read as a dependency's, and after a
 // parenthesized list a `#` starts text uv ignores. An `@` with no URL after it is refused. With
 // nothing after the name, a name that looks like an archive (`.whl`, `.zip`, `.tgz`, `.tar` or
 // `.tar.gz`) is refused.
-func pep508Requirement(requirement string) (url, ok bool) {
+func pep508Requirement(requirement string) (unsure, ok bool) {
 	name, rest, ok := pep508NameEnd(requirement)
 	if !ok {
 		return false, false
@@ -1923,20 +1923,22 @@ func pep508Requirement(requirement string) (url, ok bool) {
 	}
 	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 	if marker, found := strings.CutPrefix(rest, ";"); found {
-		return false, pep508Marker(marker, false)
+		ok, deep := pep508Marker(marker, false)
+		return deep, ok
 	}
 	return false, rest == "" || (parenthesized && rest[0] == '#')
 }
 
 // uvMarkerList reports whether a value is absent or a list of markers uv's marker parser reads as
-// environment selectors (`SimplifiedMarkerTree`, read with `MarkerTree::deserialize_environment`).
-func uvMarkerList(value any) bool {
+// environment selectors (`SimplifiedMarkerTree`, read with `MarkerTree::deserialize_environment`),
+// counting each one nested deeper than uvMarkerDepth in unchecked.
+func uvMarkerList(value any, unchecked *int) bool {
 	markers, ok := stringList(value)
 	if !ok {
 		return false
 	}
 	for _, marker := range markers {
-		if !pep508Marker(marker, true) {
+		if !uvMarker(marker, true, unchecked) {
 			return false
 		}
 	}
@@ -1944,13 +1946,21 @@ func uvMarkerList(value any) bool {
 }
 
 // uvMarker reports whether a value is absent or a marker string uv's marker parser reads, as an
-// environment selector or as a dependency's.
-func uvMarker(value any, environment bool) bool {
+// environment selector or as a dependency's, counting one nested deeper than uvMarkerDepth in
+// unchecked.
+func uvMarker(value any, environment bool, unchecked *int) bool {
 	if value == nil {
 		return true
 	}
 	marker, ok := value.(string)
-	return ok && pep508Marker(marker, environment)
+	if !ok {
+		return false
+	}
+	ok, deep := pep508Marker(marker, environment)
+	if deep {
+		*unchecked++
+	}
+	return ok
 }
 
 // uvDefaultGroups reports whether uv reads a `default-groups` value: absent, the string `all`, or
@@ -2449,7 +2459,7 @@ func readUVDependencies(value any, requirements bool,
 			if ok, registry = uvRequirementRead(table, unchecked); !ok {
 				return nil, false
 			}
-		} else if !uvNames(table["extra"]) || !uvMarker(table["marker"], true) {
+		} else if !uvNames(table["extra"]) || !uvMarker(table["marker"], true, unchecked) {
 			return nil, false
 		}
 		if requirements {
@@ -2860,25 +2870,35 @@ var markerKeys = map[string]markerKind{
 	"extra": markerExtra,
 }
 
+// uvMarkerDepth is the parenthesis depth up to which uv certainly reads a marker its grammar
+// accepts. uv 0.13.14's marker parser recurses once for each group with no limit
+// (`parse_marker_expr` in crates/uv-pep508/src/marker/parse.rs), and uv parses a lock file on its
+// `main2` thread, whose stack is 4 MiB on every platform unless `UV_STACK_SIZE` or `RUST_MIN_STACK`
+// sets 1 MiB or more (`min_stack_size` in crates/uv-threads/src/lib.rs), so whether uv reads a
+// deeper marker or overflows its stack depends on the environment. uv 0.14.0 refuses a group past
+// this depth (`MAX_DEPTH` in the same file).
+const uvMarkerDepth = 32
+
 // pep508Marker reports whether uv's marker parser reads a marker string without an error
 // (`parse_markers_cursor_with_context` and the functions it calls in
 // crates/uv-pep508/src/marker/parse.rs), as an environment selector, which refuses the wheel
-// variant markers, or as a dependency's. An expression is `and` and `or` joined terms, each a
-// parenthesized expression or a value, an operator and a value, read iteratively so a deep nesting
-// costs no stack. A version that does not parse, a comparison of two markers or two strings, and
-// the other comparisons uv ignores with a warning are accepted, as uv accepts them.
-func pep508Marker(marker string, environment bool) bool {
+// variant markers, or as a dependency's, and whether one it reads nests deeper than
+// uvMarkerDepth, where uv's stack size decides. An expression is `and` and `or` joined terms,
+// each a parenthesized expression or a value, an operator and a value, read iteratively so a deep
+// nesting costs no stack. A version that does not parse, a comparison of two markers or two
+// strings, and the other comparisons uv ignores with a warning are accepted, as uv accepts them.
+func pep508Marker(marker string, environment bool) (ok, deep bool) {
 	rest, depth := marker, 0
 	space := func() { rest = strings.TrimLeftFunc(rest, unicode.IsSpace) }
 	for {
 		space()
 		if after, open := strings.CutPrefix(rest, "("); open {
 			rest, depth = after, depth+1
+			deep = deep || depth > uvMarkerDepth
 			continue
 		}
-		var ok bool
 		if rest, ok = markerExpression(rest, environment); !ok {
-			return false
+			return false, false
 		}
 		for {
 			space()
@@ -2895,10 +2915,10 @@ func pep508Marker(marker string, environment bool) bool {
 				break
 			}
 			if depth == 0 {
-				return rest == ""
+				return rest == "", deep && rest == ""
 			}
 			if rest, ok = strings.CutPrefix(rest, ")"); !ok {
-				return false
+				return false, false
 			}
 			depth--
 		}

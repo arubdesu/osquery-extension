@@ -103,8 +103,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"decide, or artifact kinds two records of one package give differently, so they are not " +
 		"reported, and the packages are listed without them, and a " +
 		"location's kind and host are still reported when they pass their checks",
-	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement with " +
-		"a URL, a manifest or metadata requirement whose url or host this table does not decide, " +
+	warnValuesUnchecked: "values in this lock file, a uv.lock marker nested more than 32 deep, a " +
+		"dependency-metadata requirement with a URL, a manifest or metadata requirement whose url or host this table does not decide, " +
 		"two dependency edges to one package with different marker text, a wheel file name with " +
 		"a + in a tag, a tag ending in a dot, a variant label or a version other than the package's, a " +
 		"conflict item, package metadata, dependency-metadata entry or override or exclusion target " +

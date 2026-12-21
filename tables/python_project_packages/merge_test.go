@@ -2186,7 +2186,7 @@ func TestPEP508Marker(t *testing.T) {
 		strings.Repeat("(", 100000) + "os_name == 'nt'" + strings.Repeat(")", 100000): {true, true},
 	} {
 		for index, environment := range []bool{true, false} {
-			if got := pep508Marker(marker, environment); got != want[index] {
+			if got, _ := pep508Marker(marker, environment); got != want[index] {
 				t.Errorf("pep508Marker(%.60q, environment %v) = %v, want %v", marker, environment,
 					got, want[index])
 			}
@@ -2226,6 +2226,98 @@ func TestUVMarkersAndStaticMetadata(t *testing.T) {
 		result := parseUV([]byte(lock(testCase.top, testCase.extra)))
 		if result.Malformed != testCase.malformed {
 			t.Errorf("%s: %+v, want malformed %v", name, result, testCase.malformed)
+		}
+	}
+}
+
+// TestUVMarkerNestingUnchecked: uv 0.13.14 reads a marker nested past uvMarkerDepth only when its
+// stack is large enough, so a file with one in any marker uv parses lists its packages with the
+// marker counted in values_unchecked, while one nested to that depth, or groups side by side, is
+// read as complete, and a deep marker uv's grammar refuses makes the file malformed.
+func TestUVMarkerNestingUnchecked(t *testing.T) {
+	lock := func(top, extra string) string {
+		return "version = 1\nrequires-python = \">=3.12\"\n" + top + "\n\n[[package]]\nname = \"app\"\n" +
+			"version = \"0.1.0\"\nsource = { virtual = \".\" }\n" + extra + "\n\n" +
+			uvRegistry("idna", "3.10")
+	}
+	nested := func(depth int, inner string) string {
+		return strings.Repeat("(", depth) + inner + strings.Repeat(")", depth)
+	}
+	places := map[string]func(marker string) (top, extra string){
+		"dependency marker": func(marker string) (string, string) {
+			return "", `dependencies = [{ name = "idna", marker = "` + marker + `" }]`
+		},
+		"requirement marker": func(marker string) (string, string) {
+			return "[manifest]\n" + `requirements = [{ name = "idna", marker = "` + marker + `" }]`, ""
+		},
+		"metadata requirement marker": func(marker string) (string, string) {
+			return "", "[package.metadata]\n" + `requires-dist = [{ name = "idna", marker = "` + marker + `" }]`
+		},
+		"dependency-metadata requires-dist": func(marker string) (string, string) {
+			return "[manifest]\n" + `dependency-metadata = [{ name = "six", requires-dist = ["idna ; ` +
+				marker + `"] }]`, ""
+		},
+		"resolution-markers": func(marker string) (string, string) {
+			return `resolution-markers = ["` + marker + `"]`, ""
+		},
+		"supported-markers": func(marker string) (string, string) {
+			return `supported-markers = ["` + marker + `"]`, ""
+		},
+		"required-markers": func(marker string) (string, string) {
+			return `required-markers = ["` + marker + `"]`, ""
+		},
+		"package resolution-markers": func(marker string) (string, string) {
+			return "", `resolution-markers = ["` + marker + `"]`
+		},
+	}
+	for place, build := range places {
+		for name, testCase := range map[string]struct {
+			marker    string
+			malformed bool
+			unchecked int
+		}{
+			"32 deep":        {nested(32, `os_name == 'nt'`), false, 0},
+			"side by side":   {strings.Repeat(`(os_name == 'nt') or `, 64) + `os_name == 'nt'`, false, 0},
+			"33 deep":        {nested(33, `os_name == 'nt'`), false, 1},
+			"2500 deep":      {nested(2500, `os_name == 'nt'`), false, 1},
+			"2500 deep, bad": {nested(2500, `os_name = 'nt'`), true, 0},
+		} {
+			top, extra := build(testCase.marker)
+			result := parseUV([]byte(lock(top, extra)))
+			_, listed := byName(result)["idna@3.10"]
+			if result.Malformed != testCase.malformed || result.Unchecked != testCase.unchecked ||
+				listed == testCase.malformed {
+				t.Errorf("%s, %s: malformed %v, unchecked %d, idna listed %v, want malformed %v, unchecked %d",
+					place, name, result.Malformed, result.Unchecked, listed, testCase.malformed,
+					testCase.unchecked)
+			}
+		}
+	}
+}
+
+// TestUVMarkerDepth: a marker uv's grammar accepts is deep when its groups nest past
+// uvMarkerDepth at any point, and a marker uv's grammar refuses is refused at any depth.
+func TestUVMarkerDepth(t *testing.T) {
+	nested := func(depth int, inner string) string {
+		return strings.Repeat("(", depth) + inner + strings.Repeat(")", depth)
+	}
+	for name, testCase := range map[string]struct {
+		marker   string
+		ok, deep bool
+	}{
+		"flat":              {`os_name == 'nt'`, true, false},
+		"at the depth":      {nested(uvMarkerDepth, `os_name == 'nt'`), true, false},
+		"past the depth":    {nested(uvMarkerDepth+1, `os_name == 'nt'`), true, true},
+		"past it then back": {nested(uvMarkerDepth+1, `os_name == 'nt'`) + ` or os_name == 'nt'`, true, true},
+		"groups side by side": {strings.Repeat(`(os_name == 'nt') or `, 2*uvMarkerDepth) +
+			`os_name == 'nt'`, true, false},
+		"nested through and": {strings.Repeat(`os_name == 'nt' and (`, uvMarkerDepth+1) +
+			`os_name == 'nt'` + strings.Repeat(")", uvMarkerDepth+1), true, true},
+		"deep and refused":  {nested(2500, `os_name = 'nt'`), false, false},
+		"deep and unclosed": {strings.Repeat("(", 2500) + `os_name == 'nt'`, false, false},
+	} {
+		if ok, deep := pep508Marker(testCase.marker, true); ok != testCase.ok || deep != testCase.deep {
+			t.Errorf("%s: pep508Marker = %v, %v, want %v, %v", name, ok, deep, testCase.ok, testCase.deep)
 		}
 	}
 }
@@ -2857,9 +2949,13 @@ func TestPEP508Requirement(t *testing.T) {
 		"idna.whl":                            {false, false},
 		"idna.tar.gz":                         {false, false},
 		"idna.zip ; os_name == 'nt'":          {false, false},
+		"idna ; " + strings.Repeat("(", uvMarkerDepth) + "os_name == 'nt'" +
+			strings.Repeat(")", uvMarkerDepth): {false, true},
+		"idna ; " + strings.Repeat("(", uvMarkerDepth+1) + "os_name == 'nt'" +
+			strings.Repeat(")", uvMarkerDepth+1): {true, true},
 	} {
-		url, ok := pep508Requirement(requirement)
-		if got := [2]bool{url, ok}; got != want {
+		unsure, ok := pep508Requirement(requirement)
+		if got := [2]bool{unsure, ok}; got != want {
 			t.Errorf("pep508Requirement(%q) = %v, want %v", requirement, got, want)
 		}
 	}
