@@ -695,20 +695,52 @@ func pipenvVCSMarkerKeeps(marker string) bool {
 }
 
 // pipURLLocation reads a `file` or `path` value pip's `is_url` reads as a URL and that has no
-// `{vcs}+` prefix (pipenvVCSPrefixed). `http`, `https` and `file` URLs are read by the location
-// reading. `ftp`, and an `http` or `https` value with no `//` after its scheme, whose path pip
-// keeps as written, which may look like an address, are withheld.
+// `{vcs}+` prefix (pipenvVCSPrefixed). An `http` or `https` URL with `//` after its scheme, and
+// a `file:` URL on this disk (pipLocalFileURL), are read by the location reading. Any other, such
+// as `ftp`, an `http` or `https` value with no `//` after its scheme, whose path pip keeps as
+// written, which may look like an address, or a `file:` URL pip may refuse or read from another
+// computer, is withheld.
 func pipURLLocation(location string) (resolution, bool) {
 	scheme, rest, _ := strings.Cut(location, ":")
 	switch strings.ToLower(scheme) {
-	case "ftp":
-		return resolution{}, false
 	case "http", "https":
-		if !strings.HasPrefix(rest, "//") {
-			return resolution{}, false
+		if strings.HasPrefix(rest, "//") {
+			return remoteLocation(location, nil)
+		}
+	case "file":
+		if pipLocalFileURL(location) {
+			return remoteLocation(location, nil)
 		}
 	}
-	return remoteLocation(location, nil)
+	return resolution{}, false
+}
+
+// pipLocalFileURL reports whether pip reads a `file:` URL as a path on this disk on every
+// platform. pip takes the scheme only in lowercase (`location.startswith("file:")` in
+// `build_source`, and the assertion in `url_to_path` in pip/_internal/utils/urls.py, vendored at
+// pipenv v2026.12.6), and `url_to_path` reads an authority other than none or `localhost` as a
+// Windows UNC share and refuses it on other platforms, while Windows also reads a path that starts
+// with two separators as a share. So the URL is `file:` in lowercase, optionally `//` and an empty
+// or `localhost` authority, then a path whose first character after an optional leading `/` is an
+// ASCII letter, digit, `.`, `_` or `-`, which no separator, percent escape or environment variable
+// pipenv expands can turn into a host.
+func pipLocalFileURL(location string) bool {
+	rest, found := strings.CutPrefix(location, "file:")
+	if !found {
+		return false
+	}
+	if after, authority := strings.CutPrefix(rest, "//"); authority {
+		if rest, found = strings.CutPrefix(after, "/"); !found {
+			rest, found = strings.CutPrefix(after, "localhost/")
+		}
+		if !found {
+			return false
+		}
+	} else {
+		rest = strings.TrimPrefix(rest, "/")
+	}
+	return rest != "" && (isASCIILetter(rest[0]) || (rest[0] >= '0' && rest[0] <= '9') ||
+		strings.IndexByte("._-", rest[0]) >= 0)
 }
 
 // isASCIILetter reports whether a byte is an ASCII letter.
@@ -1454,12 +1486,14 @@ func newPipenvIndex(location string) pipenvIndex {
 // index from as written. pip joins the package's name to the URL and reads the result with
 // `build_source` (pip/_internal/index/sources.py, vendored at pipenv v2026.12.6): a path that
 // exists on the disk, then a `file:` URL, then a URL `is_url` reads, which it fetches, and it
-// ignores anything else. So `http://` or `https://`, in any case, is remote, and a `file:`
-// location on this disk is local. Any other form has no kind: a path with no scheme, which pip
-// reads only when it exists, an scp-like address, `ssh://` or `git://`, which pip ignores,
-// `git+https://`, from which pip fetches no index, `ftp://`, white space before the scheme, a
-// scheme an environment variable gives, as pipenv expands a `$` (`expand_url_credentials`), and
-// a port with a leading zero, which is fetched as another port (zeroLedPort).
+// ignores anything else. So `http://` or `https://`, in any case, is remote, and a `file:` URL on
+// this disk (pipLocalFileURL) is local. Any other form has no kind: a `file:` URL in another case
+// or with another authority, which pip may refuse or read from another computer, a path with no
+// scheme, which pip reads only when it exists, an scp-like address, `ssh://` or `git://`, which
+// pip ignores, `git+https://`, from which pip fetches no index, `ftp://`, white space before the
+// scheme, a scheme an environment variable gives, as pipenv expands a `$`
+// (`expand_url_credentials`), and a port with a leading zero, which is fetched as another port
+// (zeroLedPort).
 func pipenvKind(location string) string {
 	if zeroLedPort(location) {
 		return ""
@@ -1469,7 +1503,7 @@ func pipenvKind(location string) string {
 	case (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) &&
 		strings.HasPrefix(rest, "//"):
 		return kindRemote
-	case strings.EqualFold(scheme, "file"):
+	case pipLocalFileURL(location):
 		return kindLocal
 	}
 	return ""

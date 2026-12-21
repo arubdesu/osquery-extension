@@ -1137,7 +1137,7 @@ func TestPipenvColumns(t *testing.T) {
 			` "ranged": {"version": ">=1.0"}, "broken": "x", "badtype": {"version": "==1.0", "markers": true},`+
 			` "badhash": {"version": "==1.0", "hashes": ["sha256:nope"]},`+
 			` "unpinned": {"index": "pypi"}, "bare": {}, "viahg": {"hg": "https://hg.example.com/r"},`+
-			` "localfile": {"file": "file://user:secret@localhost/tmp/localfile-1.0.whl", "version": "==1.0"},`+
+			` "localfile": {"file": "file:///tmp/localfile-1.0.whl?token=secret", "version": "==1.0"},`+
 			` "fromlocal": {"version": "==1.0", "index": "localindex"}},`+
 			` "develop": {"requests": {"version": "==2.32.3", "index": "pypi", "hashes": ["`+sdistHash+`"]}, "pytest": {"version": "==8.3.3"}},`+
 			` "docs": {"sphinx": {"version": "==8.1.3"}},`+
@@ -1168,7 +1168,7 @@ func TestPipenvColumns(t *testing.T) {
 	}
 	// ranged, broken, badtype, and unpinned and bare from an index with no version, are dropped,
 	// nover, viahg and app are skipped without a count, and the corp source's userinfo, badhash's
-	// hash, localfile's userinfo and the index of requests, whose SHA-256 hash pipenv's prefetch
+	// hash, localfile's query and the index of requests, whose SHA-256 hash pipenv's prefetch
 	// can take from any of the sources, are dropped values.
 	if len(result.Entries) != 10 || result.Dropped != 5 || result.DroppedValues != 4 {
 		t.Errorf("%d entries, %d dropped, %d dropped values, want 10, 5 and 4", len(result.Entries),
@@ -2772,5 +2772,53 @@ func TestPipenvSourceURLForms(t *testing.T) {
 	}
 	if entry := byName(*paths.SearchAll)["demo@1.0.0"]; entry.Kind != "" || entry.Host != "" {
 		t.Errorf("two paths, setting on: %+v, want no kind and no host", entry)
+	}
+}
+
+// TestPipenvLocalFileURLs: a `file:` source URL or `file` value is local only in lowercase with no
+// authority or `localhost` and a path that cannot start a share, as pip's `url_to_path` refuses
+// another authority or reads it as a Windows share and pip takes `file:` only in lowercase, and
+// any other `file:` URL has neither kind nor host and is counted (Gemini).
+func TestPipenvLocalFileURLs(t *testing.T) {
+	const withheld = "withheld"
+	for location, want := range map[string]string{
+		"file:///srv/simple":          kindLocal,
+		"file://localhost/srv/simple": kindLocal,
+		"file:/srv/simple":            kindLocal,
+		"file:srv/simple":             kindLocal,
+		"file:///C:/simple":           kindLocal,
+		"file://evil.com/share":       withheld,
+		"file://LOCALHOST/srv":        withheld,
+		"file://$HOST/share":          withheld,
+		"file://user@localhost/srv":   withheld,
+		"FILE:///srv/simple":          withheld,
+		"File:///srv/simple":          withheld,
+		"file:////server/share":       withheld,
+		"file://///server/share":      withheld,
+		"file:///%2F%2Fserver/share":  withheld,
+		"file:///${ROOT}/simple":      withheld,
+	} {
+		for _, field := range []string{"index", "file", "path"} {
+			entry := `{"version": "==1.0.0", "index": "s"}`
+			source := location
+			if field != "index" {
+				entry = `{"version": "==1.0.0", "` + field + `": "` + location + `/demo-1.0.0-py3-none-any.whl"}`
+				source = "https://pypi.org/simple"
+			}
+			result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+				`"sources": [{"name": "s", "url": "` + source + `"}]}, ` +
+				`"default": {"demo": ` + entry + `}, "develop": {}}`))
+			found, listed := byName(result)["demo@1.0.0"]
+			got := found.Kind
+			if found.Kind == "" && result.DroppedValues == 1 {
+				got = withheld
+			} else if found.Host != "" || result.DroppedValues != 0 {
+				got += ", counted"
+			}
+			if !listed || got != want {
+				t.Errorf("%s %q: listed %v, %+v, dropped %d, want %s", field, location, listed,
+					found, result.DroppedValues, want)
+			}
+		}
 	}
 }

@@ -4090,7 +4090,7 @@ func TestPipenvNonStringRepositoryFields(t *testing.T) {
 func TestPipenvLocalSourcesWithheld(t *testing.T) {
 	for second, want := range map[string][]string{
 		"file:///wheels/b": {kindLocal},
-		"file://alice:secret@localhost/wheels/b": {kindLocal, string(projectscan.WarnSourceUnusable),
+		"file:///wheels/b?token=secret": {kindLocal, string(projectscan.WarnSourceUnusable),
 			string(warnValuesDropped)},
 	} {
 		lock := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
