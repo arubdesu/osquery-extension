@@ -16,9 +16,9 @@ var tomlCrateOptions = Options{StrictOffsets: true, LeapSeconds: true, RefuseRed
 // tomli reads it, and the Pipfile with, as tomlkit or tomllib reads it in text mode.
 var pythonOptions = map[string]Options{
 	"poetry.lock": {StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
-		RefuseDottedArrayTables: true},
+		RefuseDottedArrayTables: true, CRLFAsLF: true},
 	"Pipfile": {StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
-		RefuseDottedArrayTables: true, UniversalNewlines: true},
+		RefuseDottedArrayTables: true, CRLFAsLF: true, UniversalNewlines: true},
 }
 
 // inlineBreaks are documents with a line end or comment inside an inline table between a key and
@@ -192,5 +192,74 @@ func TestPythonOptions(t *testing.T) {
 				t.Errorf("%s, %s: %+v %v, want %+v", file, name, refusal, ok, want)
 			}
 		}
+	}
+}
+
+// TestCRLFAsLF: under the python option sets a document with a CRLF inside a multi-line basic or
+// literal string is misread, as tomli 2.5.0 and tomllib (`loads` writes each CRLF as a line feed
+// before it parses, strings included) and Python's text mode, which pipenv reads the Pipfile in,
+// give a line feed where the decoder keeps the CRLF, and so is one with a CRLF after a line-ending
+// backslash, which the decoder drops too. In the Pipfile a carriage return before a CRLF is read as
+// a line feed and the CRLF is still misread. A CRLF right after the opening quotes, which every
+// reader trims, CRLF line ends outside multi-line strings, an escaped `\r\n` and three quotes in a
+// comment or a single-line string are read. The toml crate's options and none read each document
+// as the decoder does, as toml_parser 1.1.3 and 1.1.5 keep the CRLF (`decode_ml_basic_string` and
+// `decode_ml_literal_string` in decoder/string.rs). Looking for a CRLF allocates nothing.
+func TestCRLFAsLF(t *testing.T) {
+	misread := map[string]string{
+		"a basic string":                "x = \"\"\"a\r\nb\"\"\"\r\n",
+		"a literal string":              "x = '''a\r\nb'''\r\n",
+		"after a trimmed CRLF":          "x = \"\"\"\r\na\r\nb\r\n\"\"\"\r\n",
+		"before the closing quotes":     "x = '''a\r\n'''\r\n",
+		"before five closing quotes":    "x = \"\"\"a\r\n\"\"\"\"\"\r\n",
+		"in an array":                   "[[package]]\r\nname = \"a\"\r\nfiles = [\"x\", '''y\r\nz''']\r\n",
+		"in an inline table":            "x = { a = \"\"\"b\r\nc\"\"\" }\n",
+		"in a file with LF line ends":   "a = 1\nx = '''a\r\nb'''\n",
+		"after a line-ending backslash": "x = \"\"\"a \\\r\n  b\"\"\"\r\n",
+	}
+	for file, options := range pythonOptions {
+		for name, document := range misread {
+			if _, refusal, ok := Decode([]byte(document), options); ok || refusal != (Refusal{Misread: true}) {
+				t.Errorf("%s, %s: %+v %v, want misread", file, name, refusal, ok)
+			}
+		}
+	}
+	if _, refusal, ok := Decode([]byte("x = '''a\r\r\nb'''\n"), pythonOptions["Pipfile"]); ok || refusal != (Refusal{Misread: true}) {
+		t.Errorf("Pipfile, a carriage return before a CRLF: %+v %v, want misread", refusal, ok)
+	}
+	for name, testCase := range map[string]struct {
+		document string
+		want     string
+	}{
+		"a trimmed CRLF":           {"x = \"\"\"\r\nab\"\"\"\r\n", "ab"},
+		"a trimmed literal CRLF":   {"x = '''\r\nab'''\r\n", "ab"},
+		"CRLF line ends":           {"y = 1\r\nx = '''a\nb'''\r\n", "a\nb"},
+		"an escaped CRLF":          {"x = \"a\\r\\nb\"\r\n", "a\r\nb"},
+		"quotes in a comment":      {"# '''\r\nx = 'a'\r\n# '''\r\n", "a"},
+		"quotes in a short string": {"x = \"'''\"\r\ny = '\"\"\"'\r\n", "'''"},
+	} {
+		for file, options := range pythonOptions {
+			document, refusal, ok := Decode([]byte(testCase.document), options)
+			if !ok || document["x"] != testCase.want {
+				t.Errorf("%s, %s: %q %+v %v, want %q", file, name, document["x"], refusal, ok, testCase.want)
+			}
+		}
+	}
+	for _, options := range []Options{{}, tomlCrateOptions} {
+		for name, document := range misread {
+			if _, refusal, ok := Decode([]byte(document), options); !ok {
+				t.Errorf("%s, %+v: %+v, want read", name, options, refusal)
+			}
+		}
+		if document, refusal, ok := Decode([]byte(misread["a basic string"]), options); !ok || document["x"] != "a\r\nb" {
+			t.Errorf("%+v: %q %+v %v, want \"a\\r\\nb\"", options, document["x"], refusal, ok)
+		}
+	}
+	data := []byte("x = [" + strings.Repeat("'''\r\nab''', ", 10000) + "'''a\r\nb''']\r\n")
+	if allocs := testing.AllocsPerRun(10, func() { CheckLimits(data, pythonOptions["poetry.lock"]) }); allocs != 0 {
+		t.Errorf("CheckLimits: %v allocations, want 0", allocs)
+	}
+	if _, refusal, ok := Decode(data, pythonOptions["poetry.lock"]); ok || refusal != (Refusal{Misread: true}) {
+		t.Errorf("10,000 strings: %+v %v, want misread", refusal, ok)
 	}
 }

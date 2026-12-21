@@ -36,8 +36,16 @@ type Options struct {
 	// Python's text mode reads a file a tool opens as text, such as pipenv's Pipfile. The scans
 	// read it as a line end in place, and the decoder gets a copy with each written as a line
 	// feed. Without it such a carriage return makes the file malformed, as TOML ends a line with
-	// LF or CRLF only.
+	// LF or CRLF only. Text mode also reads CRLF as a line feed, which CRLFAsLF covers.
 	UniversalNewlines bool
+	// CRLFAsLF withholds as Refusal.Misread a document the decoder accepts with a CRLF inside a
+	// multi-line basic or literal string, other than one right after the opening quotes, which
+	// tomllib and tomli (`loads` writes each CRLF in the file as a line feed before it parses,
+	// strings included) and Python's text mode read as a line feed, and the decoder and the toml
+	// crate (uv, Cargo) keep in the string. A CRLF in the white space after a line-ending
+	// backslash, which the decoder drops too, is withheld as well, as only the string's bytes are
+	// checked.
+	CRLFAsLF bool
 	// StrictOffsets refuses a bare date-time value whose offset hour is past 23 or minute past 59,
 	// which Go's time package and so the decoder take, and toml_datetime (uv, Cargo), tomllib,
 	// tomli and tomlkit refuse. The file is malformed at the value's line. It also records a bare
@@ -114,10 +122,10 @@ type Refusal struct {
 	// which accept it: one the decoder accepts with a key/value pair whose last key part is an
 	// empty basic or literal string, in a dotted key, inside an inline table or after a table
 	// header, or without a key it read, such as a key in a later table of an array of tables
-	// whose path an earlier table set to an array, each with no other refusal, or, with
-	// InlineEqualsBreaks, one the decoder refuses on or after the line of a line end or comment
-	// beside an inline table's `=`. It is neither malformed nor past a limit, and a caller reports
-	// it as withheld and counted.
+	// whose path an earlier table set to an array, or, with CRLFAsLF, with a CRLF inside a
+	// multi-line string, each with no other refusal, or, with InlineEqualsBreaks, one the decoder
+	// refuses on or after the line of a line end or comment beside an inline table's `=`. It is
+	// neither malformed nor past a limit, and a caller reports it as withheld and counted.
 	Misread bool
 }
 
@@ -166,7 +174,9 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 // A document the decoder accepts with no other refusal, that has a key/value pair whose last key
 // part is an empty basic or literal string, in a dotted key, inside an inline table or after a
 // table header, which the limits scan finds, is Refusal.Misread, and so is one that lacks a key
-// the decoder's metadata lists (keysKept).
+// the decoder's metadata lists (keysKept), and, with CRLFAsLF, one with a CRLF inside a multi-line
+// string, after the one right after the opening quotes if there is one, which the limits scan
+// finds too (crlfInside).
 //
 // With InlineEqualsBreaks, a file the decoder refuses as malformed with a line is scanned once
 // more for the first line end or comment inside an inline table between a key and `=` or between
@@ -195,7 +205,7 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 		return nil, toml.MetaData{}, refusal, false
 	}
 	scanned := bytes.TrimPrefix(data, utf8BOM)
-	limit, emptyKey, quotesAt := checkLimits(scanned, options)
+	limit, emptyKey, quotesAt, crlfString := checkLimits(scanned, options)
 	if limit != 0 {
 		return nil, toml.MetaData{}, Refusal{Limit: limit}, false
 	}
@@ -344,8 +354,9 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 	// the key (`setType`), so a later dotted key through that table can replace it, and an array
 	// with such an inline table, or with any inline table when it is the value of such a key after
 	// a table header, can keep only its inline tables. A table replaced for a type an earlier
-	// table of an array of tables recorded loses keys the decoder read (keysKept).
-	if emptyKey || !keysKept(document, meta.Keys()) {
+	// table of an array of tables recorded loses keys the decoder read (keysKept). A CRLF inside a
+	// multi-line string is a line feed to tomllib, tomli and Python's text mode (CRLFAsLF).
+	if emptyKey || crlfString || !keysKept(document, meta.Keys()) {
 		return nil, meta, Refusal{Misread: true}, false
 	}
 	return document, meta, Refusal{}, true

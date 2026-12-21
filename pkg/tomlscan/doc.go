@@ -25,9 +25,10 @@
 //     with more dots than MaxKeyDots, and more keys, key parts, array separators, inline tables
 //     and table headers than MaxValues. The same scan finds a key/value pair whose last key part
 //     is an empty basic or literal string, in a dotted key, inside an inline table or after a
-//     table header, which makes a document the decoder accepts Refusal.Misread, and the first
-//     multi-line basic string closed by six or more quotes, which makes the file malformed, as
-//     below.
+//     table header, which makes a document the decoder accepts Refusal.Misread, the first
+//     multi-line basic string closed by six or more quotes, which makes the file malformed, and,
+//     with Options.CRLFAsLF, a CRLF inside a multi-line string, which makes a document the
+//     decoder accepts Refusal.Misread, as below.
 //   - EstimateDecodeBytes scans the file once more and returns an upper bound on what the decode
 //     allocates, which is refused above MaxDecodeBytes. The bound follows the decoder's parser
 //     and the constants in estimate.go, measured against v1.6.0, and a randomized test checks it
@@ -127,6 +128,20 @@
 // It also finds the keys an empty last key part drops, but not an array that keeps only its inline
 // tables, where every key the decoder read is still there, so the empty key check above stays.
 //
+// With Options.CRLFAsLF, a document the decoder accepts, with no other refusal, that has a CRLF
+// inside a multi-line basic or literal string, after the one right after the opening quotes if
+// there is one, is Refusal.Misread too, and reported the same way. tomllib and tomli 2.5.0 write
+// each CRLF in the file as a line feed before they parse it, strings included (`loads` in
+// _parser.py), and pipenv reads the Pipfile in Python's text mode, which does the same, while the
+// decoder keeps every CRLF in a multi-line string but one right after the opening quotes
+// (`stripFirstNewline` in parse.go). So `x = """a`, CRLF, `b"""` is "a\r\nb" to the decoder and
+// "a\nb" to Poetry and pipenv. The toml crate (uv, Cargo) keeps the CRLF as the decoder does
+// (`decode_ml_basic_string` and `decode_ml_literal_string` in toml_parser's decoder/string.rs), so
+// its options leave CRLFAsLF off. Only the string's bytes are checked, so a CRLF in the white space
+// after a line-ending backslash, which the decoder drops too, is withheld as well. The limits scan
+// finds each string's end already, reads each multi-line string once more until it finds a CRLF,
+// and allocates nothing.
+//
 // With Options.InlineEqualsBreaks, a file the decoder refuses as malformed is Refusal.Misread
 // instead when its first line end or comment inside an inline table between a key and `=` or
 // between `=` and the value, as in `{ version =` and then `"1.0" }` on the next line, is on the
@@ -156,8 +171,8 @@
 //
 //   - uv.lock, Cargo.lock, Cargo.toml and .crates.toml, read with the toml crate and
 //     toml_datetime: StrictOffsets, LeapSeconds, RefuseRedefinitions and InlineEqualsBreaks.
-//   - poetry.lock, read with tomllib or tomli: StrictOffsets, RefuseYearZero, RefuseRedefinitions
-//     and RefuseDottedArrayTables, with a byte order mark refused by the caller first.
+//   - poetry.lock, read with tomllib or tomli: StrictOffsets, RefuseYearZero, RefuseRedefinitions,
+//     RefuseDottedArrayTables and CRLFAsLF, with a byte order mark refused by the caller first.
 //   - The Pipfile, read with tomlkit or tomllib in text mode: those options and
 //     UniversalNewlines.
 //

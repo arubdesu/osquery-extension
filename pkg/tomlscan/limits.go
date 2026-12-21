@@ -1,5 +1,7 @@
 package tomlscan
 
+import "bytes"
+
 // CheckLimits scans a TOML document once, outside strings and comments, and returns the first
 // limit of options it passes, or 0: MaxDepth when its brackets and braces nest deeper, MaxKeyDots
 // when a dotted key has more dots, and MaxValues when it has more keys, key parts, array
@@ -21,7 +23,7 @@ package tomlscan
 // with such a carriage return. Without UniversalNewlines Decode refuses such a file as malformed
 // before it checks the limits. A leading UTF-8 byte order mark has no byte the scan counts.
 func CheckLimits(data []byte, options Options) int {
-	limit, _, _ := checkLimits(data, options)
+	limit, _, _, _ := checkLimits(data, options)
 	return limit
 }
 
@@ -43,7 +45,11 @@ func CheckLimits(data []byte, options Options) int {
 // that quote. The decoder refuses one too, except six quotes after an escaped backslash, which it
 // reads as the string's last three characters and its end (`lexMultilineString` takes a
 // backslash before the run as the escape of its first quote), so Decode refuses that file itself.
-func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotesAt int) {
+//
+// With options.CRLFAsLF it also reports whether a multi-line basic or literal string closed by a
+// run of three or more quotes has a CRLF inside it (crlfInside), which makes a document the
+// decoder accepts Refusal.Misread. It reads each such string once more only until it finds one.
+func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotesAt int, crlfString bool) {
 	options = options.withDefaults()
 	depth, values, keyDots := 0, 0, 0
 	header, lineStart := false, true
@@ -66,6 +72,9 @@ func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotes
 			if quotesAt < 0 && char == '"' && run >= 6 {
 				quotesAt = end - run + 6
 			}
+			if options.CRLFAsLF && !crlfString && run >= 3 {
+				crlfString = crlfInside(data[index+3 : end-2])
+			}
 			if !emptyKey && (keyDots > 0 || depth > 0 || header) && end == index+1 &&
 				end < len(data) && data[end] == char {
 				emptyKey = assigned(data, end+1)
@@ -79,7 +88,7 @@ func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotes
 			values++
 			keyDots = 0
 			if depth > options.MaxDepth {
-				return options.MaxDepth, emptyKey, quotesAt
+				return options.MaxDepth, emptyKey, quotesAt, crlfString
 			}
 		case ']', '}':
 			if depth > 0 {
@@ -96,14 +105,27 @@ func checkLimits(data []byte, options Options) (limit int, emptyKey bool, quotes
 			values++
 			keyDots++
 			if keyDots > options.MaxKeyDots {
-				return options.MaxKeyDots, emptyKey, quotesAt
+				return options.MaxKeyDots, emptyKey, quotesAt, crlfString
 			}
 		}
 		if values > options.MaxValues {
-			return options.MaxValues, emptyKey, quotesAt
+			return options.MaxValues, emptyKey, quotesAt, crlfString
 		}
 	}
-	return 0, emptyKey, quotesAt
+	return 0, emptyKey, quotesAt, crlfString
+}
+
+// crlf is the line end the decoder keeps inside a multi-line string and Python reads as a line
+// feed.
+var crlf = []byte{'\r', '\n'}
+
+// crlfInside reports whether the text between a multi-line string's opening and closing quotes
+// has a CRLF after the one right after the opening quotes, if any, which the decoder
+// (`stripFirstNewline` in parse.go) and the tools trim. tomllib and tomli (`loads` in _parser.py)
+// and Python's text mode read every other CRLF in the file as a line feed, strings included, and
+// the decoder keeps it in the string.
+func crlfInside(body []byte) bool {
+	return bytes.Contains(bytes.TrimPrefix(body, crlf), crlf)
 }
 
 // assigned reports whether the bytes from index are spaces or tabs and then `=`, so that the key
