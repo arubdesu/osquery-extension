@@ -232,6 +232,8 @@ func recordRefusal(record parseResult) (projectscan.Warning, bool) {
 		return projectscan.Warning{Code: warnInstallRecordMalformed, Line: record.ErrorLine}, true
 	case record.NumberUnreadable:
 		return projectscan.Warning{Code: warnLockfileNumberUnreadable, Line: record.ErrorLine}, true
+	case record.Misread:
+		return projectscan.Warning{Code: warnLockfileDecoderDiffers}, true
 	case record.TooManyValues:
 		return projectscan.Warning{Code: warnLockfileTooManyValues, Limit: int64(record.ValueLimit)}, true
 	}

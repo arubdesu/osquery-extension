@@ -115,6 +115,9 @@ type parseResult struct {
 	// NumberUnreadable is true when the file has a number BurntSushi/toml refuses as out of range,
 	// so nothing is listed from it. ErrorLine is set with it.
 	NumberUnreadable bool
+	// Misread is true when BurntSushi/toml reads the file differently from the toml crate Cargo
+	// uses, which reads it (tomlscan's Refusal.Misread), so nothing is listed from it.
+	Misread bool
 	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
 	// tomlscan.MaxValues or tomlscan.MaxDecodeBytes.
 	ValueLimit int

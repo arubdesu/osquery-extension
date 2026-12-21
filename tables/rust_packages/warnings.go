@@ -14,8 +14,10 @@ const (
 	warnLockfileMalformed     warnCode = "rust_lockfile_malformed"
 	warnLockfileUnsupported   warnCode = "rust_lockfile_version_unsupported"
 	warnLockfileTooManyValues warnCode = "rust_lockfile_too_many_values"
-	// warnLockfileNumberUnreadable is a TOML file with a number this scan's decoder refuses.
+	// warnLockfileNumberUnreadable is a TOML file with a number this scan's decoder refuses, and
+	// warnLockfileDecoderDiffers one this scan's decoder reads differently from Cargo.
 	warnLockfileNumberUnreadable warnCode = "rust_lockfile_number_unreadable"
+	warnLockfileDecoderDiffers   warnCode = "rust_lockfile_decoder_differs"
 	// warnChecksumsIgnored is a lock file whose checksums Cargo discards, or may discard.
 	warnChecksumsIgnored warnCode = "rust_lockfile_checksums_ignored"
 	// warnInstallRecordMalformed is a .crates.toml or .crates2.json Cargo refuses, and
@@ -64,6 +66,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"take more memory to decode than this scan allows, so none of its packages are listed",
 	warnLockfileNumberUnreadable: "this TOML file has a number past the range this scan's " +
 		"decoder reads, so none of its packages are listed",
+	warnLockfileDecoderDiffers: "this TOML file has a form Cargo reads and this scan's decoder " +
+		"reads differently, an empty quoted key, a key the decoder drops, or a line end or comment " +
+		"beside the = of a key in an inline table, so none of its packages are listed",
 	warnChecksumsIgnored: "this Cargo.lock records checksums in its [metadata] table, and Cargo " +
 		"discards every checksum the file records when it reads the file as format 2 or later, " +
 		"which it does here or may do depending on the workspace, or matches a [metadata] key to " +

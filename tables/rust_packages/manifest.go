@@ -145,7 +145,8 @@ var (
 // parseManifest reads a Cargo.toml in the subset described in manifest_check.go. A TOML error, a
 // manifest with neither [package] nor [workspace], a section Cargo refuses in a manifest with no
 // package, and a value of a type Cargo's deserializer refuses are manifestMalformed. Anything
-// outside the subset is manifestUnresolved.
+// outside the subset, and a file the decoder does not read as Cargo does (past a limit, with a
+// number past its range, or Misread), is manifestUnresolved.
 func parseManifest(data []byte) (cargoManifest, manifestVerdict) {
 	document, refused, ok := decodeTOML(data)
 	if !ok {

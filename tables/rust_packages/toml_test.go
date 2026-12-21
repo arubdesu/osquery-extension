@@ -167,3 +167,35 @@ func TestALeapSecondCargoReads(t *testing.T) {
 		t.Errorf("leap seconds read as %v and %v, want seconds 59", values[0], table["e"])
 	}
 }
+
+// TestFilesTheDecoderMisreadsAreWithheld: Cargo reads a file with an empty quoted key part, a
+// key in a later table of an array of tables whose path an earlier table set to an array, or a
+// line end beside the `=` of a key in an inline table, and BurntSushi/toml drops a key or value
+// of the first two and refuses the third. A lock file or install record with one lists nothing
+// and is rust_lockfile_decoder_differs, and a manifest with one leaves the workspace unresolved.
+func TestFilesTheDecoderMisreadsAreWithheld(t *testing.T) {
+	for name, form := range map[string]struct{ top, metadata string }{
+		"an empty last key part": {"x.package = \"real\"\nx.\"\" = []\nx.version = \"1.0\"\n",
+			"[package.metadata]\nx.package = \"real\"\nx.\"\" = []\nx.version = \"1.0\"\n"},
+		"an empty key in an inline table": {"x = [{ \"\" = 1 }, 2]\n", "[package.metadata]\nx = [{ \"\" = 1 }, 2]\n"},
+		"a key the decoder drops": {"[[x]]\ns = []\n[[x]]\ns.git = \"a\"\ns.rev = \"b\"\n",
+			"[[package.metadata.x]]\ns = []\n[[package.metadata.x]]\ns.git = \"a\"\ns.rev = \"b\"\n"},
+		"a line end beside an inline table's =": {"x = { version =\n\"1.0\" }\n",
+			"[package.metadata]\nx = { version =\n\"1.0\" }\n"},
+	} {
+		parsed := parseFile(cargoLockFile, []byte("version = 4\n"+form.top+"\n"+registryPackage("idna", "1.0.3")))
+		if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnLockfileDecoderDiffers {
+			t.Errorf("%s, lock file: %+v, want only %s", name, parsed, warnLockfileDecoderDiffers)
+		}
+		installs, record := parseInstallRecord([]byte(form.top + "[v1]\n\"" + ripgrepKey + "\" = [\"rg\"]\n"))
+		if warning, refused := recordRefusal(record); !refused || warning.Code != warnLockfileDecoderDiffers ||
+			len(installs) != 0 {
+			t.Errorf("%s, install record: %+v, %d installs, want %s and none", name, warning, len(installs),
+				warnLockfileDecoderDiffers)
+		}
+		manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n" + form.metadata
+		if _, verdict := parseManifest([]byte(manifest)); verdict != manifestUnresolved {
+			t.Errorf("%s, manifest: verdict %d, want unresolved", name, verdict)
+		}
+	}
+}

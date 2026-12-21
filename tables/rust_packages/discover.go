@@ -86,6 +86,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 		return projectscan.Parsed[parseResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileNumberUnreadable,
 				Line: result.ErrorLine}}}
+	case result.Misread:
+		return projectscan.Parsed[parseResult]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileDecoderDiffers}}}
 	case result.TooManyValues:
 		return projectscan.Parsed[parseResult]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileTooManyValues,

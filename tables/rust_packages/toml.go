@@ -22,7 +22,7 @@ var twoMarks = []byte("\xEF\xBB\xBF\xEF\xBB\xBF")
 // decodeTOML decodes a Cargo.lock, Cargo.toml or .crates.toml with tomlscan.Decode, or returns the
 // result that refuses it: a file Cargo refuses is malformed, with the line of the first error when
 // it is known, a number past the decoder's range is NumberUnreadable, and a file past a limit is
-// TooManyValues. A document the decoder reads differently from Cargo is malformed with no line.
+// TooManyValues, and a document the decoder reads differently from Cargo is Misread.
 func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	// The toml crate skips one mark (`Lexer::new` in toml_parser) and reads a second one as a bare
 	// key, which it refuses at line 1. tomlscan.Decode refuses it there too, but only after its
@@ -36,9 +36,9 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 	if ok {
 		return document, parseResult{}, true
 	}
-	return nil, parseResult{Malformed: refusal.Malformed || refusal.Misread,
-		NumberUnreadable: refusal.NumberUnreadable, ErrorLine: refusal.ErrorLine,
-		TooManyValues: refusal.Limit != 0, ValueLimit: refusal.Limit}, false
+	return nil, parseResult{Malformed: refusal.Malformed, NumberUnreadable: refusal.NumberUnreadable,
+		Misread: refusal.Misread, ErrorLine: refusal.ErrorLine, TooManyValues: refusal.Limit != 0,
+		ValueLimit: refusal.Limit}, false
 }
 
 // isArray reports whether a TOML value is an array, written inline or as `[[name]]` sections.
