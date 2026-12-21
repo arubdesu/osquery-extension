@@ -554,7 +554,62 @@ func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 	}
 }
 
-// TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete: a merged allow-plugins Composer stops
+// TestARepositoryComposerMayStopOnIsReported: a composer.json repository of type pear, whose
+// constructor always throws, or artifact, whose constructor throws without PHP's zip extension,
+// stops Composer when it creates the root package's repositories, before it loads any plugin, so
+// the composer.json is taken as refused: the plugin's plugin_allowed is withheld and counted and
+// every lock file and install record row is incomplete. A type a later repeated key replaces, in
+// the entry or in a named `repositories` object, does not count.
+func TestARepositoryComposerMayStopOnIsReported(t *testing.T) {
+	const allow = `"config":{"allow-plugins":{"composer/installers":true}}`
+	for repositories, refused := range map[string]bool{
+		`[{"type":"pear","url":"https://pear.corp.example.com"}]`:                                  true,
+		`[{"type":"artifact","url":"./zips"}]`:                                                     true,
+		`{"local":{"type":"artifact","url":"./zips"}}`:                                             true,
+		`[{"type":"vcs","type":"pe\u0061r","url":"https://pear.corp.example.com"}]`:                true,
+		`[{"type":"pear","type":"vcs","url":"https://git.corp.example.com/a.git"}]`:                false,
+		`{"x":{"type":"pear","url":"u"},"x":{"type":"path","url":"../lib"}}`:                       false,
+		`[{"type":"composer","url":"https://packagist.corp.example.com"},{"packagist.org":false}]`: false,
+	} {
+		home, _ := projectWith(t, map[string]string{
+			manifestFile:         `{` + allow + `,"repositories":` + repositories + `}`,
+			lockFile:             lockWith(installersEntry, monologEntry),
+			installedDefaultFile: installedWith(nil, installersEntry),
+		})
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		want := []string{"composer/installers@v2.3.0 composer.lock plugin=1/1 complete=1",
+			"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+			"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1"}
+		if refused {
+			want = []string{"composer/installers@v2.3.0 composer.lock plugin=1/ complete=0",
+				"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+				"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+		}
+		if got := packages(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: packages = %v", repositories, got)
+		}
+		if hasWarning(rows, manifestFile, warnSettingsUnusable) != refused {
+			t.Errorf("%s: warnings = %v", repositories, warnings(rows))
+		}
+	}
+	// In the Composer home's composer.json the throw stops only the global install, which
+	// createGlobalComposer catches, and the home is unsure.
+	home, _ := projectWith(t, map[string]string{manifestFile: `{` + allow + `}`,
+		lockFile: lockWith(monologEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile),
+		`{`+allow+`,"repositories":[{"type":"pear","url":"https://pear.corp.example.com"}]}`)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) {
+		t.Errorf("home composer.json: packages = %v, warnings %v", got, warnings(rows))
+	}
+}
+
+// TestAnAllowPluginsComposerStopsOnLeavesTheLockIncomplete:a merged allow-plugins Composer stops
 // on in PluginManager's constructor, a home config.json value with an integer key the project's
 // patterns keep or a null the project does not replace, or a home composer.json the global install
 // loads with an integer key, leaves every lock file row incomplete, not only the plugin rows, with

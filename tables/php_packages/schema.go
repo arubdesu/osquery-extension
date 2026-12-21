@@ -473,6 +473,33 @@ func manifestConfigMayStop(config []byte) bool {
 	return false
 }
 
+// repositoryTypeMayStop reports whether a composer.json's `repositories`, the last of a repeated
+// key, has an entry Composer may stop on when RootPackageLoader::load creates the root package's
+// repositories, before Factory::createComposer loads any plugin (Factory.php:401,457,
+// RootPackageLoader.php:201, RepositoryFactory.php:102,151-171 and RepositoryManager.php:129-146
+// at 2.11.4): an object whose `type`, the last of a repeated key, is the string `pear`, whose
+// PearRepository constructor always throws (PearRepository.php:28-30), or `artifact`, whose
+// ArtifactRepository constructor throws when PHP has no zip extension, which the table cannot
+// see (ArtifactRepository.php:42-47). Config::merge stores every such entry, as it disables a
+// repository only for `false` or a one-member object whose value is `false`, and no file that
+// sets `repositories` is merged after a composer.json (Config.php:305-345). An object
+// `repositories` with more keys of such an entry than phpValuesAll tracks is taken as one that may
+// stop. Any other repository type or form is a schema rule this table does not check.
+func repositoryTypeMayStop(top []byte) bool {
+	repositories := jsonscan.Member(top, "repositories")
+	if !phpArray(repositories) {
+		return false
+	}
+	all, decided := phpValuesAll(repositories, func(entry []byte) bool {
+		if len(entry) == 0 || entry[0] != '{' {
+			return true
+		}
+		repositoryType, _ := jsonString(jsonscan.Member(entry, "type"))
+		return repositoryType != "pear" && repositoryType != "artifact"
+	})
+	return !all || !decided
+}
+
 // integerKeyed reports whether value is a JSON object with a key json_decode stores as an integer,
 // a repeated key included.
 func integerKeyed(value []byte) bool {
