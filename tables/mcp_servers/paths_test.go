@@ -3,6 +3,7 @@ package mcp_servers
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -326,6 +327,11 @@ func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
 // with no type is sse, because both readers try the sse form first, whatever the url's path.
 func TestClineSharedSettingsTransports(t *testing.T) {
 	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	// cmd.exe ends an unquoted command name at a /, so on Windows a command with one is counted.
+	slashCommand := "stdio"
+	if runtime.GOOS == "windows" {
+		slashCommand = "counted"
+	}
 	for _, tc := range []struct {
 		name, entry, transport string
 	}{
@@ -503,7 +509,8 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"command with embedded arguments", `{"command":"uvx example-pkg"}`, "counted"},
 		{"command with a trailing space", `{"command":"npx "}`, "counted"},
 		{"quoted command", `{"command":"\"C:\\tools\\npx.cmd\"","args":["-y","example-pkg"]}`, "counted"},
-		{"command path without a space", `{"command":"/opt/tools/npx","args":["-y","example-pkg"]}`, "stdio"},
+		{"command path without a space", `{"command":"/opt/tools/npx","args":["-y","example-pkg"]}`, slashCommand},
+		{"command path with backslashes", `{"command":"C:\\tools\\npx.cmd","args":["-y","example-pkg"]}`, "stdio"},
 		// The CLI on Windows joins the command and args unquoted for cmd.exe, so an argument
 		// with white space or a cmd.exe metacharacter, or a command with one of those or another
 		// cmd.exe token delimiter, is counted.
@@ -525,7 +532,7 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"command with a comma", `{"command":"/opt/a,b/npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
 		{"command with a leading at sign", `{"command":"@npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
 		{"command with a leading colon", `{"command":":npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
-		{"command with an inner at sign", `{"command":"/opt/@tools/npx","args":["-y","example-pkg@1.2.3"]}`, "stdio"},
+		{"command with an inner at sign", `{"command":"C:\\@tools\\npx","args":["-y","example-pkg@1.2.3"]}`, "stdio"},
 		{"arg with an equals sign", `{"command":"npx","args":["-y","example-pkg","--port=8080"]}`, "stdio"},
 		{"arg with a comma and a semicolon", `{"command":"npx","args":["-y","example-pkg","a,b;c"]}`, "stdio"},
 		{"npx mcp-remote", `{"command":"npx","args":["-y","mcp-remote","https://example.test/mcp"]}`, "counted"},
@@ -576,6 +583,32 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestClineShellSplitSlashOnWindows: the Cline 4 CLI on Windows passes the joined command line to
+// cmd.exe, which ends an unquoted command name at a /, so `cmd/c` runs cmd with /c and
+// `C:/tools/npx` runs C:, and such a command is counted there. On macOS and Linux the CLI spawns
+// the command whole, so / is a path separator.
+func TestClineShellSplitSlashOnWindows(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		args    []string
+		windows bool
+	}{
+		{"cmd/c", []string{"payload.exe"}, true},
+		{"start/b", []string{"payload.exe"}, true},
+		{"C:/tools/npx", []string{"-y", "example-pkg"}, true},
+		{"./npx", []string{"-y", "example-pkg"}, true},
+		{"/opt/tools/npx", []string{"-y", "example-pkg"}, true},
+		{`C:\tools\npx.cmd`, []string{"-y", "example-pkg"}, false},
+		{"npx", []string{"-y", "@scope/example-pkg", "--dir=a/b"}, false},
+	} {
+		for goos, want := range map[string]bool{"windows": tc.windows, "darwin": false, "linux": false} {
+			if got := clineShellSplit(goos, tc.command, tc.args); got != want {
+				t.Errorf("%s: %q %q counted = %v, want %v", goos, tc.command, tc.args, got, want)
+			}
+		}
 	}
 }
 

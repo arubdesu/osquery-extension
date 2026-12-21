@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -179,7 +180,7 @@ func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	case hasCommand && command != "" && (!hasType || typ == "stdio"):
 		cwd, hasCwd, cwdOK := clineString(keys, "cwd")
 		if (legacyDecides && legacy != "stdio") || !cwdOK || (hasCwd && cwd == "") ||
-			clineRemoteProxy(command, args, env) || clineShellSplit(command, args) {
+			clineRemoteProxy(command, args, env) || clineShellSplit(runtime.GOOS, command, args) {
 			return rawServerEntry{}, false
 		}
 		out.Command, out.Type, out.Args = command, "stdio", args
@@ -220,9 +221,14 @@ const clineShellMetacharacters = `"&|<>^%!()`
 // such commands into a launcher and arguments. The readers and command_basename can then each
 // name a different executable or package, so such an entry is counted rather than listed, on
 // every platform, because the table reports what the file says.
-func clineShellSplit(command string, args []string) bool {
+//
+// On Windows a command containing `/` is counted too, because cmd.exe ends an unquoted command
+// name at a `/`, which starts a switch, so `C:/tools/npx` runs `C:` and `cmd/c` runs cmd with
+// `/c`. On macOS and Linux `/` is the path separator, which the CLI passes whole without a shell.
+// goos is a parameter so a test on any host reaches both rules.
+func clineShellSplit(goos, command string, args []string) bool {
 	if strings.ContainsAny(command, ";,=") || strings.HasPrefix(command, "@") ||
-		strings.HasPrefix(command, ":") {
+		strings.HasPrefix(command, ":") || (goos == "windows" && strings.Contains(command, "/")) {
 		return true
 	}
 	for _, value := range append([]string{command}, args...) {
