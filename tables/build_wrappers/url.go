@@ -32,9 +32,8 @@ type distributionURL struct {
 	// segment is the last segment of the path, percent-decoded as URI.getPath decodes it, or
 	// empty when the path cannot be read exactly. It is the file name the Gradle wrapper takes.
 	segment string
-	// mavenSegment is the file name the Maven wrapper jar takes from the path: the last segment
-	// after trailing slashes are removed, as Paths.get removes them, or empty when the jar cannot
-	// take one or takes one that ends in a slash.
+	// mavenSegment is the file name the Maven wrapper jar takes from the path: its last segment,
+	// or empty when the jar cannot take one or the path ends in a slash.
 	mavenSegment string
 	// segmentUnread is set when the last segment of the path has an escape percentDecode refuses,
 	// so the file name is not read.
@@ -144,12 +143,14 @@ func parseURL(raw string, gradle bool) distributionURL {
 	}
 	result.host, result.segment, result.parsed = host, segment, true
 	// PathAssembler in the Maven wrapper jar passes a file: URL to Paths.get, which refuses one
-	// with an authority, a query or a fragment, and any other URL's getPath.
+	// with an authority, a query or a fragment, and any other URL's getPath. A decoded path that
+	// ends in a slash has no file name every jar release takes: 0.1.0 to 0.5.6 and 3.1.0 take
+	// the empty text after the last / of getPath (getDistName) and fail on every run, 3.1.1 and
+	// later remove the slashes, except that Paths.get(URI) from 3.3.3 on keeps one at the end of a
+	// file:/// name that ends in // or %2F on macOS and Linux (UnixUriUtils.fromUri at jdk-21-ga).
 	if decoded, ok := percentDecode(path); ok && (scheme != "file" || (authority == "" && !hasQuery && !hasFragment)) &&
-		!windowsPathDiffers(decoded, scheme == "file") &&
-		!(scheme == "file" && strings.HasPrefix(raw, "file:///") && unixNameEndsInSlash(path, decoded)) {
-		trimmed := strings.TrimRight(decoded, "/")
-		result.mavenSegment = trimmed[strings.LastIndex(trimmed, "/")+1:]
+		!windowsPathDiffers(decoded, scheme == "file") && !strings.HasSuffix(decoded, "/") {
+		result.mavenSegment = decoded[strings.LastIndex(decoded, "/")+1:]
 	}
 	// safeUri keeps the scheme, host, port, path, query and fragment, and drops the user
 	// information. Without a host it writes no authority, which is not derived here.
@@ -270,17 +271,6 @@ func gradleURLHash(url string) string {
 		return ""
 	}
 	return new(big.Int).SetBytes(digest.Sum(nil)).Text(36)
-}
-
-// unixNameEndsInSlash reports whether Paths.get on macOS and Linux takes a file name that ends in
-// a slash from the path of a URL written as file:///, given as written and decoded, at jdk-21-ga.
-// UnixUriUtils.fromUri removes one / from the end of the path as written, decodes the rest and
-// removes only the slashes that follow another, so a path that ends in two slashes once decoded,
-// or in %2F, keeps one, and UnixPath.getFileName returns it with the name. Windows removes every
-// slash at the end (WindowsPathParser). fromUri passes a file: URL not written as file:/// to
-// java.io.File, which removes every slash at the end as well, so only this form differs.
-func unixNameEndsInSlash(path, decoded string) bool {
-	return strings.HasSuffix(decoded, "//") || strings.EqualFold(path[max(0, len(path)-3):], "%2F")
 }
 
 // windowsPathDiffers reports whether Paths.get on Windows refuses a decoded path, or takes another

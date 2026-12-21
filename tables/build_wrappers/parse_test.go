@@ -941,15 +941,14 @@ func TestCredentialBehindAnySeparator(t *testing.T) {
 	}
 }
 
-// TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL and of a path with
-// a trailing slash, mvnd is the tool for any maven-mvnd- name, and an mvnd .tar.gz has a version
-// only with a platform, as mvnd publishes it.
+// TestMavenNamesAsTheJarTakesThem: the jar takes the file name of a file: URL, mvnd is the tool
+// for any maven-mvnd- name, and an mvnd .tar.gz has a version only with a platform, as mvnd
+// publishes it.
 func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		url, tool, version, kind, distName string
 	}{
 		"file URL":                  {"file:///tmp/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"trailing slash":            {"https://h.example.com/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"custom mvnd":               {"https://h.example.com/maven-mvnd-corp-linux-amd64.zip", toolMvnd, "", "", "maven-mvnd-corp-linux-amd64"},
 		"mvnd tar.gz":               {"https://h.example.com/maven-mvnd-1.0.2-bin.tar.gz", toolMvnd, "", "", "maven-mvnd-1.0.2-bin.tar"},
 		"mvnd platform tar.gz":      {"https://h.example.com/maven-mvnd-1.0.2-linux-amd64.tar.gz", toolMvnd, "1.0.2", "", "maven-mvnd-1.0.2-linux-amd64.tar"},
@@ -958,12 +957,6 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 		"file URL with a drive":     {"file:///C:/m/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"path of segments":          {"https://h.example.com/repo/mirror/apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 		"drive and two slashes":     {"file:///C://apache-maven-3.9.6-bin.zip", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		// UnixUriUtils.fromUri removes one / from the end of a file:/// path, java.io.File
-		// removes all of them from a file:/ path, and Paths.get(String) from getPath.
-		"file URL with a trailing slash": {"file:///tmp/apache-maven-3.9.6-bin.zip/", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"file:/ with two slashes":        {"file:/tmp/apache-maven-3.9.6-bin.zip//", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"two trailing slashes":           {"https://h.example.com/apache-maven-3.9.6-bin.zip//", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
-		"trailing escaped slash":         {"https://h.example.com/apache-maven-3.9.6-bin.zip%2F", toolMaven, "3.9.6", typeBin, "apache-maven-3.9.6-bin"},
 	} {
 		entry := parseMaven([]byte("distributionUrl=" + testCase.url + "\n")).Value.entry
 		if entry.Tool != testCase.tool || entry.Version != testCase.version ||
@@ -979,13 +972,15 @@ func TestMavenNamesAsTheJarTakesThem(t *testing.T) {
 // Paths.get refuses on every system, list no name and are counted in values_dropped, so the row
 // is incomplete. So does a path Paths.get on Windows refuses or reads with another file name: a
 // colon, a backslash, a segment ending in a space, a leading //, or a file: drive with no / after
-// it or nothing after its slashes. So does a file:/// path that ends in two slashes once decoded
-// or in %2F, whose file name keeps a / on macOS and Linux and not on Windows. Gradle's
+// it or nothing after its slashes. So does a decoded path that ends in a slash, for any scheme:
+// jar releases 0.1.0 to 0.5.6 and 3.1.0 take an empty name from it and fail on every run. Gradle's
 // java.io.File refuses a file name with a NUL, so that lists no version.
 func TestMavenURLWithoutAFileName(t *testing.T) {
 	for _, url := range []string{"file:///tmp/apache-maven-3.9.6-bin.zip//", "file:///tmp/apache-maven-3.9.6-bin.zip%2F",
 		"file:///tmp/apache-maven-3.9.6-bin.zip%2f/", "file:///tmp/apache-maven-3.9.6-bin.zip/%2F",
-		"file:///tmp/apache-maven-3.9.6-bin.zip///",
+		"file:///tmp/apache-maven-3.9.6-bin.zip///", "file:///tmp/apache-maven-3.9.6-bin.zip/",
+		"file:/tmp/apache-maven-3.9.6-bin.zip//", "https://h.example.com/apache-maven-3.9.6-bin.zip/",
+		"https://h.example.com/apache-maven-3.9.6-bin.zip//", "https://h.example.com/apache-maven-3.9.6-bin.zip%2F",
 		"https://h.example.com/repo:mirror/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com/a%5Capache-maven-3.9.6-bin.zip", "https://h.example.com/a%20/apache-maven-3.9.6-bin.zip",
 		"https://h.example.com//share/apache-maven-3.9.6-bin.zip", "file:///tmp/a*/apache-maven-3.9.6-bin.zip",
@@ -1024,7 +1019,7 @@ func TestRelativeGradleURL(t *testing.T) {
 func TestMvndURLWithoutAFileName(t *testing.T) {
 	for url, dropped := range map[string]int{"https://[::1x]/maven-mvnd-1.0.2-bin.zip": 2,
 		"https://h.example.com/caf%C3%A9/maven-mvnd-1.0.2-bin.zip": 1, "file:///C:maven-mvnd-1.0.2-bin.zip": 1,
-		"file:///tmp/maven-mvnd-1.0.2-bin.zip//": 1} {
+		"file:///tmp/maven-mvnd-1.0.2-bin.zip//": 1, "https://h.example.com/maven-mvnd-1.0.2-bin.zip/": 1} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		codes := findingCodes(parsedFile)
 		if entry := parsedFile.Value.entry; entry.Version != "" || codes[warnValuesDropped] != dropped ||
@@ -1035,12 +1030,12 @@ func TestMvndURLWithoutAFileName(t *testing.T) {
 }
 
 // TestMavenToolTheReadersChooseDifferently: the scripts choose mvnd by the URL's text past its
-// last /, and the jar by its decoded file name, so an escaped or trailing mvnd name lists no tool
-// version or name and is counted in maven_wrapper_readers_differ. The row is still listed, with
+// last /, and the jar by its decoded file name, so an escaped mvnd name, or one in a query, lists
+// no tool version or name and is counted in maven_wrapper_readers_differ. The row is still listed, with
 // the tool column empty, as either tool may run.
 func TestMavenToolTheReadersChooseDifferently(t *testing.T) {
 	for _, url := range []string{"https://h.example.com/%6Daven-mvnd-1.0.2-bin.zip",
-		"https://h.example.com/maven-mvnd-1.0.2-bin.zip/", "https://h.example.com/a.zip?x=/maven-mvnd-1.0.2-bin.zip"} {
+		"https://h.example.com/a.zip?x=/maven-mvnd-1.0.2-bin.zip"} {
 		parsedFile := parseMaven([]byte("distributionUrl=" + url + "\n"))
 		entry := parsedFile.Value.entry
 		if !entry.Listed() || entry.Version != "" ||
