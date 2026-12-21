@@ -636,6 +636,9 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
+		if powerShellComment(line) {
+			continue
+		}
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
 		if !hasEquals || !asciiEqualFold(powerShellTrim(name, ansi), keyDistributionURL) &&
 			!(ansi && ansiMayBeKey(name, keyDistributionURL)) {
@@ -1020,7 +1023,8 @@ func decodeUTF32(data []byte, order binary.ByteOrder) []byte {
 // PowerShell decodes, which the other readers read as ISO-8859-1 or bytes, any line setting the
 // key makes it not plain, and so does javaSet, the jar setting it, since bytes the jar reads as
 // an ASCII line PowerShell decodes as other characters or as part of a comment. In a file read in
-// the ANSI code page, so does a line whose name ansiMayBeKey reports.
+// the ANSI code page, so does a line whose name ansiMayBeKey reports. A comment line, which
+// powerShellComment reports, is skipped, as every reader reads it as a comment or another name.
 func powerShellPlain(data []byte, key string, javaSet bool) bool {
 	if text, transcoded := powerShellText(data); transcoded {
 		if javaSet {
@@ -1044,6 +1048,9 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 		if first {
 			read = bytes.TrimPrefix(line, utf8BOM)
 		}
+		if powerShellComment(read) {
+			continue
+		}
 		name, _, hasEquals := bytes.Cut(read, []byte("="))
 		if !asciiEqualFold(powerShellTrim(name, ansi), key) {
 			if ansi && ansiMayBeKey(name, key) {
@@ -1058,6 +1065,15 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 		}
 	}
 	return count <= 1
+}
+
+// powerShellComment reports whether ConvertFrom-StringData skips line as a comment in every
+// decoding: its first byte other than ASCII whitespace is #. It skips a line whose trimmed text
+// starts with #, and ASCII whitespace and # are single-byte characters in UTF-8 and in every
+// Windows ANSI code page, so each decoding trims to the # (ConvertFrom-StringData.cs).
+func powerShellComment(line []byte) bool {
+	trimmed := bytes.TrimLeft(line, " \t\n\v\f\r")
+	return len(trimmed) > 0 && trimmed[0] == '#'
 }
 
 // powerShellFindsValue reports whether ConvertFrom-StringData, as only-mvnw.cmd runs it, reads a

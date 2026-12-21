@@ -533,6 +533,22 @@ func TestMavenCredentialOnlyDoubleByteReads(t *testing.T) {
 	}
 }
 
+// TestPowerShellCommentWithTheKey: ConvertFrom-StringData skips a line whose trimmed text starts
+// with #, in every decoding, so a comment with a byte outside ASCII and the key's name in a file
+// with no byte order mark neither makes the readers differ nor sets the credential column.
+func TestPowerShellCommentWithTheKey(t *testing.T) {
+	plain := parseMaven([]byte("# Caf\xe9: distributionUrl = official\ndistributionUrl=" + mavenURL + "\n"))
+	if plain.Unusable || plain.Value.entry.Version != "3.9.6" ||
+		plain.Value.entry.Host != "repo.maven.apache.org" || len(plain.Findings) != 0 {
+		t.Errorf("comment above the key: got %+v, findings %v", plain.Value.entry, plain.Findings)
+	}
+	comment := parseMaven([]byte(" \t# Caf\xe9 distributionUrl=https://user:pass@corp.example.com/a.zip\n" +
+		"distributionUrl=" + mavenURL + "\n"))
+	if comment.Unusable || comment.Value.entry.URLCredential || comment.Value.entry.Version != "3.9.6" {
+		t.Errorf("credential in a comment: got %+v, findings %v", comment.Value.entry, comment.Findings)
+	}
+}
+
 // TestMavenParseAllocations bounds what parsing a Maven file at the size cap allocates when its
 // readers disagree, which reads every line for PowerShell and checks the whole file for the
 // credential column. pkg/redact's passes over the whole file take most of the bound.
