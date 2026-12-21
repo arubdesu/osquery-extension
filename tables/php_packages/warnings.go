@@ -79,7 +79,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"install record is not read and none of its packages are listed",
 	warnHomeUndecided: "this account has both .composer and .config/composer, or only " +
 		".config/composer, and which one Composer uses depends on XDG_ variables in its " +
-		"environment, so each of the two that is there is listed, no plugin_allowed is reported " +
+		"environment or on a .config/composer this scan could not open, so each of the two " +
+		"that is there is listed, no plugin_allowed is reported " +
 		"and the packages are listed as incomplete",
 	warnHomeUnread: "this Composer home could not be opened, is a symbolic link this scan does " +
 		"not follow, or is stored with a cloud storage provider or on a network or userspace " +

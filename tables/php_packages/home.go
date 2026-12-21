@@ -18,8 +18,9 @@ import (
 // XDG layout when any environment variable starting with `XDG_` is set or `/etc/xdg` is a
 // directory (Factory::getHomeDir and Factory::useXdg in src/Composer/Factory.php at 2.11.4). The
 // account's environment is not visible here, so `$COMPOSER_HOME` and `$XDG_CONFIG_HOME` are not
-// known and only the default directories are read, and when `/etc/xdg` is not a directory and
-// `.config/composer` exists, which of the two Composer uses is undecided.
+// known and only the default directories are read. When `/etc/xdg` is not a directory and
+// `.config/composer` exists, or `/etc/xdg` is a directory and `.config/composer` is there but was
+// not read while `.composer` exists, which of the two Composer uses is undecided.
 
 // The Composer home directories read in a home on macOS and Linux, relative to it.
 var (
@@ -424,18 +425,27 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 			return state
 		}
 		state.dirs = append(state.dirs, dir)
-		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && useXDG() {
+		if runtime.GOOS == "windows" || rel == xdgComposerDir && dir.exists && !dir.unread && useXDG() {
 			// Composer uses this home and never looks at .composer (Factory::getHomeDir at
 			// 2.11.4), so a stop while reading it cannot discard this one.
 			state.layer, state.findings, state.unsure = homeLayerOf(dir), dir.findings(), dir.unsure()
 			return state
 		}
 	}
+	// getHomeDir takes the first of the two that is_dir finds, and .config/composer when it finds
+	// neither (Factory.php:91-98 at 2.11.4). A .config/composer that is there and was not read,
+	// such as a symbolic link or one below a linked .config, may be one is_dir finds or not: it
+	// follows a link to a directory, and fails on a link whose target is gone or is not a directory.
+	// So with /etc/xdg a directory, that .config/composer is the home when .composer is not
+	// there, and which of the two Composer uses is undecided when it is.
 	xdg, dot := state.dirs[0], state.dirs[1]
 	switch {
-	case !xdg.exists || useXDG():
+	case !xdg.exists:
 		state.dirs = state.dirs[1:]
 		state.layer, state.findings, state.unsure = homeLayerOf(dot), dot.findings(), dot.unsure()
+	case !dot.exists && useXDG():
+		state.dirs = state.dirs[:1]
+		state.layer, state.findings, state.unsure = homeLayerOf(xdg), xdg.findings(), xdg.unsure()
 	default:
 		state.undecided, state.unsure = true, true
 		state.layer = agreeingLayer(homeLayerOf(xdg), homeLayerOf(dot))

@@ -2193,7 +2193,50 @@ func TestADecidedComposerHomeListsOnlyItself(t *testing.T) {
 	}
 }
 
-// TestACraftedValueNeverReachesAColumn: a credential in a URL, an unmodeled source type and values
+// TestAnUnreadXDGHomeLeavesTheChoiceUndecided: with /etc/xdg a directory, a .config/composer that
+// is a symbolic link is not read, and Composer's is_dir may not find it, as for a link whose
+// target is gone, and then takes .composer. So .composer's global install is listed, its plugin's
+// plugin_allowed withheld and counted beside php_composer_home_undecided. Without .composer,
+// Composer uses .config/composer whatever is_dir says, so nothing else is listed.
+func TestAnUnreadXDGHomeLeavesTheChoiceUndecided(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	claudeList(t, home)
+	if err := os.MkdirAll(filepath.Join(home, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(home, xdgComposerDir)); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, manifestFile), allowInstallers)
+	withSystemXDG(t, true)
+	rows, err := generate(context.Background(), table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packages(rows); len(got) != 1 ||
+		got[0] != "composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/ complete=0" ||
+		!hasWarning(rows, installedDefaultFile, warnValuesDropped) ||
+		!hasWarning(rows, "", warnHomeUndecided) || !hasWarning(rows, "", warnHomeUnread) {
+		t.Errorf("packages = %v, warnings %v", got, warnings(rows))
+	}
+	if err := os.RemoveAll(filepath.Join(home, dotComposerDir)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = generate(context.Background(), table.QueryContext{}, roster(map[string]string{"alice": home}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := warnings(rows); len(got) != 1 || !hasWarning(rows, "", warnHomeUnread) {
+		t.Errorf("without .composer: warnings %v", got)
+	}
+}
+
+// TestACraftedValueNeverReachesAColumn:a credential in a URL, an unmodeled source type and values
 // outside their grammar are dropped and counted, and the package is still listed.
 func TestACraftedValueNeverReachesAColumn(t *testing.T) {
 	token := "ghp_" + strings.Repeat("A1b2", 9)
