@@ -1164,17 +1164,38 @@ func TestMavenCoreJarWithALineFeed(t *testing.T) {
 // version unreported. A boot entry is any name that starts with plexus-classworlds- in any case,
 // as mvn.cmd takes any such file, U+017F for s included. A stock distribution, with other jars in lib and boot and only
 // README.txt files, simplelogger.properties and plexus-classworlds.license beside them, and a
-// .JAR name in lib, which Maven does not load, keep it.
+// .JAR name in lib, which Maven does not load, keep it, and so does a manifest without
+// Class-Path. A jar whose manifest has Class-Path, in any case, or that has META-INF/INDEX.LIST
+// may add a jar with a copy, so it leaves the version unreported as well.
 func TestMavenClassPathCopies(t *testing.T) {
 	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
 	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
+	jarOf := func(entries ...string) string {
+		var buffer bytes.Buffer
+		archive := zip.NewWriter(&buffer)
+		for index := 0; index+1 < len(entries); index += 2 {
+			file, err := archive.Create(entries[index])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write([]byte(entries[index+1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.String()
+	}
 	layout := map[string]string{}
 	stock := func(hash string) string {
 		home := m + hash + "/apache-maven-3.9.6/"
 		layout[m+hash+"/apache-maven-3.9.6-bin.zip"] = "zip"
 		layout[home+"lib/maven-core-3.9.6.jar"] = jarWith(t, mavenBuildEntry, "version=3.9.6\n")
 		layout[home+"lib/maven-embedder-3.9.6.jar"] = jarWith(t, "org/apache/maven/cli/MavenCli.class", "class")
-		layout[home+"lib/guava-33.2.1-jre.jar"] = jarWith(t, "com/google/common/base/Strings.class", "class")
+		layout[home+"lib/guava-33.2.1-jre.jar"] = jarOf("META-INF/MANIFEST.MF",
+			"Manifest-Version: 1.0\r\nBundle-SymbolicName: com.google.guava\r\n",
+			"com/google/common/base/Strings.class", "class")
 		layout[home+"lib/jansi-native/README.txt"] = "native"
 		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
 		layout[home+"boot/plexus-classworlds-2.9.0.jar"] = jarWith(t, "org/codehaus/plexus/classworlds/launcher/Launcher.class", "class")
@@ -1197,14 +1218,20 @@ func TestMavenClassPathCopies(t *testing.T) {
 	layout[stock("adadadad")+"boot/plexus-classworlds-2.9.0.jar"] = copyJar
 	layout[stock("bebebebe")+"boot/PLEXUS-CLASSWORLDS-2.8.0.jar.bak"] = "not a zip"
 	layout[stock("cfcfcfcf")+"boot/plexu\u017f-classworlds-2.8.0.jar"] = copyJar
+	layout[stock("d0d0d0d0")+"lib/corp.jar"] = jarOf("META-INF/MANIFEST.MF",
+		"Manifest-Version: 1.0\r\nclass-path: corp/build.jar\r\n")
+	layout[stock("e1e1e1e1")+"lib/ext/corp.jar"] = jarOf("META-INF/INDEX.LIST", "JarIndex-Version: 1.0\r\n")
+	layout[stock("f2f2f2f2")+"boot/plexus-classworlds-2.9.0.jar"] = jarOf("meta-inf/Manifest.MF",
+		"Manifest-Version: 1.0\r\nCLASS-PATH: ../lib/corp/build.jar\r\n")
 	got, warns := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete")
 	want := []string{"1a1a1a1a 3.9.6 1", "2b2b2b2b  0", "3c3c3c3c  0", "4d4d4d4d  0", "5e5e5e5e  0", "6f6f6f6f  0",
-		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1", "adadadad  0", "bebebebe  0", "cfcfcfcf  0"}
+		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1", "adadadad  0", "bebebebe  0", "cfcfcfcf  0",
+		"d0d0d0d0  0", "e1e1e1e1  0", "f2f2f2f2  0"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=10]") {
-		t.Errorf("warnings = %q, want distribution_install_undecided counting ten distributions", warns)
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=13]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting thirteen distributions", warns)
 	}
 	// The stock distribution's jars past the read cap leave its version unreported.
 	saved := maxClassPathBytes

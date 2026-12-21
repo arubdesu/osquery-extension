@@ -46,6 +46,7 @@ const (
 	gradleReceiptEntry = "org/gradle/build-receipt.properties"
 	mavenBuildEntry    = "org/apache/maven/messages/build.properties"
 	versionedPrefix    = "META-INF/versions/"
+	metaInfPrefix      = "META-INF/"
 )
 
 var (
@@ -303,12 +304,13 @@ const mavenLauncherPrefix = "plexus-classworlds-"
 // CLIReportingUtils.getBuildProperties reads the first copy of
 // org/apache/maven/messages/build.properties on that class path, so a copy in any other entry can
 // state the version Maven reports. Every boot entry whose name starts with mavenLauncherPrefix in
-// any case must be a jar jarEntry reads whose central directory has no such entry. conf/logging
-// must be a directory with no such file, compared in any case, as a regular file there is loaded
-// as a jar and a case-insensitive filesystem finds the file in any case. Every other *.jar must
-// be a jar jarEntry reads whose central directory has no such entry. A listing that fails or is
-// cut short, a jar it cannot read, and reading more than maxClassPathBytes of jars leave the
-// version undecided, and so does a stop, which the query is checked for before each listing.
+// any case must be a jar jarEntry reads whose central directory has no such entry and that adds
+// no class path entries (jarAddsClassPath). conf/logging must be a directory with no such file,
+// compared in any case, as a regular file there is loaded as a jar and a case-insensitive
+// filesystem finds the file in any case. Every other *.jar must be such a jar as well. A listing
+// that fails or is cut short, a jar it cannot read, and reading more than maxClassPathBytes of
+// jars and manifests leave the version undecided, and so does a stop, which the query is checked
+// for before each listing.
 func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
 	budget := maxClassPathBytes
 	boot := filepath.Join(distRel, "boot")
@@ -357,8 +359,8 @@ func (scan *folderScan) classPathNames(dirRel string) (names []string, ok bool) 
 	return names, err == nil && !truncated
 }
 
-// jarsClear reports whether no *.jar in dirRel other than skip has build.properties, each jar
-// read in full from what is left of budget.
+// jarsClear reports whether every *.jar in dirRel other than skip is one classPathJarsClear
+// accepts.
 func (scan *folderScan) jarsClear(dirRel string, names []string, skip string, budget *int64) bool {
 	var jars []string
 	for _, name := range names {
@@ -369,17 +371,70 @@ func (scan *folderScan) jarsClear(dirRel string, names []string, skip string, bu
 	return scan.classPathJarsClear(dirRel, jars, budget)
 }
 
-// classPathJarsClear reports whether each of names in dirRel is a jar with no build.properties,
-// each read in full from what is left of budget.
+// classPathJarsClear reports whether each of names in dirRel is a jar with no build.properties
+// that adds nothing to the class path (jarAddsClassPath), each read in full, and its manifest
+// read, from what is left of budget.
 func (scan *folderScan) classPathJarsClear(dirRel string, names []string, budget *int64) bool {
 	for _, name := range names {
-		_, size, found, read := scan.jarEntryWithin(dirRel, name, mavenBuildEntry, min(maxJarSize, *budget))
+		archive, size, opened := scan.openJar(dirRel, name, min(maxJarSize, *budget))
 		*budget -= size
-		if !read || found {
+		if !opened {
+			return false
+		}
+		if _, found, read := jarEntryIn(archive, mavenBuildEntry); !read || found ||
+			jarAddsClassPath(archive, budget) {
 			return false
 		}
 	}
 	return true
+}
+
+// jarAddsClassPath reports whether an opened jar on Maven's class path may add other entries to
+// it, which the class loader searches before the jars after it, so a copy of build.properties
+// there can come before maven-core's. URLClassPath opens the jars a manifest's Class-Path
+// attribute names (JarLoader.getClassPath at jdk-21-ga), and Java 8 also searches the jars a
+// META-INF/INDEX.LIST names (JarLoader.getResource in jdk8u). JarFile takes as the manifest
+// META-INF/MANIFEST.MF, else the first name that starts with META-INF/ in ASCII in any case and
+// upper-cases to that name (getManEntry), so a manifest is any such name in ASCII in any case,
+// with or without a / after it, which ZipFile.getEntry also returns. Such a manifest that
+// mentions class-path in ASCII in any case, or that is larger than maxReceiptBytes or than what
+// is left of budget, an INDEX.LIST in any case, and a name in META-INF/ with a byte outside ASCII
+// and no other /, which toUpperCase can make MANIFEST.MF, add entries. The manifest bytes read
+// are taken from budget.
+func jarAddsClassPath(archive *zip.Reader, budget *int64) bool {
+	for _, file := range archive.File {
+		// No character outside ASCII folds to a letter of META-INF/, so EqualFold compares it in
+		// ASCII, and INDEX.LIST and MANIFEST.MF are compared once the rest is known to be ASCII.
+		if len(file.Name) <= len(metaInfPrefix) || !strings.EqualFold(file.Name[:len(metaInfPrefix)], metaInfPrefix) {
+			continue
+		}
+		name := strings.TrimSuffix(file.Name[len(metaInfPrefix):], "/")
+		if strings.Contains(name, "/") {
+			continue
+		}
+		if strings.IndexFunc(name, func(char rune) bool { return char >= utf8.RuneSelf }) >= 0 ||
+			strings.EqualFold(name, "INDEX.LIST") {
+			return true
+		}
+		if strings.EqualFold(name, "MANIFEST.MF") {
+			manifest, read := readEntry(file, min(maxReceiptBytes, *budget))
+			*budget -= int64(len(manifest))
+			if !read || containsFold(manifest, "class-path") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// containsFold reports whether text contains word, an ASCII word, with its letters in any case.
+func containsFold(text []byte, word string) bool {
+	for start := 0; start+len(word) <= len(text); start++ {
+		if asciiEqualFold(text[start:start+len(word)], word) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasPrefixFold reports whether text starts with prefix under Unicode simple case folding, rune
@@ -430,52 +485,78 @@ func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, fo
 // jarEntryWithin is jarEntry for a jar of at most maxSize bytes, and size is the bytes read.
 func (scan *folderScan) jarEntryWithin(dirRel, jar, entryName string, maxSize int64) (data []byte, size int64,
 	found, read bool) {
+	archive, size, opened := scan.openJar(dirRel, jar, maxSize)
+	if !opened {
+		return nil, size, false, false
+	}
+	data, found, read = jarEntryIn(archive, entryName)
+	return data, size, found, read
+}
+
+// openJar reads a jar in dirRel of at most maxSize bytes in full and opens it as a zip. size is
+// the bytes read, and opened is false when the query stopped, the jar could not be read or is not
+// a zip, or an entry has metadata javaRefusesEntry reports.
+func (scan *folderScan) openJar(dirRel, jar string, maxSize int64) (archive *zip.Reader, size int64, opened bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
-		return nil, 0, false, false
+		return nil, 0, false
 	}
 	raw, err := fsscan.ReadProjectFile(scan.scope.Home, dirRel, jar, seams.ReadOpts(maxSize, scan.scope.Owner))
 	if err != nil {
-		return nil, 0, false, false
+		return nil, 0, false
 	}
 	size = int64(len(raw))
-	archive, err := zip.NewReader(bytes.NewReader(raw), size)
+	archive, err = zip.NewReader(bytes.NewReader(raw), size)
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
-		return nil, size, false, false
+		return nil, size, false
 	}
-	var entry *zip.File
 	for _, file := range archive.File {
 		if javaRefusesEntry(file) {
-			return nil, size, false, false
+			return nil, size, false
 		}
+	}
+	return archive, size, true
+}
+
+// jarEntryIn reads one entry of an opened jar as jarEntry describes.
+func jarEntryIn(archive *zip.Reader, entryName string) (data []byte, found, read bool) {
+	var entry *zip.File
+	for _, file := range archive.File {
 		name := strings.TrimSuffix(file.Name, "/")
 		if len(name) > len(versionedPrefix) && strings.EqualFold(name[:len(versionedPrefix)], versionedPrefix) &&
 			strings.HasSuffix(name, "/"+entryName) || file.Name == entryName+"/" {
-			return nil, size, false, false
+			return nil, false, false
 		}
 		if file.Name != entryName {
 			continue
 		}
 		if entry != nil {
-			return nil, size, false, false
+			return nil, false, false
 		}
 		entry = file
 	}
 	if entry == nil {
-		return nil, size, false, true
+		return nil, false, true
 	}
-	if entry.UncompressedSize64 > maxReceiptBytes {
-		return nil, size, false, false
+	data, read = readEntry(entry, maxReceiptBytes)
+	return data, read, read
+}
+
+// readEntry reads a zip entry of at most limit bytes. read is false when it is larger or cannot
+// be read.
+func readEntry(entry *zip.File, limit int64) (data []byte, read bool) {
+	if entry.UncompressedSize64 > uint64(limit) {
+		return nil, false
 	}
 	reader, err := entry.Open()
 	if err != nil {
-		return nil, size, false, false
+		return nil, false
 	}
 	defer func() { _ = reader.Close() }()
-	data, err = io.ReadAll(io.LimitReader(reader, maxReceiptBytes+1))
-	if err != nil || len(data) > maxReceiptBytes {
-		return nil, size, false, false
+	data, err = io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, false
 	}
-	return data, size, true, true
+	return data, true
 }
 
 // javaRefusesEntry reports whether Java refuses a jar for the metadata of file, one entry of its
