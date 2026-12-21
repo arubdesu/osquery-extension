@@ -516,6 +516,74 @@ func TestUVCompetingRootsCounted(t *testing.T) {
 	}
 }
 
+// TestUVStructArrays: uv's serde derive reads a struct with no flattened field from an array too,
+// field by field, so an empty `[manifest]` or `metadata` array is the default, a struct whose first
+// element is a table or whose required field is missing is refused, a manifest, sdist or wheel in
+// another array form is python_lockfile_form_unmodeled, and a struct read only to check it is
+// counted in values_unchecked.
+func TestUVStructArrays(t *testing.T) {
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+		"dependencies = [{ name = \"demo\" }]\n\n"
+	demo := uvRegistry("demo", "1.0")
+	withKey := func(line string) string {
+		return strings.Replace(demo, "source = {", line+"\nsource = {", 1)
+	}
+	wheel := `"https://files.pythonhosted.org/demo-1.0-py3-none-any.whl", "demo-1.0-py3-none-any.whl", ` +
+		`"demo-1.0-py3-none-any.whl", "` + wheelHash + `", 1, "2024-01-01T00:00:00Z"`
+	sdist := `"https://files.pythonhosted.org/demo.tar.gz", "demo.tar.gz", "` + sdistHash +
+		`", 1, "2024-01-01T00:00:00Z"`
+	for name, testCase := range map[string]struct{ header, demo, want string }{
+		"empty manifest":         {"manifest = []\n\n", demo, "read"},
+		"manifest of a table":    {"manifest = [{ members = [] }]\n\n", demo, "malformed"},
+		"manifest of members":    {"manifest = [[\"app\"]]\n\n", demo, "unmodeled"},
+		"empty metadata":         {"", withKey("metadata = []"), "read"},
+		"metadata of a table":    {"", withKey("metadata = [{}]"), "malformed"},
+		"metadata of a list":     {"", withKey(`metadata = [[{ name = "idna" }]]`), "unchecked"},
+		"empty sdist":            {"", strings.Replace(demo, "sdist = {", "sdist = []\nnote = {", 1), "malformed"},
+		"sdist of fields":        {"", strings.Replace(demo, "sdist = {", "sdist = ["+sdist+"]\nnote = {", 1), "unmodeled"},
+		"empty wheel":            {"", strings.Replace(demo, "wheels = [{", "wheels = [[], {", 1), "malformed"},
+		"wheel of fields":        {"", strings.Replace(demo, "wheels = [{", "wheels = [["+wheel+"], {", 1), "unmodeled"},
+		"conflict item list":     {`conflicts = [[["demo"], { package = "app" }]]` + "\n\n", demo, "unchecked"},
+		"one conflict item list": {`conflicts = [[["demo"]]]` + "\n\n", demo, "malformed"},
+		"empty conflict item":    {`conflicts = [[[], { package = "app" }]]` + "\n\n", demo, "malformed"},
+		"override target list": {"[manifest]\noverrides = [{ package = [\"demo\", \"1.0\"], " +
+			"dependencies = [{ name = \"idna\" }] }]\n\n", demo, "unchecked"},
+		"empty override target": {"[manifest]\noverrides = [{ package = [], " +
+			"dependencies = [{ name = \"idna\" }] }]\n\n", demo, "malformed"},
+		"exclusion target list": {"[manifest]\nexcludes = [{ package = [\"demo\", \"1.0\"], " +
+			"dependencies = [\"idna\"] }]\n\n", demo, "unchecked"},
+		"dependency-metadata list": {"[manifest]\ndependency-metadata = [[\"demo\", \"1.0\", [], " +
+			"\">=3\"]]\n\n", demo, "unchecked"},
+		"empty dependency-metadata": {"[manifest]\ndependency-metadata = [[]]\n\n", demo, "malformed"},
+		"requirement conflict list": {"[manifest]\nconstraints = [{ name = \"demo\", " +
+			"conflict = [\"demo\", \"x\"] }]\n\n", demo, "unchecked"},
+		"empty requirement conflict": {"[manifest]\nconstraints = [{ name = \"demo\", " +
+			"conflict = [] }]\n\n", demo, "malformed"},
+	} {
+		parsed := parseFile(uvLockFile, []byte(uvLock(testCase.header, root, testCase.demo)))
+		got := "read"
+		switch {
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == "python_lockfile_form_unmodeled":
+			got = "unmodeled"
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == warnLockfileMalformed:
+			got = "malformed"
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == warnValuesUnchecked:
+			got = "unchecked"
+		case len(parsed.Findings) > 0:
+			got = fmt.Sprint(parsed.Findings)
+		}
+		if got != testCase.want {
+			t.Errorf("%s: %s, want %s", name, got, testCase.want)
+			continue
+		}
+		entry, listed := byName(parsed.Value.parseResult)["demo@1.0"]
+		if (got == "read" || got == "unchecked") && (!listed || entry.Relationship != relationshipDirectRoot ||
+			entry.DependencyType != dependencyTypeProd || entry.Host != "pypi.org") {
+			t.Errorf("%s: demo %+v (listed %v), want direct_root, prod, pypi.org", name, entry, listed)
+		}
+	}
+}
+
 // TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
 // unsure only when a git package of its name and version exists, as no spelling of a git URL
 // names a registry package.

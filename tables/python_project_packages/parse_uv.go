@@ -66,6 +66,10 @@ type uvPackage struct {
 	// column, and artifactsDecided is false when this table does not decide it (uvArtifacts).
 	artifactKinds    artifactKinds
 	artifactsDecided bool
+	// unmodeled is set when the package's sdist or a wheel is written as an array uv may read
+	// (uvStructArray), which gives its hashes and artifact kinds in a form this table does not
+	// read.
+	unmodeled bool
 }
 
 // uvSection is one list of dependencies a package or the manifest declares, with the dependency
@@ -102,7 +106,8 @@ type uvDependency struct {
 }
 
 // parseUV parses a uv.lock. A file that is not TOML, or whose structure uv's schema refuses, is
-// malformed, and one whose `version` is not 1 is unsupported.
+// malformed, one whose `version` is not 1 is unsupported, and one uv may read with a manifest,
+// sdist or wheel in an array form this table does not read (uvStructArray) is FormUnmodeled.
 func parseUV(data []byte) parseResult {
 	document, meta, refused, ok := decodeTOMLKeys(data, uvTOML)
 	if !ok {
@@ -154,6 +159,17 @@ func parseUV(data []byte) parseResult {
 	if len(previews) > 0 {
 		unchecked++
 	}
+	// uv reads `[manifest]` written as an array too (uvStructArray): an empty one as no manifest,
+	// and another one in a form this table does not read, whose members and declarations decide
+	// which packages are the project's own and how each one is declared.
+	unmodeled := false
+	switch uvStructArray(document["manifest"]) {
+	case uvArrayEmpty:
+		delete(document, "manifest")
+	case uvArrayUnmodeled:
+		unmodeled = true
+		delete(document, "manifest")
+	}
 	if !uvLockNames(document, &unchecked) {
 		return malformed
 	}
@@ -173,6 +189,7 @@ func parseUV(data []byte) parseResult {
 		}
 		packages = append(packages, read)
 		unchecked += read.unchecked
+		unmodeled = unmodeled || read.unmodeled
 	}
 	resolver := newUVResolver(packages)
 	// A git URL outside the allowlist (uvGitKey) may name a package in another spelling,
@@ -188,6 +205,11 @@ func parseUV(data []byte) parseResult {
 		case checked == uvCheckUnsure || uvGitTwin(packages, resolver):
 			unchecked++
 		}
+	}
+	// A file uv refuses for another reason is malformed, and one it may read with a value in a
+	// form this table does not read lists nothing.
+	if unmodeled {
+		return parseResult{FormUnmodeled: true}
 	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
 	listUVPackages(gathered, packages, manifestSections, members, resolver, !budget.spent)
@@ -931,7 +953,13 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			read.unchecked++
 		}
 	}
-	if sdist, present := table["sdist"]; present {
+	// uv reads an sdist or a wheel written as an array too (uvStructArray), which this table does
+	// not read, so the package's hashes and artifact kinds are not known.
+	sdist, present := table["sdist"]
+	if present && uvStructArray(sdist) == uvArrayUnmodeled {
+		read.unmodeled, present = true, false
+	}
+	if present {
 		fields, ok := sdist.(map[string]any)
 		if !ok {
 			return read, false
@@ -952,9 +980,12 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			read.unchecked++
 		}
 	}
-	wheels, ok := tomlscan.TableList(table["wheels"])
+	wheels, arrays, ok := uvStructTables(table["wheels"])
 	if !ok {
 		return read, false
+	}
+	if arrays > 0 {
+		read.unmodeled = true
 	}
 	hashRule, needsHash := uvWheelHashRule(read.sourceKind, read.sourceValue)
 	// The locked version is normalized once, as a long one can equal many short wheel versions.
@@ -991,9 +1022,9 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 			return read, false
 		}
 	}
-	// A present sdist entry is a table, as checked above.
-	sdist, _ := table["sdist"].(map[string]any)
-	read.artifactKinds, read.artifactsDecided = uvArtifacts(read, sdist, wheels)
+	// A present sdist entry is a table or an array, as checked above.
+	sdistTable, _ := sdist.(map[string]any)
+	read.artifactKinds, read.artifactsDecided = uvArtifacts(read, sdistTable, wheels)
 	dependencies, ok := readUVDependencies(table["dependencies"], false, budget, &read.unchecked)
 	if !ok {
 		return read, false
@@ -1227,7 +1258,7 @@ func uvDistExtension(path string, backslashSeparates bool) (bool, bool) {
 // `conflicts` items, the `[options]` per-package settings and the `[manifest]` default groups,
 // group settings, constraints, overrides, exclusions, build constraints and dependency metadata.
 func uvLockNames(document map[string]any, unchecked *int) bool {
-	if value, present := document["conflicts"]; present && !uvConflicts(value) {
+	if value, present := document["conflicts"]; present && !uvConflicts(value, unchecked) {
 		return false
 	}
 	for _, key := range []string{"resolution-markers", "supported-markers", "required-markers"} {
@@ -1287,7 +1318,7 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 		// when it fails as both.
 		table, ok := entry.(map[string]any)
 		listed := func(value any) bool { return uvRequirementList(value, unchecked) }
-		if !ok || (!uvRequirementNames(table, unchecked) && !uvScoped(table, listed)) {
+		if !ok || (!uvRequirementNames(table, unchecked) && !uvScoped(table, listed, unchecked)) {
 			return false
 		}
 	}
@@ -1300,15 +1331,17 @@ func uvLockNames(document map[string]any, unchecked *int) bool {
 		// (`ExcludeDependency` in crates/uv-configuration/src/excludes.rs).
 		name, isName := entry.(string)
 		table, isTable := entry.(map[string]any)
-		if (isName && !nameRe.MatchString(name)) || (isTable && !uvScoped(table, uvNames)) ||
+		if (isName && !nameRe.MatchString(name)) || (isTable && !uvScoped(table, uvNames, unchecked)) ||
 			(!isName && !isTable) {
 			return false
 		}
 	}
-	metadata, ok := tomlscan.TableList(manifest["dependency-metadata"])
+	// An entry written as an array, which uv also reads (uvStructArray), is counted.
+	metadata, arrays, ok := uvStructTables(manifest["dependency-metadata"])
 	if !ok {
 		return false
 	}
+	*unchecked += arrays
 	for _, static := range metadata {
 		// `StaticMetadata` in crates/uv-distribution-types/src/dependency_metadata.rs, with
 		// `deny_unknown_fields`, `provides-extras` an alias of `provides-extra`, which serde
@@ -1368,6 +1401,75 @@ func uvList(value any) ([]any, bool) {
 	return nil, false
 }
 
+// uvArrayForm is how uv reads a value written as a TOML array where its schema has a struct that
+// serde's derive also reads from a sequence, each element as the next field in declaration order
+// (`visit_seq` in serde_derive 1.0.229's `de/struct_.rs`, which the toml crate 1.1.8's
+// `ArrayDeserializer` and serde's `ContentDeserializer` call for an array): `ResolverManifest`,
+// `PackageMetadataWire`, an sdist's fields, `WheelWire`, `ConflictItemWire`, `StaticMetadata`
+// and a package override's or exclusion's target. A struct with a flattened field or in an
+// untagged enum, such as `PackageWire`, `DependencyWire`, `SourceWire`, `Requirement` and
+// `ResolverOptionsWire`, has no `visit_seq`, so uv refuses an array there.
+type uvArrayForm int
+
+const (
+	// uvArrayNone is a value that is not an array.
+	uvArrayNone uvArrayForm = iota
+	// uvArrayEmpty is an empty array, every field missing, which serde fills with each field's
+	// default and refuses for a field with none.
+	uvArrayEmpty
+	// uvArrayRefused is an array whose first element is a table, which the first field of none
+	// of those structs reads.
+	uvArrayRefused
+	// uvArrayUnmodeled is any other array, which this table does not read field by field.
+	uvArrayUnmodeled
+)
+
+// uvStructArray returns how uv reads a value where its schema has a struct it also reads from an
+// array (uvArrayForm).
+func uvStructArray(value any) uvArrayForm {
+	switch typed := value.(type) {
+	case []map[string]any:
+		if len(typed) == 0 {
+			return uvArrayEmpty
+		}
+		return uvArrayRefused
+	case []any:
+		if len(typed) == 0 {
+			return uvArrayEmpty
+		}
+		if _, isTable := typed[0].(map[string]any); isTable {
+			return uvArrayRefused
+		}
+		return uvArrayUnmodeled
+	}
+	return uvArrayNone
+}
+
+// uvStructTables returns the tables of a list whose elements are structs uv also reads from an
+// array (uvStructArray), leaving out each element in the form this table does not read, and
+// reports how many it left out and whether every other element is a table.
+func uvStructTables(value any) ([]map[string]any, int, bool) {
+	list, isList := value.([]any)
+	arrays := 0
+	for _, element := range list {
+		if uvStructArray(element) == uvArrayUnmodeled {
+			arrays++
+		}
+	}
+	if !isList || arrays == 0 {
+		tables, ok := tomlscan.TableList(value)
+		return tables, 0, ok
+	}
+	kept := make([]any, 0, len(list)-arrays)
+	for _, element := range list {
+		if uvStructArray(element) != uvArrayUnmodeled {
+			kept = append(kept, element)
+		}
+	}
+	tables, ok := tomlscan.TableList(kept)
+	return tables, arrays, ok
+}
+
 // uvPackageNames reports whether a package's names that the table does not otherwise read are
 // ones uv's name grammar accepts: its `[package.metadata]` requirements, extras and groups, its
 // default groups and its group settings (`PackageWire` and `PackageMetadataWire`).
@@ -1377,6 +1479,15 @@ func uvPackageNames(table map[string]any, unchecked *int) bool {
 		return false
 	}
 	value, present := table["metadata"]
+	// uv reads `metadata` written as an array too (uvStructArray), an empty one as no metadata,
+	// and another one is counted.
+	switch uvStructArray(value) {
+	case uvArrayEmpty:
+		return true
+	case uvArrayUnmodeled:
+		*unchecked++
+		return true
+	}
 	if !present {
 		return true
 	}
@@ -1399,14 +1510,15 @@ func uvPackageNames(table map[string]any, unchecked *int) bool {
 // uvConflicts reports whether uv reads a `conflicts` value (`Conflicts`, `ConflictSet` and
 // `ConflictItemWire` in crates/uv-pypi-types/src/conflicts.rs): a list of sets, each a list of at
 // least two different items, each a table with only `package`, `extra` and `group`, a `package`,
-// and not both an `extra` and a `group`, every one of them a name.
-func uvConflicts(value any) bool {
+// and not both an `extra` and a `group`, every one of them a name. An item written as an array,
+// which uv also reads (uvStructArray), is counted in unchecked, and may be any item.
+func uvConflicts(value any, unchecked *int) bool {
 	sets, ok := value.([]any)
 	if !ok {
 		return false
 	}
 	for _, set := range sets {
-		items, ok := tomlscan.TableList(set)
+		items, arrays, ok := uvStructTables(set)
 		if !ok {
 			return false
 		}
@@ -1418,8 +1530,11 @@ func uvConflicts(value any) bool {
 			}
 			distinct[identity] = struct{}{}
 		}
-		if len(distinct) < 2 {
+		if len(distinct)+arrays < 2 {
 			return false
+		}
+		if arrays > 0 {
+			*unchecked++
 		}
 	}
 	return true
@@ -1455,12 +1570,21 @@ func uvConflictItem(item map[string]any) (string, bool) {
 
 // uvScoped reports whether a table is a package-scoped override or exclusion: only `package` and
 // `dependencies`, a `package` table with only a `name`, which is a name, and a `version`, and
-// `dependencies` that the given check accepts.
-func uvScoped(table map[string]any, dependencies func(any) bool) bool {
+// `dependencies` that the given check accepts. A `package` written as an array, which uv also
+// reads (uvStructArray), is counted in unchecked.
+func uvScoped(table map[string]any, dependencies func(any) bool, unchecked *int) bool {
 	for key := range table {
 		if key != "package" && key != "dependencies" {
 			return false
 		}
+	}
+	if uvStructArray(table["package"]) == uvArrayUnmodeled {
+		listed, present := table["dependencies"]
+		if !present || !dependencies(listed) {
+			return false
+		}
+		*unchecked++
+		return true
 	}
 	target, ok := table["package"].(map[string]any)
 	if !ok {
@@ -1588,17 +1712,20 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked, registry bool)
 	if !ok || !indexOK || !uvSpecifiers(specifier) {
 		return false, false, true
 	}
+	// A conflict written as an array, which uv also reads (uvStructArray), is not decided.
+	arrayConflict := false
 	if conflict, present := table["conflict"]; present {
 		item, isTable := conflict.(map[string]any)
-		if _, itemOK := uvConflictItem(item); !isTable || !itemOK {
+		arrayConflict = uvStructArray(conflict) == uvArrayUnmodeled
+		if _, itemOK := uvConflictItem(item); !arrayConflict && (!isTable || !itemOK) {
 			return false, false, true
 		}
 	}
 	if table["index"] == nil {
-		return true, false, true
+		return true, arrayConflict, true
 	}
 	decided, parsed := uvIndexURL(index)
-	return parsed || !decided, !decided, true
+	return parsed || !decided, !decided || arrayConflict, true
 }
 
 // uvIndexURL reports whether this table decides whether rust-url parses a URL, and if so whether

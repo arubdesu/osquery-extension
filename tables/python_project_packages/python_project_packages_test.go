@@ -209,6 +209,8 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 			warnLockfileTooManyValues, 0},
 		{"misread", uvLock(uvRegistry("idna", "3.10")) + "[note]\nalias.package = \"real\"\nalias.\"\" = []\n",
 			warnLockfileMisread, 0},
+		{"form unmodeled", strings.Replace(uvLock(uvRegistry("idna", "3.10")), "\n\n", "\nmanifest = [[\"app\"]]\n\n", 1),
+			warnLockfileFormUnmodeled, 0},
 		{"a dropped package", uvLock(uvRegistry("idna", "3.10"), uvRegistry(strings.Repeat("a", maxNameLen+1), "1.0")),
 			warnEntriesDropped, 1},
 		{"a dropped value", uvLock(uvRegistry("idna", "3.10"),
@@ -506,7 +508,8 @@ func TestEveryWarningHasASentence(t *testing.T) {
 	for _, code := range []warnCode{warnLockfileMalformed, warnLockfileUnsupported,
 		warnLockfileTooManyValues, warnLockfileNumberUnreadable, warnLockfileSyncRefused, warnEntriesTruncated,
 		warnEntriesDropped, warnValuesDropped, warnValuesUnchecked, warnPipfileTooManyValues,
-		warnPipfileNumberUnreadable, warnPipfileRedefinition, warnLockfileMisread, warnPipfileMisread} {
+		warnPipfileNumberUnreadable, warnPipfileRedefinition, warnLockfileMisread, warnPipfileMisread,
+		warnLockfileFormUnmodeled} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}

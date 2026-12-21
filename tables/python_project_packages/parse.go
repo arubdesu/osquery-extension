@@ -96,6 +96,10 @@ type parseResult struct {
 	// of a dotted key, for which the decoder may drop other keys or array elements. Nothing is
 	// listed from it, and it is neither malformed nor past a limit.
 	Misread bool
+	// FormUnmodeled is a file the tool may read that writes a value in a form the tool accepts and
+	// does not write, which this table does not read, such as a uv.lock `[manifest]`, sdist or
+	// wheel written as an array. Nothing is listed from it.
+	FormUnmodeled bool
 	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
 	// tomlscan.MaxValues, tomlscan.MaxDecodeBytes for what the decode would allocate, or
 	// maxJSONDepth.

@@ -122,6 +122,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[projectFile] {
 	case result.Misread:
 		return projectscan.Parsed[projectFile]{Unusable: true,
 			Findings: []projectscan.Warning{{Code: warnLockfileMisread}}}
+	case result.FormUnmodeled:
+		return projectscan.Parsed[projectFile]{Unusable: true,
+			Findings: []projectscan.Warning{{Code: warnLockfileFormUnmodeled}}}
 	}
 	var findings []projectscan.Warning
 	// A Pipfile.lock's truncation and dropped entries are those of the listing buildRows selects.

@@ -19,6 +19,9 @@ const (
 	// warnLockfileMisread is a lock file this scan's decoder reads differently from the tool that
 	// reads it (tomlscan.Refusal.Misread).
 	warnLockfileMisread warnCode = "python_lockfile_misread"
+	// warnLockfileFormUnmodeled is a lock file with a value in a form the tool that reads it
+	// accepts and does not write, which this scan does not read.
+	warnLockfileFormUnmodeled warnCode = "python_lockfile_form_unmodeled"
 	// warnPipfileTooManyValues, warnPipfileNumberUnreadable, warnPipfileRedefinition and
 	// warnPipfileMisread are a Pipfile this scan refused for a limit, a number its decoder
 	// refuses, a key or table defined twice or TOML its decoder reads differently from pipenv,
@@ -59,6 +62,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"of its packages are listed, and the file after that number is not checked",
 	warnLockfileMisread: "this lock file has TOML that this scan's decoder does not read as the " +
 		"tool that reads it does, which may accept it, so none of its packages are listed",
+	warnLockfileFormUnmodeled: "this lock file writes a value in a form the tool that reads it " +
+		"accepts and does not write, such as a uv.lock manifest, sdist or wheel written as an " +
+		"array, which this scan does not read, so none of its packages are listed",
 	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
 		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
 		"Pipfile before it installs, so its packages are listed from the file as read, without the " +
@@ -97,7 +103,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnValuesUnchecked: "values in this lock file, a uv.lock dependency-metadata requirement with " +
 		"a URL, a manifest or metadata requirement whose url or host this table does not decide, " +
 		"two dependency edges to one package with different marker text, a wheel file name with " +
-		"a + in a tag, a tag ending in a dot, a variant label or a version other than the package's, a git, url or " +
+		"a + in a tag, a tag ending in a dot, a variant label or a version other than the package's, a " +
+		"conflict item, package metadata, dependency-metadata entry or override or exclusion target " +
+		"written as an array, a git, url or " +
 		"registry URL outside the URL " +
 		"allowlist, a " +
 		"requires-preview-features list, a resolver option or a Windows path prefix this " +
