@@ -61,10 +61,11 @@ var (
 	// Java's . matches any character but a line terminator, including the one before jar.
 	receiptJars = []receiptJar{receiptJarFor("gradle-base-services"), receiptJarFor("gradle-version-info"),
 		receiptJarFor("gradle-core")}
-	// mavenCoreJarRe is a maven-core jar of any name, a line feed included. Maven loads every
-	// lib/*.jar, matched by prefix and suffix (m2.conf at maven-3.9.11, ConfigurationParser.loadGlob
-	// at plexus-classworlds-2.9.0), so a second such jar is on the class path whatever it contains.
-	mavenCoreJarRe = regexp.MustCompile(`(?s)^maven-core-(.+)\.jar$`)
+	// mavenCoreJarRe is a maven-core jar of any name, a line feed and an empty text after the
+	// prefix included. Maven loads every lib/*.jar, matched by prefix and suffix (m2.conf at
+	// maven-3.9.11, ConfigurationParser.loadGlob at plexus-classworlds-2.9.0), so a second such jar
+	// is on the class path whatever it contains.
+	mavenCoreJarRe = regexp.MustCompile(`(?s)^maven-core-(.*)\.jar$`)
 	// distributionNameRe is the form of a distribution name this table reports.
 	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// jwtHeadRe is a JWT's header and payload, which a name is when removing the extension cut
@@ -243,6 +244,9 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 	}
 	switch {
 	case len(jars) == 0:
+		if !scan.mavenStatesNoVersion(distRel, names) {
+			content.undecided = true
+		}
 		return content
 	case len(jars) > 1:
 		content.undecided = true
@@ -330,6 +334,20 @@ func (scan *folderScan) mavenConfStock(distRel string, budget *int64) bool {
 	return classworldsLinesAre(raw, mavenStockConf)
 }
 
+// mavenStatesNoVersion reports whether a Maven distribution whose lib has no maven-core jar states
+// no version. Maven loads every lib/*.jar whatever its name, so a jar such as maven-core.jar or
+// Maven-Core-3.9.6.jar can hold the build.properties Maven reports. With no bin/m2.conf, no runner
+// starts Maven, as Launcher.mainWithExitCode at plexus-classworlds-2.9.0 opens the file with
+// Files.newInputStream, and otherwise no entry of Maven's class path may hold build.properties
+// (mavenClassPathClear).
+func (scan *folderScan) mavenStatesNoVersion(distRel string, libNames []string) bool {
+	_, found, unsure := scan.probeEntry(filepath.Join(distRel, "bin", "m2.conf"))
+	if scan.stopped || unsure {
+		return false
+	}
+	return !found || scan.mavenClassPathClear(distRel, libNames, "")
+}
+
 // classworldsLinesAre reports whether the lines ConfigurationParser.parse at
 // plexus-classworlds-2.9.0, as at 2.6.0, which Maven 3.9.0 ships, acts on in a configuration are
 // want, in order: each line BufferedReader.readLine returns, ended by CR, LF or CRLF, with
@@ -358,8 +376,8 @@ func classworldsLinesAre(raw []byte, want []string) bool {
 }
 
 // mavenClassPathClear reports whether no entry of Maven's class path other than core, the one
-// maven-core jar in lib, can hold build.properties. bin/m2.conf must be the stock 3.9 one
-// (mavenConfStock). The launcher jar in boot is on the class path of the class loader that is the
+// maven-core jar in lib, or empty when lib has none, can hold build.properties. bin/m2.conf must
+// be the stock 3.9 one (mavenConfStock). The launcher jar in boot is on the class path of the class loader that is the
 // parent of the plexus.core realm (Launcher.mainWithExitCode and Configurator at
 // plexus-classworlds-2.9.0), and ClassRealm.getResource asks that parent first. m2.conf at
 // maven-3.9.11 then loads ${maven.home}/conf/logging, lib/ext/redisson/*.jar,

@@ -1318,6 +1318,47 @@ func TestMavenConf(t *testing.T) {
 	}
 }
 
+// TestMavenCoreJarOtherNames: Maven loads every lib/*.jar whatever its name, so with no
+// maven-core-<version>.jar a jar of another name can hold the build.properties Maven reports.
+// maven-core-.jar is a maven-core jar whose name states no version, so it differs from the version
+// it holds. maven-core.jar or Maven-Core-3.9.6.jar with build.properties, and a bin/m2.conf other
+// than the stock one, leave the version unreported. With no build.properties on the class path, or
+// no bin/m2.conf, without which no runner starts Maven, the row lists no version and stays complete.
+func TestMavenCoreJarOtherNames(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	build := jarWith(t, mavenBuildEntry, "version=3.9.6\n")
+	layout := map[string]string{}
+	dist := func(hash, coreName, conf string) {
+		home := m + hash + "/apache-maven-3.9.6/"
+		layout[m+hash+"/apache-maven-3.9.6-bin.zip"] = "zip"
+		layout[home+"lib/maven-embedder-3.9.6.jar"] = jarWith(t, "org/apache/maven/cli/MavenCli.class", "class")
+		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		if coreName != "" {
+			layout[home+"lib/"+coreName] = build
+		}
+		if conf != "" {
+			layout[home+"bin/m2.conf"] = conf
+		}
+	}
+	dist("1a1a1a1a", "maven-core-.jar", stockM2Conf)
+	dist("2b2b2b2b", "maven-core.jar", stockM2Conf)
+	dist("3c3c3c3c", "Maven-Core-3.9.6.jar", stockM2Conf)
+	dist("4d4d4d4d", "", stockM2Conf)
+	dist("5e5e5e5e", "maven-core.jar", "")
+	dist("6f6f6f6f", "", strings.Replace(stockM2Conf, "${maven.conf}/logging", "${maven.conf}/alternate", 1))
+	got, warns := homeRows(t, layout, "distribution_hash", "version", "distribution_version", "scan_complete")
+	want := []string{"1a1a1a1a   0", "2b2b2b2b 3.9.6  0", "3c3c3c3c 3.9.6  0", "4d4d4d4d 3.9.6  1",
+		"5e5e5e5e 3.9.6  1", "6f6f6f6f 3.9.6  0"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for code, count := range map[warnCode]string{warnVersionDiffers: "1", warnInstallUndecided: "3"} {
+		if !strings.Contains(warns, warnSentences[code]+" [count="+count+"]") {
+			t.Errorf("warnings = %q, want %s counting %s", warns, code, count)
+		}
+	}
+}
+
 // TestMvndNameWithCustomMavenCoreUndecided: a maven-core jar whose name states no version in the
 // grammar is still Maven's file, so an mvnd-named directory with two such jars, or one that is
 // not a zip, counts in both warnings.
