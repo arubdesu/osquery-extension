@@ -335,11 +335,11 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 	}
 	allowed := configMemberTypes[key]
 	valueType := typeOf(value)
-	switch {
-	case valueType == typeString:
+	switch valueType {
+	case typeString:
 		text, ok := jsonString(value)
 		return !ok || allowed&typeString == 0 || configStringMayStop(key, text)
-	case valueType == typeArray || valueType == typeObject:
+	case typeArray, typeObject:
 		if allowed&(typeArray|typeObject) == 0 {
 			return true
 		}
@@ -350,7 +350,7 @@ func homeConfigValueMayStop(key string, value []byte) bool {
 			return preferredInstallMayStop(value)
 		}
 		return !phpEmptyArray(value)
-	case valueType == 0:
+	case 0:
 		return !usedIntegralFloat(key, value)
 	}
 	return valueType&allowed == 0
