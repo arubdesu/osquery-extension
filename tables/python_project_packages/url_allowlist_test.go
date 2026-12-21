@@ -102,6 +102,42 @@ func TestPlainURLAgainstPoetry(t *testing.T) {
 	}
 }
 
+// TestPoetryGitURLAgainstPoetry: two git URLs the allowlist accepts for Poetry have one
+// poetryGitURL exactly when `ParsedUrl.url`, which `PackageSpecification` keeps and compares,
+// writes them alike, and a scp-like URL's is the `ssh://` URL Poetry writes it as. A `file:///`
+// URL, which Poetry writes as `file://None/`, is kept as written, as no other URL in the
+// allowlist is written that way.
+func TestPoetryGitURLAgainstPoetry(t *testing.T) {
+	scpLike := 0
+	identityOf, writtenOf := map[string]string{}, map[string]string{}
+	for _, testCase := range loadURLCrossCheck(t).Poetry {
+		input := testCase[0].(string)
+		if _, ok := poetryPlainGit(input); !ok {
+			continue
+		}
+		written, _ := testCase[5].(string)
+		identity := poetryGitURL(input)
+		if earlier, seen := identityOf[written]; seen && earlier != identity {
+			t.Errorf("%q: poetryGitURL %q, another URL Poetry writes as %q has %q", input,
+				identity, written, earlier)
+		}
+		if earlier, seen := writtenOf[identity]; seen && earlier != written {
+			t.Errorf("%q: Poetry writes %q, another URL with poetryGitURL %q is %q", input,
+				written, identity, earlier)
+		}
+		identityOf[written], writtenOf[identity] = identity, written
+		if !strings.Contains(input, "://") {
+			scpLike++
+			if identity != written {
+				t.Errorf("%q: poetryGitURL %q, ParsedUrl.url %q", input, identity, written)
+			}
+		}
+	}
+	if scpLike < 10 {
+		t.Errorf("%d scp-like inputs accepted, want at least 10 checked", scpLike)
+	}
+}
+
 // plainUserinfo returns the user and password before the `@` of a URL in the allowlist.
 func plainUserinfo(location string) (user, password string) {
 	if _, rest, found := strings.Cut(location, "://"); found {

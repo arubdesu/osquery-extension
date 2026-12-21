@@ -278,6 +278,23 @@ func poetryPlainGit(location string) (string, bool) {
 	return host, true
 }
 
+// poetryGitURL returns a git URL poetryPlainGit accepts as `ParsedUrl.url` writes it, which
+// `PackageSpecification` keeps and compares (`_normalize_source_url` in poetry-core 2.5.0's
+// packages/specification.py): a URL plainURL accepts as written, and the scp-like form
+// `git@host:path` as `ssh://git@host/path`, as the pattern for that form has no `protocol` group,
+// which `ParsedUrl.parse` then gives as ssh, and its path has no `:` or `/` at the start for
+// `ParsedUrl.url` to remove. It returns any other URL as written.
+func poetryGitURL(location string) string {
+	if _, _, ok := plainURL(location, false); ok {
+		return location
+	}
+	if _, ok := poetryPlainGit(location); !ok {
+		return location
+	}
+	host, path, _ := strings.Cut(strings.TrimPrefix(location, "git@"), ":")
+	return "ssh://git@" + host + "/" + path
+}
+
 // poetryNameChars are the characters of `NAME` in vcs/git.py, with `\w` in ASCII.
 const poetryNameChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_%~.-"
 

@@ -277,6 +277,31 @@ func TestPoetrySubdirectoryIsIdentity(t *testing.T) {
 	}
 }
 
+// TestPoetryScpLikeGitIsSSH: `PackageSpecification` keeps a git URL as `ParsedUrl.url` writes it,
+// so a lock-version 1.1 or 2.0 record with the scp-like URL `git@github.com:o/r.git` and one with
+// the `ssh://git@github.com/o/r.git` Poetry writes it as are one package, and one entry.
+func TestPoetryScpLikeGitIsSSH(t *testing.T) {
+	commit := strings.Repeat("d", 40)
+	source := func(url string) string {
+		return "[package.source]\ntype = \"git\"\nurl = \"" + url + "\"\nreference = \"main\"\n" +
+			"resolved_reference = \"" + commit + "\""
+	}
+	for _, version := range []string{"1.1", "2.0"} {
+		result := parsePoetry([]byte(poetryLock(version,
+			poetryPackage("demo", "1.0", `category = "main"`, source("git@github.com:o/r.git")),
+			poetryPackage("demo", "1.0", `category = "dev"`, source("ssh://git@github.com/o/r.git")))))
+		if result.Malformed || result.DroppedValues != 0 || result.Unchecked != 0 ||
+			len(result.Entries) != 1 {
+			t.Errorf("%s: %+v, want one complete entry", version, result)
+			continue
+		}
+		if entry := result.Entries[0]; entry.Kind != kindGit || entry.Host != "github.com" ||
+			entry.DependencyType != dependencyTypeProd || strings.Join(entry.Groups, ",") != "dev,main" {
+			t.Errorf("%s: entry %+v, want git from github.com, prod, groups dev,main", version, entry)
+		}
+	}
+}
+
 // TestPoetryGitIdentityFields: a `#`, a NUL or a colon in a git subdirectory or reference does not
 // make two sources one identity, as Poetry compares each field on its own
 // (`PackageSpecification.is_same_source_as`). A NUL in the subdirectory withholds the host

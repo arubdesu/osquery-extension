@@ -681,8 +681,8 @@ func poetrySource(value any) (source poetryPackageSource, typed, ok bool) {
 }
 
 // poetryLocation reads a package's source as a kind and a host, with the source as written as its
-// identity: for git with the commit it resolved, and with the subdirectory Poetry builds the
-// package from, which is never reported. A package with no source comes from PyPI or the source
+// identity: for git with the URL as poetryGitURL writes it and the commit it resolved, and with the
+// subdirectory Poetry builds the package from, which is never reported. A package with no source comes from PyPI or the source
 // Poetry treats as primary, which the file does not name.
 func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 	identity := poetryIdentityFields(source.kind, source.url, source.subdirectory)
@@ -695,7 +695,8 @@ func poetryLocation(source poetryPackageSource) (resolution, bool, string) {
 		location, ok := remoteLocation(source.url, nil)
 		location.Kind = kindGit
 		return location, ok && valuecheck.CredentialFree(source.reference),
-			poetryIdentityFields(source.kind, source.url, source.subdirectory, source.reference)
+			poetryIdentityFields(source.kind, poetryGitURL(source.url), source.subdirectory,
+				source.reference)
 	case "legacy", "url":
 		// Poetry downloads a `url` source with requests (`Executor._download_link`), which
 		// fetches only http and https, and records a `legacy` source's index URL, so a URL

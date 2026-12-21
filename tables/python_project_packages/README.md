@@ -83,9 +83,9 @@ A NUL byte in a location fails the path or process call that takes it. Poetry re
 - A uv URL may end in a query and a fragment of those characters and `=` and `&`, with the same `%` rule, such as `?rev=main` and a commit. A Poetry git URL has none.
 - In a Poetry git URL, the last path segment has no `+` or `$`, as the patterns of `ParsedUrl.parse` stop the repository name before them and read another host or port.
 - `file:///` and such a path, with no host, is in the allowlist too, and reports no host.
-- A Poetry git URL may also be the scp-like `git@host:path`, with such a host and a path that starts with a letter or `_` and has a `/` before a last segment that is not empty and has no `+` or `$`.
+- A Poetry git URL may also be the scp-like `git@host:path`, with such a host and a path that starts with a letter or `_` and has a `/` before a last segment that is not empty and has no `+` or `$`. `ParsedUrl.url` writes it as `ssh://git@host/path`, which poetry-core 2.5.0's `PackageSpecification` keeps and compares, so two records of one name and version whose git URLs are `git@github.com:o/r.git` and `ssh://git@github.com/o/r.git` are one package and one row when their commit and subdirectory match, as two such records with one URL are.
 
-Tests check the allowlist against `testdata/url_crosscheck`: how `ParsedUrl.parse` reads 4,986 URLs, and the 599 WHATWG URL tests rust-url 2.5.8 passes that are absolute URLs, so neither check needs Python or Rust.
+Tests check the allowlist against `testdata/url_crosscheck`: how `ParsedUrl.parse` reads 4,986 URLs and what `ParsedUrl.url` writes for them, and the 599 WHATWG URL tests rust-url 2.5.8 passes that are absolute URLs, so neither check needs Python or Rust.
 
 Each format's parser is tested against unmodified files from public repositories, in `testdata/real`, with counts and rows checked against each file.
 
