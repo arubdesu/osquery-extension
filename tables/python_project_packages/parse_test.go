@@ -657,6 +657,39 @@ func TestTOMLMisreadWithheld(t *testing.T) {
 	}
 }
 
+// TestTOMLInlineEqualsBreak: a line end or comment inside an inline table between a key and `=` or
+// between `=` and the value, which uv's toml_parser 1.1.5 reads (`on_inline_table_open`) and the
+// decoder refuses, makes a uv.lock a python_lockfile_misread row (InlineEqualsBreaks), and leaves
+// a poetry.lock malformed at the decoder's line and a Pipfile unusable, as tomllib, tomli 2.5.0
+// and tomlkit 0.15.0 refuse it. A line end after a dot, which toml_parser refuses too, leaves a
+// uv.lock malformed.
+func TestTOMLInlineEqualsBreak(t *testing.T) {
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	for _, inline := range []string{"[note]\nfoo = { version =\n\"1.0\" }\n",
+		"[note]\nfoo = { version # comment\n= \"1.0\" }\n", "[note]\nfoo = { version =\r\n\"1.0\" }\n"} {
+		if result := parseUV([]byte(uv + inline)); !result.Misread || result.Malformed {
+			t.Errorf("uv.lock with %q: %+v, want misread", inline, result)
+		}
+		if result := parseFile(uvLockFile, []byte(uv+inline)); !result.Unusable || len(result.Findings) != 1 ||
+			result.Findings[0] != (projectscan.Warning{Code: warnLockfileMisread}) {
+			t.Errorf("uv.lock with %q: %+v, want a python_lockfile_misread row", inline, result)
+		}
+		line := strings.Count(poetry, "\n") + 2
+		if result := parsePoetry([]byte(poetry + inline)); !result.Malformed || result.Misread ||
+			result.ErrorLine != line {
+			t.Errorf("poetry.lock with %q: %+v, want malformed at line %d", inline, result, line)
+		}
+		if got := parsePipfile([]byte("[pipenv]\ninstall_search_all_sources = true\n" + inline)); got != pipfileUnusable {
+			t.Errorf("Pipfile with %q: %v, want unusable", inline, got)
+		}
+	}
+	if result := parseUV([]byte(uv + "[note]\nfoo = { a.\nb = 1 }\n")); !result.Malformed || result.Misread ||
+		result.ErrorLine != strings.Count(uv, "\n")+2 {
+		t.Errorf("uv.lock with a line end after a dot: %+v, want malformed", result)
+	}
+}
+
 // TestPoetryVersions: the lock-versions a Poetry release writes are read, a missing or other one
 // is unsupported, and a file Poetry fails to read is malformed.
 func TestPoetryVersions(t *testing.T) {

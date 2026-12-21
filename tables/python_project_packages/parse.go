@@ -968,11 +968,15 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 // accepts, such as `a.b = 1` and then `a = 2` (RefuseRedefinitions), and pipenv falls back to
 // tomllib only when tomlkit refuses the Pipfile (`_parse` in pipenv/utils/pipfile.py). tomllib,
 // tomli and tomlkit also refuse a dotted key whose path goes through an array of tables, which
-// the toml crate reads into the array's last table (RefuseDottedArrayTables).
+// the toml crate reads into the array's last table (RefuseDottedArrayTables). uv's toml_parser
+// 1.1.5 reads a line end or comment inside an inline table between a key and `=` or between `=`
+// and the value, which the decoder, tomllib, tomli and tomlkit refuse, so a uv.lock the decoder
+// refuses on or after the first one's line is withheld (InlineEqualsBreaks).
 var (
 	pythonTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
 		RefuseDottedArrayTables: true}
-	uvTOML      = tomlscan.Options{StrictOffsets: true, LeapSeconds: true, RefuseRedefinitions: true}
+	uvTOML = tomlscan.Options{StrictOffsets: true, LeapSeconds: true, RefuseRedefinitions: true,
+		InlineEqualsBreaks: true}
 	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
 		RefuseDottedArrayTables: true, UniversalNewlines: true}
 )
