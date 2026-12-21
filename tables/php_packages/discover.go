@@ -292,6 +292,9 @@ func projectRows(states homeStates,
 				if dir.auth && report.reported[authFile] {
 					state.markReported(&state.authReported, dir.rel)
 				}
+				if report.reportedFinding(homeConfigFile, &undecidedFinding) {
+					state.markReported(&state.undecidedReported, dir.rel)
+				}
 			}
 		case dir.unread:
 			report.rows = append(report.rows, row{Warning: dir.finding})
@@ -299,9 +302,8 @@ func projectRows(states homeStates,
 			// The install record has the global install's settings, so its findings are this
 			// home's own, not the other undecided home's that the project's config.json findings
 			// include, and one the project's rows already reported is not reported again.
-			if state.undecided {
-				report.rows = append(report.rows, row{Warning: projectscan.Warning{
-					Code: warnHomeUndecided}})
+			if state.undecided && !report.reportedFinding(homeConfigFile, &undecidedFinding) {
+				report.rows = append(report.rows, row{Warning: undecidedFinding})
 			}
 			globalReport := newReporter("")
 			// The account's homes take the observation too, as for the home's own spelling, so a
@@ -325,9 +327,23 @@ func projectRows(states homeStates,
 					ScanComplete: true})
 			}
 		}
+		// homeRows does not report php_composer_home_undetermined again under the same
+		// project_path.
+		if state.undetermined && report.reportedFinding(homeConfigFile, &undeterminedFinding) &&
+			filepath.Clean(scope.Project.Abs) == filepath.Join(scope.Home, windowsComposerDir) {
+			state.undeterminedReported = true
+		}
 		return report.rows
 	}
 }
+
+// undecidedFinding and undeterminedFinding are the findings a project's rows report about the
+// account's Composer home that homeRows also reports under the home's path, so each is reported
+// once when that path is the project's.
+var (
+	undecidedFinding    = projectscan.Warning{Code: warnHomeUndecided}
+	undeterminedFinding = projectscan.Warning{Code: warnHomeUndetermined}
+)
 
 // reporter gathers the rows of one project or Composer home, and reports each finding about a
 // settings file once, beside the first value of the settings it names that it made unknown.

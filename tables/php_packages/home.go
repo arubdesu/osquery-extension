@@ -103,8 +103,12 @@ type homeState struct {
 	// manifestReported names, by rel, each Composer home a project's scan, under the project_path
 	// homeRows uses, reported its composer.json was not read or unusable, and configReported and
 	// authReported each one whose config.json or auth.json findings a project's rows reported
-	// there, so a finding is not reported twice.
-	manifestReported, configReported, authReported map[string]bool
+	// there, and undecidedReported each one beside which a project's rows reported
+	// php_composer_home_undecided there, so a finding is not reported twice.
+	manifestReported, configReported, authReported, undecidedReported map[string]bool
+	// undeterminedReported is set when a project's rows under the Windows Composer home's path
+	// reported php_composer_home_undetermined.
+	undeterminedReported bool
 	// reads keeps each read of a file below a Composer home, keyed by the home's rel and the
 	// file's path below it, so every project's lock file and the global install's rows are
 	// decided from one read of its install record. homeRows drops them.
@@ -739,8 +743,10 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 		var rows []row
 		defer func() { state.reads = nil }()
 		if state.undetermined {
-			rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
-				Warning: projectscan.Warning{Code: warnHomeUndetermined}})
+			if !state.undeterminedReported {
+				rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
+					Warning: projectscan.Warning{Code: warnHomeUndetermined}})
+			}
 			return rows
 		}
 		for _, dir := range state.dirs {
@@ -752,7 +758,7 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 				rows = append(rows, row{ProjectPath: path, Warning: dir.finding})
 				continue
 			}
-			if state.undecided {
+			if state.undecided && !state.undecidedReported[dir.rel] {
 				rows = append(rows, row{ProjectPath: path,
 					Warning: projectscan.Warning{Code: warnHomeUndecided}})
 			}

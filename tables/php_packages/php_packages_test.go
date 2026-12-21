@@ -1823,6 +1823,53 @@ func TestAnUndecidedHomeWithholdsGlobalPluginAllowed(t *testing.T) {
 	}
 }
 
+// TestAnUndecidedHomeThatIsAProjectIsReportedOnce: a Composer home of an undecided account that
+// is also a project with a lock file has php_composer_home_undecided reported once under its
+// path, beside the lock file's rows, whether the query names it, names it in another letter
+// case, or lists everything, and the other home still reports it under its own path.
+func TestAnUndecidedHomeThatIsAProjectIsReportedOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, xdgComposerDir, homeConfigFile), `{}`)
+	dot := filepath.Join(home, dotComposerDir)
+	testutil.WriteFile(t, filepath.Join(dot, manifestFile), `{"config":{"allow-plugins":true}}`)
+	testutil.WriteFile(t, filepath.Join(dot, lockFile), lockWith(`{"name":"acme/pkg","version":"1.0.0",`+
+		`"dist":{"type":"zip","url":"https://dist.example.com/pkg.zip"}}`))
+	claudeList(t, home, dot)
+	undecidedRows := func(rows []map[string]string, path string) int {
+		count := 0
+		for _, found := range rows {
+			if found["project_path"] == path && strings.Contains(found["warning"], warnSentences[warnHomeUndecided]) {
+				count++
+			}
+		}
+		return count
+	}
+	named := filepath.Join(home, ".COMPOSER")
+	contexts := map[string]table.QueryContext{"named": onPath(dot), "everything": {}}
+	if _, err := os.Stat(named); err == nil {
+		contexts["another case"] = onPath(named)
+	}
+	for name, context := range contexts {
+		rows := run(t, roster(map[string]string{"alice": home}), context)
+		path := dot
+		if name == "another case" {
+			path = named
+		}
+		if got := undecidedRows(rows, path); got != 1 {
+			t.Errorf("%s: %d php_composer_home_undecided rows under %s, want 1: %v", name, got, path, warnings(rows))
+		}
+		if got := packages(rows); len(got) != 1 || !strings.Contains(got[0], "complete=0") {
+			t.Errorf("%s: packages = %v", name, got)
+		}
+		if name == "everything" && undecidedRows(rows, filepath.Join(home, xdgComposerDir)) != 1 {
+			t.Errorf("%s: .config/composer warnings = %v", name, warnings(rows))
+		}
+	}
+}
+
 // TestAnUndecidedHomeKeepsTheSettingsThatAgree: when the two Composer homes differ only in
 // allow-plugins, the vendor-dir both give is still followed, and a home setting the default
 // explicitly agrees with one that leaves it unset. The rows are incomplete, as an undecided home
