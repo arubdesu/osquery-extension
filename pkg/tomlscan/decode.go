@@ -110,9 +110,11 @@ type Refusal struct {
 	// Misread is a document the decoder reads differently from the tools that read these files,
 	// which accept it: one the decoder accepts with a key/value pair whose last key part is an
 	// empty basic or literal string, in a dotted key, inside an inline table or after a table
-	// header, with no other refusal, or, with InlineEqualsBreaks, one the decoder refuses on or
-	// after the line of a line end or comment beside an inline table's `=`. It is neither
-	// malformed nor past a limit, and a caller reports it as withheld and counted.
+	// header, or without a key it read, such as a key in a later table of an array of tables
+	// whose path an earlier table set to an array, each with no other refusal, or, with
+	// InlineEqualsBreaks, one the decoder refuses on or after the line of a line end or comment
+	// beside an inline table's `=`. It is neither malformed nor past a limit, and a caller reports
+	// it as withheld and counted.
 	Misread bool
 }
 
@@ -151,7 +153,8 @@ func Decode(data []byte, options Options) (map[string]any, Refusal, bool) {
 //
 // A document the decoder accepts with no other refusal, that has a key/value pair whose last key
 // part is an empty basic or literal string, in a dotted key, inside an inline table or after a
-// table header, which the limits scan finds, is Refusal.Misread.
+// table header, which the limits scan finds, is Refusal.Misread, and so is one that lacks a key
+// the decoder's metadata lists (keysKept).
 //
 // With InlineEqualsBreaks, a file the decoder refuses as malformed with a line is scanned once
 // more for the first line end or comment inside an inline table between a key and `=` or between
@@ -297,8 +300,9 @@ func DecodeKeys(data []byte, options Options) (map[string]any, toml.MetaData, Re
 	// For an empty last key part the decoder records the value's type on the table that contains
 	// the key (`setType`), so a later dotted key through that table can replace it, and an array
 	// with such an inline table, or with any inline table when it is the value of such a key after
-	// a table header, can keep only its inline tables.
-	if emptyKey {
+	// a table header, can keep only its inline tables. A table replaced for a type an earlier
+	// table of an array of tables recorded loses keys the decoder read (keysKept).
+	if emptyKey || !keysKept(document, meta.Keys()) {
 		return nil, meta, Refusal{Misread: true}, false
 	}
 	return document, meta, Refusal{}, true

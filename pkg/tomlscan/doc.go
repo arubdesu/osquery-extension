@@ -88,6 +88,22 @@
 // part of a key before the first table header, `"" = 1` at the top, and an empty part elsewhere in
 // a key or header, as in `a."".b = 1` or `[a.""]`, are read as the tools read them.
 //
+// A document the decoder accepts, with no other refusal, that lacks a key the decoder read, as its
+// metadata lists them (MetaData.Keys), is Refusal.Misread too, and reported the same way. The
+// decoder records each value's type by its key path alone, with no index for the table of an
+// array of tables it is in (`setType`), and replaces an implied table with an empty one when a key
+// or header reaches it a second time and its path is recorded as an array (`setValue`). So with
+// `source = []` in one `[[package]]` table, a later `[[package]]` table's `source.git = "..."` and
+// `source.rev = "abc123"` decode as `source = {rev = "abc123"}`, while the toml crate (uv, Cargo),
+// tomllib, tomli and tomlkit keep a table for each `[[package]]` and read both keys. Each key is
+// looked up from the top of the document, in the table of an array of tables that its `[[...]]`
+// header had most recently started when the decoder read the key, and not inside an array value,
+// whose inline tables the decoder builds apart from its own tables and keeps whole. Each part of
+// each key is looked up once, which costs less than the decode, as the decoder builds each key's
+// path at least once, and the check allocates a map entry for each array of tables a key enters.
+// It also finds the keys an empty last key part drops, but not an array that keeps only its inline
+// tables, where every key the decoder read is still there, so the empty key check above stays.
+//
 // With Options.InlineEqualsBreaks, a file the decoder refuses as malformed is Refusal.Misread
 // instead when its first line end or comment inside an inline table between a key and `=` or
 // between `=` and the value, as in `{ version =` and then `"1.0" }` on the next line, is on the
