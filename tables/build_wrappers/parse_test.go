@@ -689,6 +689,50 @@ func TestMavenPathSettings(t *testing.T) {
 	}
 }
 
+// TestUnknownBase: every Gradle and Maven wrapper release throws in PathAssembler.getBaseDir for a
+// distributionBase or zipStoreBase other than its user home or PROJECT, compared as written, on
+// each run. A Gradle file is refused, and a Maven one is listed with no URL or checksum value, as
+// the scripts read neither key.
+func TestUnknownBase(t *testing.T) {
+	gradleURL := "distributionUrl=https://services.gradle.org/distributions/gradle-8.5-bin.zip\n"
+	for name, setting := range map[string]string{
+		"unknown":           "distributionBase=FOO\n",
+		"lowercase":         "zipStoreBase=project\n",
+		"trailing space":    "distributionBase=GRADLE_USER_HOME \n",
+		"empty":             "zipStoreBase=\n",
+		"Maven home":        "distributionBase=MAVEN_USER_HOME\n",
+		"with an undecided": "networkTimeout=ten\nzipStoreBase=FOO\n",
+	} {
+		parsedFile := parseGradle([]byte(gradleURL + setting))
+		if !parsedFile.Unusable || len(parsedFile.Findings) != 1 ||
+			parsedFile.Findings[0].Code != warnPropertiesRefused {
+			t.Errorf("Gradle %s: got %+v, want refused", name, parsedFile)
+		}
+	}
+	if parsedFile := parseGradle([]byte(gradleURL + "distributionBase=PROJECT\nzipStoreBase=GRADLE_USER_HOME\n")); parsedFile.Unusable ||
+		len(parsedFile.Findings) != 0 || parsedFile.Value.entry.Version != "8.5" {
+		t.Errorf("Gradle known bases: got %+v", parsedFile)
+	}
+	head := "distributionUrl=" + mavenURL + "\n"
+	for name, setting := range map[string]string{
+		"Gradle home":       "distributionBase=GRADLE_USER_HOME\n",
+		"lowercase":         "zipStoreBase=maven_user_home\n",
+		"with an undecided": "zipStorePath=a|b\ndistributionBase=FOO\n",
+	} {
+		parsedFile := parseMaven([]byte(head + setting))
+		codes := findingCodes(parsedFile)
+		if _, found := codes[warnPropertiesRefused]; !found || parsedFile.Unusable || !parsedFile.Value.present ||
+			parsedFile.Value.entry.Host != "" || parsedFile.Value.entry.Version != "" || codes[warnReadersDiffer] != 3 {
+			t.Errorf("Maven %s: got %+v, findings %v, want refused and listed", name, parsedFile.Value.entry,
+				parsedFile.Findings)
+		}
+	}
+	if parsedFile := parseMaven([]byte(head + "distributionBase=MAVEN_USER_HOME\nzipStoreBase=PROJECT\n")); len(parsedFile.Findings) != 0 ||
+		parsedFile.Value.entry.Version != "3.9.6" {
+		t.Errorf("Maven known bases: got %+v, findings %v", parsedFile.Value.entry, parsedFile.Findings)
+	}
+}
+
 // TestUndecidedMavenURLCredential: Java releases read the file differently, and the jar may
 // request a URL the scripts do not read, so distribution_url_credential is NULL unless a script's
 // reading has a credential. A file Java refuses runs no jar, so its column is 0.

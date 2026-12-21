@@ -26,6 +26,17 @@ const (
 	keyRetryBackOff       = "retryBackOffMs"
 	keyDistributionPath   = "distributionPath"
 	keyZipStorePath       = "zipStorePath"
+	keyDistributionBase   = "distributionBase"
+	keyZipStoreBase       = "zipStoreBase"
+)
+
+// The distributionBase and zipStoreBase values PathAssembler.getBaseDir accepts, compared as
+// written with String.equals, from Gradle 1.0 to v9.9.4 and from maven-wrapper-0.1.0 to 3.3.4:
+// the tool's user home and the project.
+const (
+	baseProject    = "PROJECT"
+	baseGradleHome = "GRADLE_USER_HOME"
+	baseMavenHome  = "MAVEN_USER_HOME"
 )
 
 // gradleNumberKeys are the settings the Gradle wrapper reads with Integer.parseInt at v9.9.4
@@ -36,9 +47,11 @@ var gradleNumberKeys = []string{keyNetworkTimeout, keyRetries, keyRetryBackOff}
 
 var (
 	gradleKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
-		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {}}
+		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {},
+		keyDistributionBase: {}, keyZipStoreBase: {}}
 	mavenKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
-		keyWrapperSHA256: {}, keyWrapperVersion: {}, keyDistributionPath: {}, keyZipStorePath: {}}
+		keyWrapperSHA256: {}, keyWrapperVersion: {}, keyDistributionPath: {}, keyZipStorePath: {},
+		keyDistributionBase: {}, keyZipStoreBase: {}}
 	// portablePathRe is a path every system accepts in Paths.get, with no drive: ASCII letters,
 	// digits, ., _, -, /, \ and spaces.
 	portablePathRe = regexp.MustCompile(`^[A-Za-z0-9._/\\ -]*$`)
@@ -215,7 +228,8 @@ func refusedOrUndecided(status propertiesStatus) projectscan.Parsed[parsed] {
 }
 
 // parseGradle reads gradle-wrapper.properties as WrapperExecutor does at Gradle v9.9.4. A file
-// without distributionUrl is refused, as readDistroUrl throws. A file with a number setting that
+// without distributionUrl is refused, as readDistroUrl throws, and so is one with a base that
+// baseRefused reports, which every wrapper release throws on. A file with a number setting that
 // Integer.parseInt may refuse is undecided, as the wrapper releases that read the setting throw
 // and the earlier ones ignore it. The number accepted is an optional sign and ASCII digits within
 // the int range, which every Java release reads alike. parseInt also accepts digits outside
@@ -226,7 +240,7 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 		return refusedOrUndecided(status)
 	}
 	rawURL, hasURL := values[keyDistributionURL]
-	if !hasURL {
+	if !hasURL || baseRefused(values, baseGradleHome) {
 		return refusedOrUndecided(propertiesRefused)
 	}
 	for _, key := range gradleNumberKeys {
@@ -328,6 +342,9 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
 	if status == propertiesRead {
 		status = mavenPathsStatus(values)
+		if baseRefused(values, baseMavenHome) {
+			status = propertiesRefused
+		}
 	}
 	scriptsFindURL := shellMayFindValue(data, keyDistributionURL) || powerShellFindsValue(data, keyDistributionURL)
 	if status != propertiesRead {
@@ -437,6 +454,19 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: differ})
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
+}
+
+// baseRefused reports whether PathAssembler.getBaseDir throws for the distributionBase or
+// zipStoreBase the file sets: any value other than home, the tool's user home, or PROJECT, as
+// written. Every wrapper release reads both keys and calls it on each run before it reuses a
+// distribution (Install.createDist and Installer.createDist), and the scripts read neither.
+func baseRefused(values map[string]string, home string) bool {
+	for _, key := range []string{keyDistributionBase, keyZipStoreBase} {
+		if base, set := values[key]; set && base != home && base != baseProject {
+			return true
+		}
+	}
+	return false
 }
 
 // mavenPathsStatus is how the Maven wrapper jar reads distributionPath and zipStorePath, which it

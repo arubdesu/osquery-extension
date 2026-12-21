@@ -34,8 +34,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Unread:  "its wrapper files were not read",
 }, map[warnCode]string{
 	warnPropertiesRefused: "the wrapper refuses this properties file, because Java cannot load " +
-		"it, it sets no distributionUrl, or it sets a Maven distributionPath or zipStorePath with " +
-		"a NUL character, so its URL and checksum values are not reported, and " +
+		"it, it sets no distributionUrl, it sets a distributionBase or zipStoreBase other than " +
+		"the wrapper's user home or PROJECT, or it sets a Maven distributionPath or zipStorePath " +
+		"with a NUL character, so its URL and checksum values are not reported, and " +
 		"it is listed only when it is a Maven file in which an mvnw script still finds a " +
 		"distributionUrl, with distribution_url_credential read from the scripts' URLs",
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
