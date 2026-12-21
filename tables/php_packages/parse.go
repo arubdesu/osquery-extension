@@ -156,8 +156,10 @@ var (
 	// two, without the file:// form locate reads as a scheme: a location with no separator,
 	// such as `pkg.zip`, is one FileDownloader and GitDownloader do not take as local. Letters
 	// are listed in both cases instead of `(?i)`, which in Go also matches `ſ` and the Kelvin
-	// sign, where the byte-wise PCRE pattern does not.
-	localPathRe = regexp.MustCompile(`^(?:/(?:[^/]|$)|/?[A-Za-z]:[\\/]|\.\.[\\/]|[A-Za-z0-9_.-]+[\\/])`)
+	// sign, where the byte-wise PCRE pattern does not. A leading `/` followed by `\`, which
+	// isLocalPath takes, is left out: Windows reads `/\srv\share` as the network share
+	// `\\srv\share`, which file_get_contents and realpath open.
+	localPathRe = regexp.MustCompile(`^(?:/(?:[^/\\]|$)|/?[A-Za-z]:[\\/]|\.\.[\\/]|[A-Za-z0-9_.-]+[\\/])`)
 )
 
 // validName reports whether a package name can be reported.
@@ -746,15 +748,17 @@ func stringValues(raw []byte) schemaResult {
 // locate sets the entry's resolved_kind and resolved_host from where Composer fetches it: the
 // dist, which it prefers because preferred-install defaults to dist (Config::$defaultConfig at
 // 2.11.4), and otherwise the source. A dist of type path is local. A dist URL with an http or
-// https scheme is remote with its host, and one with a file scheme, or with no scheme and a path
-// Filesystem::isLocalPath takes as local, such as a Windows drive letter with a forward slash or
-// an artifact repository's relative path with a separator, is local. A git source is git, with
-// the host of an http, https, ssh or git URL or an scp-style address, and is git with no host for
-// a file URL or a local path with no `:`. Any other location with no scheme and a `:`, such as
-// a drive path with a backslash or a git source on a drive, is not modeled. A path with no
-// separator, such as `pkg.zip`, which isLocalPath does not take as local, is not modeled. A file
-// URL followed by `//`, such as `file:////srv/share`, is a network share on Windows, which
-// isLocalPath's Windows pattern refuses, and is not modeled. A source of type hg, svn, fossil or
+// https scheme is remote with its host, and one with a file scheme in the form localFileURLPath
+// models, or with no scheme and a path Filesystem::isLocalPath takes as local, such as a Windows
+// drive letter with a forward slash or an artifact repository's relative path with a separator,
+// is local. A git source is git, with the host of an http, https, ssh or git URL or an scp-style
+// address, and is git with no host for a file URL or a local path with no `:`. Any other location
+// with no scheme and a `:`, such as a drive path with a backslash or a git source on a drive, is
+// not modeled. A path with no separator, such as `pkg.zip`, which isLocalPath does not take as
+// local, is not modeled. A path starting with `/` and `\`, such as `/\srv\share`, and a git file
+// URL whose path starts with two separators, `/` or `\` in any order, such as `file:////srv/share`
+// or `file://\\srv\share`, are network shares on Windows, which realpath and file_get_contents
+// open, and are not modeled. A source of type hg, svn, fossil or
 // perforce, and any other form, is not modeled and reports false with no kind.
 // Package::setDistType and setDistUrl store an empty string as null, so a dist with an empty type
 // is no dist and the source decides, and one with an empty URL, like a source with one, is not
@@ -811,7 +815,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			}
 			return clean
 		case "file":
-			if strings.HasPrefix(rest, "//") || strings.Contains(location, "%") {
+			if !localFileURLPath(rest) || strings.Contains(location, "%") {
 				return false
 			}
 			entry.Kind = kindLocal
@@ -840,7 +844,7 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	case "http", "https", "ssh", "git":
 		return hostOf(entry, kindGit, location)
 	case "file":
-		if scheme != "file" || strings.HasPrefix(rest, "//") || strings.Contains(location, "%") {
+		if scheme != "file" || networkPath(rest) || strings.Contains(location, "%") {
 			return false
 		}
 		entry.Kind = kindGit
@@ -888,6 +892,19 @@ func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 // Windows reads as a network share.
 func networkPath(path string) bool {
 	return len(path) >= 2 && (path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\')
+}
+
+// localFileURLPath reports whether rest, a dist file URL after `file://`, is the one form modeled:
+// a `/` followed by a character that is neither `/` nor `\`. FileDownloader passes a dist file URL
+// to file_get_contents (RemoteFilesystem.php:557-560 at 2.11.4), and PHP's file wrapper refuses
+// one with a host other than `localhost`, or on Windows one without a drive letter after the
+// host's place, and opens the path after the run of `/` that follows `file:`, with one `/` put back
+// unless a drive letter follows (main/streams/streams.c:2112-2142 at php-8.4.29). So on Windows
+// `file:///\srv\share\pkg.zip` and `file://localhost/\srv\share\pkg.zip` open the network share
+// `\\srv\share\pkg.zip`. A `localhost` host, a drive letter after `file://` and any other form are not
+// modeled.
+func localFileURLPath(rest string) bool {
+	return len(rest) >= 2 && rest[0] == '/' && rest[1] != '/' && rest[1] != '\\'
 }
 
 // referenceRewritesHost reports whether a dist URL with a reference may be fetched from another

@@ -851,6 +851,50 @@ func TestLocatePathDist(t *testing.T) {
 	}
 }
 
+// TestLocateBackslashNetworkShares: Windows reads a path starting with two separators, `/` or `\`
+// in any order, as a network share, which file_get_contents opens for a dist and realpath for a
+// git source, and PHP's file wrapper opens `file:///\srv\share` as `/\srv\share`, so each such
+// local path or file URL is withheld and counted, as is any dist file URL other than `file:///`
+// and a path, while a local path or `file:///` URL with one leading `/` is reported.
+func TestLocateBackslashNetworkShares(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		location, kind string
+		dist, clean    bool
+	}{
+		"a mixed dist path":        {`/\srv\share\pkg.zip`, "", true, false},
+		"a UNC dist path":          {`\\?\UNC\srv\share\pkg.zip`, "", true, false},
+		"a mixed dist file URL":    {`file:///\srv\share\pkg.zip`, "", true, false},
+		"a localhost mixed dist":   {`file://localhost/\srv\share\pkg.zip`, "", true, false},
+		"a backslash dist file":    {`file://\\srv\share\pkg.zip`, "", true, false},
+		"a backslash slash dist":   {`file://\/srv/share/pkg.zip`, "", true, false},
+		"a localhost dist":         {`file://localhost/srv/pkg.zip`, "", true, false},
+		"a host dist file URL":     {`file://files.example.com/srv/pkg.zip`, "", true, false},
+		"an empty dist file path":  {`file:///`, "", true, false},
+		"a dist file URL":          {`file:///srv/pkg.zip`, "local", true, true},
+		"a drive dist file URL":    {`file:///C:/artifacts/pkg.zip`, "local", true, true},
+		"a relative dist path":     {`..\artifacts\pkg.zip`, "local", true, true},
+		"a mixed git path":         {`/\srv\share\repo.git`, "", false, false},
+		"a backslash git file URL": {`file://\\srv\share\repo.git`, "", false, false},
+		"a mixed git file URL":     {`file:///\srv\share\repo.git`, "", false, false},
+		"a backslash slash git":    {`file://\/srv/share/repo.git`, "", false, false},
+		"a UNC git file URL":       {`file://\\?\UNC\srv\share\repo.git`, "", false, false},
+		"a git file URL":           {`file:///srv/repo.git`, "git", false, true},
+		"a root git path":          {`/srv/repo.git`, "git", false, true},
+	} {
+		location := strings.ReplaceAll(testCase.location, `\`, `\\`)
+		member := `"source":{"type":"git","url":"` + location + `","reference":"` + refA + `"}`
+		if testCase.dist {
+			member = `"dist":{"type":"zip","url":"` + location + `"}`
+		}
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+member+`}`), false, &result)
+		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != "" ||
+			(result.DroppedValues == 0) != testCase.clean {
+			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
+		}
+	}
+}
+
 // TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
 // values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
 // the one Composer connects to. The same port without the zero is reported.
