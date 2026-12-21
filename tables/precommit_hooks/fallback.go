@@ -23,18 +23,21 @@ import (
 //   - a plain scalar in block context has no quote after white space, `[`, `{` or `,`, and no
 //     `[` or `{` after white space, `[`, `{`, `,` or `:`.
 //   - in a flow collection, a token is a quoted scalar after white space, a line break, `[`, `{`,
-//     `,` or a `:` that follows a quoted scalar directly or after spaces, a nested collection, a
-//     `? ` indicator, or a plain scalar that has no quote after white space. A quoted scalar or a
-//     nested collection is followed by `,`, the closing bracket, or, after a quoted scalar on the
-//     same line, `:`.
+//     `,` or a `:` that follows a quoted scalar directly or after spaces, a nested collection, or
+//     a plain scalar that has no quote after white space. A quoted scalar or a nested collection
+//     is followed by `,`, the closing bracket, or, after a quoted scalar on the same line, `:`.
 //   - a comment starts after white space or a line break, never directly after `[`, `{`, `,`,
 //     `]`, `}`, `:` or a closing quote, where all three loaders also start one.
 //
 // Outside the set are, among others: a tab, NEL, LS or PS anywhere, an anchor, alias or tag, a
 // block scalar header (`|` or `>`), a document marker other than `---` or `...` at the start of a
 // line, a plain scalar continued on another line, a quote after white space inside a plain
-// scalar, a `?` or `:` that starts a flow token without white space after it, a `-` followed by
-// white space in a flow collection, and a `:` after a flow collection.
+// scalar, a `?` that starts a flow token, a `:` that starts one without white space after it, a
+// `-` followed by white space in a flow collection, and a `:` after a flow collection. In a flow
+// sequence, libyaml 0.2.5 and yaml.v3 consume the `:`, `,` or `]` after an empty explicit key and
+// the pure-Python loader does not (nodeDisagreements in disagree.go), so only the pure-Python
+// loader reads `ci: {x: [? ]}`. The scan does not tell a flow sequence from a flow mapping, so
+// every `?` that starts a flow token is outside the set.
 
 // refusedText returns the number of places and the first line of the text that makes a file
 // yaml.v3 refused one to withhold as precommit_config_unreadable_yaml, or 0 and 0 when the file is
@@ -255,8 +258,6 @@ func modeled(data []byte) bool {
 				}
 				state, afterClose, broken = modelFlowAfter, false, false
 				offset = quoted(offset)
-			case char == '?' && ended(offset+1):
-				offset++
 			case strings.IndexByte("?:&*!|>%@`", char) >= 0, char == '-' && ended(offset+1):
 				return false
 			default:

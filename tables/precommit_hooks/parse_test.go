@@ -1088,6 +1088,13 @@ func TestTheFallbackScanWithholdsWhatItDoesNotModel(t *testing.T) {
 		// A plain scalar continued on another line, whose quote the scan would read as an
 		// opening one.
 		"continued plain scalar": {strings.Replace(local, "name: n", "name: a\n      'b", 1) + "    args: [a?b]\n", want{1, 9}},
+		// Sol, round 31: an empty explicit key in a flow sequence, which yaml.v3 and libyaml
+		// refuse and the pure-Python loader reads as a mapping from None to None. Every `?` that
+		// starts a flow token is outside the set, so the last file, which all three refuse for
+		// its unclosed `[`, is withheld too.
+		"empty explicit key in a flow mapping's sequence":  {local + "ci: {x: [? ]}\n", want{1, 8}},
+		"empty explicit key in a block mapping's sequence": {local + "extra: [? ]\ny: 1\n", want{1, 8}},
+		"explicit key in a refused flow mapping":           {local + "ci: {? a: b}\ny: [\n", want{1, 8}},
 	} {
 		result := parseConfig([]byte(testCase.data))
 		if result.Malformed || len(result.Entries) != 0 || result.UnreadableYAML != testCase.want.count ||
