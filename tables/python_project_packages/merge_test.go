@@ -1222,8 +1222,8 @@ func TestPipenvMetaHashForm(t *testing.T) {
 // TestPipenvPaddedEmptyMeta: pipenv's own `Lockfile.load`, which a plain `pipenv install` runs
 // before plette checks the file, rewrites a `_meta` Python reads as false, an empty object or array
 // however much whitespace it has included, from the Pipfile, as it does an absent one, while
-// `pipenv sync` refuses it, so the packages are listed as with no `_meta` and the file is noted.
-// A `_meta` Python reads as true that plette refuses stays malformed.
+// `pipenv sync` refuses it, so the packages are listed as with no `_meta` and the file is noted,
+// as one with no `_meta` is. A `_meta` Python reads as true that plette refuses stays malformed.
 func TestPipenvPaddedEmptyMeta(t *testing.T) {
 	absent := parsePipenv([]byte(`{"default": {"requests": {"version": "==2.32.3"}}}`))
 	for meta, repaired := range map[string]bool{"{" + strings.Repeat(" ", 100) + "}": true,
@@ -1235,11 +1235,33 @@ func TestPipenvPaddedEmptyMeta(t *testing.T) {
 		if repaired != listed || repaired == result.Malformed {
 			t.Errorf("%q: %+v, want listed and noted %v", meta, result, repaired)
 		}
-		// The rewritten file is listed as a file with no `_meta` is, which is not noted.
-		if repaired && (absent.SyncRefused || len(absent.Entries) != 1 ||
+		// The rewritten file is listed and noted as a file with no `_meta` is.
+		if repaired && (!absent.SyncRefused || len(absent.Entries) != 1 ||
 			absent.DroppedValues != result.DroppedValues) {
 			t.Errorf("%q: %+v, want the listing of a file with no _meta, %+v", meta, result, absent)
 		}
+	}
+}
+
+// TestPipenvAbsentMetaSyncRefused: plette passes a Pipfile.lock with no `_meta`, and a default
+// `pipenv sync` or `pipenv install --ignore-pipfile` then fails on `lockfile["_meta"]` in
+// `do_install_dependencies`, while a plain `pipenv install` builds a `_meta` from the Pipfile, so
+// the packages are listed with a `python_lockfile_sync_refused` finding, which makes the rows
+// incomplete when no value is withheld, as with a git package only.
+func TestPipenvAbsentMetaSyncRefused(t *testing.T) {
+	data := []byte(`{"default": {"demo": {"git": "https://example.com/org/demo.git", ` +
+		`"version": "==1.0.0"}}, "develop": {}}`)
+	result := parsePipenv(data)
+	if entry := byName(result)["demo@1.0.0"]; result.Malformed || len(result.Entries) != 1 ||
+		!result.SyncRefused || result.DroppedValues != 0 || result.Unchecked != 0 ||
+		entry.Kind != kindGit || entry.Host != "example.com" {
+		t.Errorf("%+v, want demo listed from git at example.com, nothing withheld, and noted", result)
+	}
+	parsed := parseFile(pipenvLockFile, data)
+	if parsed.Unusable || !slices.ContainsFunc(parsed.Findings, func(finding projectscan.Warning) bool {
+		return finding.Code == warnLockfileSyncRefused
+	}) {
+		t.Errorf("%+v, want a %s finding", parsed, warnLockfileSyncRefused)
 	}
 }
 

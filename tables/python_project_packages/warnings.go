@@ -66,8 +66,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"may accept and does not write, such as a uv.lock manifest, sdist or wheel written as an " +
 		"array or a poetry.lock lock-version other than one to four numbers of one to three " +
 		"digits, which this scan does not read, so none of its packages are listed",
-	warnLockfileSyncRefused: "this Pipfile.lock has a _meta that reads as false, or a null " +
-		"default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
+	warnLockfileSyncRefused: "this Pipfile.lock has no _meta, a _meta that reads as false, or a " +
+		"null default or develop, which pipenv sync refuses and pipenv install rewrites from the " +
 		"Pipfile before it installs, so its packages are listed from the file as read, without the " +
 		"sources pipenv install may take from the Pipfile into a rewritten _meta",
 	warnPipfileTooManyValues: "this Pipfile has more TOML keys, values and tables, more dots in " +

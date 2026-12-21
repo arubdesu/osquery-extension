@@ -169,9 +169,12 @@ func parsePipenv(data []byte) parseResult {
 	// runs through `project.lockfile.hash()` in `handle_lockfile` before plette checks the file,
 	// rewrites a `_meta` Python reads as false from the Pipfile, which this table does not read,
 	// as it does an absent one. `pipenv sync` and `pipenv install --ignore-pipfile` skip that
-	// step and plette refuses the file, so a repaired file is listed and noted.
+	// step: plette refuses a false `_meta`, and passes an absent one, which
+	// `do_install_dependencies` (pipenv/routines/install.py) then fails to index as
+	// `lockfile["_meta"]` unless the output is quiet or bare. So a repaired file is listed and
+	// noted.
 	repaired := nulled[pipenvDefault] || nulled[pipenvDevelop]
-	if meta != nil && jsonFalsy(meta) {
+	if meta == nil || jsonFalsy(meta) {
 		meta, repaired = nil, true
 	}
 	// A file whose pipfile-spec is another one is unsupported before plette's spec 6 schema is
