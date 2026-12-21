@@ -27,7 +27,9 @@ import (
 //     per byte, with the leading zeros removed.
 //   - A plugin the plugins {} block requests resolves through a marker module whose group is the
 //     plugin ID and whose module is the ID with ".gradle.plugin" appended
-//     (ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX).
+//     (ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX), unless a resolution rule names
+//     its implementation module with useModule, which resolves with no marker module
+//     (getMarkerDependency).
 //
 // Gradle reads a repository in a local folder, such as mavenLocal(), where it is, with in-memory
 // caches only (ExternalModuleComponentResolverFactory), so its files are not in the store.

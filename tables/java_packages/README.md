@@ -59,7 +59,7 @@ Gradle downloads every module file a build resolves from a remote repository, it
 
 - `caches` is `DefaultCacheScopeMapping.GLOBAL_CACHE_DIR_NAME`, and `modules-2` is the cross-version cache that `DefaultArtifactCacheMetadata` names with `CacheLayout.MODULES`. `files-2.1` is `CacheLayout.FILE_STORE`, whose version is the version of `MODULES` with `.1` appended.
 - `DefaultArtifactIdentifierFileStore` groups a file by group, module and version, and names it with the artifact's file name. `GroupedAndNamedUniqueFileStore` puts a folder between them named by the SHA-1 of the file's content: `HashCode.toString`'s lowercase hexadecimal, two digits for each byte, with the leading zeros removed (`stripLeadingZeros`). `file_sha1` restores them to 40 digits.
-- A plugin that the `plugins {}` block requests resolves through a marker module whose group is the plugin ID and whose module is the ID with `.gradle.plugin` appended (`ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX`). A cache row of a marker module reads `runs_at_build = 1`. The plugin's implementation module, which the marker module depends on, is a separate row that reads NULL, as the table does not read the marker's POM.
+- A plugin that the `plugins {}` block requests resolves through a marker module whose group is the plugin ID and whose module is the ID with `.gradle.plugin` appended (`ArtifactRepositoriesPluginResolver.PLUGIN_MARKER_SUFFIX`), unless a `pluginManagement` resolution rule names the plugin's implementation module with `useModule`, which Gradle then resolves with no marker module (`getMarkerDependency`). A cache row of a marker module reads `runs_at_build = 1`. The plugin's implementation module, which the marker module depends on, is a separate row that reads NULL, as the table does not read the marker's POM.
 
 A module from a local repository is not in this store, as [What the cache does not cover](#what-the-cache-does-not-cover) says.
 
@@ -211,7 +211,7 @@ SELECT user, source, project_path, version, configurations, runs_at_build, file_
 FROM java_packages WHERE group_id = 'org.apache.logging.log4j' AND artifact_id = 'log4j-core';
 ```
 
-The plugins each account's builds resolved through the `plugins {}` block:
+The plugin marker modules each account's builds downloaded for the `plugins {}` block. A plugin that a `useModule` resolution rule resolves has no marker module, so this query leaves it out:
 
 ```sql
 SELECT DISTINCT user, group_id AS plugin_id, version FROM java_packages
