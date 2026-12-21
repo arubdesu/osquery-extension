@@ -60,7 +60,10 @@ var (
 	// Java's . matches any character but a line terminator, including the one before jar.
 	receiptJars = []receiptJar{receiptJarFor("gradle-base-services"), receiptJarFor("gradle-version-info"),
 		receiptJarFor("gradle-core")}
-	mavenCoreJarRe = regexp.MustCompile(`^maven-core-(.+)\.jar$`)
+	// mavenCoreJarRe is a maven-core jar of any name, a line feed included. Maven loads every
+	// lib/*.jar, matched by prefix and suffix (m2.conf at maven-3.9.11, ConfigurationParser.loadGlob
+	// at plexus-classworlds-2.9.0), so a second such jar is on the class path whatever it contains.
+	mavenCoreJarRe = regexp.MustCompile(`(?s)^maven-core-(.+)\.jar$`)
 	// distributionNameRe is the form of a distribution name this table reports.
 	distributionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// jwtHeadRe is a JWT's header and payload, which a name is when removing the extension cut

@@ -1131,6 +1131,32 @@ func TestMvndNameWithMavenFilesUndecided(t *testing.T) {
 	}
 }
 
+// TestMavenCoreJarWithALineFeed: Maven loads every lib/*.jar, so a maven-core jar whose name has
+// a line feed is a second core beside maven-core-3.9.6.jar, which leaves the version unreported,
+// and alone its name states no version, which differs from its build.properties.
+func TestMavenCoreJarWithALineFeed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses a line feed in a file name")
+	}
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	core := func(version string) string { return jarWith(t, mavenBuildEntry, "version="+version+"\n") }
+	got, warns := homeRows(t, map[string]string{
+		m + "1a2b3c4d/apache-maven-3.9.6-bin.zip":                    "zip",
+		m + "1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.6.jar":   core("3.9.6"),
+		m + "1a2b3c4d/apache-maven-3.9.6/lib/maven-core-3.9.7\n.jar": core("3.9.7"),
+		m + "2b3c4d5e/apache-maven-3.9.6-bin.zip":                    "zip",
+		m + "2b3c4d5e/apache-maven-3.9.6/lib/maven-core-3.9.6\n.jar": core("3.9.6"),
+	}, "distribution_hash", "distribution_version", "installed", "scan_complete")
+	if want := "1a2b3c4d  1 0\n2b3c4d5e  1 0"; strings.Join(got, "\n") != want {
+		t.Errorf("rows = %q, want %q", strings.Join(got, "\n"), want)
+	}
+	for _, code := range []warnCode{warnInstallUndecided, warnVersionDiffers} {
+		if !strings.Contains(warns, warnSentences[code]+" [count=1]") {
+			t.Errorf("warnings = %q, want %s counting one distribution", warns, code)
+		}
+	}
+}
+
 // TestMvndNameWithCustomMavenCoreUndecided: a maven-core jar whose name states no version in the
 // grammar is still Maven's file, so an mvnd-named directory with two such jars, or one that is
 // not a zip, counts in both warnings.
