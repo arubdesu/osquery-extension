@@ -40,7 +40,7 @@ The table reads the projects that clients record, then two files in each project
 | VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
 | GoLand, IntelliJ IDEA, PyCharm and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
 | Claude Code | the keys of `projects` in `~/.claude.json` |
-| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml`. Codex matches keys exactly, so a table under a key such as `PROJECTS` is not read |
 
 The lists are read in that order, which is the order Go developers use the clients: the [2025 Go Developer Survey](https://go.dev/blog/survey2025) puts VS Code at 37% and GoLand at 28%, and the coding agents come after the editors. The order decides which projects are dropped when the project cap is reached.
 

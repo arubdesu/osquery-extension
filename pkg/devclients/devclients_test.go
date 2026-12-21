@@ -171,6 +171,32 @@ func TestCodexProjectsThatAreNotATableAreAnError(t *testing.T) {
 	}
 }
 
+// TestCodexProjectsKeyMatchesExactly: Codex's serde reader matches the projects key exactly and
+// ignores [PROJECTS."<path>"], while the TOML decoder matches a struct field with
+// strings.EqualFold, so such a table read as the projects, and beside a projects that is not a
+// table it hid the error.
+func TestCodexProjectsKeyMatchesExactly(t *testing.T) {
+	const folded = "[PROJECTS.\"/home/alice/code\"]\ntrust_level = \"trusted\"\n"
+	if _, err := CodexEntries([]byte("projects = \"bad\"\n" + folded)); err == nil {
+		t.Error("a projects string beside PROJECTS: no error, want one")
+	}
+	recorded := func(entries []CodexEntry) []string {
+		var paths []string
+		for _, entry := range entries {
+			paths = append(paths, entry.Recorded)
+		}
+		return paths
+	}
+	if entries, err := CodexEntries([]byte(folded)); err != nil || len(entries) != 0 {
+		t.Errorf("PROJECTS alone: entries = %q, err = %v; want none and no error", recorded(entries), err)
+	}
+	entries, err := CodexEntries([]byte(folded + "[projects.\"/home/alice/other\"]\n"))
+	if err != nil || len(entries) != 1 || entries[0].Recorded != "/home/alice/other" {
+		t.Errorf("PROJECTS beside projects: entries = %q, err = %v; want only /home/alice/other",
+			recorded(entries), err)
+	}
+}
+
 // TestWorkspaceFoldersReadsEachForkAndCountsFailures builds a workspaceStorage directory for
 // two forks and checks the folders, the per-fork origin, and each counted failure.
 func TestWorkspaceFoldersReadsEachForkAndCountsFailures(t *testing.T) {

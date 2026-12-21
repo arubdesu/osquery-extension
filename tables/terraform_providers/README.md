@@ -28,7 +28,7 @@ The table reads the projects that clients record, then one file in each project.
 | VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
 | IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
 | Claude Code | the keys of `projects` in `~/.claude.json` |
-| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml`. Codex matches keys exactly, so a table under a key such as `PROJECTS` is not read |
 
 The lists are read in that order, and the order decides which projects are dropped when the project cap is reached. The application-support directory is `~/Library/Application Support` on macOS, the account's roaming application data on Windows, and `~/.config` on Linux, plus the snap and flatpak locations for the forks that ship in those formats. The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full: the same list that is unreadable or truncated there is a warning row here, with the same sentence.
 
