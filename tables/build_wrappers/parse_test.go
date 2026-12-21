@@ -313,7 +313,7 @@ func TestGradleNumberSettings(t *testing.T) {
 	}
 	parsedFile := parseGradle([]byte(url + "networkTimeout=10000\nretries=+3\nretryBackOffMs=-1\n" +
 		"networkTimeoutMs=ten\n"))
-	if entry := parsedFile.Value.entry; parsedFile.Unusable || len(parsedFile.Findings) != 0 ||
+	if entry := parsedFile.Value.entry; parsedFile.Unusable || len(parsedFile.Findings) != hashFindings() ||
 		entry.Version != "8.5" {
 		t.Errorf("numbers: got %+v, findings %v", entry, parsedFile.Findings)
 	}
@@ -714,7 +714,7 @@ func TestGradlePathSettings(t *testing.T) {
 		}
 	}
 	if parsedFile := parseGradle([]byte(gradleURL + "distributionPath=wrapper/dists\nzipStorePath=\\\\g\\\\dists\n")); parsedFile.Unusable ||
-		len(parsedFile.Findings) != 0 || parsedFile.Value.entry.Version != "8.5" {
+		len(parsedFile.Findings) != hashFindings() || parsedFile.Value.entry.Version != "8.5" {
 		t.Errorf("portable paths: got %+v", parsedFile)
 	}
 }
@@ -740,7 +740,7 @@ func TestUnknownBase(t *testing.T) {
 		}
 	}
 	if parsedFile := parseGradle([]byte(gradleURL + "distributionBase=PROJECT\nzipStoreBase=GRADLE_USER_HOME\n")); parsedFile.Unusable ||
-		len(parsedFile.Findings) != 0 || parsedFile.Value.entry.Version != "8.5" {
+		len(parsedFile.Findings) != hashFindings() || parsedFile.Value.entry.Version != "8.5" {
 		t.Errorf("Gradle known bases: got %+v", parsedFile)
 	}
 	head := "distributionUrl=" + mavenURL + "\n"
