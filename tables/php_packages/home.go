@@ -645,24 +645,22 @@ func manifestLinked(home, rel string) bool {
 // at, counts as one that may have an auth.json beside it, and so does one whose kind could not be
 // looked at for any reason but its absence. continueReads is checked before each look, and a stop
 // leaves the auth.json not ruled out. beside is set when the look at the auth.json beside the
-// composer.json itself found one or could not rule it out, and not for a link, a kind not looked
-// at or a stop, which leave it not ruled out without that look.
+// composer.json itself found one or could not rule it out, and not for a stop, which leaves it not
+// ruled out without that look. That look is made for a link and a kind not looked at too, as a
+// Composer home's own auth.json is the one beside the composer.json, which Factory::createConfig
+// merges whatever the composer.json is (Factory.php:210-217 at 2.11.4).
 func projectAuthPresent(home, rel string, continueReads func() bool) (present, beside bool) {
 	if !continueReads() {
 		return true, false
 	}
 	info, err := lstatBelow(home, filepath.Join(rel, manifestFile))
-	switch {
-	case err == nil && info.Mode()&os.ModeSymlink != 0:
-		return true, false
-	case err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err):
-		return true, false
-	}
+	linked := err == nil && info.Mode()&os.ModeSymlink != 0 ||
+		err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err)
 	if !continueReads() {
 		return true, false
 	}
 	beside = authPresent(home, rel)
-	return beside, beside
+	return linked || beside, beside
 }
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent

@@ -962,6 +962,65 @@ func TestAHomeAuthJSONFoundAfterALinkLookMayMoveTheVendorDir(t *testing.T) {
 	}
 }
 
+// TestAHomeAuthJSONFoundBesideAStillLinkedComposerJSONMayMoveTheVendorDir: a Composer home whose
+// own read found no auth.json and took its composer.json as a symbolic link, or could not look at
+// its kind, takes an auth.json its project's scan then finds beside that composer.json, which the
+// scan still sees as a link or cannot look at, as the home's own, which Factory::createConfig
+// merges whatever the composer.json is and which may set vendor-dir, so the absent install record
+// is reported as php_vendor_dir_unread and the home's lock file is unchecked. A scan that finds
+// none leaves both out.
+func TestAHomeAuthJSONFoundBesideAStillLinkedComposerJSONMayMoveTheVendorDir(t *testing.T) {
+	looks := map[string]func(t *testing.T) (os.FileInfo, error){
+		"an unreadable kind": func(*testing.T) (os.FileInfo, error) {
+			return nil, &os.PathError{Op: "lstat", Path: manifestFile, Err: os.ErrPermission}
+		},
+	}
+	if runtime.GOOS != "windows" {
+		looks["a link"] = func(t *testing.T) (os.FileInfo, error) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(filepath.Join(t.TempDir(), manifestFile), link); err != nil {
+				t.Fatal(err)
+			}
+			return os.Lstat(link)
+		}
+	}
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	for name, look := range looks {
+		info, lookErr := look(t)
+		for _, added := range []bool{true, false} {
+			home := filepath.Join(t.TempDir(), "alice")
+			composerHome := filepath.Join(home, composerHomeRel())
+			testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), `{}`)
+			testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+			claudeList(t, home, composerHome)
+			manifest, auth := filepath.Join(composerHome, manifestFile), filepath.Join(composerHome, authFile)
+			manifestLooks, authLooks := 0, 0
+			lstatBelow = func(root, rel string) (os.FileInfo, error) {
+				switch filepath.Join(root, rel) {
+				case manifest:
+					if manifestLooks++; manifestLooks == 2 && added {
+						// The auth.json added after the home's read, before the project's scan.
+						testutil.WriteFile(t, auth, `{}`)
+					}
+					return info, lookErr
+				case auth:
+					authLooks++
+				}
+				return original(root, rel)
+			}
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			unread := hasWarning(rows, installedOtherFile, warnVendorDirUnread)
+			unchecked := hasWarning(rows, lockFile, warnLockfileRecordUnchecked)
+			if unread != added || unchecked != added || manifestLooks < 2 ||
+				!hasWarning(rows, authFile, warnHomeAuthUnread) {
+				t.Errorf("%s, added %v: %d composer.json and %d auth.json looks, warnings %v", name,
+					added, manifestLooks, authLooks, warnings(rows))
+			}
+		}
+	}
+}
+
 // TestALinkedHomeComposerJSONMakesTheHomeOpaque: Composer reads the auth.json beside the target
 // of a Composer home's composer.json that is a symbolic link, and the table never looks there, so
 // the global plugin and the project's plugin read plugin_allowed NULL, the lock file's rows are
