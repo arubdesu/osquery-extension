@@ -878,8 +878,10 @@ func TestEscapedCredentials(t *testing.T) {
 		"PowerShell \\cJ escape":          "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1\\cJtoken=secret\n",
 		"PowerShell \\c\\ before \\x74":   "DistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=1&\\c\\\\x74oken=secret\n",
 		"PowerShell \\c\\ before \\x40":   "DistributionUrl=https://u\\c\\\\x40corp.example.com/apache-maven-3.9.6-bin.zip\n",
-		"PowerShell 5.1 trims 0xA0":       "distributionUrl=" + mavenURL + "\n\xa0DistributionUrl=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
-		"NUL after a second key":          "distributionUrl=" + mavenURL + "\ndistributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		// Code page 932 reads 95 5C as one character, so the next backslash starts \x40.
+		"double-byte trailing backslash": "DistributionUrl=https://user\x95\\\\x40corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"PowerShell 5.1 trims 0xA0":      "distributionUrl=" + mavenURL + "\n\xa0DistributionUrl=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
+		"NUL after a second key":         "distributionUrl=" + mavenURL + "\ndistributionUrl\x00=https://u:p@corp.example.com/apache-maven-3.9.6-bin.zip\n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Value.entry.URLCredential {
 			t.Errorf("maven %s: got %+v, findings %v", name, parsedFile.Value.entry, parsedFile.Findings)

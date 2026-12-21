@@ -587,7 +587,9 @@ var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWr
 // bytes removed, as written and with its whitespace removed as trim removes it, any of them with a
 // byte outside ASCII counting as a credential, and each value
 // ConvertFrom-StringData reads for a name that is the key in any case, or in a file read in the
-// ANSI code page may be (ansiMayBeKey), with its backslash escapes applied. Only those
+// ANSI code page may be (ansiMayBeKey), with its backslash escapes applied, any of them in a file
+// read in the ANSI code page with a backslash after a byte outside ASCII counting as a
+// credential. Only those
 // values are checked, each distinct one once, so a comment or another key does not set the
 // column, and the check costs no more than the values do.
 func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
@@ -641,6 +643,13 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		}
 		value = powerShellTrim(value, ansi)
 		if len(value) > 0 && credential(value, "") {
+			return true
+		}
+		// A double-byte ANSI code page can read a backslash after a byte outside ASCII as the
+		// second byte of a character, so a backslash after it starts an escape that unescape
+		// reads as a literal one: code page 932 reads 95 5C 5C x40 as U+8868 and @. Which bytes
+		// form such pairs is not modeled, so such a value is 1.
+		if ansi && backslashAfterNonASCII(value) {
 			return true
 		}
 		if bytes.IndexByte(value, '\\') >= 0 && credential(nil, unescape(value)) {
@@ -1149,6 +1158,17 @@ func ansiMayBeKey(name []byte, key string) bool {
 	}
 	for start := 0; start+len(key) <= len(name); start++ {
 		if asciiEqualFold(name[start:start+len(key)], key) {
+			return true
+		}
+	}
+	return false
+}
+
+// backslashAfterNonASCII reports whether text has a backslash right after a byte outside ASCII,
+// which a double-byte code page can read as one character.
+func backslashAfterNonASCII(text []byte) bool {
+	for index := 1; index < len(text); index++ {
+		if text[index] == '\\' && text[index-1] >= utf8.RuneSelf {
 			return true
 		}
 	}
