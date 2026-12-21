@@ -159,13 +159,7 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 | `distribution_name` | the distribution's file name without its extension, as the wrapper jar names its directory |
 | `distribution_host` | the host of `distributionUrl`, with its port when it has one. Empty on a home row |
 | `distribution_url_credential` | `1` when `distributionUrl` has a part that looks like a credential, `0` when it has none, NULL on a home row and on a Maven project row whose file Java releases read differently, when no script's reading has a credential |
-| `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name |
-| `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, `0` when it does not or, in a Maven file, sets it empty, NULL when a Maven file's readers disagree on it and on a home row |
-| `distribution_sha256` | the value of `distributionSha256Sum` when it is 64 hex digits. Gradle compares it with lowercase hex, so an uppercase value never matches |
 | `validate_distribution_url` | Gradle's `validateDistributionUrl`, the `wrapper` task setting the file records, `1` or `0`, NULL when not recorded and on Maven and home rows |
-| `wrapper_file_sha256` | the SHA-256 of the wrapper file the project commits beside its wrapper configuration, empty when there is none. Today it is `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file |
-| `wrapper_sha256_recorded` | on a Maven project row, `1` when the file sets `wrapperSha256Sum`, which the `mvnw` scripts check a downloaded jar against, and `0` when it does not or sets it empty. NULL when the readers disagree on it and on other rows |
-| `wrapper_sha256` | the value of `wrapperSha256Sum` when it is 64 hex digits |
 | `wrapper_version` | Maven's `wrapperVersion`, which the wrapper plugin writes and no wrapper reads |
 | `installed` | on a home row, `1` when the wrapper reuses the distribution, `0` when it does not, as it unpacks or downloads it again or fails, NULL when undecided and on a project row |
 | `source` | `project` or `home` |
@@ -174,6 +168,12 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 | `user` | the account name, as osquery's `users` table reports it |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`. On Windows it is only the last part of the SID |
 | `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
+| `distribution_hash` | on a Gradle project row, the directory name the wrapper derives from the URL, and on a home row, the directory's name |
+| `distribution_sha256_recorded` | `1` when the file sets `distributionSha256Sum`, `0` when it does not or, in a Maven file, sets it empty, NULL when a Maven file's readers disagree on it and on a home row |
+| `distribution_sha256` | the value of `distributionSha256Sum` when it is 64 hex digits. Gradle compares it with lowercase hex, so an uppercase value never matches |
+| `wrapper_file_sha256` | the SHA-256 of the wrapper file the project commits beside its wrapper configuration, empty when there is none. Today it is `gradle-wrapper.jar` or `maven-wrapper.jar` beside the properties file |
+| `wrapper_sha256_recorded` | on a Maven project row, `1` when the file sets `wrapperSha256Sum`, which the `mvnw` scripts check a downloaded jar against, and `0` when it does not or sets it empty. NULL when the readers disagree on it and on other rows |
+| `wrapper_sha256` | the value of `wrapperSha256Sum` when it is 64 hex digits |
 | `scan_complete` | `1` when the row's own file or directory was read in full with nothing left out, and `0` otherwise, and on every warning row |
 | `warning` | empty on a listed row. On a warning row, a fixed sentence followed in brackets by the details that apply, prefixed with the file or folder and a colon when the problem is in one |
 

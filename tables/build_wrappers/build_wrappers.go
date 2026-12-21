@@ -69,10 +69,11 @@ type wrapperEntry struct {
 // Listed reports whether the entry describes a wrapper or distribution.
 func (entry wrapperEntry) Listed() bool { return entry.Tool != "" }
 
-// BuildWrappersColumns returns the table schema. The columns run in the order the other
-// project tables use: what runs and its version, where it comes from, what verifies it, the kind
-// of record and the file it comes from, the project and user it was found for, and whether the
-// listing is complete.
+// BuildWrappersColumns returns the table schema. The columns run in the order go_modules uses:
+// the tool and the distribution's version and name, what the file sets for it and whether a home
+// row is installed, the kind of record, the file and the project it comes from, the user it was
+// found for, the hashes (the Gradle directory name and the checksums of the distribution and the
+// jar), and whether the listing is complete.
 func BuildWrappersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// gradle, maven or mvnd, empty on a Maven project row whose readers may choose different
@@ -94,18 +95,8 @@ func BuildWrappersColumns() []table.ColumnDefinition {
 		// 1 when distributionUrl has user information anywhere in it, a known credential format or
 		// a parameter named like a credential, 0 when it has none, NULL on a home row.
 		table.IntegerColumn("distribution_url_credential"),
-		// The name of the directory the Gradle wrapper keeps the distribution in, which it
-		// derives from the URL, on a Gradle project row, and the directory's name on a home row.
-		table.TextColumn("distribution_hash"),
-		table.IntegerColumn("distribution_sha256_recorded"),
-		table.TextColumn("distribution_sha256"),
 		// Gradle's validateDistributionUrl as Boolean.parseBoolean reads it, NULL when unset.
 		table.IntegerColumn("validate_distribution_url"),
-		// The SHA-256 of the committed wrapper jar, empty when there is none.
-		table.TextColumn("wrapper_file_sha256"),
-		// Maven's wrapperSha256Sum, which the mvnw scripts check the jar they download against.
-		table.IntegerColumn("wrapper_sha256_recorded"),
-		table.TextColumn("wrapper_sha256"),
 		// Maven's wrapperVersion, as the wrapper plugin wrote it.
 		table.TextColumn("wrapper_version"),
 		// On a home row, 1 when the wrapper finished installing the distribution and reuses it,
@@ -123,6 +114,16 @@ func BuildWrappersColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// The name of the directory the Gradle wrapper keeps the distribution in, which it
+		// derives from the URL, on a Gradle project row, and the directory's name on a home row.
+		table.TextColumn("distribution_hash"),
+		table.IntegerColumn("distribution_sha256_recorded"),
+		table.TextColumn("distribution_sha256"),
+		// The SHA-256 of the committed wrapper jar, empty when there is none.
+		table.TextColumn("wrapper_file_sha256"),
+		// Maven's wrapperSha256Sum, which the mvnw scripts check the jar they download against.
+		table.IntegerColumn("wrapper_sha256_recorded"),
+		table.TextColumn("wrapper_sha256"),
 		// 1 when the row's own file or folder was read in full with nothing left out, and the
 		// scan of its project was not stopped partway. 0 on every diagnostic row.
 		table.IntegerColumn("scan_complete"),
