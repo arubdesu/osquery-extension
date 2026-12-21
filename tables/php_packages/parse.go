@@ -765,6 +765,11 @@ func stringValues(raw []byte) schemaResult {
 // can register another type, so any other type is not modeled. A URL with a user name, password or query is reported as its host, and reports false
 // when that part contains a credential format, as a local location does when any of it does.
 // A dist URL with a reference on a host referenceRewritesHost names is remote with no host.
+// Package::getUrls passes a dist URL with a `%` to ComposerMirror::processUrl, which replaces
+// `%package%`, `%version%`, `%reference%`, `%type%` and `%prettyVersion%` in it (Package.php:775-777
+// and ComposerMirror.php:28-46 at 2.11.4), so a file URL or local path with a `%`, such as
+// `/%reference%/srv/share/pkg.zip`, which becomes the network share `//srv/share/pkg.zip` with no
+// reference, is not modeled. A `path` dist is read with getDistUrl, which does not replace them.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	sourceType, _ := jsonString(source[0])
@@ -796,14 +801,14 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 			}
 			return clean
 		case "file":
-			if strings.HasPrefix(rest, "//") {
+			if strings.HasPrefix(rest, "//") || strings.Contains(location, "%") {
 				return false
 			}
 			entry.Kind = kindLocal
 			return valuecheck.CredentialFree(location)
 		}
 		if !hasScheme && (!strings.Contains(location, ":") || driveRe.MatchString(location)) &&
-			localPathRe.MatchString(location) {
+			!strings.Contains(location, "%") && localPathRe.MatchString(location) {
 			entry.Kind = kindLocal
 			return valuecheck.CredentialFree(location)
 		}

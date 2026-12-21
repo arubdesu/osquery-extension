@@ -764,6 +764,33 @@ func TestLocateRewrittenDistHost(t *testing.T) {
 	}
 }
 
+// TestLocateDistPlaceholders: ComposerMirror::processUrl replaces placeholders in a dist URL with
+// a `%`, so a file URL or local path with one is withheld and counted, while a `path` dist, read
+// as written, and a remote URL whose host the replacement does not touch are reported.
+func TestLocateDistPlaceholders(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		dist, kind, host string
+		clean            bool
+	}{
+		"a file URL":      {`{"type":"zip","url":"file://%reference%//srv/share/pkg.zip"}`, "", "", false},
+		"a root path":     {`{"type":"zip","url":"/%reference%/srv/share/pkg.zip"}`, "", "", false},
+		"an artifact":     {`{"type":"zip","url":"artifacts/%package%.zip"}`, "", "", false},
+		"an escaped path": {`{"type":"zip","url":"/srv/my%20pkg.zip"}`, "", "", false},
+		"a path dist":     {`{"type":"path","url":"../%reference%/pkg"}`, "local", "", true},
+		"a remote query":  {`{"type":"zip","url":"https://dist.example.com/x.zip?v=%version%"}`, "remote", "dist.example.com", true},
+		"a remote path":   {`{"type":"zip","url":"https://dist.example.com/%package%/x.zip"}`, "remote", "", false},
+		"no placeholder":  {`{"type":"zip","url":"file:///srv/pkg.zip"}`, "local", "", true},
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":`+testCase.dist+`}`),
+			false, &result)
+		if !listed || malformed || entry.Kind != testCase.kind || entry.Host != testCase.host ||
+			(result.DroppedValues == 0) != testCase.clean {
+			t.Errorf("%s: %+v, dropped %d", name, entry, result.DroppedValues)
+		}
+	}
+}
+
 // TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
 // values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
 // the one Composer connects to. The same port without the zero is reported.
