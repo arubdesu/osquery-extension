@@ -113,7 +113,7 @@ JOIN file ON file.path = ledger.path
 WHERE file.symlink = 0 AND file.uid = users.uid;
 ```
 
-A link to a database the same account owns still passes, as that account could have written the database itself. The filter is not race-safe: ATC reads the database and the `file` table reads the path's metadata in separate operations, so an account that replaces its `db.db` between the two, for example a link to another account's database swapped for a regular file it owns, gets the other database's rows past the filter. Treat it as a filter for paths that do not change during the query, not as an ownership guarantee, and read the database from a trusted copy where that guarantee is needed.
+`symlink` describes only the last component of the path, so a `db.db` that is itself a link is left out whoever owns its target, and a link in a directory above it, such as a linked home, `.cache` or `pre-commit` directory, still passes when the database at its end is owned by the account, as that account could have written the database itself. The filter is not race-safe: ATC reads the database and the `file` table reads the path's metadata in separate operations, so an account that replaces its `db.db` between the two, for example a link to another account's database swapped for a regular file it owns, gets the other database's rows past the filter. Treat it as a filter for paths that do not change during the query, not as an ownership guarantee, and read the database from a trusted copy where that guarantee is needed.
 
 A cache row joins the ATC table on the clone's directory:
 
