@@ -208,7 +208,7 @@ func lockfileInCache(r row) bool {
 // sorted order, without its trailing spaces. osquery passes each = term on the column, and each
 // value of an IN list, to the table as one equality constraint (xBestIndex and xFilter in
 // osquery/sql/virtual_table.cpp at 5.24.1), and SQLite builds an IN list into an index, which
-// holds each value once. So a value that every term names is named the most times, and a row with
+// has each value once. So a value that every term names is named the most times, and a row with
 // it passes each term: group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice.
 func namedCoordinates(queryContext table.QueryContext, column string) (folded []string, label string) {
 	if utils.EqualityConstraints(queryContext, column) == nil {
