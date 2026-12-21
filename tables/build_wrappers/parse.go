@@ -586,8 +586,8 @@ var mavenCheckedKeys = []string{keyDistributionURL, keyDistributionSHA256, keyWr
 // jar's, each line ended by a line feed that the scripts' loop reads as the key, with its NUL
 // bytes removed, as written and with its whitespace removed as trim removes it, any of them with a
 // byte outside ASCII counting as a credential, and each value
-// ConvertFrom-StringData reads for a name that is the key in any case, with its backslash
-// escapes applied. Only those
+// ConvertFrom-StringData reads for a name that is the key in any case, or in a file read in the
+// ANSI code page may be (ansiMayBeKey), with its backslash escapes applied. Only those
 // values are checked, each distinct one once, so a comment or another key does not set the
 // column, and the check costs no more than the values do.
 func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
@@ -635,7 +635,8 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		var line []byte
 		line, rest = nextLine(rest)
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
-		if !hasEquals || !asciiEqualFold(powerShellTrim(name, ansi), keyDistributionURL) {
+		if !hasEquals || !asciiEqualFold(powerShellTrim(name, ansi), keyDistributionURL) &&
+			!(ansi && ansiMayBeKey(name, keyDistributionURL)) {
 			continue
 		}
 		value = powerShellTrim(value, ansi)
@@ -1009,7 +1010,8 @@ func decodeUTF32(data []byte, order binary.ByteOrder) []byte {
 // trimmed, is the key in any case. A file without the key in any case is plain. In a file
 // PowerShell decodes, which the other readers read as ISO-8859-1 or bytes, any line setting the
 // key makes it not plain, and so does javaSet, the jar setting it, since bytes the jar reads as
-// an ASCII line PowerShell decodes as other characters or as part of a comment.
+// an ASCII line PowerShell decodes as other characters or as part of a comment. In a file read in
+// the ANSI code page, so does a line whose name ansiMayBeKey reports.
 func powerShellPlain(data []byte, key string, javaSet bool) bool {
 	if text, transcoded := powerShellText(data); transcoded {
 		if javaSet {
@@ -1035,6 +1037,9 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 		}
 		name, _, hasEquals := bytes.Cut(read, []byte("="))
 		if !asciiEqualFold(powerShellTrim(name, ansi), key) {
+			if ansi && ansiMayBeKey(name, key) {
+				return false
+			}
 			continue
 		}
 		count++
@@ -1054,7 +1059,10 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 // as a single-byte ANSI code page decodes it and as UTF-8, each with its own whitespace, and the
 // value is found when either reading finds it, so a file the two readings disagree on, such as
 // one with the line <0xC2 0xA0>=x, which UTF-8 reads as a line that starts with = and
-// Windows-1252 as the name Â, is listed with its values counted as readers that differ.
+// Windows-1252 as the name Â, is listed with its values counted as readers that differ. In the
+// ANSI reading, a line whose name ansiMayBeKey reports, such as <0x81 0x40>distributionUrl=x, may
+// give the value, and a line without = that starts with a byte outside ASCII may be blank or a
+// comment, as a double-byte code page can read those bytes as whitespace.
 func powerShellFindsValue(data []byte, key string) bool {
 	text, _ := powerShellText(data)
 	if powerShellANSI(data) && powerShellReadingFinds(text, key, true) {
@@ -1071,7 +1079,9 @@ func powerShellReadingFinds(text []byte, key string, ansi bool) bool {
 	if ansi {
 		trim = ansiTrim
 	}
-	found, count := false, 0
+	// found is whether the one line that is the key has a value, and mayFind whether a line that
+	// ansiMayBeKey reports does.
+	found, mayFind, count := false, false, 0
 	for rest := text; len(rest) > 0; {
 		var line []byte
 		line, rest = nextLine(rest)
@@ -1080,21 +1090,37 @@ func powerShellReadingFinds(text []byte, key string, ansi bool) bool {
 			continue
 		}
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
-		// ConvertFrom-StringData throws on a line whose = is missing or its first character.
+		// ConvertFrom-StringData throws on a line whose = is missing or its first character. A
+		// double-byte ANSI code page can read the bytes at the start of a line as whitespace, so
+		// in that reading a line without = that starts with a byte outside ASCII may be blank or a
+		// comment, and decides nothing.
+		if !hasEquals && ansi && line[0] >= utf8.RuneSelf {
+			continue
+		}
 		if !hasEquals || len(name) == 0 {
 			return false
 		}
-		if asciiEqualFold(trim(name), key) {
+		exact := asciiEqualFold(trim(name), key)
+		if !exact && !(ansi && ansiMayBeKey(name, key)) {
+			continue
+		}
+		// Regex.Unescape drops a backslash at the end of the trimmed value, so a value that is
+		// only a backslash is empty (RegexParser.Unescape in .NET Framework), and every other
+		// value that Regex.Unescape accepts keeps a character. A value it throws on gives
+		// ConvertFrom-StringData no value at all.
+		value = trim(value)
+		hasValue := len(value) > 0 && string(value) != `\` && !regexUnescapeThrows(value, ansi)
+		if exact {
 			count++
-			// Regex.Unescape drops a backslash at the end of the trimmed value, so a value that is
-			// only a backslash is empty (RegexParser.Unescape in .NET Framework), and every other
-			// value that Regex.Unescape accepts keeps a character. A value it throws on gives
-			// ConvertFrom-StringData no value at all.
-			value = trim(value)
-			found = len(value) > 0 && string(value) != `\` && !regexUnescapeThrows(value, ansi)
+			found = hasValue
+		} else {
+			mayFind = mayFind || hasValue
 		}
 	}
-	return found && count == 1
+	// Beside a line that is the key, a line that may be the key is either another name or a
+	// second one, which ConvertFrom-StringData refuses, so it finds no value the key's line does
+	// not give it.
+	return found && count == 1 || mayFind && count == 0
 }
 
 // ansiTrim removes the bytes String.Trim removes from text a single-byte Windows ANSI code page
@@ -1109,6 +1135,24 @@ func ansiTrim(text []byte) []byte {
 		text = text[:len(text)-1]
 	}
 	return text
+}
+
+// ansiMayBeKey reports whether name, from a line of a file PowerShell reads in the ANSI code page,
+// may be key once ConvertFrom-StringData trims it, though powerShellTrim does not make it key: a
+// name with a byte outside ASCII that contains key with its ASCII letters in any case. The
+// double-byte ANSI code pages of Chinese, Japanese and Korean system locales decode pairs of bytes
+// to characters String.Trim removes, such as 81 40, U+3000 in code page 932, whose second byte is
+// the ASCII @, so which bytes around the key are whitespace is not modeled.
+func ansiMayBeKey(name []byte, key string) bool {
+	if ascii(name) {
+		return false
+	}
+	for start := 0; start+len(key) <= len(name); start++ {
+		if asciiEqualFold(name[start:start+len(key)], key) {
+			return true
+		}
+	}
+	return false
 }
 
 // ascii reports whether text has only ASCII bytes.

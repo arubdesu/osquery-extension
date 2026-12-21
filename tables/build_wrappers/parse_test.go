@@ -479,6 +479,14 @@ func TestMavenReadersOnWindows(t *testing.T) {
 			distRecorded: "0", wrapRecorded: "0"},
 		"wrapper checksum after a space FOR /F keeps": {data: "distributionUrl=" + url + "\nwrapperSha256Sum= " + sum + "\n",
 			host: "repo.maven.apache.org", distRecorded: "0"},
+		// Code page 932, the ANSI code page of a Japanese system locale, reads 81 40 as U+3000,
+		// which String.Trim removes, so PowerShell reads these lines as the key or a comment.
+		"URL after a code page 932 ideographic space": {data: "\x81\x40distributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		"checksum after a code page 932 ideographic space": {data: "distributionUrl=" + url + "\n\x81\x40distributionSha256Sum=" + sum + "\n",
+			host: "repo.maven.apache.org", wrapRecorded: "0"},
+		"comment after a code page 932 ideographic space": {data: "\x81\x40# note\nDistributionUrl=https://evil.example.com/apache-maven-3.9.6-bin.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
 	} {
 		parsedFile := parseMaven([]byte(testCase.data))
 		entry := parsedFile.Value.entry
@@ -509,6 +517,19 @@ func TestMavenReadersOnWindows(t *testing.T) {
 			parsedFile.Findings[0].Code != warnPropertiesRefused {
 			t.Errorf("%s: got %+v, want refused", name, parsedFile)
 		}
+	}
+}
+
+// TestMavenCredentialOnlyDoubleByteReads: a URL with user information that only PowerShell reads,
+// in code page 932 after an ideographic space, sets the credential column, while the jar reads
+// distribution\Url as distributionUrl, a name PowerShell does not unescape.
+func TestMavenCredentialOnlyDoubleByteReads(t *testing.T) {
+	data := "distribution\\Url=" + mavenURL +
+		"\n\x81\x40distributionUrl=https://alice:hunter2@evil.example.com/apache-maven-3.9.6-bin.zip\n"
+	parsedFile := parseMaven([]byte(data))
+	if parsedFile.Unusable || !parsedFile.Value.entry.URLCredential || parsedFile.Value.entry.Host != "" ||
+		findingCodes(parsedFile)[warnReadersDiffer] == 0 {
+		t.Errorf("got %+v, findings %v", parsedFile.Value.entry, parsedFile.Findings)
 	}
 }
 
