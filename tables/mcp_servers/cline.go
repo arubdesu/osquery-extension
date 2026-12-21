@@ -14,10 +14,10 @@ import (
 )
 
 // errClineNoMCPServers means a Cline 4 settings document that clineEmptyDocument does not match
-// has no mcpServers key, an empty object such as { } included. Both Cline 4 readers validate
-// such a document against a schema that requires mcpServers and load no server from a file that
-// fails it, so nothing else in the document is read as a server. It has no input, so
-// parseWarning reports it with shape=unrecognised.
+// has no mcpServers key and no object under clineProtoKey, an empty object such as { } included.
+// Both Cline 4 readers validate such a document against a schema that requires mcpServers and
+// load no server from a file that fails it, so nothing else in the document is read as a server.
+// It has no input, so parseWarning reports it with shape=unrecognised.
 var errClineNoMCPServers = errors.New("cline settings document has no mcpServers")
 
 // clineEmptyDocument reports whether data is a document McpHub's readAndValidateMcpSettingsFile
@@ -53,8 +53,9 @@ func jsWhiteSpace(codePoint rune) bool {
 // apps/vscode/src/services/mcp/schemas.ts, which McpHub's readAndValidateMcpSettingsFile applies,
 // and mcpSettingsSchema in sdk/packages/core/src/extensions/mcp/config-loader.ts, at cline/cline
 // v4.1.26. Neither reads a servers envelope or a flat document, which extractEnvelopeSimple falls
-// back to for other clients. A document clineEmptyDocument matches has no row, and every other
-// document needs mcpServers.
+// back to for other clients. A document clineEmptyDocument matches has no row, a document with
+// no mcpServers and an object under clineProtoKey is one counted entry, and every other document
+// needs mcpServers.
 //
 // Within mcpServers, an entry clineServerEntry does not list is counted in entries_skipped, which
 // reads its siblings scan_complete = 0, whatever the readers would do with it. Both readers load
@@ -75,6 +76,14 @@ func extractClineSettings(data []byte) ([]Server, error) {
 	}
 	value, present := top["mcpServers"]
 	if !present {
+		// McpHub's expandEnvironmentVariables copies the document into a new object with an
+		// assignment, which makes an object under __proto__ that copy's prototype, and zod 4.3.6
+		// reads mcpServers through it, so McpHub may load servers the CLI, which validates the
+		// parsed document unchanged, refuses. Neither reading is reported: it is one counted
+		// entry, not parse_failed.
+		if _, inherited := clineObject(top[clineProtoKey]); inherited {
+			return skippedEntryWarning(1), nil
+		}
 		return nil, errClineNoMCPServers
 	}
 	// Cline's schema is a record, so null, an array or a scalar fails it and the file loads no
@@ -131,13 +140,17 @@ func extractClineSettings(data []byte) ([]Server, error) {
 // autoApprove must be an array of strings, remoteConfigured and disabled booleans, metadata an
 // object, and oauth and oauthClient must pass clineOAuthAccepted and clineOAuthClientAccepted.
 // cwd is not read on a url entry and timeout not at all, because both readers drop the first and
-// turn any value of the second into a number. An entry in the nested transport form is not
-// listed, unless both readers' nested form refuses its transport, such as a string, in which case
-// it is checked as a flat entry, as both readers' unions try the flat forms next and drop the
-// transport key. Every other entry is not listed, and extractClineSettings counts it.
+// turn any value of the second into a number. An entry with a clineProtoKey key is not listed,
+// whatever that key holds. An entry in the nested transport form is not listed, unless both
+// readers' nested form refuses its transport, such as a string, in which case it is checked as a
+// flat entry, as both readers' unions try the flat forms next and drop the transport key. Every
+// other entry is not listed, and extractClineSettings counts it.
 func clineServerEntry(value json.RawMessage) (rawServerEntry, bool) {
 	keys, ok := clineObject(value)
 	if !ok || !clineCommonFieldsAccepted(keys) {
+		return rawServerEntry{}, false
+	}
+	if _, proto := keys[clineProtoKey]; proto {
 		return rawServerEntry{}, false
 	}
 	if raw, nested := keys["transport"]; nested && clineNestedTransport(raw) != nestedBothRefuse {
@@ -333,12 +346,15 @@ const (
 // streamableHttp with a url clineURLAccepted passes and string header values. Other keys are
 // dropped by both. Both refuse a value that is not an object, a type outside the three, a
 // missing, empty or non-string command, a missing or non-string url, and a field of another
-// type. An empty cwd, which only the CLI refuses, and a url string clineURLAccepted does not
-// pass, which both may still accept, are unconfirmed.
+// type. An empty cwd, which only the CLI refuses, a url string clineURLAccepted does not pass,
+// which both may still accept, and a transport object with a clineProtoKey key are unconfirmed.
 func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 	keys, ok := clineObject(raw)
 	if !ok {
 		return nestedBothRefuse
+	}
+	if _, proto := keys[clineProtoKey]; proto {
+		return nestedUnconfirmed
 	}
 	typ, _, typeOK := clineString(keys, "type")
 	if !typeOK {
@@ -379,7 +395,13 @@ func clineNestedTransport(raw json.RawMessage) nestedVerdict {
 }
 
 // clineProtoKey is the key zod 4.3.6's $ZodRecord skips before checking a value, so a record
-// both readers parse never has it, whatever its value.
+// both readers parse never has it, whatever its value. In any other object McpHub reads, it is
+// the key whose object becomes a prototype: McpHub's expandEnvironmentVariables (envExpansion.ts
+// at cline/cline v4.1.26) copies every object with result[key] = value before the schema check,
+// and that assignment to __proto__ sets the copy's prototype, which zod 4.3.6's $ZodObject and
+// $ZodDiscriminatedUnion read fields through. The CLI validates the parsed document unchanged,
+// where it is an ordinary key, so an entry or transport object with this key is one the two
+// readers can load differently.
 const clineProtoKey = "__proto__"
 
 // clineHasProtoKey reports whether the object in field has a clineProtoKey key. An entry with one

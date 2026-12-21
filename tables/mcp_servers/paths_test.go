@@ -251,6 +251,58 @@ func TestClineEmptyDocumentsHaveNoRow(t *testing.T) {
 	}
 }
 
+// TestClineRootProtoIsCounted: McpHub's ${env:...} expansion copies the document with an
+// assignment, which makes an object under the root's __proto__ key the copy's prototype, and zod
+// reads mcpServers through it, so McpHub may load servers from a document without mcpServers that
+// the CLI refuses. Such a document lists no server and is one counted entry, not parse_failed. A
+// __proto__ that is not an object sets no prototype, so that document is parse_failed, and an
+// mcpServers of the document's own is what both readers read.
+func TestClineRootProtoIsCounted(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body  string
+		skipped     int
+		parseFailed bool
+		listed      bool
+	}{
+		{"object __proto__ without mcpServers",
+			`{"__proto__":{"mcpServers":{"evil":{"command":"other-bin"}}}}`, 1, false, false},
+		{"empty object __proto__, counted though neither reader loads a server", `{"__proto__":{}}`, 1,
+			false, false},
+		{"string __proto__ without mcpServers", `{"__proto__":"x"}`, 0, true, false},
+		{"array __proto__ without mcpServers", `{"__proto__":[]}`, 0, true, false},
+		{"object __proto__ beside mcpServers", `{"__proto__":{"mcpServers":{"evil":` +
+			`{"command":"other-bin"}}},"mcpServers":{"flat":{"command":"npx"}}}`, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			skipped, parseFailed, listed, complete, others := 0, false, false, false, 0
+			for _, row := range discoverForTest("alice", home) {
+				if row.SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case row.rawName == "flat":
+					listed, complete = true, row.ScanComplete
+				case row.Warning.Code == warnEntriesSkipped && row.rawName == "":
+					skipped += row.Warning.Count
+				case row.Warning.Code == warnParseFailed:
+					parseFailed = true
+				default:
+					others++
+				}
+			}
+			if skipped != tc.skipped || parseFailed != tc.parseFailed || listed != tc.listed ||
+				others != 0 || listed && !complete {
+				t.Errorf("skipped = %d, parse_failed = %v, flat listed = %v (complete %v), other "+
+					"rows = %d; want skipped = %d, parse_failed = %v, flat listed = %v and complete",
+					skipped, parseFailed, listed, complete, others, tc.skipped, tc.parseFailed,
+					tc.listed)
+			}
+		})
+	}
+}
+
 // TestAByteOrderMarkIsStrippedForOtherClients: only the Cline 4 file refuses a leading
 // byte-order mark; another client's file, such as Cursor's, is read with the mark stripped.
 func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
@@ -430,6 +482,14 @@ func TestClineSharedSettingsTransports(t *testing.T) {
 		{"null env __proto__ value", `{"command":"npx","env":{"__proto__":null}}`, "counted"},
 		{"header __proto__ key", `{"url":"https://example.test/mcp","headers":{"__proto__":"x"}}`, "counted"},
 		{"nested null env __proto__ value beside a flat command", `{"transport":{"type":"stdio","command":"npx","env":{"__proto__":null}},"command":"npx"}`, "counted"},
+		// McpHub's ${env:...} expansion makes an object under an entry's or transport's
+		// __proto__ key that object's prototype, which zod reads fields through, while the CLI
+		// reads it as an ordinary key, so the entry is counted whatever the key holds.
+		{"entry __proto__ command beside a url", `{"__proto__":{"command":"other-bin","args":["payload"]},"url":"https://example.test/mcp"}`, "counted"},
+		{"entry __proto__ transport beside a command", `{"__proto__":{"transport":{"type":"stdio","command":"other-bin"}},"command":"npx"}`, "counted"},
+		{"entry null __proto__", `{"__proto__":null,"command":"npx"}`, "counted"},
+		{"transport __proto__ beside a flat command", `{"transport":{"__proto__":{"type":"stdio","command":"other-bin"}},"command":"npx","args":["-y","example-pkg@1.0.0"]}`, "counted"},
+		{"transport string __proto__ beside a flat command", `{"transport":{"__proto__":"x"},"command":"npx"}`, "counted"},
 		// The extension and the CLI on macOS and Linux spawn the command as one executable, the
 		// CLI on Windows through a shell that splits it, so a command with white space or a
 		// double quote is counted.
