@@ -292,6 +292,26 @@ func TestProfileLinkFindings(t *testing.T) {
 	}
 }
 
+// TestGenerationNestedInStore: a generation link naming a path inside a store path is counted as
+// one that does not name a store path, as parseStorePath refuses a path whose parent is not the
+// store, and not as a generation in another store.
+func TestGenerationNestedInStore(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 1, filepath.Join("0c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-outer",
+		"1c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-inner"), "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if generations := bySource(rows, sourceGeneration); len(generations) != 0 {
+		t.Errorf("generation rows = %v", generations)
+	}
+	joined := strings.Join(warnings(rows), "\n")
+	if !strings.Contains(joined, "does not name a store path, so they are not listed [count=1]") ||
+		strings.Contains(joined, "store other than /nix/store") {
+		t.Errorf("warnings:\n%s", joined)
+	}
+}
+
 // TestManifestNameUnchecked: a version 2 element whose attrPath has a character the table has
 // not established Nix accepts in the name it derives is listed incomplete, with one counted
 // warning, and the manifest is not dropped.

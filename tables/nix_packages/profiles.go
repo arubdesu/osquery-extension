@@ -396,9 +396,11 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 			Code: warnProfileDirUnreadable, Class: fsscan.ClassifyError(err)}}}, false
 	}
 	storeBase := filepath.Base(generationTarget)
+	// parseStorePath in src/libstore/store-dir-config.cc refuses a path whose parent is not the
+	// store, so a path inside a store path names no store path rather than one in another store.
 	switch {
 	case err != nil, !filepath.IsAbs(generationTarget), filepath.Clean(generationTarget) != generationTarget,
-		!validStoreBase(storeBase):
+		!validStoreBase(storeBase), strings.HasPrefix(filepath.Dir(generationTarget), storeDir+"/"):
 		tally.malformedLinks++
 		return nil, false
 	case filepath.Dir(generationTarget) != storeDir:
