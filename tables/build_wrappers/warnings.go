@@ -34,15 +34,18 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Unread:  "its wrapper files were not read",
 }, map[warnCode]string{
 	warnPropertiesRefused: "the wrapper refuses this properties file, because Java cannot load " +
-		"it or it sets no distributionUrl, so its URL and checksum values are not reported, and " +
+		"it, it sets no distributionUrl, or it sets a Maven distributionPath or zipStorePath with " +
+		"a NUL character, so its URL and checksum values are not reported, and " +
 		"it is listed only when it is a Maven file in which an mvnw script still finds a " +
 		"distributionUrl, with distribution_url_credential read from the scripts' URLs",
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
-		"differently, or it sets networkTimeout, retries or retryBackOffMs to a value that is not " +
-		"a number, which later Gradle wrappers refuse and earlier ones ignore, so its URL and " +
-		"checksum values are not reported, and it is listed only " +
-		"when it is a Maven file in which an mvnw script still finds a distributionUrl, with " +
-		"distribution_url_credential 1 when a script's URL has a credential and NULL otherwise",
+		"differently, or it sets a Gradle networkTimeout, retries or retryBackOffMs that is not a " +
+		"number, which later Gradle wrappers refuse and earlier ones ignore, or a Maven " +
+		"distributionPath or zipStorePath with a character other than the ASCII letters, digits, " +
+		"spaces, dots, underscores, hyphens and slashes that every system accepts, so its URL and " +
+		"checksum values are not reported, and it is listed only when it is a Maven file in which " +
+		"an mvnw script still finds a distributionUrl, with distribution_url_credential 1 when a " +
+		"script's URL has a credential and NULL otherwise",
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
 		"this table reports from this file differently, so those values are not reported",
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +

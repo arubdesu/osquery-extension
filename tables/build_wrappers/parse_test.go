@@ -643,6 +643,52 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 	}
 }
 
+// TestMavenPathSettings: the Maven wrapper jar passes distributionPath and zipStorePath to
+// Paths.get as it loads the file, which refuses a NUL character on every system, and other
+// characters on some, so the file is listed as one the jar refuses or reads two ways, with no URL
+// or checksum value, as the only-script mvnw reads neither setting.
+func TestMavenPathSettings(t *testing.T) {
+	head := "distributionUrl=" + mavenURL + "\ndistributionSha256Sum=" + strings.Repeat("ab", 32) + "\n"
+	for name, testCase := range map[string]struct {
+		setting string
+		status  warnCode
+	}{
+		"escaped NUL":           {"zipStorePath=cache\\u0000\n", warnPropertiesRefused},
+		"NUL byte":              {"distributionPath=wrapper/dists\x00\n", warnPropertiesRefused},
+		"NUL after undecided":   {"distributionPath=a|b\nzipStorePath=\\u0000\n", warnPropertiesRefused},
+		"reserved on Windows":   {"zipStorePath=a|b\n", warnPropertiesUndecided},
+		"control character":     {"zipStorePath=a\\tb\n", warnPropertiesUndecided},
+		"outside ASCII":         {"distributionPath=caf\\u00e9/dists\n", warnPropertiesUndecided},
+		"segment ends in space": {"distributionPath=dists /x\n", warnPropertiesUndecided},
+		"trailing space":        {"zipStorePath=dists \n", warnPropertiesUndecided},
+		"UNC start":             {"zipStorePath=//\n", warnPropertiesUndecided},
+		"colon past a drive":    {"zipStorePath=wrapper:dists\n", warnPropertiesUndecided},
+	} {
+		parsedFile := parseMaven([]byte(head + testCase.setting))
+		entry := parsedFile.Value.entry
+		codes := findingCodes(parsedFile)
+		if _, found := codes[testCase.status]; !found || parsedFile.Unusable || !parsedFile.Value.present ||
+			entry.Host != "" || entry.Version != "" || entry.DistributionSHA256Recorded != "" ||
+			codes[warnReadersDiffer] != 3 {
+			t.Errorf("%s: got %+v, findings %v, want %s", name, entry, parsedFile.Findings, testCase.status)
+		}
+	}
+	for name, setting := range map[string]string{
+		"default":        "distributionPath=wrapper/dists\nzipStorePath=wrapper/dists\n",
+		"drive":          "zipStorePath=C:\\\\m2\\\\dists\n",
+		"inner space":    "distributionPath=my cache/dists\n",
+		"empty":          "zipStorePath=\n",
+		"another key":    "zipStorePathX=a|b\n",
+		"absolute posix": "distributionPath=/opt/m2/dists\n",
+	} {
+		parsedFile := parseMaven([]byte(head + setting))
+		if entry := parsedFile.Value.entry; len(parsedFile.Findings) != 0 || entry.Version != "3.9.6" ||
+			entry.Host != "repo.maven.apache.org" {
+			t.Errorf("%s: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+}
+
 // TestUndecidedMavenURLCredential: Java releases read the file differently, and the jar may
 // request a URL the scripts do not read, so distribution_url_credential is NULL unless a script's
 // reading has a credential. A file Java refuses runs no jar, so its column is 0.

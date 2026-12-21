@@ -24,6 +24,8 @@ const (
 	keyNetworkTimeout     = "networkTimeout"
 	keyRetries            = "retries"
 	keyRetryBackOff       = "retryBackOffMs"
+	keyDistributionPath   = "distributionPath"
+	keyZipStorePath       = "zipStorePath"
 )
 
 // gradleNumberKeys are the settings the Gradle wrapper reads with Integer.parseInt at v9.9.4
@@ -36,7 +38,10 @@ var (
 	gradleKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {}}
 	mavenKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
-		keyWrapperSHA256: {}, keyWrapperVersion: {}}
+		keyWrapperSHA256: {}, keyWrapperVersion: {}, keyDistributionPath: {}, keyZipStorePath: {}}
+	// portablePathRe is a path every system accepts in Paths.get, with no drive: ASCII letters,
+	// digits, ., _, -, /, \ and spaces.
+	portablePathRe = regexp.MustCompile(`^[A-Za-z0-9._/\\ -]*$`)
 )
 
 // The tool column's values.
@@ -321,6 +326,9 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // key counted as one the readers disagree on, because the only-script mvnw runs without Java.
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
+	if status == propertiesRead {
+		status = mavenPathsStatus(values)
+	}
 	scriptsFindURL := shellMayFindValue(data, keyDistributionURL) || powerShellFindsValue(data, keyDistributionURL)
 	if status != propertiesRead {
 		if !scriptsFindURL {
@@ -429,6 +437,43 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: differ})
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}
+}
+
+// mavenPathsStatus is how the Maven wrapper jar reads distributionPath and zipStorePath, which it
+// passes to Paths.get as it loads the file at maven-wrapper-3.3.4 (WrapperExecutor), and throws
+// for a path the system refuses. A NUL character is refused: UnixPath.checkNotNul refuses it, and
+// WindowsPathParser refuses every character below U+0020, at jdk-21-ga. A path in the form
+// portablePath reads is read, and any other path is undecided.
+func mavenPathsStatus(values map[string]string) propertiesStatus {
+	status := propertiesRead
+	for _, key := range []string{keyDistributionPath, keyZipStorePath} {
+		path, set := values[key]
+		switch {
+		case !set:
+		case strings.IndexByte(path, 0) >= 0:
+			return propertiesRefused
+		case !portablePath(path):
+			status = propertiesUndecided
+		}
+	}
+	return status
+}
+
+// portablePath reports whether Paths.get accepts path on every system at jdk-21-ga: an optional
+// drive, such as C:, and then the characters of portablePathRe, with no space at the end of a
+// segment and no two slashes at the start, which WindowsPathParser refuses or reads as a UNC path
+// that must name a host and a share. Any other character can be one WindowsPathParser refuses,
+// below U+0020 or one of <>:"|?*, or one the file name encoding cannot represent, which
+// UnixPath.encode refuses, and is not modeled.
+func portablePath(path string) bool {
+	if len(path) >= 2 && strings.IndexByte(`/\`, path[0]) >= 0 && strings.IndexByte(`/\`, path[1]) >= 0 {
+		return false
+	}
+	if len(path) >= 2 && isLetter(path[0]) && path[1] == ':' {
+		path = path[2:]
+	}
+	return portablePathRe.MatchString(path) && !strings.Contains(path+"/", " /") &&
+		!strings.Contains(path, " \\")
 }
 
 // mayChooseMvnd reports whether a Maven reader may choose mvnd from text, a distributionUrl or
