@@ -2,6 +2,7 @@ package build_wrappers
 
 import (
 	"encoding/binary"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -573,21 +574,50 @@ func TestMavenParseAllocations(t *testing.T) {
 
 // TestManyDistinctURLsCheckedInLinearTime: a file at the size cap of distinct distributionUrl
 // lines the readers disagree on checks each value once, without comparing it with every earlier
-// one, which took seconds per file.
+// one, which takes seconds per file. The test compares the time to parse the file at the cap with
+// the time to parse a file of a sixteenth of its size 16 times, which is about the same when the
+// work is linear and about 13 times as long for a check that compares each value with every
+// earlier one, so the result does not depend on the computer's speed. Each side is timed three
+// times, alternating, and its fastest time counts, so a run that other work on the computer slows
+// does not decide the result, and a ratio over the limit is measured again, up to three times,
+// before the test fails. Each side takes tens of milliseconds, well above the steps of Go's
+// monotonic clock on Windows, which reads the interrupt time (time_windows_amd64.s).
 func TestManyDistinctURLsCheckedInLinearTime(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector slows the parse")
 	}
+	const parts, limit = 16, 4
+	small, large := distinctURLLines(maxFileSize/parts), distinctURLLines(maxFileSize)
+	var smallTime, largeTime time.Duration
+	for range 3 {
+		smallTime, largeTime = time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			for range parts {
+				parseMaven(small)
+			}
+			smallTime = min(smallTime, time.Since(start))
+			start = time.Now()
+			parseMaven(large)
+			largeTime = min(largeTime, time.Since(start))
+		}
+		if largeTime < limit*smallTime {
+			return
+		}
+	}
+	t.Errorf("parsing %d bytes took %v, and parsing %d bytes %d times took %v, want under %d times as long",
+		len(large), largeTime, len(small), parts, smallTime, limit)
+}
+
+// distinctURLLines is about size bytes of distributionUrl lines, each with another value, and a
+// DistributionUrl line, so the readers disagree and the credential check reads every value.
+func distinctURLLines(size int) []byte {
 	var data strings.Builder
-	for index := 0; data.Len() < maxFileSize-64; index++ {
+	for index := 0; data.Len() < size-64; index++ {
 		data.WriteString("distributionUrl=a" + strconv.Itoa(index) + "\n")
 	}
 	data.WriteString("DistributionUrl=x\n")
-	start := time.Now()
-	parseMaven([]byte(data.String()))
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Errorf("parsing %d bytes took %v", data.Len(), elapsed)
-	}
+	return []byte(data.String())
 }
 
 // findingCodes returns the codes of a parse's findings, with their counts.
