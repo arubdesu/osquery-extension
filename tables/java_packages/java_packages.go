@@ -105,7 +105,8 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 // applies the constraint to every row the generator returns, so a diagnostic row, whose group_id
 // and artifact_id are empty, is returned once with the group and module that namedCoordinates
 // chooses, which every term osquery passes keeps, and the query still shows why its answer may be
-// short. When no value is certain to pass every term, the column stays empty. One copy, not one
+// short. When no value is certain to pass every term, the column stays empty, and it is empty
+// on every diagnostic row of a query without either constraint. One copy, not one
 // for each named pair, keeps the rows returned within the scan's caps whatever the number of
 // values the query names.
 func generate(ctx context.Context, queryContext table.QueryContext,
@@ -128,14 +129,12 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	}
 	rows := make([]map[string]string, 0, len(found))
 	emit := func(published map[string]string) {
-		if published["warning"] == "" || (groups == nil && modules == nil) {
-			rows = append(rows, published)
-			return
+		if published["warning"] != "" {
+			if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
+				return
+			}
+			published["group_id"], published["artifact_id"] = groupLabel, moduleLabel
 		}
-		if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
-			return
-		}
-		published["group_id"], published["artifact_id"] = groupLabel, moduleLabel
 		rows = append(rows, published)
 	}
 	// withheld is the accounts whose name publish withheld, each reported once by its
@@ -200,8 +199,11 @@ func lockfileInCache(r row) bool {
 
 // namedCoordinates returns the values equality constraints on column name that a row can have,
 // as foldName compares them, sorted, and the value a diagnostic row reports in the column. It
-// returns nil when the query does not constrain the column to equality, or when the label is
-// empty, which only diagnostic rows have, so that they report the whole cache. A value that
+// returns nil when the query does not constrain the column to equality, or when the empty value
+// and values of spaces alone are named at least as many times as any one value is, so that every
+// term can keep a diagnostic row's own empty value, and the diagnostic rows of every folder are
+// returned. The label still applies then, as a term can name a space where a row's empty value
+// fails it under BINARY. A value that
 // differs only in ASCII case from no name in the grammar once its trailing spaces are removed
 // matches no folder by any collation foldName covers, so a constraint that names only such values
 // gives an empty list, and the cache is not listed. A value that only the credential check
@@ -290,12 +292,15 @@ func namedCoordinates(queryContext table.QueryContext, column string) (folded []
 			other = second
 		}
 		if named[candidate] >= other {
-			if candidate == "" {
-				return nil, ""
-			}
 			label = candidate
 			break
 		}
+	}
+	// A diagnostic row's own value is empty. When the empty value and values of spaces alone are
+	// named at least as many times as any one value is, every term can name one of them, and SQLite
+	// can keep the diagnostic row of any folder, so the whole cache is listed.
+	if empty := groups[""]; empty != nil && empty.size >= fewestTerms {
+		return nil, label
 	}
 	folded = []string{}
 	for value := range named {

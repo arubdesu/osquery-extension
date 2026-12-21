@@ -296,8 +296,8 @@ func TestCoordinateLabelPassesEveryTerm(t *testing.T) {
 		name  string
 		terms []term
 		label string
-		// unconstrained is set when the label is empty because an empty value passes every term,
-		// so the whole cache is listed.
+		// unconstrained is set when the empty value or spaces alone can pass every term, so the
+		// whole cache is listed.
 		unconstrained bool
 	}{
 		{name: "an IN list with an empty value, and an = term (Sol)",
@@ -332,6 +332,16 @@ func TestCoordinateLabelPassesEveryTerm(t *testing.T) {
 			label: log4jGroup},
 		{name: "a space named twice and a group named once under RTRIM (Gemini)",
 			terms: []term{{"RTRIM", []string{" ", log4jGroup}}, {"RTRIM", []string{" "}}}, unconstrained: true},
+		{name: "an empty value beside two spellings of a group (Gemini, CodeRabbit)",
+			terms: []term{{"BINARY", []string{"Org.Example", "org.example", ""}}}, unconstrained: true},
+		{name: "an empty value beside a value with trailing spaces (Gemini)",
+			terms: []term{{"BINARY", []string{log4jGroup, log4jGroup + " ", ""}}}, label: log4jGroup,
+			unconstrained: true},
+		{name: "a space in each term beside a group under RTRIM (Gemini)",
+			terms: []term{{"RTRIM", []string{" ", log4jGroup}}, {"RTRIM", []string{"  "}}}, unconstrained: true},
+		{name: "an empty value and a space in two IN lists",
+			terms: []term{{"BINARY", []string{"", "A"}}, {"BINARY", []string{" ", "A"}}}, label: "A",
+			unconstrained: true},
 	}
 	for _, testCase := range cases {
 		var values []string
@@ -396,6 +406,38 @@ func TestCoordinateConstraintOutsideTheGrammarKeepsWarnings(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("group_id IN %q: rows = %q, want %q", testCase.named, got, want)
+		}
+	}
+}
+
+// TestCoordinateConstraintWithAnEmptyValueListsEveryFolder: when the empty value or spaces alone
+// can pass every term, SQLite keeps a diagnostic row about any folder, so the whole cache is
+// listed, and the row about a folder the query does not name is returned with the label, or with
+// an empty value when there is none.
+func TestCoordinateConstraintWithAnEmptyValueListsEveryFolder(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "org.example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "com.other", "other", "1.0", strippedSHA1, "bad name.jar")
+	dropped := cacheFolder + ": " + warnSentences[warnEntriesDropped] + " [count=1]"
+	listed := "org.example:lib lib-1.0.jar"
+	for _, testCase := range []struct {
+		column string
+		named  []string
+		want   []string
+	}{
+		{"group_id", []string{"Org.Example", "org.example", ""}, []string{listed, ": " + dropped}},
+		{"group_id", []string{" ", "org.example", "  "}, []string{listed, ": " + dropped}},
+		{"group_id", []string{"", "A", " ", "A"}, []string{listed, "A: " + dropped}},
+		{"artifact_id", []string{"Lib", "lib", ""}, []string{listed, ": " + dropped}},
+	} {
+		rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+			testCase.column: testCase.named}))
+		var got []string
+		for _, result := range rows {
+			got = append(got, result["group_id"]+":"+result["artifact_id"]+" "+result["file_name"]+result["warning"])
+		}
+		if !slices.Equal(got, testCase.want) {
+			t.Errorf("%s IN %q: rows = %q, want %q", testCase.column, testCase.named, got, testCase.want)
 		}
 	}
 }
