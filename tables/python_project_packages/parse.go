@@ -971,14 +971,18 @@ func decodeTOML(data []byte) (map[string]any, parseResult, bool) {
 // the toml crate reads into the array's last table (RefuseDottedArrayTables). uv's toml_parser
 // 1.1.5 reads a line end or comment inside an inline table between a key and `=` or between `=`
 // and the value, which the decoder, tomllib, tomli and tomlkit refuse, so a uv.lock the decoder
-// refuses on or after the first one's line is withheld (InlineEqualsBreaks).
+// refuses on or after the first one's line is withheld (InlineEqualsBreaks). tomllib and tomli
+// write each CRLF in the file as a line feed before they parse it, strings included, and Python's
+// text mode does the same for the Pipfile, while the decoder and uv's toml crate keep a CRLF
+// inside a multi-line string, so a poetry.lock, pyproject.toml or Pipfile with one is withheld
+// (CRLFAsLF).
 var (
 	pythonTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
-		RefuseDottedArrayTables: true}
+		RefuseDottedArrayTables: true, CRLFAsLF: true}
 	uvTOML = tomlscan.Options{StrictOffsets: true, LeapSeconds: true, RefuseRedefinitions: true,
 		InlineEqualsBreaks: true}
 	pipfileTOML = tomlscan.Options{StrictOffsets: true, RefuseYearZero: true, RefuseRedefinitions: true,
-		RefuseDottedArrayTables: true, UniversalNewlines: true}
+		RefuseDottedArrayTables: true, CRLFAsLF: true, UniversalNewlines: true}
 )
 
 // decodeTOMLKeys is decodeTOML that also returns the decoder's metadata, whose key list is in

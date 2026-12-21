@@ -690,6 +690,57 @@ func TestTOMLInlineEqualsBreak(t *testing.T) {
 	}
 }
 
+// TestTOMLCRLFInsideMultilineString: a CRLF inside a multi-line string, which Poetry's tomllib or
+// tomli 2.5.0 (`loads` writes each CRLF as a line feed first) and pipenv's text mode read as a
+// line feed and the decoder keeps, makes a poetry.lock a python_lockfile_misread row and a
+// Pipfile's setting not known, and leaves a pyproject.toml unread (CRLFAsLF). A uv.lock is read,
+// as uv's toml crate keeps the CRLF too. A CRLF right after the opening quotes, which every reader
+// trims, an escaped one, and CRLF line ends with no multi-line string, are read.
+func TestTOMLCRLFInsideMultilineString(t *testing.T) {
+	uv := uvLock(uvRegistry("idna", "3.10"))
+	poetry := poetryLock("2.1", poetryPackage("requests", "2.32.3", `groups = ["main"]`, poetryFiles))
+	const pipfile = "[pipenv]\ninstall_search_all_sources = true\n"
+	const pyproject = "[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\nname = \"corp\"\n" +
+		"url = \"https://pypi.corp.example.com/simple\"\n"
+	for _, text := range []string{"x = \"\"\"a\r\nb\"\"\"\n", "x = '''a\r\nb'''\n", "x = \"\"\"\r\na\r\nb\"\"\"\n",
+		"x = [{ y = '''a\r\nb''' }]\n"} {
+		misread := "[note]\n" + text
+		if result := parsePoetry([]byte(poetry + misread)); !result.Misread || result.Malformed {
+			t.Errorf("poetry.lock with %q: %+v, want misread", text, result)
+		}
+		if result := parseFile(poetryLockFile, []byte(poetry+misread)); !result.Unusable ||
+			len(result.Findings) != 1 || result.Findings[0] != (projectscan.Warning{Code: warnLockfileMisread}) {
+			t.Errorf("poetry.lock with %q: %+v, want a python_lockfile_misread row", text, result)
+		}
+		if got := parsePipfile([]byte(pipfile + misread)); got != pipfileMisread {
+			t.Errorf("Pipfile with %q: %v, want misread", text, got)
+		}
+		if sources := parsePyproject([]byte(pyproject + "[tool.other]\n" + text)); sources.read {
+			t.Errorf("pyproject.toml with %q: read, want not read", text)
+		}
+		if result := parseUV([]byte(uv + misread)); result.Misread || len(result.Entries) != 1 {
+			t.Errorf("uv.lock with %q: %+v, want idna listed", text, result)
+		}
+	}
+	for _, text := range []string{"x = \"\"\"\r\na\"\"\"\n", "x = '''\r\na'''\n", "x = \"\"\"a\\r\\nb\"\"\"\n",
+		"x = \"\"\"a\nb\"\"\"\n"} {
+		read := "[note]\n" + text
+		if result := parsePoetry([]byte(poetry + read)); result.Misread || len(result.Entries) != 1 {
+			t.Errorf("poetry.lock with %q: %+v, want requests listed", text, result)
+		}
+		if got := parsePipfile([]byte(pipfile + read)); got != pipfileOn {
+			t.Errorf("Pipfile with %q: %v, want on", text, got)
+		}
+		if sources := parsePyproject([]byte(pyproject + "[tool.other]\n" + text)); !sources.read {
+			t.Errorf("pyproject.toml with %q: not read, want read", text)
+		}
+	}
+	crlf := strings.ReplaceAll(poetry, "\n", "\r\n")
+	if result := parsePoetry([]byte(crlf)); result.Misread || len(result.Entries) != 1 {
+		t.Errorf("poetry.lock with CRLF line ends: %+v, want requests listed", result)
+	}
+}
+
 // TestPoetryVersions: the lock-versions a Poetry release writes are read, a missing or other one
 // is unsupported, and a file Poetry fails to read is malformed.
 func TestPoetryVersions(t *testing.T) {
