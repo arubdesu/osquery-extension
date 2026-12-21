@@ -641,7 +641,7 @@ func readingsCredential(data []byte, javaValue string, javaSet bool) bool {
 		}
 		name, value, hasEquals := bytes.Cut(line, []byte("="))
 		if !hasEquals || !asciiEqualFold(powerShellTrim(name, ansi), keyDistributionURL) &&
-			!(ansi && ansiMayBeKey(name, keyDistributionURL)) {
+			(!ansi || !ansiMayBeKey(name, keyDistributionURL)) {
 			continue
 		}
 		value = powerShellTrim(value, ansi)
@@ -750,7 +750,7 @@ func regexUnescapeThrows(value []byte, ansi bool) bool {
 			if index+1 == len(value) {
 				return true
 			}
-			if next := value[index+1]; !(next >= '@' && next <= '_' || next >= 'a' && next <= 'z') {
+			if next := value[index+1]; (next < '@' || next > '_') && (next < 'a' || next > 'z') {
 				return true
 			}
 			index++
@@ -784,7 +784,7 @@ func withoutNUL(line []byte) []byte {
 // withoutSpace is value with every whitespace character removed, as the scripts' trim removes
 // them, and value itself when it has none.
 func withoutSpace(value []byte) []byte {
-	if bytes.IndexAny(value, " \t\n\r\v\f") < 0 {
+	if !bytes.ContainsAny(value, " \t\n\r\v\f") {
 		return value
 	}
 	return bytes.Map(func(char rune) rune {
@@ -1126,7 +1126,7 @@ func powerShellReadingFinds(text []byte, key string, ansi bool) bool {
 			return false
 		}
 		exact := asciiEqualFold(trim(name), key)
-		if !exact && !(ansi && ansiMayBeKey(name, key)) {
+		if !exact && (!ansi || !ansiMayBeKey(name, key)) {
 			continue
 		}
 		// Regex.Unescape drops a backslash at the end of the trimmed value, so a value that is
