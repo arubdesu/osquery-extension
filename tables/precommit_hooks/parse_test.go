@@ -147,6 +147,13 @@ func TestParseConfigMergeOrder(t *testing.T) {
 			"  <<: [{hooks: [{id: a}]}, {hooks: [{id: a}]}]\n", want: []hookSpot{hook("a", "", "")}},
 		{name: "a key this table does not read", data: "repos:\n" + repo +
 			"  - id: a\n    <<: [{x: first}, {x: second}]\n", want: []hookSpot{hook("a", "", "")}},
+		// A key the table does not read is not compared: 6.0.3 gives types: [python] and
+		// not-a-real-tag, which pre-commit refuses, and 6.0.4 gives types: [text] and [file].
+		{name: "an unread key the versions differ on", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{types: [python]}, {types: [text]}]\n", want: []hookSpot{hook("a", "", "")}},
+		{name: "an unchecked key one version refuses", data: "repos:\n" + repo +
+			"  - id: a\n    <<: [{types: [not-a-real-tag]}, {types: [file]}]\n",
+			want: []hookSpot{hook("a", "", "")}},
 		{name: "one merged mapping", data: "d: &d {id: a, language_version: '3.12'}\nrepos:\n" +
 			repo + "  - <<: *d\n", want: []hookSpot{hook("a", "", "3.12")}},
 		{name: "a merged mapping's own key", data: "a: &a {id: x}\nb: &b {<<: *a, id: y}\nrepos:\n" +
