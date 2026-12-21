@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -250,7 +253,13 @@ func codexProjects(home string, data []byte) ([]projectRef, []warning) {
 		var entry struct {
 			TrustLevel string `toml:"trust_level"`
 		}
-		known := recorded.Decode(&entry) == nil
+		// The decoder matches a key such as TRUST_LEVEL to the field, and Codex's serde reader
+		// (ProjectConfig in codex-rs/config/src/config_toml.rs at openai/codex rust-v0.179.0)
+		// ignores it, so a table with one has unknown trust. Only the keys are decoded for this
+		// check, each value staying a primitive.
+		var keys map[string]toml.Primitive
+		known := recorded.Decode(&keys) == nil && !caseFoldedKey(keys, reflect.TypeOf(entry)) &&
+			recorded.Decode(&entry) == nil
 		trusted := entry.TrustLevel == codexTrustedLevel
 		// Missing or undecodable trust fails closed. An absent trust_level is not evidence
 		// of trust, and Codex's own default is to ask rather than assume.

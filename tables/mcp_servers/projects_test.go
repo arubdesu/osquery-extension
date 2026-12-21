@@ -406,6 +406,26 @@ func TestCodexTrustForOneProjectIsConjunctive(t *testing.T) {
 	}
 }
 
+// TestCodexTrustKeyMatchesExactly: Codex's serde reader ignores TRUST_LEVEL, which the TOML
+// decoder matches to the trust_level field with strings.EqualFold, so a project table with one
+// has unknown trust rather than the value that key holds.
+func TestCodexTrustKeyMatchesExactly(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "code", "repo")
+	for _, fields := range []string{
+		"TRUST_LEVEL = \"trusted\"\n",
+		"trust_level = \"untrusted\"\nTrust_Level = \"trusted\"\n",
+	} {
+		refs, warnings := codexProjects(home, []byte(codexProjectTable(project)+fields))
+		if len(refs) != 1 || refs[0].TrustKnown || refs[0].Trusted {
+			t.Errorf("%q: refs = %+v; want one project with unknown trust", fields, refs)
+		}
+		if len(warnings) != 1 || warnings[0].Code != warnProjectTrustUnknown || warnings[0].Count != 1 {
+			t.Errorf("%q: warnings = %v, want one project with unknown trust", fields, warnings)
+		}
+	}
+}
+
 // Codex's project keys are read and its values are not.
 func TestCodexProjectsReadsKeysOnly(t *testing.T) {
 	home := t.TempDir()
