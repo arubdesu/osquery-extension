@@ -341,19 +341,21 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // way: the key once, followed by = and no backslash. Any other key the table reads is counted in
 // maven_wrapper_readers_differ and not reported, and a recorded column for it is NULL. A file in
 // which no reader finds a distributionUrl that is not empty is refused, as the scripts stop and
-// the jar resolves an empty one to the wrapper's own directory, which it cannot download. A file
-// Java refuses or reads two ways in which a script finds a distributionUrl is listed with every
-// key counted as one the readers disagree on, because the only-script mvnw runs without Java.
+// the jar resolves an empty one to the wrapper's own directory, whose listing it cannot unzip. A
+// file Java refuses or reads two ways in which a script finds a distributionUrl is listed with
+// every key counted as one the readers disagree on, because the only-script mvnw runs without Java.
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, javaStatus := readProperties(data, mavenKeys)
 	status := javaStatus
 	if status == propertiesRead {
 		status = pathsStatus(values)
 		// The jar reads distributionUrl first and throws when it is not set (readDistroUrl in
-		// WrapperExecutor at maven-wrapper-0.1.0, 0.5.6, 3.1.0 and 3.3.4), so a path setting it
-		// may refuse never decides such a file.
-		if _, hasURL := values[keyDistributionURL]; baseRefused(values, baseMavenHome) ||
-			status == propertiesUndecided && !hasURL {
+		// WrapperExecutor at maven-wrapper-0.1.0, 0.5.6, 3.1.0 and 3.3.4). It resolves an empty one
+		// to the wrapper's own directory, whose file name listing (FileURLConnection) is what
+		// Installer.createDist downloads at 3.3.4 and fails to unzip. So a path setting it may
+		// refuse never decides a file with no URL or an empty one.
+		if baseRefused(values, baseMavenHome) ||
+			status == propertiesUndecided && values[keyDistributionURL] == "" {
 			status = propertiesRefused
 		}
 	}

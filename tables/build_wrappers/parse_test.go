@@ -749,11 +749,15 @@ func TestMavenPathSettings(t *testing.T) {
 			t.Errorf("%s: got %+v, findings %v, want %s", name, entry, parsedFile.Findings, testCase.status)
 		}
 	}
-	// The jar reads distributionUrl before the paths and throws when it is not set, so a file
-	// without it is refused, and listed when a script reads a URL, with that URL's credential.
-	if parsedFile := parseMaven([]byte("distributionPath=dists+1\n")); !parsedFile.Unusable ||
-		len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != warnPropertiesRefused {
-		t.Errorf("no URL: got %+v, want refused", parsedFile)
+	// The jar reads distributionUrl before the paths and throws when it is not set, and an empty
+	// one resolves to the wrapper's directory, which it cannot unzip, so a file without one is
+	// refused, and listed when a script reads a URL, with that URL's credential.
+	for name, data := range map[string]string{"no URL": "distributionPath=dists+1\n",
+		"empty URL": "distributionUrl=\ndistributionPath=dists+1\n"} {
+		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable ||
+			len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != warnPropertiesRefused {
+			t.Errorf("%s: got %+v, want refused", name, parsedFile)
+		}
 	}
 	noJavaURL := parseMaven([]byte("distributionPath=dists+1\nDistributionUrl=" + mavenURL + "\n"))
 	codes := findingCodes(noJavaURL)
