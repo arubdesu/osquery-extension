@@ -3,8 +3,11 @@ package rust_packages
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // TestTOMLRedefinitionsCargoRefuses: each document is one the toml crate 1.1.5 refuses as
@@ -197,5 +200,27 @@ func TestFilesTheDecoderMisreadsAreWithheld(t *testing.T) {
 		if _, verdict := parseManifest([]byte(manifest)); verdict != manifestUnresolved {
 			t.Errorf("%s, manifest: verdict %d, want unresolved", name, verdict)
 		}
+	}
+}
+
+// TestANumberBeforeThreeApostrophesIsBounded: the limits scan reads 1 and three apostrophes as
+// the start of a multi-line literal string and skips the rest of the file, while the date-time
+// scan, which runs for the leap second in the file, reads them as a bare value and enters each `[`
+// on the next line as the array's next element. Eight million of them, under the lock file size
+// cap, are past the nesting limit for that scan too, so the file is rust_lockfile_too_many_values
+// with limit=32, and a manifest with them is unresolved.
+func TestANumberBeforeThreeApostrophesIsBounded(t *testing.T) {
+	data := []byte("version = 4\nm = 07:32:60\nx = [1 1'''\n" + strings.Repeat("[", 8_000_000))
+	if len(data) > maxLockfileSize {
+		t.Fatalf("%d bytes, want at most the size cap %d", len(data), maxLockfileSize)
+	}
+	parsed := parseFile(cargoLockFile, data)
+	if !parsed.Unusable || len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnLockfileTooManyValues ||
+		parsed.Findings[0].Limit != tomlscan.MaxDepth {
+		t.Errorf("lock file: %+v, want only %s with limit %d", parsed.Findings, warnLockfileTooManyValues,
+			tomlscan.MaxDepth)
+	}
+	if _, verdict := parseManifest(data); verdict != manifestUnresolved {
+		t.Errorf("manifest: verdict %d, want unresolved", verdict)
 	}
 }
