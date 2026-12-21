@@ -199,8 +199,15 @@ func validPharSHA256(digest string) bool { return sha256Re.MatchString(digest) }
 // number, or a dotted-decimal IPv4 address as written, and a port from 1 to 65535 when there is
 // one. A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address for
 // a URL parser such as curl's, which reads `0x7f000001` and `127.0.0.0x1` as 127.0.0.1, so such a
-// host is reported only in the dotted-decimal form.
-var composerHost = valuecheck.HostRules{URL: true}
+// host is reported only in the dotted-decimal form. A port written with a leading zero, such as
+// `:080`, is refused: Composer 2.11.4's CurlDownloader passes the URL to curl as written
+// (CURLOPT_URL), whose parse_port reads the port in decimal and accepts leading zeros
+// (lib/urlapi.c at curl-8_24_0), and RemoteFilesystem's stream wrapper and Url::getOrigin read it
+// with PHP's parse_url, which does the same (ZEND_STRTOL with base 10, ext/standard/url.c at
+// php-8.4.29), so Composer connects to port 80, not the `:080` the URL writes. For a git source,
+// git hands an http or https URL to curl and an ssh URL's port to ssh with `-p`, whose a2port
+// reads it in decimal too (strtonum, misc.c at OpenSSH V_10_6_P2).
+var composerHost = valuecheck.HostRules{URL: true, RefuseZeroLedPort: true}
 
 // packageMembers are the members of a package entry this table reads: the last of each key, as
 // json_decode keeps.

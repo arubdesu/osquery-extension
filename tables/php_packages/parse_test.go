@@ -729,6 +729,38 @@ func TestLocate(t *testing.T) {
 	}
 }
 
+// TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
+// values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
+// the one Composer connects to. The same port without the zero is reported.
+func TestLocateZeroLedPort(t *testing.T) {
+	for name, location := range map[string]string{
+		"a dist":        `"dist":{"type":"zip","url":"https://dist.corp.example.com:080/x.zip"}`,
+		"an IP dist":    `"dist":{"type":"zip","url":"http://10.0.0.1:08080/x.zip"}`,
+		"a git source":  `"source":{"type":"git","url":"https://git.corp.example.com:0443/a.git","reference":"` + refA + `"}`,
+		"an ssh source": `"source":{"type":"git","url":"ssh://git@git.corp.example.com:02222/a.git","reference":"` + refA + `"}`,
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0",`+location+`}`), false, &result)
+		if !listed || malformed || entry.Kind == "" || entry.Host != "" || result.DroppedValues != 1 {
+			t.Errorf("%s: %+v, dropped %d, want the kind with no host, dropped 1", name, entry, result.DroppedValues)
+		}
+	}
+	var result parseResult
+	entry, _, _ := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"https://dist.corp.example.com:80/x.zip"}}`), false, &result)
+	if entry.Host != "dist.corp.example.com:80" || result.DroppedValues != 0 {
+		t.Errorf("port 80: %+v, dropped %d", entry, result.DroppedValues)
+	}
+	for host, want := range map[string]string{
+		"dist.corp.example.com:080": "",
+		"dist.corp.example.com:80":  "dist.corp.example.com:80",
+	} {
+		published := publish(row{Entry: phpEntry{Name: "a/b", Version: "1.0.0", Kind: kindRemote, Host: host}})
+		if published["resolved_host"] != want {
+			t.Errorf("publish(%q) resolved_host = %q, want %q", host, published["resolved_host"], want)
+		}
+	}
+}
+
 // TestParseBoundsAllocations: a lock file at the size cap of tiny entries is read within the
 // entry cap and its allocations stay in proportion to the file.
 func TestParseBoundsAllocations(t *testing.T) {
