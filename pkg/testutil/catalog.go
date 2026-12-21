@@ -18,7 +18,9 @@ const catalogHeader = "| Code | Sentence | Details |"
 // names the codes the table can never emit, which need no row. A catalog inside a fenced code
 // block or an HTML block, such as a comment or a <pre> element, is literal text, not a table,
 // and is not checked. A catalog header indented four columns or more fails, because it can be
-// a table in a list item as well as an indented code block.
+// a table in a list item as well as an indented code block, and so does a fenced code block or
+// an HTML block that starts in a block quote or a list item or on a line indented one to three
+// columns, because it ends with a container this check does not follow.
 func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[K]string,
 	unreachable ...K) {
 	t.Helper()
@@ -121,14 +123,20 @@ func CheckSentenceCatalog[K ~string](t testing.TB, readme string, sentences map[
 			inTable = false
 		}
 		columns, trimmed := indentation(line)
-		// A fence in a block quote or a list item closes when that container ends, which this
-		// scanner does not track, so a fence after a container marker or indented one to three
+		// A fence or an HTML block in a block quote or a list item closes when that container
+		// ends, which this scanner does not track (cmark-gfm's add_text_to_container continues
+		// only a paragraph lazily), so one after a container marker or indented one to three
 		// columns, as a list item's continuation is, fails rather than hiding or exposing the
 		// lines after it.
 		if inner, nested := containerContent(line); nested || columns >= 1 && columns < 4 {
-			if _, innerTrimmed := indentation(inner); openingFence(innerTrimmed) != "" {
+			_, innerTrimmed := indentation(inner)
+			if openingFence(innerTrimmed) != "" {
 				t.Errorf("%s: fenced code block in a block quote, a list item or an indented line "+
 					"is not followed: %s", readme, line)
+			}
+			if htmlBlock.MatchString(innerTrimmed) {
+				t.Errorf("%s: HTML block in a block quote, a list item or an indented line is not "+
+					"followed: %s", readme, line)
 			}
 		}
 		if columns < 4 {

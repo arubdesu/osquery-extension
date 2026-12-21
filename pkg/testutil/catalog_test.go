@@ -38,7 +38,7 @@ func (r *recorder) Fatalf(format string, args ...any) {
 // columns or more, a thematic break, and an empty or ordered list item starting at any number all
 // end it. A row may start with an inline tag, a # that is not a heading, ten digits and a period, or
 // a triple-backtick code span, which opens no fence because its info string has a backtick. A fenced code block or an HTML block, such as a comment, a <pre>
-// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A header indented four columns or more fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
+// element up to its closing tag or a <div> up to a blank line, is literal text, so a catalog in one is not a table and is not checked, and a README with only such a copy fails. A fenced code block or an HTML block in a block quote, after a list marker or indented one to three columns fails. A header indented four columns or more fails. A header not followed at once by a three-cell delimiter row indented less than four columns is not
 // a table in GitHub-flavored Markdown, and fails.
 func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 	sentences := map[string]string{"one": "the first sentence", "two": "the second sentence"}
@@ -143,6 +143,16 @@ func TestCheckSentenceCatalogReadsEveryRow(t *testing.T) {
 		{"fence in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> ```\n> code\n> ```\n", true},
 		{"unclosed fence in a list item before the catalog", "- item\n\n  ```\n  code\n\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
 		{"unclosed fence in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n\n  ```\n  code\n\n" + header + "| `one` | a wrong sentence | none |\n\n```\ncode\n```\n", true},
+		// An HTML block in a list item ends with the item, as cmark-gfm continues only a
+		// paragraph lazily, and the scanner does not follow the item, so an HTML block in a block
+		// quote, after a list marker or indented one to three columns fails.
+		{"unclosed comment in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n\n  <!--\n  note\n\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"pre block in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- Example\n\n  <pre>\n  sample\n\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"div block in a list item before a wrong catalog", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- item\n\n  <div>\n" + header + "| `one` | a wrong sentence | none |\n", true},
+		{"comment after a list marker", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- <!-- note -->\n", true},
+		{"comment in a block quote", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n> <!--\n> note\n> -->\n", true},
+		{"comment indented one column", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n <!-- note -->\n", true},
+		{"inline tag on a list item", header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n\n- <code>x</code> text\n", false},
 		// A catalog header must follow a blank line: after a table it renders as a body row, and
 		// after a Setext underline a whole-tag line starts an HTML block that holds it.
 		{"catalog header after another table", "| Example | Value | Notes |\n| --- | --- | --- |\n" + header + "| `one` | the first sentence | none |\n| `two` | the second sentence | none |\n", true},
