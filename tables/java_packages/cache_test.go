@@ -122,33 +122,39 @@ func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 }
 
 // TestCacheRowsCountAFolderThatVanishes: a version folder its module's listing named and that is
-// gone when it is opened, as Gradle's cache cleanup can leave it, is counted as unreadable, and
-// the rows of the module's other versions are incomplete.
+// gone, or a regular file, when it is opened, as Gradle's cache cleanup can leave it, is counted
+// as absent, and the rows of the module's other versions are incomplete.
 func TestCacheRowsCountAFolderThatVanishes(t *testing.T) {
-	home := t.TempDir()
-	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
-	cacheFile(t, home, "g", "m", "2", jarSHA1Dir, "m-2.jar")
-	module := filepath.Join(filepath.FromSlash(cacheFolder), "g", "m")
 	original := listSubdirNames
-	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
-		names, links, truncated, err := original(base, rel, limit)
-		if rel == module {
-			if removeErr := os.RemoveAll(filepath.Join(base, rel, "2")); removeErr != nil {
-				t.Fatal(removeErr)
-			}
-		}
-		return names, links, truncated, err
-	}
 	t.Cleanup(func() { listSubdirNames = original })
-	rows := cacheRows(homeScope(home), nil, nil)
-	listed, findings := cacheSummary(rows)
-	want := []string{"g:m:1 m-1.jar " + jarSHA1Dir + " false"}
-	if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheUnreadable)}) {
-		t.Errorf("rows = %q, findings %q, want %q and %s", listed, findings, want, warnCacheUnreadable)
-	}
-	for _, r := range rows {
-		if r.Warning.Code == warnCacheUnreadable && (r.Warning.Count != 1 || r.Warning.Class != fsscan.ClassAbsent) {
-			t.Errorf("warning = %+v, want count 1 and reason absent", r.Warning)
+	for _, replaced := range []bool{false, true} {
+		home := t.TempDir()
+		cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+		cacheFile(t, home, "g", "m", "2", jarSHA1Dir, "m-2.jar")
+		module := filepath.Join(filepath.FromSlash(cacheFolder), "g", "m")
+		listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+			names, links, truncated, err := original(base, rel, limit)
+			if rel == module {
+				if removeErr := os.RemoveAll(filepath.Join(base, rel, "2")); removeErr != nil {
+					t.Fatal(removeErr)
+				}
+				if replaced {
+					testutil.WriteFile(t, filepath.Join(base, rel, "2"), "a file")
+				}
+			}
+			return names, links, truncated, err
+		}
+		rows := cacheRows(homeScope(home), nil, nil)
+		listed, findings := cacheSummary(rows)
+		want := []string{"g:m:1 m-1.jar " + jarSHA1Dir + " false"}
+		if !slices.Equal(listed, want) || !slices.Equal(findings, []string{string(warnCacheUnreadable)}) {
+			t.Errorf("replaced by a file %v: rows = %q, findings %q, want %q and %s", replaced, listed,
+				findings, want, warnCacheUnreadable)
+		}
+		for _, r := range rows {
+			if r.Warning.Code == warnCacheUnreadable && (r.Warning.Count != 1 || r.Warning.Class != fsscan.ClassAbsent) {
+				t.Errorf("replaced by a file %v: warning = %+v, want count 1 and reason absent", replaced, r.Warning)
+			}
 		}
 	}
 }

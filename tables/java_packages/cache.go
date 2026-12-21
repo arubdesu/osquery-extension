@@ -210,8 +210,9 @@ func namedSet(names []string) map[string]struct{} {
 // counted as absent.
 func (scan *cacheScan) listed(err error, links int, truncated bool, limit int) bool {
 	if err != nil {
+		// listEntries reports a folder that is a file when it is opened as not regular.
 		switch class := fsscan.ClassifyError(err); {
-		case fsscan.IsNotDirectory(err):
+		case fsscan.IsNotDirectory(err), class == fsscan.ClassNotRegular:
 			scan.unreadable[fsscan.ClassAbsent]++
 		case class == fsscan.ClassRefusedPath:
 			scan.links++
