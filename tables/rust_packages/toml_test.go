@@ -4,53 +4,47 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/BurntSushi/toml"
+	"time"
 )
 
 // TestTOMLRedefinitionsCargoRefuses: each document is one the toml crate 1.1.5 refuses as
-// `duplicate key` or `cannot extend value`, at the line given. The ones marked accepted are
-// documents BurntSushi/toml v1.6.0 decodes, which a decode alone would take as files Cargo reads.
+// `duplicate key` or `cannot extend value`, and decodeTOML refuses it as malformed at the line
+// given, whether or not BurntSushi/toml v1.6.0 decodes it (pkg/tomlscan's TestRedefinitionsRefused
+// counts the ones it decodes).
 func TestTOMLRedefinitionsCargoRefuses(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		text     string
-		line     int
-		accepted bool
+		text string
+		line int
 	}{
-		"a key after a dotted key made it a table":  {"a.b = 1\na = 2\n", 2, true},
-		"a dotted key extends an inline table":      {"note = { a = 1 }\nnote.b = 2\n", 2, true},
-		"a header after a dotted key":               {"a.b = 1\n[a]\n", 2, false},
-		"a header after a dotted key in a table":    {"[fruit]\napple.color = 1\n[fruit.apple]\n", 3, false},
-		"a deeper header after a dotted key":        {"[fruit]\napple.taste.sweet = true\n[fruit.apple.taste]\n", 3, false},
-		"a dotted key into a header's table":        {"[a.b]\nc = 1\n[a]\nb.d = 2\n", 4, false},
-		"a members list after members.note":         {"[workspace]\nmembers.note = 1\nmembers = [\"crates/a\"]\n", 3, true},
-		"a header naming an inline table":           {"a = { b = 1 }\n[a]\n", 2, false},
-		"a header through an inline table":          {"a = { b = 1 }\n[a.c]\n", 2, false},
-		"an array header naming a table":            {"[a]\n[[a]]\n", 2, false},
-		"an array header naming an inline array":    {"a = [{ b = 1 }]\n[[a]]\n", 2, false},
-		"a dotted key through a value":              {"a = 1\na.b = 2\n", 2, false},
-		"a dotted key through an array":             {"a = [1]\na.b = 2\n", 2, false},
-		"a quoted key equal to a bare one":          {"a.b = 1\n\"a\" = 2\n", 2, true},
-		"an escaped key equal to a bare one":        {"a.b = 1\n\"\\u0061\" = 2\n", 2, true},
-		"an inline key after an inline dotted key":  {"x = { a.b = 1, a = 2 }\n", 1, false},
-		"an inline dotted key into an inline table": {"x = { a = { b = 1 }, a.c = 2 }\n", 1, false},
-		"a nested inline table in an array":         {"x = [{ a.b = 1, a = 2 }]\n", 1, false},
-		"an array table's dotted key":               {"[[p]]\nq.r = 1\nq = 2\n", 3, true},
+		"a key after a dotted key made it a table":  {"a.b = 1\na = 2\n", 2},
+		"a dotted key extends an inline table":      {"note = { a = 1 }\nnote.b = 2\n", 2},
+		"a header after a dotted key":               {"a.b = 1\n[a]\n", 2},
+		"a header after a dotted key in a table":    {"[fruit]\napple.color = 1\n[fruit.apple]\n", 3},
+		"a deeper header after a dotted key":        {"[fruit]\napple.taste.sweet = true\n[fruit.apple.taste]\n", 3},
+		"a dotted key into a header's table":        {"[a.b]\nc = 1\n[a]\nb.d = 2\n", 4},
+		"a members list after members.note":         {"[workspace]\nmembers.note = 1\nmembers = [\"crates/a\"]\n", 3},
+		"a header naming an inline table":           {"a = { b = 1 }\n[a]\n", 2},
+		"a header through an inline table":          {"a = { b = 1 }\n[a.c]\n", 2},
+		"an array header naming a table":            {"[a]\n[[a]]\n", 2},
+		"an array header naming an inline array":    {"a = [{ b = 1 }]\n[[a]]\n", 2},
+		"a dotted key through a value":              {"a = 1\na.b = 2\n", 2},
+		"a dotted key through an array":             {"a = [1]\na.b = 2\n", 2},
+		"a quoted key equal to a bare one":          {"a.b = 1\n\"a\" = 2\n", 2},
+		"an escaped key equal to a bare one":        {"a.b = 1\n\"\\u0061\" = 2\n", 2},
+		"an inline key after an inline dotted key":  {"x = { a.b = 1, a = 2 }\n", 1},
+		"an inline dotted key into an inline table": {"x = { a = { b = 1 }, a.c = 2 }\n", 1},
+		"a nested inline table in an array":         {"x = [{ a.b = 1, a = 2 }]\n", 1},
+		"an array table's dotted key":               {"[[p]]\nq.r = 1\nq = 2\n", 3},
 	} {
-		var document map[string]any
-		_, err := toml.Decode(testCase.text, &document)
-		if testCase.accepted && err != nil {
-			t.Errorf("%s: BurntSushi/toml refuses it: %v", name, err)
-		}
-		if line, refused := tomlRedefinition([]byte(testCase.text)); !refused || line != testCase.line {
-			t.Errorf("%s: refused %v at line %d, want line %d", name, refused, line, testCase.line)
+		if _, result, ok := decodeTOML([]byte(testCase.text)); ok || !result.Malformed || result.ErrorLine != testCase.line {
+			t.Errorf("%s: %+v, want malformed at line %d", name, result, testCase.line)
 		}
 	}
 }
 
 // TestTOMLDefinitionsCargoReads: documents the toml crate 1.1.5 reads, from the TOML 1.1
-// specification's examples of tables, dotted keys, inline tables and arrays of tables, are not
-// refused, and neither is any Cargo.lock, Cargo.toml or install record in testdata.
+// specification's examples of tables, dotted keys, inline tables and arrays of tables, are
+// decoded, and so is every Cargo.lock, Cargo.toml and install record in testdata.
 func TestTOMLDefinitionsCargoReads(t *testing.T) {
 	for _, text := range []string{
 		"[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true\n",
@@ -68,13 +62,8 @@ func TestTOMLDefinitionsCargoReads(t *testing.T) {
 		"a = 1979-05-27 07:32:00Z\nb = [ 1979-05-27 , 2 ]\nc = 'lit # not a comment'\nd = \"\"\"\n[e]\n\"\"\"\n[e]\n",
 		"\"\" = 1\n'quoted \"x\"' = 2\n\"\\x41\\e\" = 3\n",
 	} {
-		var document map[string]any
-		if _, err := toml.Decode(text, &document); err != nil {
-			t.Errorf("%q: BurntSushi/toml refuses it: %v", text, err)
-			continue
-		}
-		if line, refused := tomlRedefinition([]byte(text)); refused {
-			t.Errorf("%q: refused at line %d", text, line)
+		if _, result, ok := decodeTOML([]byte(text)); !ok {
+			t.Errorf("%q: refused, %+v", text, result)
 		}
 	}
 	err := filepath.WalkDir("testdata", func(path string, entry os.DirEntry, err error) error {
@@ -90,8 +79,8 @@ func TestTOMLDefinitionsCargoReads(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if line, refused := tomlRedefinition(data); refused {
-			t.Errorf("%s: refused at line %d", path, line)
+		if _, result, ok := decodeTOML(data); !ok {
+			t.Errorf("%s: refused, %+v", path, result)
 		}
 		return nil
 	})
@@ -155,13 +144,26 @@ func TestALeapSecondCargoReads(t *testing.T) {
 	if record.Malformed || len(installs) != 1 {
 		t.Errorf("a leap second in an install record: %+v, %d installs, want one", record, len(installs))
 	}
-	unchanged := "a = \"07:32:60\"\nb = '1979-05-27T07:32:60Z' # 07:32:60\nc = \"\"\"\n07:32:60\n\"\"\"\n" +
-		"\"07:32:60\" = 1\n[\"x:60\"]\nd = [ 1, \"07:32:60\" ]\n"
-	if got := tomlLeapSeconds([]byte(unchanged)); string(got) != unchanged {
-		t.Errorf("tomlLeapSeconds changed a string, comment or key: %q", got)
+	// A `:60` in a string, comment or key is read as written, and a leap second value has seconds
+	// 59 in the document.
+	document, result, ok := decodeTOML([]byte("a = \"07:32:60\"\nb = '1979-05-27T07:32:60Z' # 07:32:60\n" +
+		"c = \"\"\"\n07:32:60\n\"\"\"\n\"07:32:60\" = 1\nd = [07:32:60, { e = 1979-05-27 07:32:60Z }]\n[\"x:60\"]\nf = 1\n"))
+	if !ok {
+		t.Fatalf("strings, comments and keys with :60: refused, %+v", result)
 	}
-	if got := string(tomlLeapSeconds([]byte("a = [07:32:60, { b = 1979-05-27 07:32:60Z }]\nc = \"07:32:60\"\n"))); got !=
-		"a = [07:32:59, { b = 1979-05-27 07:32:59Z }]\nc = \"07:32:60\"\n" {
-		t.Errorf("tomlLeapSeconds = %q", got)
+	section, _ := document["x:60"].(map[string]any)
+	if document["a"] != "07:32:60" || document["b"] != "1979-05-27T07:32:60Z" || document["c"] != "07:32:60\n" ||
+		document["07:32:60"] != int64(1) || section["f"] != int64(1) {
+		t.Errorf("a :60 in a string or key changed: %v", document)
+	}
+	values, _ := document["d"].([]any)
+	if len(values) != 2 {
+		t.Fatalf("d = %v, want two values", document["d"])
+	}
+	first, _ := values[0].(time.Time)
+	table, _ := values[1].(map[string]any)
+	second, _ := table["e"].(time.Time)
+	if first.Second() != 59 || second.Second() != 59 || second.Minute() != 32 {
+		t.Errorf("leap seconds read as %v and %v, want seconds 59", values[0], table["e"])
 	}
 }

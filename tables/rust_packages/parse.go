@@ -1,7 +1,6 @@
 package rust_packages
 
 import (
-	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/redact"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // lockEntry is one package a Cargo.lock pins: the name and version the file records, where it is
@@ -115,8 +115,8 @@ type parseResult struct {
 	// NumberUnreadable is true when the file has a number BurntSushi/toml refuses as out of range,
 	// so nothing is listed from it. ErrorLine is set with it.
 	NumberUnreadable bool
-	// ValueLimit is the limit TooManyValues reached: maxTOMLDepth, maxTOMLKeyDots, maxTOMLValues or
-	// maxTOMLDecodeBytes.
+	// ValueLimit is the limit TooManyValues reached: tomlscan.MaxDepth, tomlscan.MaxKeyDots,
+	// tomlscan.MaxValues or tomlscan.MaxDecodeBytes.
 	ValueLimit int
 	// records are the lock file's package records, which the manifests are matched to.
 	records []cargoRecord
@@ -150,7 +150,6 @@ const (
 	maxNameLen     = 128
 	maxVersionLen  = 128
 	maxLocationLen = 2048
-	maxHostLen     = 253
 )
 
 // The values of the resolved_kind column.
@@ -173,8 +172,6 @@ var (
 	versionRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
 		`(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?` +
 		`(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	// A DNS name in lowercase or an IPv4 address, with an optional port.
-	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// A checksum as Cargo writes one: a SHA-256 digest in lowercase hexadecimal.
 	checksumRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// The format versions this table reports.
@@ -182,18 +179,6 @@ var (
 	// A URL scheme followed by its colon, which a URL needs before rust-url reads it.
 	schemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 )
-
-// credentialFree reports whether no value contains a known credential format
-// (redact.ContainsDistinctiveToken). A value that matches is dropped and counted, never reported
-// rewritten.
-func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
-}
 
 // semverVersion reports whether Cargo reads a version: versionRe, and three numbers that each fit
 // in 64 bits, as the semver crate refuses one that overflows.
@@ -213,17 +198,17 @@ func semverVersion(version string) bool {
 // validName reports whether a package name can be reported. The length check runs first, so the
 // grammar and credential checks never scan an oversized value.
 func validName(name string) bool {
-	return len(name) <= maxNameLen && nameRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxNameLen && nameRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // validVersion reports whether a package version can be reported.
 func validVersion(version string) bool {
-	return len(version) <= maxVersionLen && semverVersion(version) && credentialFree(version)
+	return len(version) <= maxVersionLen && semverVersion(version) && valuecheck.CredentialFree(version)
 }
 
 // validChecksum reports whether a checksum can be reported.
 func validChecksum(checksum string) bool {
-	return checksumRe.MatchString(checksum) && credentialFree(checksum)
+	return checksumRe.MatchString(checksum) && valuecheck.CredentialFree(checksum)
 }
 
 // validLockfileVersion reports whether a format version can be reported.
@@ -231,42 +216,17 @@ func validLockfileVersion(version string) bool {
 	return lockfileVersionRe.MatchString(version)
 }
 
-// validHost reports whether a fetch host can be reported as Cargo uses it: hostRe's characters,
-// each dot-separated label 1 to 63 characters with a letter or digit at both ends, no label that
-// starts with `xn--`, which rust-url checks with its own IDNA implementation and can refuse, an
-// address in the dotted-decimal form URL parsers write when the last label is a number, as
-// `127.1` and `0x7f.0.0.1` are read as 127.0.0.1, and a port, when there is one, from 1 to 65535.
-func validHost(host string) bool {
-	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
-		return false
-	}
-	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
-		return false
-	}
-	labels := strings.Split(name, ".")
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.HasPrefix(label, "xn--") {
-			return false
-		}
-	}
-	// A last label of digits, or `0x` and hexadecimal digits, makes the host an IPv4 address.
-	last := labels[len(labels)-1]
-	hexadecimal := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
-	if strings.Trim(last, "0123456789") != "" && !hexadecimal {
-		return true
-	}
-	address, err := netip.ParseAddr(name)
-	return err == nil && address.Is4() && address.String() == name
-}
+// cargoHost is how rust-url, which Cargo reads every URL with, reads a host: a last label that is a
+// number, digits or `0x` and hexadecimal digits, makes it an IPv4 address. rust-url reads a port
+// with a leading zero as the number, which plainURL refuses before the host is checked.
+var cargoHost = valuecheck.HostRules{URL: true}
 
 // plainURL reads a URL in the allowlist, the forms rust-url reads and writes back as written, and
 // returns its scheme and its host with the port, when it has one, and reports whether it is one.
 // Only a URL in it has its host reported, and Cargo decides any other by rules this table does not
 // port. It is `http`, `https` or `ssh` and `://`, optional user information before an `@`, a user
 // and, for http and https, a password, of plainUserChars and not empty, a host of lowercase ASCII
-// letters, digits, `-` and `.` whose last label starts with a letter and that validHost accepts,
+// letters, digits, `-` and `.` whose last label starts with a letter and that valuecheck.ValidHost accepts,
 // so no `%`, IDNA label or IP address, a port with no leading zero that is not the scheme's
 // default, and a path of plainPathChars from a `/`, with no `//` and no dot segment, or `file:///`
 // and such a path, with no host. When extras is true a query and a fragment of plainExtraChars,
@@ -322,7 +282,7 @@ func plainURL(location string, extras bool) (scheme, host string, ok bool) {
 	labels := strings.Split(name, ".")
 	last := labels[len(labels)-1]
 	if strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" || last == "" ||
-		last[0] < 'a' || last[0] > 'z' || !validHost(authority) {
+		last[0] < 'a' || last[0] > 'z' || !valuecheck.ValidHost(authority, cargoHost) {
 		return "", "", false
 	}
 	return scheme, authority, true
@@ -464,7 +424,7 @@ func readSource(raw string) source {
 	if kind != sourceSparse && emptySpecialHost(rest) {
 		return source{Refused: true}
 	}
-	read := source{Kind: kindRemote, Clean: credentialFree(raw), Prefix: kind}
+	read := source{Kind: kindRemote, Clean: valuecheck.CredentialFree(raw), Prefix: kind}
 	switch kind {
 	case sourceGit:
 		read.Kind = kindGit

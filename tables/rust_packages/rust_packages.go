@@ -39,6 +39,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // RustPackagesColumns returns the table schema. The columns run in the order js_packages uses:
@@ -191,7 +192,7 @@ func publish(r row) map[string]string {
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)
 	published["resolved_host"] = ""
-	if validHost(entry.Host) && published["resolved_kind"] != kindLocal {
+	if valuecheck.ValidHost(entry.Host, cargoHost) && published["resolved_kind"] != kindLocal {
 		published["resolved_host"] = entry.Host
 	}
 	published["runs_at_build"] = ""

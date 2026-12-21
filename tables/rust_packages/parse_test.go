@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/macadmins/osquery-extension/pkg/tomlscan"
 )
 
 // parseText parses a Cargo.lock given as text.
@@ -623,9 +625,9 @@ func TestTOMLRefusals(t *testing.T) {
 		text  string
 		limit int
 	}{
-		"deep":     {"x = " + strings.Repeat("[", maxTOMLDepth+1) + strings.Repeat("]", maxTOMLDepth+1), maxTOMLDepth},
-		"dotted":   {"a" + strings.Repeat(".a", maxTOMLKeyDots+1) + " = 1\n", maxTOMLKeyDots},
-		"too many": {"x = [" + strings.Repeat("1,", maxTOMLValues) + "1]\n", maxTOMLValues},
+		"deep":     {"x = " + strings.Repeat("[", tomlscan.MaxDepth+1) + strings.Repeat("]", tomlscan.MaxDepth+1), tomlscan.MaxDepth},
+		"dotted":   {"a" + strings.Repeat(".a", tomlscan.MaxKeyDots+1) + " = 1\n", tomlscan.MaxKeyDots},
+		"too many": {"x = [" + strings.Repeat("1,", tomlscan.MaxValues) + "1]\n", tomlscan.MaxValues},
 	} {
 		result := parseText("version = 4\n" + testCase.text)
 		if !result.TooManyValues || result.ValueLimit != testCase.limit || result.Malformed {
@@ -644,7 +646,7 @@ func TestTOMLRefusals(t *testing.T) {
 	// A bare CR ends a comment for Cargo and for the decoder, and both refuse it, so what follows
 	// it, which the pre-scans read as comment, is never decoded or listed.
 	for name, text := range map[string]string{
-		"deep":    "# c\rx = " + strings.Repeat("[", maxTOMLDepth+1) + strings.Repeat("]", maxTOMLDepth+1) + "\n",
+		"deep":    "# c\rx = " + strings.Repeat("[", tomlscan.MaxDepth+1) + strings.Repeat("]", tomlscan.MaxDepth+1) + "\n",
 		"defined": "[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n# c\rname = \"other\"\n",
 		"header":  "# c\r[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
 	} {
@@ -731,8 +733,8 @@ func allocatedBy(data []byte) (parseResult, uint64) {
 
 // TestTOMLDecodeIsBounded: a lock file just under the value cap and the decode estimate, made of
 // the values and paths that cost the decoder most, allocates at most the estimate's cap, and the
-// record and entry caps bound what is listed from it. python_project_packages tests the estimate
-// itself against random documents, as it is the same function.
+// record and entry caps bound what is listed from it. pkg/tomlscan tests the estimate itself
+// against random documents.
 func TestTOMLDecodeIsBounded(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector allocates for itself")
@@ -742,10 +744,10 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 	// fit returns the largest count of repeated parts, each adding perValues to the value count,
 	// that both the value cap and the decode estimate allow.
 	fit := func(document func(int) string, perValues int) string {
-		low, high := 1, maxTOMLValues/perValues-4
+		low, high := 1, tomlscan.MaxValues/perValues-4
 		for low < high {
 			middle := (low + high + 1) / 2
-			if tomlDecodeBytes([]byte(document(middle))) <= maxTOMLDecodeBytes {
+			if tomlscan.EstimateDecodeBytes([]byte(document(middle)), tomlscan.MaxDecodeBytes) <= tomlscan.MaxDecodeBytes {
 				low = middle
 			} else {
 				high = middle - 1
@@ -765,13 +767,13 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 			}, perValues)
 		}
 	}
-	path := strings.Repeat(".a", maxTOMLKeyDots)
+	path := strings.Repeat(".a", tomlscan.MaxKeyDots)
 	for name, build := range map[string]func() string{
 		"distinct keys": repeated("", func(index int) string { return "k" + number(index) + " = 1\n" }, "", 2),
 		"dotted keys": repeated("", func(index int) string { return "k" + number(index) + path + " = 1\n" },
-			"", maxTOMLKeyDots+1),
+			"", tomlscan.MaxKeyDots+1),
 		"dotted headers": repeated("", func(index int) string { return "[k" + number(index) + path + "]\n" },
-			"", maxTOMLKeyDots+1),
+			"", tomlscan.MaxKeyDots+1),
 		"keys under a long table name": repeated("["+strings.Repeat("a", 1<<18)+"]\n",
 			func(index int) string { return "k" + number(index) + " = 1\n" }, "", 2),
 		"floats in an array": repeated("x = [", func(int) string { return "-1.5e-300, " }, "]\n", 2),
@@ -788,8 +790,8 @@ func TestTOMLDecodeIsBounded(t *testing.T) {
 		if result.TooManyValues || result.Malformed || result.Unsupported {
 			t.Errorf("%s: %+v, want it decoded just under the cap", name, result)
 		}
-		if allocated > maxTOMLDecodeBytes {
-			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxTOMLDecodeBytes)
+		if allocated > tomlscan.MaxDecodeBytes {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, tomlscan.MaxDecodeBytes)
 		}
 		if elapsed := time.Since(start); elapsed > maxTestTime {
 			t.Errorf("%s: took %v, want at most %v", name, elapsed, maxTestTime)
@@ -1101,23 +1103,6 @@ func TestAGitHubHostPastTheRecordCap(t *testing.T) {
 	result := parseText(built.String())
 	if got := hosts(result); !result.RecordCapReached || got != "gh= ghport= other=example.com sparse=github.com" {
 		t.Errorf("past the cap: %s, want the github.com git hosts withheld", got)
-	}
-}
-
-// TestACommentIsNotPartOfAKey: a comment before a key inside a multi-line inline table is charged
-// once as file bytes, not again in the key path each nested key copies.
-func TestACommentIsNotPartOfAKey(t *testing.T) {
-	var keys strings.Builder
-	for number := range 800 {
-		keys.WriteString("k" + strconv.Itoa(number) + " = 1, ")
-	}
-	document := func(comment string) []byte {
-		return []byte("a = {\n" + comment + "\nb = { " + keys.String() + "z = 1 } }\n")
-	}
-	comment := "# " + strings.Repeat("c", 64<<10)
-	plain, commented := tomlDecodeBytes(document("")), tomlDecodeBytes(document(comment))
-	if extra := commented - plain; extra > tomlFileByteCost*len(comment)+tomlLineBytes {
-		t.Errorf("a %d-byte comment adds %d to the estimate, want at most its file bytes", len(comment), extra)
 	}
 }
 

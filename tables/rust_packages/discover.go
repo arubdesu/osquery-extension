@@ -21,9 +21,9 @@ import (
 var projectFiles = []string{cargoLockFile, cargoManifestFile}
 
 // maxLockfileSize bounds the read of one Cargo.lock. The largest public ones, of workspaces with
-// about 1,500 packages, are under 1 MB. The size cap bounds the bytes read, maxTOMLValues what a
-// TOML decode builds from them, maxRecordsPerFile the records a parse reads, and maxEntriesPerFile
-// the rows a file can produce.
+// about 1,500 packages, are under 1 MB. The size cap bounds the bytes read, tomlscan.MaxValues
+// what a TOML decode builds from them, maxRecordsPerFile the records a parse reads, and
+// maxEntriesPerFile the rows a file can produce.
 const maxLockfileSize = 8 << 20
 
 // maxRows bounds the package rows one query returns across every account, so a host where users

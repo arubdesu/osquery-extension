@@ -15,6 +15,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // `cargo install` records what it installed in two files in the install root, `.crates.toml` and
@@ -71,19 +72,19 @@ var (
 // validBinary, validFeature, validProfile and validTarget report whether an install value can be
 // reported. The length check runs first.
 func validBinary(name string) bool {
-	return len(name) <= maxBinaryLen && binaryRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxBinaryLen && binaryRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 func validFeature(name string) bool {
-	return len(name) <= maxFeatureLen && featureRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxFeatureLen && featureRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 func validProfile(name string) bool {
-	return len(name) <= maxProfileLen && profileRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxProfileLen && profileRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 func validTarget(name string) bool {
-	return len(name) <= maxTargetLen && targetRe.MatchString(name) && credentialFree(name)
+	return len(name) <= maxTargetLen && targetRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // installedRows lists one installed row per package .crates.toml in the home's .cargo lists, with
