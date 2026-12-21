@@ -280,12 +280,13 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		return content
 	}
 	// The maven-core jar passes the manifest checks the other class path jars pass. URLClassPath
-	// parses the manifest of a jar whose manifest mentions Class-Path and skips the jar when the
-	// manifest is malformed (getLoader and JarLoader.getClassPath at jdk-21-ga), and Maven then has
-	// neither this build.properties nor maven-core's classes, without which MavenCli stops before
-	// it reports a version (CliRequest at maven-3.9.11).
+	// parses the manifest of a jar whose manifest mentions Class-Path, and the main section of one
+	// with Multi-Release: true, and skips the jar when what it parses is malformed (getLoader and
+	// JarLoader.getClassPath at jdk-21-ga), and Maven then has neither this build.properties nor
+	// maven-core's classes, without which MavenCli stops before it reports a version (CliRequest at
+	// maven-3.9.11).
 	budget := maxClassPathBytes - size - int64(len(build))
-	if jarAddsClassPath(archive, &budget) || !scan.mavenClassPathClear(distRel, names, jars[0], budget) {
+	if jarChangesClassPath(archive, &budget) || !scan.mavenClassPathClear(distRel, names, jars[0], budget) {
 		content.undecided = true
 		return content
 	}
@@ -413,8 +414,8 @@ func classworldsLinesAre(raw []byte, want []string) bool {
 // does not start or runs a launcher from outside the distribution. A lib/ext directory that is
 // absent adds nothing, as `optionally` skips it, and one that is there must be listed in full. At
 // least one boot entry must start with mavenLauncherPrefix in any case, and every such entry must
-// be a jar jarEntry reads whose central directory has no such entry and that adds no class path
-// entries (jarAddsClassPath). conf/logging, which Maven loads as a jar when it is a regular file,
+// be a jar jarEntry reads whose central directory has no such entry and that neither adds class
+// path entries nor may be left off the class path (jarChangesClassPath). conf/logging, which Maven loads as a jar when it is a regular file,
 // must have no such file, compared in any case, as a case-insensitive filesystem finds the file in
 // any case. Every other *.jar must be such a jar as well. A listing
 // that fails or is cut short, a jar it cannot read, and reading more than budget, what is left of
@@ -490,7 +491,7 @@ func (scan *folderScan) jarsClear(dirRel string, names []string, skip string, bu
 }
 
 // classPathJarsClear reports whether each of names in dirRel is a jar with no build.properties
-// that adds nothing to the class path (jarAddsClassPath), each read in full, and its manifest
+// that does not change the class path (jarChangesClassPath), each read in full, and its manifest
 // read, from what is left of budget.
 func (scan *folderScan) classPathJarsClear(dirRel string, names []string, budget *int64) bool {
 	for _, name := range names {
@@ -500,16 +501,16 @@ func (scan *folderScan) classPathJarsClear(dirRel string, names []string, budget
 			return false
 		}
 		if _, found, read := jarEntryIn(archive, mavenBuildEntry); !read || found ||
-			jarAddsClassPath(archive, budget) {
+			jarChangesClassPath(archive, budget) {
 			return false
 		}
 	}
 	return true
 }
 
-// jarAddsClassPath reports whether an opened jar on Maven's class path may add other entries to
+// jarChangesClassPath reports whether an opened jar on Maven's class path may add other entries to
 // it, which the class loader searches before the jars after it, so a copy of build.properties
-// there can come before maven-core's. URLClassPath opens the jars a manifest's Class-Path
+// there can come before maven-core's, or Java 21 may leave the jar off it. URLClassPath opens the jars a manifest's Class-Path
 // attribute names (JarLoader.getClassPath at jdk-21-ga), and Java 8 also searches the jars a
 // META-INF/INDEX.LIST names (JarLoader.getResource in jdk8u). JarFile takes as the manifest
 // META-INF/MANIFEST.MF, else the first name that starts with META-INF/ in ASCII in any case and
@@ -517,9 +518,11 @@ func (scan *folderScan) classPathJarsClear(dirRel string, names []string, budget
 // with or without a / after it, which ZipFile.getEntry also returns. Such a manifest that
 // mentions class-path in ASCII in any case, or that is larger than maxReceiptBytes or than what
 // is left of budget, an INDEX.LIST in any case, and a name in META-INF/ with a byte outside ASCII
-// and no other /, which toUpperCase can make MANIFEST.MF, add entries. The manifest bytes read
+// and no other /, which toUpperCase can make MANIFEST.MF, add entries. A manifest that mentions
+// multi-release in ASCII in any case and whose main section manifestMainRead does not read may
+// leave the jar off the class path under Java 21 and not under Java 8. The manifest bytes read
 // are taken from budget.
-func jarAddsClassPath(archive *zip.Reader, budget *int64) bool {
+func jarChangesClassPath(archive *zip.Reader, budget *int64) bool {
 	for _, file := range archive.File {
 		// No character outside ASCII folds to a letter of META-INF/, so EqualFold compares it in
 		// ASCII, and INDEX.LIST and MANIFEST.MF are compared once the rest is known to be ASCII.
@@ -537,7 +540,8 @@ func jarAddsClassPath(archive *zip.Reader, budget *int64) bool {
 		if strings.EqualFold(name, "MANIFEST.MF") {
 			manifest, read := readEntry(file, min(maxReceiptBytes, *budget))
 			*budget -= int64(len(manifest))
-			if !read || containsFold(manifest, "class-path") {
+			if !read || containsFold(manifest, "class-path") ||
+				containsFold(manifest, "multi-release") && !manifestMainRead(manifest) {
 				return true
 			}
 		}
