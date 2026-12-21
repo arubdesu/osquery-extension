@@ -485,7 +485,8 @@ func gradleFileName(entry, name string) (string, bool) {
 // inspected may be one that names a marker, so a marker found without it leaves installed
 // undecided, and so may a lock that is not a regular file or has no owner write bit, which Gradle
 // may be unable to open for writing or lock. A marker that counts and cannot be inspected leaves installed undecided as well,
-// even beside a regular one, as Gradle opens only the one its URL names. stored is set when a
+// even beside a regular one, as Gradle opens only the one its URL names, and so does one that is
+// not a regular file, such as a FIFO, beside a regular one. stored is set when a
 // lock or a marker that counts, of any type or one that cannot be inspected, is in the
 // directory, which shows that Gradle keeps its archive and marker there. refused is set when the
 // only lock is a directory, which RandomAccessFile refuses to open on every platform (handleOpen
@@ -494,7 +495,7 @@ func gradleFileName(entry, name string) (string, bool) {
 func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, stored, refused bool) {
 	var lock []string
 	lockUndecided, regularLock := false, false
-	locks, dirLocks := 0, 0
+	locks, dirLocks, notRegular := 0, 0, 0
 	markers, undecided := scan.fileNamed(hashRel, func(entries []string) {
 		for _, entry := range entries {
 			base, found := cutSuffixFold(entry, ".lck")
@@ -557,10 +558,15 @@ func (scan *folderScan) gradleMarker(name, hashRel string) (ok, undecided, store
 		// Install.createDist reuses the directory only when markerFile.isFile().
 	}, func(mode fs.FileMode) bool {
 		stored = true
+		if !mode.IsRegular() {
+			notRegular++
+		}
 		return mode.IsRegular()
 	})
 	refused = locks == 1 && dirLocks == 1
-	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock)) && markers > 0 {
+	// A marker that is not a regular file beside a regular one names a URL Gradle downloads again
+	// for, beside one it reuses the directory for.
+	if undecided || (lockUndecided || len(lock) > 1 && markers < len(lock) || notRegular > 0) && markers > 0 {
 		return false, true, stored, refused
 	}
 	return markers > 0, false, stored, refused

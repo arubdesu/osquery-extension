@@ -47,6 +47,32 @@ func TestMavenArchiveOfAnyType(t *testing.T) {
 	}
 }
 
+// TestANonRegularGradleMarkerBesideARegularOne: without a lock, the URL's file name is not known,
+// so a FIFO marker beside a regular one may be the one Gradle opens, which is not
+// markerFile.isFile(), so Gradle downloads again for that URL and reuses the directory for the
+// other: installed is NULL. Two regular markers agree, installed 1.
+func TestANonRegularGradleMarkerBesideARegularOne(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
+	layout := map[string]string{
+		g + "aaa111/gradle-8.5-bin.tar.ok": "",
+		g + "bbb222/gradle-8.5-bin.tar.ok": "",
+		g + "bbb222/gradle-8.5-bin.zip.ok": "",
+	}
+	for _, hash := range []string{"aaa111", "bbb222"} {
+		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
+	}
+	homeLayout(t, home, layout)
+	if err := syscall.Mkfifo(filepath.Join(home, filepath.FromSlash(g+"aaa111/gradle-8.5-bin.zip.ok")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, found := homeRowsIn(t, home, "distribution_hash", "installed", "scan_complete")
+	if strings.Join(got, ",") != "aaa111  0,bbb222 1 1" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=1]") {
+		t.Errorf("rows = %v, warnings = %s", got, found)
+	}
+}
+
 // TestANonRegularGradleLockIsUndecided: Gradle opens the lock with RandomAccessFile(lockFile, "rw")
 // and locks it, which a FIFO allows on Linux and not on macOS, so a FIFO lock beside a marker
 // leaves installed NULL.
