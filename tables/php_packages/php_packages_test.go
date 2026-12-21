@@ -2424,6 +2424,9 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	autoloaded := func(entry, autoload string) string {
 		return `{"autoload":` + autoload + `,` + entry[1:]
 	}
+	targeted := func(entry, targetDir string) string {
+		return `{"target-dir":` + strconv.Quote(targetDir) + `,` + entry[1:]
+	}
 	nested := `{"psr-4":{"A\\":[["src/"]]}}`
 	confirmedForms := `{"psr-4":{"Composer\\Installers\\":"src/Composer/Installers","\\":["src/",""]},` +
 		`"psr-0":{"Twig_":"lib/","":["x"]},"classmap":["src/",""],"files":["bootstrap.php"],` +
@@ -2512,6 +2515,13 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 		"a PSR-4 list beside an allowed plugin": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", installed: installedWith(nil, installersEntry,
 				autoloaded(monologEntry, `{"psr-4":["src/"]}`)), incomplete: true},
+		"a target-dir pattern before an allowed plugin's classmap": {
+			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed:  installedWith(nil, targeted(autoloaded(installersEntry, `{"classmap":["src"]}`), "a*b")),
+			incomplete: true},
+		"a target-dir pattern before an allowed plugin's PSR-4 path": {
+			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, targeted(autoloaded(installersEntry, `{"psr-4":{"A\\":"src/"}}`), "a*b"))},
 		"a nested autoload path and no plugin": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(monologEntry, nested))},
 		"a nested autoload path beside a denied plugin": {manifest: `{"config":{"allow-plugins":false}}`,

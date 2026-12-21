@@ -1327,7 +1327,7 @@ func TestAutoloadForms(t *testing.T) {
 		`{"files":"a.php","classmap":5,"psr-0":true,"psr-4":null,"exclude-from-classmap":{}}`: true,
 		`{"psr-5":[[1]],"other":{"a":[[1]]}}`:                                                 true,
 	} {
-		if got := autoloadConfirmed([]byte(autoload)); got != want {
+		if got := autoloadConfirmed([]byte(autoload), nil); got != want {
 			t.Errorf("%s: confirmed %v, want %v", autoload, got, want)
 		}
 	}
@@ -1338,6 +1338,35 @@ func TestAutoloadForms(t *testing.T) {
 	if len(installed.Entries) != 1 || !installed.Entries[0].AutoloadUnconfirmed ||
 		len(lock.Entries) != 1 || lock.Entries[0].AutoloadUnconfirmed {
 		t.Errorf("install record %+v, lock file %+v", installed.Entries, lock.Entries)
+	}
+}
+
+// TestAutoloadTargetDir: parseAutoloadsType puts a package's target-dir before a files, classmap or
+// exclude-from-classmap path it cannot read below the install path, so a target-dir with `*`
+// before a classmap path, or with a NUL character before a classmap or files path, leaves the
+// install record entry's autoload unconfirmed, and a target-dir with neither, a null one, or one
+// before a PSR-4 or exclude-from-classmap path or an empty list does not.
+func TestAutoloadTargetDir(t *testing.T) {
+	for members, unconfirmed := range map[string]bool{
+		`"target-dir":"a*b","autoload":{"classmap":["src"]}`:                      true,
+		`"target-dir":"a\u002ab","autoload":{"classmap":["src"]}`:                 true,
+		`"target-dir":"a\u0000b","autoload":{"classmap":["src"]}`:                 true,
+		`"target-dir":"a\u0000b","autoload":{"files":["a.php"]}`:                  true,
+		`"target-dir":"x","target-dir":"a*b","autoload":{"classmap":["src"]}`:     true,
+		`"target-dir":"a*b","target-dir":"x","autoload":{"classmap":["src"]}`:     false,
+		`"target-dir":"Symfony/Component/Yaml","autoload":{"classmap":["src"]}`:   false,
+		`"target-dir":"a*b","autoload":{"files":["a.php"]}`:                       false,
+		`"target-dir":"a*b","autoload":{"psr-4":{"A\\":"src/"}}`:                  false,
+		`"target-dir":"a\u0000b","autoload":{"exclude-from-classmap":["Tests/"]}`: false,
+		`"target-dir":"a*b","autoload":{"classmap":[]}`:                           false,
+		`"target-dir":null,"autoload":{"classmap":["src"],"files":["a.php"]}`:     false,
+	} {
+		entry := `{"name":"a/b","version":"1.0.0",` + members + `}`
+		got := parseInstalled([]byte(`{"packages":[`+entry+`],"dev":true,"dev-package-names":[]}`),
+			installedDefaultFile)
+		if len(got.Entries) != 1 || got.Entries[0].AutoloadUnconfirmed != unconfirmed {
+			t.Errorf("%s: %+v, want unconfirmed %v", members, got, unconfirmed)
+		}
 	}
 }
 

@@ -270,6 +270,19 @@ func jsonString(raw []byte) (string, bool) {
 	return text, true
 }
 
+// jsonText returns the characters of a raw value that is a JSON string, read in place when it has
+// no escape and decoded otherwise, and reports false for any other value.
+func jsonText(raw []byte) ([]byte, bool) {
+	if !jsonIsString(raw) {
+		return nil, false
+	}
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return raw[1 : len(raw)-1], true
+	}
+	text, ok := jsonString(raw)
+	return []byte(text), ok
+}
+
 // phpArray is a JSON value json_decode turns into a PHP array: an object or an array. Its members
 // are visited in order with their keys, an array's keys being empty.
 func phpArray(raw []byte) bool {

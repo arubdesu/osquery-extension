@@ -366,7 +366,7 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	// withheld version leaves the record unconfirmed whatever version_normalized says.
 	if installed {
 		entry.LinksUnconfirmed = versionWithheld || !linksConfirmed(members, members.version)
-		entry.AutoloadUnconfirmed = !autoloadConfirmed(members.autoload)
+		entry.AutoloadUnconfirmed = !autoloadConfirmed(members.autoload, members.targetDir)
 	}
 	if !jsonscan.Null(members.packageType) {
 		packageType, _ := jsonString(members.packageType)
@@ -651,9 +651,11 @@ var autoloadKinds = [...]string{"psr-0", "psr-4", "classmap", "files", "exclude-
 // in a backslash, for `psr-0`, an object whose keys, without them, are empty or start with an
 // ASCII letter or `_`, each with a path or a list of paths as its last value, and for the others,
 // a list of paths. A path is a string with no NUL character, not empty for `files` and with no `*`
-// for `classmap`. Any other form is not confirmed, whether Composer reads it or not. Whether the
-// files a path names exist, and what the code in them does, is not checked.
-func autoloadConfirmed(autoload []byte) bool {
+// for `classmap`, and the entry's `target-dir`, which parseAutoloadsType may put before a `files`
+// or `classmap` path, is one targetDirConfirmed confirms. Any other form is not confirmed, whether
+// Composer reads it or not. Whether the files a path names exist, and what the code in them does,
+// is not checked.
+func autoloadConfirmed(autoload, targetDir []byte) bool {
 	if jsonscan.Null(autoload) || autoload[0] == '[' {
 		return true
 	}
@@ -680,7 +682,7 @@ func autoloadConfirmed(autoload []byte) bool {
 				return false
 			}
 		default:
-			if value[0] != '[' {
+			if value[0] != '[' || !targetDirConfirmed(targetDir, kind) {
 				return false
 			}
 			all := true
@@ -735,22 +737,28 @@ func namespacesConfirmed(namespaces []byte, psr4 bool) bool {
 	return all && decided
 }
 
+// targetDirConfirmed reports whether an entry's `target-dir` leaves each path of a non-empty
+// autoload member kind in the forms autoloadPathConfirmed confirms. For a package other than the
+// root, parseAutoloadsType puts getTargetDir and a slash before a `files`, `classmap` or
+// `exclude-from-classmap` path that is not readable below the install path, which is not checked,
+// and getTargetDir keeps every `*` and NUL character (AutoloadGenerator.php:1303-1322 and
+// Package.php:171-182 at 2.11.4). So for `classmap` the `target-dir` has no `*` or NUL character,
+// and for `files` no NUL character. An `exclude-from-classmap` path becomes a pattern Composer
+// quotes, so neither character stops it there, and a null `target-dir` is never put before a path.
+func targetDirConfirmed(targetDir []byte, kind string) bool {
+	if kind == "exclude-from-classmap" || jsonscan.Null(targetDir) {
+		return true
+	}
+	text, ok := jsonText(targetDir)
+	return ok && bytes.IndexByte(text, 0) < 0 && (kind != "classmap" || bytes.IndexByte(text, '*') < 0)
+}
+
 // autoloadPathConfirmed reports whether a raw value is a path autoloadConfirmed confirms for the
-// autoload member kind. A string with no escape is checked in place.
+// autoload member kind.
 func autoloadPathConfirmed(raw []byte, kind string) bool {
-	if !jsonIsString(raw) {
-		return false
-	}
-	text := raw[1 : len(raw)-1]
-	if bytes.IndexByte(raw, '\\') >= 0 {
-		decoded, ok := jsonString(raw)
-		if !ok {
-			return false
-		}
-		text = []byte(decoded)
-	}
+	text, ok := jsonText(raw)
 	switch {
-	case bytes.IndexByte(text, 0) >= 0:
+	case !ok || bytes.IndexByte(text, 0) >= 0:
 		return false
 	case kind == "files":
 		return len(text) > 0
