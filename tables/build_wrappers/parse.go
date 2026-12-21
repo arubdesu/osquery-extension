@@ -1026,7 +1026,11 @@ func powerShellReadingFinds(text []byte, key string, trim func([]byte) []byte) b
 		}
 		if asciiEqualFold(trim(name), key) {
 			count++
-			found = len(trim(value)) > 0
+			// Regex.Unescape drops a backslash at the end of the trimmed value, so a value that is
+			// only a backslash is empty (RegexParser.Unescape in .NET Framework), and every other
+			// value that Regex.Unescape accepts keeps a character.
+			value = trim(value)
+			found = len(value) > 0 && string(value) != `\`
 		}
 	}
 	return found && count == 1

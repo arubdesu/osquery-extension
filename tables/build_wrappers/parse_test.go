@@ -482,6 +482,9 @@ func TestMavenReadersOnWindows(t *testing.T) {
 		"empty URL PowerShell trims":   "distributionUrl=   \n",
 		"URL only on an unended line":  "wrapperVersion=3.3.4\ndistributionUrl",
 		"URL in another case is empty": "DistributionUrl=\n",
+		// Regex.Unescape drops a backslash at the end, so PowerShell reads an empty URL.
+		"URL that is a backslash":        "DistributionUrl=\\\n",
+		"URL that is a spaced backslash": "DistributionUrl= \\ \n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable ||
 			parsedFile.Findings[0].Code != warnPropertiesRefused {
