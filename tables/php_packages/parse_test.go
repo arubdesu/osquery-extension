@@ -729,6 +729,41 @@ func TestLocate(t *testing.T) {
 	}
 }
 
+// TestLocateRewrittenDistHost: a dist URL with a reference on github.com, www.github.com,
+// www.bitbucket.org or www.gitlab.com, which Url::updateDistReference may rewrite to another host,
+// is remote with its host withheld and counted. Without a reference, or on a host it keeps, the
+// host is reported.
+func TestLocateRewrittenDistHost(t *testing.T) {
+	reference := `,"reference":"` + refA + `"`
+	for name, testCase := range map[string]struct {
+		url, reference, host string
+	}{
+		"a github archive":        {"https://github.com/acme/pkg/archive/v1.0.0.zip", reference, ""},
+		"a github zipball":        {"https://www.github.com/acme/pkg/zipball/v1.0.0", reference, ""},
+		"a github port":           {"https://github.com:443/acme/pkg/zipball/v1.0.0", reference, ""},
+		"a bitbucket archive":     {"https://www.bitbucket.org/acme/pkg/get/v1.0.0.zip", reference, ""},
+		"a gitlab archive":        {"https://www.gitlab.com/api/v4/projects/1/repository/archive.zip?sha=v1", reference, ""},
+		"an empty reference":      {"https://github.com/acme/pkg/archive/v1.0.0.zip", `,"reference":""`, ""},
+		"no reference":            {"https://github.com/acme/pkg/archive/v1.0.0.zip", "", "github.com"},
+		"a null reference":        {"https://github.com/acme/pkg/archive/v1.0.0.zip", `,"reference":null`, "github.com"},
+		"the api host":            {"https://api.github.com/repos/acme/pkg/zipball/" + refA, reference, "api.github.com"},
+		"the bitbucket host kept": {"https://bitbucket.org/acme/pkg/get/v1.0.0.zip", reference, "bitbucket.org"},
+	} {
+		var result parseResult
+		entry, listed, malformed := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":{"type":"zip","url":"`+
+			testCase.url+`"`+testCase.reference+`}}`), false, &result)
+		dropped := 0
+		if testCase.host == "" {
+			dropped = 1
+		}
+		if !listed || malformed || entry.Kind != kindRemote || entry.Host != testCase.host ||
+			result.DroppedValues != dropped {
+			t.Errorf("%s: %+v, dropped %d, want host %q, dropped %d", name, entry, result.DroppedValues,
+				testCase.host, dropped)
+		}
+	}
+}
+
 // TestLocateZeroLedPort: a port written with a leading zero withholds the host and counts it in
 // values_dropped, as curl and PHP's parse_url read `:080` as port 80, so the host as written is not
 // the one Composer connects to. The same port without the zero is reported.

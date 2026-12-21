@@ -764,6 +764,7 @@ func stringValues(raw []byte) schemaResult {
 // leaves a source with a truthy type as the location and is not modeled without one, a source downloader's type such as `git` is refused for a dist install, and a plugin
 // can register another type, so any other type is not modeled. A URL with a user name, password or query is reported as its host, and reports false
 // when that part contains a credential format, as a local location does when any of it does.
+// A dist URL with a reference on a host referenceRewritesHost names is remote with no host.
 func locate(entry *phpEntry, source, dist [3][]byte) bool {
 	distType, typeOK := jsonString(dist[0])
 	sourceType, _ := jsonString(source[0])
@@ -788,7 +789,12 @@ func locate(entry *phpEntry, source, dist [3][]byte) bool {
 		}
 		switch strings.ToLower(scheme) {
 		case "http", "https":
-			return hostOf(entry, kindRemote, location)
+			clean := hostOf(entry, kindRemote, location)
+			if !jsonscan.Null(dist[2]) && referenceRewritesHost(entry.Host) {
+				entry.Host = ""
+				return false
+			}
+			return clean
 		case "file":
 			if strings.HasPrefix(rest, "//") {
 				return false
@@ -858,6 +864,22 @@ func locateInstalled(entry *phpEntry, source, dist [3][]byte, installed bool,
 		return locate(entry, source, [3][]byte{})
 	case from == "dist" && distType != "":
 		return locate(entry, [3][]byte{}, dist)
+	}
+	return false
+}
+
+// referenceRewritesHost reports whether a dist URL with a reference may be fetched from another
+// host than the one it names. FileDownloader::processUrl passes every dist URL of a package with a
+// dist reference, `null` and absent excepted, to Url::updateDistReference (FileDownloader.php:545-547
+// and ArrayLoader.php:219 at 2.11.4), which rewrites an archive URL on github.com or
+// www.github.com to api.github.com, one on www.bitbucket.org to bitbucket.org, and one on
+// www.gitlab.com to gitlab.com (Url.php:36-60). The URL forms it rewrites are not modeled, so any
+// URL on these hosts, with or without a port, is withheld.
+func referenceRewritesHost(host string) bool {
+	name, _, _ := strings.Cut(host, ":")
+	switch name {
+	case "github.com", "www.github.com", "www.bitbucket.org", "www.gitlab.com":
+		return true
 	}
 	return false
 }
