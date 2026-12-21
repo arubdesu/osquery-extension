@@ -17,7 +17,7 @@
 // Credential handling. Every column has a value from a closed set, a value checked against the
 // group, module, version, lock ID, file name or SHA-1 grammar, the account's name and identifiers
 // as osquery's users table reports them, or the project path. A value containing a known
-// credential format is dropped and counted. The project path is the one value with no grammar,
+// credential format is dropped and counted, an account's name included. The project path is the one value with no grammar,
 // because a user names their directories. It is redacted for known token formats and
 // credential-named assignments and must be absolute, clean and inside the home it was found in,
 // or it is emptied. The warning rows about a path a project_path constraint names contain that
@@ -35,6 +35,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
@@ -125,21 +126,38 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		}
 	}
 	rows := make([]map[string]string, 0, len(found))
+	emit := func(published map[string]string) {
+		if published["warning"] == "" || (groups == nil && modules == nil) {
+			rows = append(rows, published)
+			return
+		}
+		if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
+			return
+		}
+		published["group_id"], published["artifact_id"] = groupLabel, moduleLabel
+		rows = append(rows, published)
+	}
+	// withheld is the accounts whose name publish withheld, each reported once by its
+	// identifiers.
+	var withheld []row
+	seen := map[[2]string]struct{}{}
 	for _, r := range found {
 		if _, homeFinding := unread[r.User]; (!homeFinding && narrowedCacheWithoutRows(r, groups, modules)) ||
 			lockfileInCache(r) {
 			continue
 		}
 		published := publish(r)
-		if published["warning"] == "" || (groups == nil && modules == nil) {
-			rows = append(rows, published)
-			continue
+		if account := [2]string{r.UID, r.UserID}; r.User != "" && published["user"] == "" {
+			if _, reported := seen[account]; !reported {
+				seen[account] = struct{}{}
+				withheld = append(withheld, row{UID: r.UID, UserID: r.UserID,
+					Warning: projectscan.Warning{Code: warnAccountNameDropped}})
+			}
 		}
-		if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
-			continue
-		}
-		published["group_id"], published["artifact_id"] = groupLabel, moduleLabel
-		rows = append(rows, published)
+		emit(published)
+	}
+	for _, r := range withheld {
+		emit(publish(r))
 	}
 	return rows, nil
 }
@@ -249,6 +267,12 @@ func publish(r row) map[string]string {
 	// applied, so its form is a fact at the point the row is reported. The columns every table of
 	// this kind shares follow the rules in projectscan.PublishBase.
 	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
+	// An account name is osquery's, and has no grammar, but one containing a known credential
+	// format is withheld like any other value. uid and user_id still identify the account, and
+	// generate reports the account once in account_name_dropped.
+	if redact.ContainsDistinctiveToken(published["user"]) {
+		published["user"] = ""
+	}
 	entry := r.Entry
 	for _, column := range []string{"group_id", "artifact_id", "version", "configurations",
 		"source", "runs_at_build", "file_name", "file_sha1"} {

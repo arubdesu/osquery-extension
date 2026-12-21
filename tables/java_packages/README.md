@@ -132,12 +132,14 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `file_name` | the version grammar, not `.` or `..`, at most 255 bytes | an entry: `entries_dropped` |
 | a SHA-1 folder | 1 to 40 lowercase hexadecimal digits with no leading zero | its files: `entries_dropped` |
 | every value | contains no known credential format (`redact.ContainsDistinctiveToken`) | as for its grammar |
+| `user` | contains no known credential format. It has no grammar, as osquery's `users` table supplies it | the account: `account_name_dropped` once, and `user` is empty on its rows, which keep `uid` and `user_id` |
 
 ### Warning codes
 
 | Code | About | Meaning |
 | --- | --- | --- |
 | `gradle_lockfile_malformed` | a lock file | Gradle refuses the file, with `line=`. Nothing is listed from it |
+| `account_name_dropped` | an account | the account's name contains a known credential format, so `user` is empty on its rows. `uid` and `user_id` identify it |
 | `entries_dropped` | a lock file or the cache | entries outside the grammar, with `count=` |
 | `values_dropped` | a lock file | entries listed without their lock IDs, with `count=` |
 | `entries_truncated` | a lock file or the cache | more than 20,000 entries in a lock file, or a cache folder past its cap, with `limit=`. A SHA-1 folder past its cap lists none of its files |
@@ -151,7 +153,7 @@ The read failures (`source_unreadable`, `source_too_large`, `source_link_refused
 
 ## What reaches a column
 
-Every column has a value from a closed set, a value checked against the grammars above, the account's name and identifiers as osquery's `users` table reports them, or the project path. The project path is the one value with no grammar, because a user names their directories. It is redacted for known token formats and credential-named assignments and emptied unless it is absolute, clean and inside the home it was found in. The warning column contains a fixed sentence for each code, integers, values from closed sets and the file-name prefix. The warning rows about a path a `project_path` constraint names contain that path as the query wrote it, and the warning rows under a `group_id` or `artifact_id` constraint contain a group and module it names (see "Narrowing by group and module").
+Every column has a value from a closed set, a value checked against the grammars above, the account's name and identifiers as osquery's `users` table reports them, or the project path. An account name that contains a known credential format is withheld, as "How a value is checked" describes. The project path is the one value with no grammar, because a user names their directories. It is redacted for known token formats and credential-named assignments and emptied unless it is absolute, clean and inside the home it was found in. The warning column contains a fixed sentence for each code, integers, values from closed sets and the file-name prefix. The warning rows about a path a `project_path` constraint names contain that path as the query wrote it, and the warning rows under a `group_id` or `artifact_id` constraint contain a group and module it names (see "Narrowing by group and module").
 
 ## Containment and reads
 

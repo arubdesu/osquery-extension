@@ -384,6 +384,27 @@ func TestNamedCacheBesideAnUnreadableProjectIsEmpty(t *testing.T) {
 	}
 }
 
+// TestAccountNameWithACredentialIsWithheld: an account whose name contains a known credential
+// format has user empty on its rows, which keep uid and user_id, and one account_name_dropped row
+// reports it.
+func TestAccountNameWithACredentialIsWithheld(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "g", "m", "1", jarSHA1Dir, "m-1.jar")
+	name := "ghp_" + strings.Repeat("A1b2C3d4E5", 3) + "f6G7h8"
+	rows := run(t, roster(map[string]string{name: home}), table.QueryContext{})
+	var got []string
+	for _, r := range rows {
+		if r["user"] != "" || r["uid"] != wantUID || r["user_id"] != ownerID() {
+			t.Errorf("row user = %q, uid = %q, user_id = %q", r["user"], r["uid"], r["user_id"])
+		}
+		got = append(got, r["group_id"]+" "+r["warning"])
+	}
+	want := []string{"g ", " " + warnSentences[warnAccountNameDropped]}
+	if !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 // TestCacheElsewhereIsOneRow: a cache whose folder is stored by a cloud provider is one warning
 // row and is not listed.
 func TestCacheElsewhereIsOneRow(t *testing.T) {

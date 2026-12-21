@@ -25,9 +25,11 @@ const (
 	// warnCachePathTooLong is a home's Gradle cache whose path is longer than a project_path a
 	// query can name.
 	warnCachePathTooLong warnCode = "gradle_cache_path_too_long"
-	warnEntriesTruncated warnCode = "entries_truncated"
-	warnEntriesDropped   warnCode = "entries_dropped"
-	warnValuesDropped    warnCode = "values_dropped"
+	// warnAccountNameDropped is an account whose name contains a known credential format.
+	warnAccountNameDropped warnCode = "account_name_dropped"
+	warnEntriesTruncated   warnCode = "entries_truncated"
+	warnEntriesDropped     warnCode = "entries_dropped"
+	warnValuesDropped      warnCode = "values_dropped"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages, and
@@ -59,6 +61,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnCachePathTooLong: "this account's Gradle cache folder has a path longer than the " +
 		"longest project_path a query can name, so it was not read, and the files Gradle " +
 		"downloaded for this account are not listed",
+	warnAccountNameDropped: "this account's name contains a known credential format, so user " +
+		"is empty on its rows, and uid and user_id identify it",
 	warnEntriesDropped: "entries in this lock file or Gradle cache have a group, module, " +
 		"version, file name or SHA-1 folder name outside the grammar this table reports, longer " +
 		"than it reports, or containing a known credential format, and are not listed",
