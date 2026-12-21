@@ -1157,6 +1157,62 @@ func TestMavenCoreJarWithALineFeed(t *testing.T) {
 	}
 }
 
+// TestMavenClassPathCopies: Maven reads the first build.properties on its class path, conf/logging
+// and every lib/ext/redisson, lib/ext/hazelcast, lib/ext and lib *.jar, so a copy anywhere but
+// the maven-core jar, an entry there that cannot be read, or more jars than the read cap leaves
+// the version unreported. A stock distribution, with other jars in lib and only README.txt files
+// and simplelogger.properties beside them, and a .JAR name, which Maven does not load, keep it.
+func TestMavenClassPathCopies(t *testing.T) {
+	m := ".m2/wrapper/dists/apache-maven-3.9.6-bin/"
+	copyJar := jarWith(t, mavenBuildEntry, "version=3.9.7\n")
+	layout := map[string]string{}
+	stock := func(hash string) string {
+		home := m + hash + "/apache-maven-3.9.6/"
+		layout[m+hash+"/apache-maven-3.9.6-bin.zip"] = "zip"
+		layout[home+"lib/maven-core-3.9.6.jar"] = jarWith(t, mavenBuildEntry, "version=3.9.6\n")
+		layout[home+"lib/maven-embedder-3.9.6.jar"] = jarWith(t, "org/apache/maven/cli/MavenCli.class", "class")
+		layout[home+"lib/guava-33.2.1-jre.jar"] = jarWith(t, "com/google/common/base/Strings.class", "class")
+		layout[home+"lib/jansi-native/README.txt"] = "native"
+		layout[home+"conf/logging/simplelogger.properties"] = "org.slf4j.simpleLogger.defaultLogLevel=info\n"
+		for _, dir := range []string{"lib/ext/", "lib/ext/redisson/", "lib/ext/hazelcast/"} {
+			layout[home+dir+"README.txt"] = "readme"
+		}
+		return home
+	}
+	stock("1a1a1a1a")
+	layout[stock("2b2b2b2b")+"conf/logging/org/apache/maven/messages/build.properties"] = "version=3.9.7\n"
+	layout[stock("3c3c3c3c")+"lib/ext/corp.jar"] = copyJar
+	layout[stock("4d4d4d4d")+"lib/ext/redisson/corp.jar"] = copyJar
+	layout[stock("5e5e5e5e")+"lib/maven-core-.jar"] = copyJar
+	layout[stock("6f6f6f6f")+"lib/corp.jar"] = copyJar
+	layout[stock("7a7a7a7a")+"lib/ext/hazelcast/corp.jar"] = "not a zip"
+	delete(layout, stock("8b8b8b8b")+"conf/logging/simplelogger.properties")
+	layout[m+"8b8b8b8b/apache-maven-3.9.6/conf/logging"] = copyJar
+	layout[stock("9c9c9c9c")+"lib/corp.JAR"] = copyJar
+	got, warns := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete")
+	want := []string{"1a1a1a1a 3.9.6 1", "2b2b2b2b  0", "3c3c3c3c  0", "4d4d4d4d  0", "5e5e5e5e  0", "6f6f6f6f  0",
+		"7a7a7a7a  0", "8b8b8b8b  0", "9c9c9c9c 3.9.6 1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(warns, warnSentences[warnInstallUndecided]+" [count=7]") {
+		t.Errorf("warnings = %q, want distribution_install_undecided counting seven distributions", warns)
+	}
+	// The stock distribution's jars past the read cap leave its version unreported.
+	saved := maxClassPathBytes
+	maxClassPathBytes = int64(len(layout[m+"1a1a1a1a/apache-maven-3.9.6/lib/guava-33.2.1-jre.jar"]))
+	t.Cleanup(func() { maxClassPathBytes = saved })
+	stockOnly := map[string]string{}
+	for path, content := range layout {
+		if strings.HasPrefix(path, m+"1a1a1a1a/") {
+			stockOnly[path] = content
+		}
+	}
+	if got, _ := homeRows(t, stockOnly, "distribution_hash", "distribution_version", "scan_complete"); strings.Join(got, "\n") != "1a1a1a1a  0" {
+		t.Errorf("past the read cap: rows = %q, want the version unreported", strings.Join(got, "\n"))
+	}
+}
+
 // TestMvndNameWithCustomMavenCoreUndecided: a maven-core jar whose name states no version in the
 // grammar is still Maven's file, so an mvnd-named directory with two such jars, or one that is
 // not a zip, counts in both warnings.

@@ -267,8 +267,75 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.differs = true
 		return content
 	}
+	if !scan.mavenClassPathClear(distRel, names, jars[0]) {
+		content.undecided = true
+		return content
+	}
 	content.version = version
 	return content
+}
+
+// mavenExtDirs are the directories m2.conf at maven-3.9.11 loads every *.jar of, other than
+// lib, relative to the Maven home: `optionally ${maven.home}/lib/ext/redisson/*.jar`,
+// `lib/ext/hazelcast/*.jar` and `lib/ext/*.jar`. A stock 3.9 distribution has only a README.txt
+// in each.
+var mavenExtDirs = []string{filepath.Join("lib", "ext", "redisson"), filepath.Join("lib", "ext", "hazelcast"),
+	filepath.Join("lib", "ext")}
+
+// maxClassPathBytes caps the jars mavenClassPathClear reads for one distribution, about six times
+// the lib of a stock Maven 3.9 distribution. A variable so tests can lower it.
+var maxClassPathBytes int64 = 64 << 20
+
+// mavenClassPathClear reports whether no entry of the plexus.core realm other than core, the one
+// maven-core jar in lib, can hold build.properties. m2.conf at maven-3.9.11 loads
+// ${maven.home}/conf/logging, then lib/ext/redisson/*.jar, lib/ext/hazelcast/*.jar, lib/ext/*.jar
+// and lib/*.jar, the globs matched by suffix only (ConfigurationParser.loadGlob at
+// plexus-classworlds-2.9.0), and CLIReportingUtils.getBuildProperties reads the first copy of
+// org/apache/maven/messages/build.properties on that class path, so a copy in any other entry can
+// state the version Maven reports. conf/logging must be a directory with no such file, compared
+// in any case, as a regular file there is loaded as a jar and a case-insensitive filesystem finds
+// the file in any case. Every other *.jar must be a jar jarEntry reads whose central directory
+// has no such entry. A listing that fails or is cut short, a jar it cannot read, and reading more
+// than maxClassPathBytes of jars leave the version undecided.
+func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
+	logging := filepath.Join(distRel, "conf", "logging")
+	if _, truncated, err := listDirNames(scan.scope.Home, logging, maxLibEntries); err != nil || truncated {
+		return false
+	}
+	messages, truncated, err := listDirNames(scan.scope.Home,
+		filepath.Join(logging, "org", "apache", "maven", "messages"), maxLibEntries)
+	if err != nil || truncated {
+		return false
+	}
+	for _, name := range messages {
+		if strings.EqualFold(name, "build.properties") {
+			return false
+		}
+	}
+	budget := maxClassPathBytes
+	for _, dir := range mavenExtDirs {
+		names, truncated, err := listDirNames(scan.scope.Home, filepath.Join(distRel, dir), maxLibEntries)
+		if err != nil || truncated || !scan.jarsClear(filepath.Join(distRel, dir), names, "", &budget) {
+			return false
+		}
+	}
+	return scan.jarsClear(filepath.Join(distRel, "lib"), libNames, core, &budget)
+}
+
+// jarsClear reports whether no *.jar in dirRel other than skip has build.properties, each jar
+// read in full from what is left of budget.
+func (scan *folderScan) jarsClear(dirRel string, names []string, skip string, budget *int64) bool {
+	for _, name := range names {
+		if name == skip || !strings.HasSuffix(name, ".jar") {
+			continue
+		}
+		_, size, found, read := scan.jarEntryWithin(dirRel, name, mavenBuildEntry, min(maxJarSize, *budget))
+		*budget -= size
+		if !read || found {
+			return false
+		}
+	}
+	return true
 }
 
 // libNames lists distRel/lib. ok is false when the listing was refused, failed or cut short, or
@@ -298,51 +365,59 @@ func (scan *folderScan) libNames(distRel string) ([]string, bool) {
 // base or under META-INF/versions/, leaves the jar unread as well. So does any entry whose
 // metadata javaRefusesEntry reports, as Java checks every entry when it opens the jar.
 func (scan *folderScan) jarEntry(dirRel, jar, entryName string) (data []byte, found, read bool) {
+	data, _, found, read = scan.jarEntryWithin(dirRel, jar, entryName, maxJarSize)
+	return data, found, read
+}
+
+// jarEntryWithin is jarEntry for a jar of at most maxSize bytes, and size is the bytes read.
+func (scan *folderScan) jarEntryWithin(dirRel, jar, entryName string, maxSize int64) (data []byte, size int64,
+	found, read bool) {
 	if scan.stopped = !scan.scope.Continue(); scan.stopped {
-		return nil, false, false
+		return nil, 0, false, false
 	}
-	raw, err := fsscan.ReadProjectFile(scan.scope.Home, dirRel, jar, seams.ReadOpts(maxJarSize, scan.scope.Owner))
+	raw, err := fsscan.ReadProjectFile(scan.scope.Home, dirRel, jar, seams.ReadOpts(maxSize, scan.scope.Owner))
 	if err != nil {
-		return nil, false, false
+		return nil, 0, false, false
 	}
-	archive, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	size = int64(len(raw))
+	archive, err := zip.NewReader(bytes.NewReader(raw), size)
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
-		return nil, false, false
+		return nil, size, false, false
 	}
 	var entry *zip.File
 	for _, file := range archive.File {
 		if javaRefusesEntry(file) {
-			return nil, false, false
+			return nil, size, false, false
 		}
 		name := strings.TrimSuffix(file.Name, "/")
 		if len(name) > len(versionedPrefix) && strings.EqualFold(name[:len(versionedPrefix)], versionedPrefix) &&
 			strings.HasSuffix(name, "/"+entryName) || file.Name == entryName+"/" {
-			return nil, false, false
+			return nil, size, false, false
 		}
 		if file.Name != entryName {
 			continue
 		}
 		if entry != nil {
-			return nil, false, false
+			return nil, size, false, false
 		}
 		entry = file
 	}
 	if entry == nil {
-		return nil, false, true
+		return nil, size, false, true
 	}
 	if entry.UncompressedSize64 > maxReceiptBytes {
-		return nil, false, false
+		return nil, size, false, false
 	}
 	reader, err := entry.Open()
 	if err != nil {
-		return nil, false, false
+		return nil, size, false, false
 	}
 	defer func() { _ = reader.Close() }()
 	data, err = io.ReadAll(io.LimitReader(reader, maxReceiptBytes+1))
 	if err != nil || len(data) > maxReceiptBytes {
-		return nil, false, false
+		return nil, size, false, false
 	}
-	return data, true, true
+	return data, size, true, true
 }
 
 // javaRefusesEntry reports whether Java refuses a jar for the metadata of file, one entry of its
