@@ -67,7 +67,8 @@ var (
 type cacheScan struct {
 	scope projectscan.HomeScope
 	path  string
-	// groups and modules are the names a group_id or artifact_id constraint gives, or nil.
+	// groups and modules are the names a group_id or artifact_id constraint gives, as foldName
+	// compares them, or nil.
 	groups, modules map[string]struct{}
 	rows            []row
 	unreadable      map[fsscan.ErrClass]int
@@ -79,8 +80,8 @@ type cacheScan struct {
 
 // cacheRows lists one row per file in the home's Gradle cache, with the files-2.1 folder as
 // project_path and its path in the home as source_file. groups and modules, when set, are the
-// only group and module folders read below the folder that lists them, and an empty one reads
-// nothing. A folder this scan cannot list, a link in one, an entry
+// names, as foldName compares them, of the only group and module folders read below the folder
+// that lists them, and an empty one reads nothing. A folder this scan cannot list, a link in one, an entry
 // outside the grammar and a listing past its cap are each a finding, and make the rows of the
 // folders that contain it incomplete. The folder is probed as a project's directory is, and one
 // stored elsewhere is one row and is not read. The budget is checked before the probe and each
@@ -123,10 +124,11 @@ func cacheRows(scope projectscan.HomeScope, groups, modules []string) []row {
 // level lists the directories in rel and reports whether the listing is short: refused, cut at
 // its cap, or with a link left out, and whether it failed: refused or not read. A failed folder
 // has no rows of its own, so the folder that contains it marks its rows incomplete. When a
-// constraint names directories, only the listed ones whose names are exactly a named one are
-// kept. The folder is listed rather than each named directory opened, as macOS and Windows match
-// names without regard to case, and opening org.Example through org.example would report a group
-// that differs from the folder's name. A named directory that is absent lists nothing.
+// constraint names directories, only the listed ones whose names foldName makes a named one are
+// kept, and each is read and reported by its own name. The folder is listed rather than each
+// named directory opened, as macOS and Windows match names without regard to case, and opening
+// org.Example through org.example would report a group that differs from the folder's name. A
+// named directory that is absent lists nothing.
 func (scan *cacheScan) level(rel string, named map[string]struct{}, limit int) (names []string, short,
 	failed bool) {
 	if scan.stopped = scan.stopped || !scan.scope.Continue(); scan.stopped {
@@ -136,11 +138,27 @@ func (scan *cacheScan) level(rel string, named map[string]struct{}, limit int) (
 	short = scan.listed(err, links, truncated, limit)
 	if named != nil {
 		names = slices.DeleteFunc(names, func(name string) bool {
-			_, wanted := named[name]
+			_, wanted := named[foldName(name)]
 			return !wanted
 		})
 	}
 	return names, short, err != nil
+}
+
+// foldName returns the form in which a value a constraint names and a folder's name are matched:
+// without trailing spaces and with ASCII letters lowercased. osquery-go gives the table only each
+// constraint's operator and value (table.Constraint), not the collation SQLite compares with, and
+// SQLite then keeps the rows that pass the query's collation. A folder BINARY, NOCASE or RTRIM
+// (SQLite's built-in collations) would match is read, and SQLite drops the rows of one the
+// query's collation does not match.
+func foldName(name string) string {
+	folded := []byte(strings.TrimRight(name, " "))
+	for index, char := range folded {
+		if 'A' <= char && char <= 'Z' {
+			folded[index] = char + 'a' - 'A'
+		}
+	}
+	return string(folded)
 }
 
 // namedSet returns the names as a set, or nil when the column is not constrained.

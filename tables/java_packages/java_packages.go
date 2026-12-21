@@ -109,8 +109,8 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
-	groups := namedCoordinates(queryContext, "group_id")
-	modules := namedCoordinates(queryContext, "artifact_id")
+	groups, groupLabel := namedCoordinates(queryContext, "group_id")
+	modules, moduleLabel := namedCoordinates(queryContext, "artifact_id")
 	scan := scanner
 	scan.HomeRows = func(scope projectscan.HomeScope) []row { return cacheRows(scope, groups, modules) }
 	found := scan.DiscoverAll(ctx, clienter, userFilter, pathFilter)
@@ -137,7 +137,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		if (groups != nil && len(groups) == 0) || (modules != nil && len(modules) == 0) {
 			continue
 		}
-		published["group_id"], published["artifact_id"] = firstOrEmpty(groups), firstOrEmpty(modules)
+		published["group_id"], published["artifact_id"] = groupLabel, moduleLabel
 		rows = append(rows, published)
 	}
 	return rows, nil
@@ -170,33 +170,37 @@ func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 }
 
 // namedCoordinates returns the values an equality constraint on column names that a row can
-// have, sorted, or nil when the query does not constrain the column to equality or asks for an
-// empty value, which only diagnostic rows have. A value outside the grammar matches no row, so a
-// constraint that names only such values gives an empty list, and the cache is not listed.
-func namedCoordinates(queryContext table.QueryContext, column string) []string {
+// have, as foldName compares them, sorted, and the value a diagnostic row reports in the column:
+// the first named value in sorted order, without its trailing spaces. It returns nil when the
+// query does not constrain the column to equality or asks for an empty value, or spaces alone,
+// which only diagnostic rows have. A value outside the grammar once its trailing spaces are
+// removed matches no folder by any collation foldName covers, so a constraint that names only
+// such values gives an empty list, and the cache is not listed.
+func namedCoordinates(queryContext table.QueryContext, column string) (folded []string, label string) {
 	values := utils.EqualityConstraints(queryContext, column)
 	if values == nil {
-		return nil
-	}
-	if _, empty := values[""]; empty {
-		return nil
+		return nil, ""
 	}
 	named := []string{}
 	for value := range values {
-		if validCoordinate(value) {
-			named = append(named, value)
+		trimmed := strings.TrimRight(value, " ")
+		if trimmed == "" {
+			return nil, ""
+		}
+		if validCoordinate(trimmed) {
+			named = append(named, trimmed)
 		}
 	}
 	sort.Strings(named)
-	return named
-}
-
-// firstOrEmpty returns the first of names, or an empty name when the column is not constrained.
-func firstOrEmpty(names []string) string {
-	if len(names) == 0 {
-		return ""
+	folded = make([]string, 0, len(named))
+	for _, value := range named {
+		folded = append(folded, foldName(value))
 	}
-	return names[0]
+	slices.Sort(folded)
+	if len(named) > 0 {
+		label = named[0]
+	}
+	return slices.Compact(folded), label
 }
 
 // allowedSourceFiles is the closed set of the files a warning or a row is about. Every value comes

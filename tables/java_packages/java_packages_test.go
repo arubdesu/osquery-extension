@@ -219,6 +219,21 @@ func TestCoordinateConstraintKeepsWarnings(t *testing.T) {
 	}
 }
 
+// TestCoordinateConstraintMatchesWithoutCase: the table does not learn the query's collation, so
+// group_id = 'org.example' lists a cache group named Org.Example, under its own name, for SQLite
+// to keep under COLLATE NOCASE, and a value with trailing spaces lists it for COLLATE RTRIM.
+func TestCoordinateConstraintMatchesWithoutCase(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "Org.Example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	for _, named := range []string{"org.example", "ORG.EXAMPLE  "} {
+		rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{"group_id": {named}}))
+		want := []string{"Org.Example:lib:1.0 " + cacheFolder + " "}
+		if got := packages(rows); !slices.Equal(got, want) || len(warnings(rows)) != 0 {
+			t.Errorf("group_id = %q: rows = %q, warnings %q, want %q", named, got, warnings(rows), want)
+		}
+	}
+}
+
 // TestCoordinateConstraintDoesNotMultiplyWarnings: a query naming hundreds of groups and modules
 // gets each diagnostic row once, not once for each named pair.
 func TestCoordinateConstraintDoesNotMultiplyWarnings(t *testing.T) {

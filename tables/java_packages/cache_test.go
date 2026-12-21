@@ -200,18 +200,18 @@ func TestCacheRowsNamingNothingListsNothing(t *testing.T) {
 	}
 }
 
-// TestCacheRowsMatchNamedFoldersExactly: a named group that differs from a folder's name only in
-// case, or that names a file, lists nothing and is not a finding, as macOS and Windows would open
-// the folder or the file through it.
-func TestCacheRowsMatchNamedFoldersExactly(t *testing.T) {
+// TestCacheRowsMatchNamedFoldersWithoutCase: a named group matches a folder whose name differs
+// only in ASCII case, which is read and reported by its own name, as the query's collation can be
+// NOCASE, and a named file lists nothing and is not a finding.
+func TestCacheRowsMatchNamedFoldersWithoutCase(t *testing.T) {
 	home := t.TempDir()
-	cacheFile(t, home, "org.example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "Org.Example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
 	testutil.WriteFile(t, filepath.Join(home, filepath.FromSlash(cacheFolder), ".DS_Store"), "")
-	for _, named := range [][]string{{"ORG.EXAMPLE"}, {".DS_Store"}, {"ORG.EXAMPLE", "org.example"}} {
+	for _, named := range [][]string{{"org.example"}, {".ds_store"}, {"org.example", "other"}} {
 		listed, findings := cacheSummary(cacheRows(homeScope(home), named, nil))
 		want := []string(nil)
 		if slices.Contains(named, "org.example") {
-			want = []string{"org.example:lib:1.0 lib-1.0.jar " + jarSHA1Dir + " true"}
+			want = []string{"Org.Example:lib:1.0 lib-1.0.jar " + jarSHA1Dir + " true"}
 		}
 		if !slices.Equal(listed, want) || findings != nil {
 			t.Errorf("groups %q: rows = %q, findings %q, want %q", named, listed, findings, want)
