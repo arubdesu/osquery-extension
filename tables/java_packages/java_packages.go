@@ -223,7 +223,11 @@ func lockfileInCache(r row) bool {
 // that each name the label, and a row of the label's group passes a term only through the label
 // or, under RTRIM, the label with trailing spaces, which the label passes too. A value that
 // foldName makes equal to no name in the grammar, such as bad/1, matches no row, so it is in no
-// group, and group_id IN ('bad/1', 'BAD/1', 'A') labels A.
+// group, and group_id IN ('bad/1', 'BAD/1', 'A') labels A. There are at least as many terms as
+// the most times one value is named, so a group with fewer values named has none in some term,
+// and no row of it passes every term, so it is left out of both conditions:
+// group_id COLLATE RTRIM IN ('A ', 'B') AND group_id COLLATE RTRIM = 'A ' gives B once and A twice,
+// and labels A.
 // group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice, and labels B. The first such
 // value in sorted order is the label. When there is none, no value is certain to pass every term,
 // as the table does not see the collations: group_id = 'A' AND group_id COLLATE NOCASE = 'a' keeps
@@ -242,9 +246,12 @@ func namedCoordinates(queryContext table.QueryContext, column string) (folded []
 	}
 	named := map[string]int{}
 	groups := map[string]*group{}
+	// fewestTerms is the most times one value is named, which no term names twice.
+	var fewestTerms int
 	for _, constraint := range queryContext.Constraints[column].Constraints {
 		value := constraint.Expression
 		named[value]++
+		fewestTerms = max(fewestTerms, named[value])
 		trimmed := strings.TrimRight(value, " ")
 		if trimmed != "" && !foldableCoordinate(trimmed) {
 			continue
@@ -257,11 +264,15 @@ func namedCoordinates(queryContext table.QueryContext, column string) (folded []
 		entry.size++
 		entry.mixed = entry.mixed || trimmed != entry.spelling
 	}
-	// The two largest groups give the largest group other than any one group.
+	// The two largest groups give the largest group other than any one group. A group with fewer
+	// values than fewestTerms has no row that passes every term.
 	var largest, second int
 	var largestKey string
 	var candidates []string
 	for key, entry := range groups {
+		if entry.size < fewestTerms {
+			continue
+		}
 		switch {
 		case entry.size > largest:
 			largest, second, largestKey = entry.size, largest, key

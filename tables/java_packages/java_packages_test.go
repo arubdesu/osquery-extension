@@ -327,6 +327,11 @@ func TestCoordinateLabelPassesEveryTerm(t *testing.T) {
 			terms: []term{{"RTRIM", []string{log4jGroup + " ", "bad/1"}}}, label: log4jGroup},
 		{name: "a space and a value outside the grammar under RTRIM (Gemini)",
 			terms: []term{{"RTRIM", []string{" ", "bad/1"}}}, unconstrained: true},
+		{name: "a group with fewer values than a value is named under RTRIM (Gemini)",
+			terms: []term{{"RTRIM", []string{log4jGroup + " ", "com.other"}}, {"RTRIM", []string{log4jGroup + " "}}},
+			label: log4jGroup},
+		{name: "a space named twice and a group named once under RTRIM (Gemini)",
+			terms: []term{{"RTRIM", []string{" ", log4jGroup}}, {"RTRIM", []string{" "}}}, unconstrained: true},
 	}
 	for _, testCase := range cases {
 		var values []string
