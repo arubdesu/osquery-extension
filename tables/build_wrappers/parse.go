@@ -245,7 +245,7 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 		return refusedOrUndecided(propertiesRefused)
 	}
 	// A path every wrapper refuses refuses the file whatever the number settings are.
-	status = pathsStatus(values, false)
+	status = pathsStatus(values)
 	for _, key := range gradleNumberKeys {
 		if setting, set := values[key]; set && status == propertiesRead {
 			if _, err := strconv.ParseInt(setting, 10, 32); err != nil {
@@ -347,7 +347,7 @@ func droppedFinding(dropped int) []projectscan.Warning {
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
 	if status == propertiesRead {
-		status = pathsStatus(values, true)
+		status = pathsStatus(values)
 		if baseRefused(values, baseMavenHome) {
 			status = propertiesRefused
 		}
@@ -485,12 +485,16 @@ func baseRefused(values map[string]string, home string) bool {
 // WindowsPathParser refuses every character below U+0020, at jdk-21-ga, and java.io.File marks a
 // path with one invalid (UnixFileSystem.isInvalid), on which the file operations of earlier
 // wrappers fail. A path in the form portablePath reads is read, and any other path is undecided.
-// driveAllowed is set for Maven, whose jar resolves a path with a drive with Path.resolve. The
-// Gradle wrapper passes the setting to new File(File, String), which on Windows puts it after the
-// base directory's path, dropping only a leading slash or two (WinNTFileSystem.resolve at
-// jdk-21-ga), so C:\g\dists or C:dists gives a path with a colon after its first segment, which
-// File.toPath refuses there (WindowsPathParser), and which macOS and Linux read as part of a name.
-func pathsStatus(values map[string]string, driveAllowed bool) propertiesStatus {
+// A path that starts with a drive, such as C:\g\dists or C:dists, is undecided for both tools.
+// The Gradle wrapper, and the Maven wrapper jar from 0.1.0 to 0.5.6 and at 3.1.0, pass the setting
+// to new File(File, String), which on Windows puts it after the base directory's path, dropping
+// only a leading slash or two (WinNTFileSystem.resolve at jdk-21-ga), so the path has a colon after
+// its first segment, which macOS and Linux read as part of a name. Gradle's File.toPath refuses it
+// there (WindowsPathParser), and so does java.io.File under a Java release whose
+// jdk.io.File.enableADS default is false, such as 17.0.3 (WinNTFileSystem.isInvalid), where the
+// Maven jar's downloads and unpacking fail. The Maven jar from 3.1.1 to 3.3.4 resolves the path
+// with Path.resolve, and the table does not read the jar's release.
+func pathsStatus(values map[string]string) propertiesStatus {
 	status := propertiesRead
 	for _, key := range []string{keyDistributionPath, keyZipStorePath} {
 		path, set := values[key]
@@ -498,25 +502,22 @@ func pathsStatus(values map[string]string, driveAllowed bool) propertiesStatus {
 		case !set:
 		case strings.IndexByte(path, 0) >= 0:
 			return propertiesRefused
-		case !portablePath(path, driveAllowed):
+		case !portablePath(path):
 			status = propertiesUndecided
 		}
 	}
 	return status
 }
 
-// portablePath reports whether Paths.get accepts path on every system at jdk-21-ga: a drive, such
-// as C:, when driveAllowed is set, and then the characters of portablePathRe, with no space at the
-// end of a segment and no two slashes at the start, which WindowsPathParser refuses or reads as a
+// portablePath reports whether Paths.get accepts path on every system at jdk-21-ga and every
+// wrapper puts it under its base directory: the characters of portablePathRe, so no drive, with
+// no space at the end of a segment and no two slashes at the start, which WindowsPathParser refuses or reads as a
 // UNC path that must name a host and a share. Any other character can be one WindowsPathParser refuses,
 // below U+0020 or one of <>:"|?*, or one the file name encoding cannot represent, which
 // UnixPath.encode refuses, and is not modeled.
-func portablePath(path string, driveAllowed bool) bool {
+func portablePath(path string) bool {
 	if len(path) >= 2 && strings.IndexByte(`/\`, path[0]) >= 0 && strings.IndexByte(`/\`, path[1]) >= 0 {
 		return false
-	}
-	if driveAllowed && len(path) >= 2 && isLetter(path[0]) && path[1] == ':' {
-		path = path[2:]
 	}
 	return portablePathRe.MatchString(path) && !strings.Contains(path+"/", " /") &&
 		!strings.Contains(path, " \\")

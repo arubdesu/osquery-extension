@@ -649,7 +649,8 @@ func TestMavenScriptURLWithoutJava(t *testing.T) {
 // TestMavenPathSettings: the Maven wrapper jar passes distributionPath and zipStorePath to
 // Paths.get as it loads the file, which refuses a NUL character on every system, and other
 // characters on some, so the file is listed as one the jar refuses or reads two ways, with no URL
-// or checksum value, as the only-script mvnw reads neither setting.
+// or checksum value, as the only-script mvnw reads neither setting. A drive is undecided, as jar
+// releases up to 3.1.0 put it after the base directory's path, which Windows can refuse.
 func TestMavenPathSettings(t *testing.T) {
 	head := "distributionUrl=" + mavenURL + "\ndistributionSha256Sum=" + strings.Repeat("ab", 32) + "\n"
 	for name, testCase := range map[string]struct {
@@ -665,7 +666,9 @@ func TestMavenPathSettings(t *testing.T) {
 		"segment ends in space": {"distributionPath=dists /x\n", warnPropertiesUndecided},
 		"trailing space":        {"zipStorePath=dists \n", warnPropertiesUndecided},
 		"UNC start":             {"zipStorePath=//\n", warnPropertiesUndecided},
-		"colon past a drive":    {"zipStorePath=wrapper:dists\n", warnPropertiesUndecided},
+		"colon in a segment":    {"zipStorePath=wrapper:dists\n", warnPropertiesUndecided},
+		"store on a drive":      {"zipStorePath=C:\\\\m2\\\\dists\n", warnPropertiesUndecided},
+		"drive relative":        {"distributionPath=C:dists\n", warnPropertiesUndecided},
 	} {
 		parsedFile := parseMaven([]byte(head + testCase.setting))
 		entry := parsedFile.Value.entry
@@ -678,7 +681,7 @@ func TestMavenPathSettings(t *testing.T) {
 	}
 	for name, setting := range map[string]string{
 		"default":        "distributionPath=wrapper/dists\nzipStorePath=wrapper/dists\n",
-		"drive":          "zipStorePath=C:\\\\m2\\\\dists\n",
+		"leading slash":  "zipStorePath=\\\\m2\\\\dists\n",
 		"inner space":    "distributionPath=my cache/dists\n",
 		"empty":          "zipStorePath=\n",
 		"another key":    "zipStorePathX=a|b\n",
