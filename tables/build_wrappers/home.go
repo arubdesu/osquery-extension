@@ -331,8 +331,9 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 			undecided = undecided || markerUndecided
 		}
 		entry.Installed = installedBit(ok && len(dirs) == 1 && launcher)
-		// Gradle names the directory with the URL's MD5 in base 36 (PathAssembler.getHash), so a
-		// directory with another name is no wrapper's, and whether one reuses it is not known.
+		// Gradle from 2.2 names the directory with the URL's MD5 in base 36 (PathAssembler.getHash),
+		// and earlier wrappers in base 32, which can take 26 characters and whose reuse rules are
+		// not checked, so whether a wrapper reuses a directory with another name is not known.
 		if !gradleHashRe.MatchString(hash) {
 			undecided = true
 		}
