@@ -187,7 +187,7 @@ func uvRegistrySdistName(sdist map[string]any, urlIndex bool) (string, bool) {
 // not absolute, so uv fails to make it a URL (`PathToUrl`). A prefix this table does not port
 // (uvWindowsPrefix) is not decided, rather than modeled.
 func uvDiskFilePath(path string) bool {
-	return !strings.ContainsRune(path, 0) && !(backslashSeparates && uvWindowsPrefix(path))
+	return !strings.ContainsRune(path, 0) && (!backslashSeparates || !uvWindowsPrefix(path))
 }
 
 // uvRegistryArtifacts returns a uv.lock registry package's artifact_kinds and reports whether it
