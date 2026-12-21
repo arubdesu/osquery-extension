@@ -30,10 +30,6 @@ const (
 	pipenvSpecText = "6"
 )
 
-// urlSchemeRe matches a value that starts with a URL scheme of two or more characters, so a
-// Windows drive letter such as `C:` is a path.
-var urlSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+:`)
-
 // The categories pipenv names for the Pipfile's packages and dev-packages. Any other top-level key
 // but pipenvMeta is a custom category.
 const (
@@ -1431,18 +1427,18 @@ type pipenvIndex struct {
 	identity string
 }
 
-// newPipenvIndex reads a source URL as an index: remote, unless it is a `file:` location on this
-// disk, with the host of a URL with a NUL byte withheld. pipenv stops an install from a source
-// with an empty URL
-// (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a source has no kind and is
-// counted, as is one whose kind depends on an environment variable (pipenvKind).
+// newPipenvIndex reads a source URL as an index, with the kind pipenvKind gives it and the host
+// of a remote one, with the host of a URL with a NUL byte withheld. pipenv stops an install from
+// a source with an empty URL (`prepare_pip_source_args` in pipenv/utils/indexes.py), so such a
+// source has no kind and is counted, as is one in a form pipenvKind gives no kind.
 func newPipenvIndex(location string) pipenvIndex {
 	index := pipenvIndex{}
+	kind := pipenvKind(location)
 	index.location, index.ok = remoteLocation(location, nil)
-	if location == "" || pipenvKind(location) == "" {
+	if location == "" || kind == "" {
 		index.location, index.ok = resolution{}, false
-	} else if index.location.Kind != kindLocal {
-		index.location.Kind = kindRemote
+	} else {
+		index.location.Kind = kind
 	}
 	// pipenv hands the URL to pip, where a NUL byte fails the process call or is fetched as
 	// `%00`, so the host is withheld and counted.
@@ -1454,24 +1450,29 @@ func newPipenvIndex(location string) pipenvIndex {
 	return index
 }
 
-// pipenvKind is the kind of an index at a source URL: local for a `file:` location on this disk,
-// and remote otherwise. pipenv expands environment variables in a source URL that has a `$`
-// (`expand_url_credentials`), so one whose scheme is not written before any `$` has no kind, and
-// neither has one whose port has a leading zero.
+// pipenvKind is the kind of an index at a source URL, read only from the forms pip fetches an
+// index from as written. pip joins the package's name to the URL and reads the result with
+// `build_source` (pip/_internal/index/sources.py, vendored at pipenv v2026.12.6): a path that
+// exists on the disk, then a `file:` URL, then a URL `is_url` reads, which it fetches, and it
+// ignores anything else. So `http://` or `https://`, in any case, is remote, and a `file:`
+// location on this disk is local. Any other form has no kind: a path with no scheme, which pip
+// reads only when it exists, an scp-like address, `ssh://` or `git://`, which pip ignores,
+// `git+https://`, from which pip fetches no index, `ftp://`, white space before the scheme, a
+// scheme an environment variable gives, as pipenv expands a `$` (`expand_url_credentials`), and
+// a port with a leading zero, which is fetched as another port (zeroLedPort).
 func pipenvKind(location string) string {
-	if dollar := strings.IndexByte(location, '$'); dollar >= 0 &&
-		!urlSchemeRe.MatchString(location[:dollar]) {
-		return ""
-	}
-	// A port with a leading zero is fetched as another port (zeroLedPort), so the source's kind
-	// and host are withheld as for an expanded URL.
 	if zeroLedPort(location) {
 		return ""
 	}
-	if read, _ := remoteLocation(location, nil); read.Kind == kindLocal {
+	scheme, rest, _ := strings.Cut(location, ":")
+	switch {
+	case (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) &&
+		strings.HasPrefix(rest, "//"):
+		return kindRemote
+	case strings.EqualFold(scheme, "file"):
 		return kindLocal
 	}
-	return kindRemote
+	return ""
 }
 
 // readPipenvSources reads `_meta.sources` into sources, keeping the first URL of each name wanted

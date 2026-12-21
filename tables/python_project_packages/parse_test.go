@@ -2719,3 +2719,58 @@ func TestPipenvDeepNotObjectNoLine(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvSourceURLForms: a source URL gives an index kind only in a form pip's `build_source`
+// fetches from as written: `http://` or `https://` is remote with its host and `file:` is local,
+// while a path with no scheme, an scp-like address, `ssh://`, `git://`, `git+https://`, `ftp://`,
+// `svn://`, white space before the scheme or `https:` with no `//` has neither kind nor host and
+// is counted, a URL with no host has it counted, and two paths give the setting on no kind
+// (Gemini).
+func TestPipenvSourceURLForms(t *testing.T) {
+	const withheld = "withheld"
+	for location, want := range map[string]string{
+		"https://pypi.org/simple":        "pypi.org",
+		"HTTPS://pypi.org/simple":        "pypi.org",
+		"file:///srv/simple":             kindLocal,
+		"/tmp/my-local-index":            withheld,
+		"./vendor/simple":                withheld,
+		"git@example.com:owner/repo":     withheld,
+		"ssh://example.com/simple":       withheld,
+		"git://example.com/simple":       withheld,
+		"git+https://example.com/simple": withheld,
+		"ftp://example.com/simple":       withheld,
+		"svn://example.com/simple":       withheld,
+		" https://pypi.org/simple":       withheld,
+		"https:pypi.org/simple":          withheld,
+		"https:///simple":                "remote, host withheld",
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+			`"sources": [{"name": "s", "url": "` + location + `"}]}, ` +
+			`"default": {"demo": {"version": "==1.0.0", "index": "s"}}, "develop": {}}`))
+		entry, listed := byName(result)["demo@1.0.0"]
+		got := entry.Kind
+		switch {
+		case entry.Kind == "" && entry.Host == "" && result.DroppedValues == 1:
+			got = withheld
+		case entry.Kind == kindRemote && result.DroppedValues == 0:
+			got = entry.Host
+		case entry.Kind == kindRemote && entry.Host == "" && result.DroppedValues == 1:
+			got = "remote, host withheld"
+		case entry.Kind == kindLocal && (entry.Host != "" || result.DroppedValues != 0):
+			got = "local, counted"
+		}
+		if !listed || got != want {
+			t.Errorf("%q: listed %v, %+v, dropped %d, want %s", location, listed, entry,
+				result.DroppedValues, want)
+		}
+	}
+	paths := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, ` +
+		`"sources": [{"name": "a", "url": "/srv/a"}, {"name": "b", "url": "/srv/b"}]}, ` +
+		`"default": {"demo": {"version": "==1.0.0", "index": "a"}}, "develop": {}}`))
+	if paths.SearchAll == nil {
+		t.Fatalf("two paths: %+v, want a listing for the setting on", paths)
+	}
+	if entry := byName(*paths.SearchAll)["demo@1.0.0"]; entry.Kind != "" || entry.Host != "" {
+		t.Errorf("two paths, setting on: %+v, want no kind and no host", entry)
+	}
+}
