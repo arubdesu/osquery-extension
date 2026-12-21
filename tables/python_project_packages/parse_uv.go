@@ -159,6 +159,12 @@ func parseUV(data []byte) parseResult {
 	if len(previews) > 0 {
 		unchecked++
 	}
+	// uv reads `[options]` and `[manifest]` written as a date or time as absent (uvDatetime).
+	for _, key := range []string{"options", "manifest"} {
+		if uvDatetime(document[key]) {
+			delete(document, key)
+		}
+	}
 	// uv reads `[manifest]` written as an array too (uvStructArray): an empty one as no manifest,
 	// and another one in a form this table does not read, whose members and declarations decide
 	// which packages are the project's own and how each one is declared.
@@ -975,6 +981,10 @@ func readUVPackage(table map[string]any, members map[string]struct{}, order uvEl
 	// uv reads an sdist or a wheel written as an array too (uvStructArray), which this table does
 	// not read, so the package's hashes and artifact kinds are not known.
 	sdist, present := table["sdist"]
+	// uv reads an sdist written as a date or time as one with no field (uvDatetime).
+	if uvDatetime(sdist) {
+		sdist = map[string]any{}
+	}
 	if present && uvStructArray(sdist) == uvArrayUnmodeled {
 		read.unmodeled, present = true, false
 	}
@@ -1420,6 +1430,20 @@ func uvList(value any) ([]any, bool) {
 	return nil, false
 }
 
+// uvDatetime reports whether a value is a TOML date or time. The toml crate 1.1.8 gives serde a
+// date or time as a table whose one key is a private field (`ValueDeserializer::deserialize_any`
+// in src/de/deserializer/value.rs, `DatetimeDeserializer` in toml_datetime 1.1.3's src/de.rs),
+// so a struct that does not deny unknown fields and fills each missing field with a default or
+// `None` (`expr_is_missing` in serde_derive 1.0.229's src/de.rs, serde's `missing_field`) reads
+// it as an empty table: `ResolverOptionsWire`, `ResolverManifest`, `PackageMetadataWire` and an
+// sdist's fields. Each other struct uv reads where this table reads a table has a required field
+// or denies unknown fields, a table keyed by names refuses the private key as a name, and a list
+// refuses a table, so uv refuses a date or time there.
+func uvDatetime(value any) bool {
+	_, isDatetime := value.(time.Time)
+	return isDatetime
+}
+
 // uvArrayForm is how uv reads a value written as a TOML array where its schema has a struct that
 // serde's derive also reads from a sequence, each element as the next field in declaration order
 // (`visit_seq` in serde_derive 1.0.229's `de/struct_.rs`, which the toml crate 1.1.8's
@@ -1499,7 +1523,7 @@ func uvPackageNames(table map[string]any, unchecked *int) bool {
 	}
 	value, present := table["metadata"]
 	// uv reads `metadata` written as an array too (uvStructArray), an empty one as no metadata,
-	// and another one is counted.
+	// and another one is counted, and one written as a date or time as no metadata (uvDatetime).
 	switch uvStructArray(value) {
 	case uvArrayEmpty:
 		return true
@@ -1507,7 +1531,7 @@ func uvPackageNames(table map[string]any, unchecked *int) bool {
 		*unchecked++
 		return true
 	}
-	if !present {
+	if !present || uvDatetime(value) {
 		return true
 	}
 	metadata, ok := value.(map[string]any)

@@ -631,6 +631,83 @@ func TestUVStructArrays(t *testing.T) {
 	}
 }
 
+// TestUVDatetimeStructs: the toml crate gives serde a TOML date or time as a table with one
+// private key, so `[options]`, `[manifest]` and a package's `metadata` written as one are read as
+// absent and an `sdist` as one with no field, whose artifact kinds are withheld, as uv reads them,
+// while a struct with a required field or that denies unknown fields, a table keyed by names and
+// a list refuse it, so the file is malformed.
+func TestUVDatetimeStructs(t *testing.T) {
+	root := "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n" +
+		"dependencies = [{ name = \"demo\" }]\n\n"
+	demo := uvRegistry("demo", "1.0")
+	withKey := func(line string) string {
+		return strings.Replace(demo, "source = {", line+"\nsource = {", 1)
+	}
+	sdistLine := "sdist = { url = \"https://files.pythonhosted.org/demo.tar.gz\", hash = \"" + sdistHash + "\" }"
+	for name, testCase := range map[string]struct{ header, root, demo, want string }{
+		"options date":            {"options = 2020-01-01\n\n", root, demo, "read"},
+		"options date-time":       {"options = 1979-05-27T07:32:00Z\n\n", root, demo, "read"},
+		"options local date-time": {"options = 1979-05-27T07:32:00\n\n", root, demo, "read"},
+		"options time":            {"options = 07:32:00\n\n", root, demo, "read"},
+		"manifest date":           {"manifest = 2020-01-01\n\n", root, demo, "read"},
+		"metadata date":           {"", root, withKey("metadata = 2020-01-01"), "read"},
+		"sdist date":              {"", root, strings.Replace(demo, sdistLine, "sdist = 2020-01-01", 1), "dropped"},
+		"source date":             {"", root, strings.Replace(demo, "source = {", "source = 2020-01-01\nnote = {", 1), "malformed"},
+		"wheel date":              {"", root, strings.Replace(demo, "wheels = [{", "wheels = [2020-01-01, {", 1), "malformed"},
+		"wheels date":             {"", root, strings.Replace(demo, "wheels = [{", "wheels = 2020-01-01\nnote = [{", 1), "malformed"},
+		"dependency date": {"", strings.Replace(root, "[{ name = \"demo\" }]",
+			"[2020-01-01, { name = \"demo\" }]", 1), demo, "malformed"},
+		"dependency source date": {"", strings.Replace(root, "{ name = \"demo\" }",
+			"{ name = \"demo\", source = 2020-01-01 }", 1), demo, "malformed"},
+		"extras date":               {"", root, withKey("optional-dependencies = 2020-01-01"), "malformed"},
+		"package metadata groups":   {"", root, withKey("metadata = { requires-dev = 2020-01-01 }"), "malformed"},
+		"prerelease-package date":   {"[options]\nprerelease-package = 2020-01-01\n\n", root, demo, "malformed"},
+		"minimum-libc-version date": {"[options]\nminimum-libc-version = 2020-01-01\n\n", root, demo, "unchecked"},
+		"manifest groups date":      {"[manifest]\ndependency-groups = 2020-01-01\n\n", root, demo, "malformed"},
+		"manifest default-groups":   {"[manifest]\ndefault-groups = 2020-01-01\n\n", root, demo, "malformed"},
+		"override date":             {"[manifest]\noverrides = [2020-01-01]\n\n", root, demo, "malformed"},
+		"override target date": {"[manifest]\noverrides = [{ package = 2020-01-01, " +
+			"dependencies = [{ name = \"idna\" }] }]\n\n", root, demo, "malformed"},
+		"exclusion date":           {"[manifest]\nexcludes = [2020-01-01]\n\n", root, demo, "malformed"},
+		"dependency-metadata date": {"[manifest]\ndependency-metadata = [2020-01-01]\n\n", root, demo, "malformed"},
+		"requirement date":         {"[manifest]\nconstraints = [2020-01-01]\n\n", root, demo, "malformed"},
+		"requirement conflict date": {"[manifest]\nconstraints = [{ name = \"demo\", " +
+			"conflict = 2020-01-01 }]\n\n", root, demo, "malformed"},
+		"conflict item date": {`conflicts = [[2020-01-01, { package = "app" }]]` + "\n\n", root, demo,
+			"malformed"},
+	} {
+		parsed := parseFile(uvLockFile, []byte(uvLock(testCase.header, testCase.root, testCase.demo)))
+		got := "read"
+		switch {
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == warnLockfileMalformed:
+			got = "malformed"
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == warnValuesUnchecked:
+			got = "unchecked"
+		case len(parsed.Findings) == 1 && parsed.Findings[0].Code == warnValuesDropped:
+			got = "dropped"
+		case len(parsed.Findings) > 0:
+			got = fmt.Sprint(parsed.Findings)
+		}
+		if got != testCase.want {
+			t.Errorf("%s: %s, want %s", name, got, testCase.want)
+			continue
+		}
+		if got == "malformed" {
+			continue
+		}
+		entry, listed := byName(parsed.Value.parseResult)["demo@1.0"]
+		wantKinds := artifactBoth
+		if got == "dropped" {
+			wantKinds = 0
+		}
+		if !listed || entry.Relationship != relationshipDirectRoot || entry.DependencyType != dependencyTypeProd ||
+			entry.Host != "pypi.org" || entry.ArtifactKinds != wantKinds {
+			t.Errorf("%s: demo %+v (listed %v), want direct_root, prod, pypi.org, kinds %v", name, entry,
+				listed, wantKinds)
+		}
+	}
+}
+
 // TestUVGitDependencyNeedsGitCandidate: a dependency on a git URL this table does not serialize is
 // unsure only when a git package of its name and version exists, as no spelling of a git URL
 // names a registry package.
