@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // The flake.lock reader follows LockFile::LockFile in src/libflake/lockfile.cc at Nix 2.36.1:
@@ -213,7 +216,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			continue
 		}
 		name := item.name
-		if !flakeIDRe.MatchString(name) || !credentialFree(name) {
+		if !flakeIDRe.MatchString(name) || !valuecheck.CredentialFree(name) {
 			result.Dropped++
 			continue
 		}
@@ -243,7 +246,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 // validInputPath reports whether an input's path from the root can be reported: each name a
 // flake input name, as parseInputAttrPath in src/libflake/lockfile.cc requires when it reads one.
 func validInputPath(path []string, joined string) bool {
-	if len(joined) > maxAttrPathLen || !credentialFree(joined) {
+	if len(joined) > maxAttrPathLen || !valuecheck.CredentialFree(joined) {
 		return false
 	}
 	for _, name := range path {
@@ -849,13 +852,13 @@ func (model inputModel) entry(isFlake, originalRef string) (nixEntry, int) {
 	// The ref is the locked one, or the original's when the locked input has none. One that
 	// contains a credential format is left out and counted, and the other is not reported in
 	// its place.
-	if entry.Ref != "" && !credentialFree(entry.Ref) {
+	if entry.Ref != "" && !valuecheck.CredentialFree(entry.Ref) {
 		entry.Ref = ""
 		dropped++
 	}
 	// A NAR hash in the SRI form can still spell a credential format in its base64 payload, such
 	// as an AWS access key id, so one that does is left out and counted.
-	if entry.NarHash != "" && !credentialFree(entry.NarHash) {
+	if entry.NarHash != "" && !valuecheck.CredentialFree(entry.NarHash) {
 		entry.NarHash = ""
 		dropped++
 	}
@@ -1152,7 +1155,7 @@ func jsonValueEnd(raw json.RawMessage, start int) int {
 // at its depth limit, which is not an error nlohmann::json makes, and does not reach the error
 // that made the document malformed.
 func syntaxErrorLine(data []byte) int {
-	if jsonDeeperThan(data, jsonScannerDepth) {
+	if jsonscan.DeeperThan(data, jsonScannerDepth) {
 		return 0
 	}
 	var syntaxErr *json.SyntaxError

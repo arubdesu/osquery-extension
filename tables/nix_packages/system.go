@@ -10,6 +10,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // The system profiles are read after every account, within their own time budget, as java_runtimes
@@ -315,7 +316,7 @@ func perUserEntryIsFile(name string) bool {
 
 // validPerUserName reports whether a per-user directory's name can be reported in project_path.
 func validPerUserName(name string) bool {
-	return profileNameRe.MatchString(name) && credentialFree(name)
+	return profileNameRe.MatchString(name) && valuecheck.CredentialFree(name)
 }
 
 // publishedSystemPath is the project_path of a row with no home: one of the system profiles

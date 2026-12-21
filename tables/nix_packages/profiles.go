@@ -10,6 +10,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // Profiles follow src/libstore/profiles.cc at Nix 2.36.1 and the layout
@@ -135,7 +136,7 @@ func drvName(name string) (string, string) {
 // whether they can be reported.
 func packageName(base string) (string, string, bool) {
 	full := base[storeHashLen+1:]
-	if !credentialFree(full) {
+	if !valuecheck.CredentialFree(full) {
 		return "", "", false
 	}
 	name, version := drvName(full)
@@ -377,7 +378,7 @@ func generationNumber(text string) bool {
 
 // profile reads one profile whose link names target: its generation row, then its packages.
 func (reader profileReader) profile(name, target string, tally *profileTally) ([]row, bool) {
-	if !profileNameRe.MatchString(name) || !credentialFree(name) {
+	if !profileNameRe.MatchString(name) || !valuecheck.CredentialFree(name) {
 		tally.dropped++
 		return nil, false
 	}
@@ -403,7 +404,7 @@ func (reader profileReader) profile(name, target string, tally *profileTally) ([
 	case filepath.Dir(generationTarget) != storeDir:
 		tally.storeElsewhere++
 		return nil, false
-	case !credentialFree(storeBase):
+	case !valuecheck.CredentialFree(storeBase):
 		// A store path publish would empty is counted, not reported without it.
 		tally.dropped++
 		return nil, false

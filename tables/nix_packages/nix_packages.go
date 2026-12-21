@@ -29,6 +29,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // NixPackagesColumns returns the table schema.
@@ -173,11 +174,11 @@ func publish(r row) map[string]string {
 	}
 	published["source"] = projectscan.ClosedValue(entry.Source, allowedSources)
 	published["name"] = check(entry.Name, entry.Name != "" && versionNameRe.MatchString(entry.Name) &&
-		credentialFree(entry.Name))
+		valuecheck.CredentialFree(entry.Name))
 	published["version"] = check(entry.Version, entry.Version != "" &&
-		versionNameRe.MatchString(entry.Version) && credentialFree(entry.Version))
+		versionNameRe.MatchString(entry.Version) && valuecheck.CredentialFree(entry.Version))
 	published["profile"] = check(entry.Profile, profileNameRe.MatchString(entry.Profile) &&
-		credentialFree(entry.Profile))
+		valuecheck.CredentialFree(entry.Profile))
 	published["element_name"] = check(entry.ElementName, validAttrPath(entry.ElementName))
 	published["attr_path"] = check(entry.AttrPath, publishedAttrPath(entry))
 	published["store_path"] = check(entry.StorePath, publishedStorePath(entry.StorePath))
@@ -187,11 +188,13 @@ func publish(r row) map[string]string {
 	published["default_profile"] = projectscan.ClosedValue(entry.DefaultProfile, allowedFlags)
 	published["input_type"] = projectscan.ClosedValue(entry.InputType, allowedTypes)
 	published["source_host"] = check(entry.SourceHost, entry.SourceHost != "" &&
-		(validHost(entry.SourceHost, true) || validHost(entry.SourceHost, false)))
+		(valuecheck.ValidHost(entry.SourceHost, valuecheck.HostRules{URL: true}) ||
+			valuecheck.ValidHost(entry.SourceHost, valuecheck.HostRules{})))
 	published["repo"] = check(entry.Repo, publishedRepo(entry.Repo))
 	published["rev"] = check(entry.Rev, revRe.MatchString(entry.Rev))
 	published["ref"] = check(entry.Ref, entry.Ref != "" && validRef(entry.Ref))
-	published["nar_hash"] = check(entry.NarHash, validNarHash(entry.NarHash) && credentialFree(entry.NarHash))
+	published["nar_hash"] = check(entry.NarHash, validNarHash(entry.NarHash) &&
+		valuecheck.CredentialFree(entry.NarHash))
 	published["last_modified"] = check(entry.LastModified, integerRe.MatchString(entry.LastModified))
 	published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
 	published["is_flake"] = projectscan.ClosedValue(entry.IsFlake, allowedFlags)
@@ -210,7 +213,7 @@ func publishedStorePath(path string) bool {
 		return false
 	}
 	base := path[len(storeDir)+1:]
-	return validStoreBase(base) && credentialFree(base)
+	return validStoreBase(base) && valuecheck.CredentialFree(base)
 }
 
 // publishedAttrPath reports whether a row's attr_path can be reported: an input path on a

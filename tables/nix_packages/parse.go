@@ -5,14 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
-	"net/netip"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/macadmins/osquery-extension/pkg/redact"
+	"github.com/macadmins/osquery-extension/pkg/jsonscan"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // nixEntry is one row the table lists: a store path an element of a profile's manifest.json
@@ -77,7 +76,6 @@ const (
 
 // Bounds on what one file or directory can make the scan do.
 const (
-	maxHostLen = 253
 	// maxJSONDepth bounds the objects and arrays a flake.lock or manifest.json nests, checked
 	// before it is decoded. Nix writes both about four deep.
 	maxJSONDepth = 16
@@ -91,8 +89,6 @@ const (
 )
 
 var (
-	// hostRe is the form of a host this table reports, lowercase, with a port when there is one.
-	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// flakeIDRe is flakeIdRegexS in src/libflake/flakeref.cc and flakeRegex in
 	// src/libfetchers/indirect.cc: the form of a flake input name and of an indirect input's id.
 	flakeIDRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,127}$`)
@@ -134,21 +130,10 @@ func generationFits(text string) bool {
 	return err == nil && text != "" && text[0] != '-' && text[0] != '+' && (text == "0" || text[0] != '0')
 }
 
-// credentialFree reports whether no value contains a known credential format. A value that
-// matches is dropped and counted, never reported rewritten.
-func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
-}
-
 // validRef reports whether a branch or tag name is in the form this table models and contains no
 // credential format, so it can be reported.
 func validRef(ref string) bool {
-	return refForm(ref) && credentialFree(ref)
+	return refForm(ref) && valuecheck.CredentialFree(ref)
 }
 
 // refForm reports whether a branch or tag name is in the form this table models, which Nix
@@ -181,55 +166,13 @@ func validNarHash(hash string) bool {
 
 // validAttrPath reports whether an attrPath or element name can be reported.
 func validAttrPath(path string) bool {
-	return len(path) <= maxAttrPathLen && attrPathRe.MatchString(path) && credentialFree(path)
+	return len(path) <= maxAttrPathLen && attrPathRe.MatchString(path) && valuecheck.CredentialFree(path)
 }
 
 // validOwnerRepo reports whether a forge owner and repository name can be reported.
 func validOwnerRepo(owner, repo string) bool {
 	return ownerRepoRe.MatchString(owner) && ownerRepoRe.MatchString(repo) &&
-		!strings.HasPrefix(repo, "~") && credentialFree(owner, repo)
-}
-
-// validHost reports whether a fetch host can be reported as the package manager uses it: hostRe's
-// characters, each dot-separated label 1 to 63 characters with a letter or digit at both ends, as
-// a DNS name has, no label that starts with `xn--`, which each package manager's URL parser checks
-// with its own IDNA implementation and can refuse, an address in the dotted-decimal form URL
-// parsers write when the last label is a number, as the WHATWG URL parser reads `127.1` and
-// `0x7f.0.0.1` as 127.0.0.1, and a port, when there is one, from 1 to 65535. The WHATWG rule is
-// for an http or https location, urlRules. git and ssh resolve a host with getaddrinfo, and git
-// over https with libcurl, which read it as an IPv4 address only when every label is a number
-// (inet_aton), so for them a name such as `build.0xabc` is a DNS name and `127.1` is still an
-// address not as written.
-//
-// Copied from tables/js_packages/parse.go, which has the same function.
-func validHost(host string, urlRules bool) bool {
-	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
-		return false
-	}
-	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
-		return false
-	}
-	labels := strings.Split(name, ".")
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.HasPrefix(label, "xn--") {
-			return false
-		}
-	}
-	// A label of digits, or `0x` and hexadecimal digits, is a number.
-	number := func(label string) bool {
-		hexadecimal := strings.HasPrefix(label, "0x") &&
-			strings.Trim(label[2:], "0123456789abcdef") == ""
-		return hexadecimal || strings.Trim(label, "0123456789") == ""
-	}
-	// Any label that is not a number makes the host a name, for getaddrinfo.
-	named := slices.ContainsFunc(labels, func(label string) bool { return !number(label) })
-	if (urlRules && !number(labels[len(labels)-1])) || (!urlRules && named) {
-		return true
-	}
-	address, err := netip.ParseAddr(name)
-	return err == nil && address.Is4() && address.String() == name
+		!strings.HasPrefix(repo, "~") && valuecheck.CredentialFree(owner, repo)
 }
 
 // resolution is what an input's location says: its type and the host it is fetched from.
@@ -237,56 +180,12 @@ type resolution struct {
 	Kind, Host string
 }
 
-// locate builds the resolution for a host. A host that fails its check, an uppercase one or an
-// IPv6 literal included, is left out and counted, and the kind is still reported.
-//
-// Copied from tables/js_packages/parse.go, which has the same function.
+// locate builds the resolution for a host. A host valuecheck.ValidHost refuses, an uppercase one
+// or an IPv6 literal included, is left out and counted, and the kind is still reported. urlRules
+// is valuecheck.HostRules.URL, set for the http and https locations locationSchemes names.
 func locate(kind, host string, clean, urlRules bool) (resolution, bool) {
-	if !validHost(host, urlRules) {
-		return resolution{Kind: kind}, false
-	}
+	host, clean = valuecheck.Locate(host, clean, valuecheck.HostRules{URL: urlRules})
 	return resolution{Kind: kind, Host: host}, clean
-}
-
-// jsonTooDeep reports whether a JSON document nests objects and arrays deeper than maxJSONDepth,
-// skipping brackets inside strings. It runs before the document is decoded, so a crafted file
-// nested thousands deep is refused in one linear pass rather than handed to the decoder.
-//
-// Copied from tables/js_packages/parse.go, which has the same function, with the limit made a
-// parameter of jsonDeeperThan.
-func jsonTooDeep(data []byte) bool {
-	return jsonDeeperThan(data, maxJSONDepth)
-}
-
-// jsonDeeperThan reports whether a JSON document nests objects and arrays deeper than limit,
-// skipping brackets inside strings, in one linear pass that keeps nothing.
-func jsonDeeperThan(data []byte, limit int) bool {
-	depth, inString, escaped := 0, false, false
-	for _, char := range data {
-		switch {
-		case escaped:
-			escaped = false
-		case inString:
-			switch char {
-			case '\\':
-				escaped = true
-			case '"':
-				inString = false
-			}
-		case char == '"':
-			inString = true
-		case char == '{' || char == '[':
-			depth++
-			if depth > limit {
-				return true
-			}
-		case char == '}' || char == ']':
-			if depth > 0 {
-				depth--
-			}
-		}
-	}
-	return false
 }
 
 // jsonForm is how a document's bytes stand against the JSON reader Nix uses, nlohmann::json.
@@ -339,8 +238,8 @@ func classifyJSON(data []byte) jsonForm {
 	if loneSurrogate(data) || !utf8.Valid(data) {
 		return jsonMalformed
 	}
-	if jsonTooDeep(data) {
-		if numberOverflows(data) || (!jsonDeeperThan(data, jsonScannerDepth) && !json.Valid(data)) {
+	if jsonscan.DeeperThan(data, maxJSONDepth) {
+		if numberOverflows(data) || (!jsonscan.DeeperThan(data, jsonScannerDepth) && !json.Valid(data)) {
 			return jsonMalformed
 		}
 		return jsonUnmodeled

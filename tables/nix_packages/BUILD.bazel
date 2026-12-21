@@ -21,9 +21,10 @@ go_library(
     deps = [
         "//pkg/devclients",
         "//pkg/fsscan",
+        "//pkg/jsonscan",
         "//pkg/projectscan",
-        "//pkg/redact",
         "//pkg/utils",
+        "//pkg/valuecheck",
         "@com_github_osquery_osquery_go//plugin/table",
     ] + select({
         "@io_bazel_rules_go//go/platform:aix": [
