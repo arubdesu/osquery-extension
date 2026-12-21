@@ -345,7 +345,8 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // Java refuses or reads two ways in which a script finds a distributionUrl is listed with every
 // key counted as one the readers disagree on, because the only-script mvnw runs without Java.
 func parseMaven(data []byte) projectscan.Parsed[parsed] {
-	values, status := readProperties(data, mavenKeys)
+	values, javaStatus := readProperties(data, mavenKeys)
+	status := javaStatus
 	if status == propertiesRead {
 		status = pathsStatus(values)
 		// The jar reads distributionUrl first and throws when it is not set (readDistroUrl in
@@ -361,12 +362,18 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		if !scriptsFindURL {
 			return refusedOrUndecided(status)
 		}
-		// A file Java refuses runs no jar. One Java releases read differently runs the jar with a
+		// A file Java refuses runs no jar. One that every Java release reads one way, with a path
+		// setting the jar may refuse, runs the jar with that reading's URL or not at all, so that
+		// URL is checked with the scripts'. One Java releases read differently runs the jar with a
 		// URL this table does not read, so no credential in the scripts' readings leaves the
 		// column NULL.
+		javaURL, javaSet := "", false
+		if status == propertiesUndecided && javaStatus == propertiesRead {
+			javaURL, javaSet = values[keyDistributionURL]
+		}
 		entry := wrapperEntry{Tool: toolMaven, Source: sourceProject, SourceFile: mavenPropertiesFile,
-			URLCredential: readingsCredential(data, "", false), URLCredentialUnknown: status == propertiesUndecided,
-			ToolUnknown: mayChooseMvnd(data, true)}
+			URLCredential:        readingsCredential(data, javaURL, javaSet),
+			URLCredentialUnknown: javaStatus == propertiesUndecided, ToolUnknown: mayChooseMvnd(data, true)}
 		findings := refusedOrUndecided(status).Findings
 		findings = append(findings, projectscan.Warning{Code: warnReadersDiffer, Count: len(mavenCheckedKeys)})
 		return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true}, Findings: findings}

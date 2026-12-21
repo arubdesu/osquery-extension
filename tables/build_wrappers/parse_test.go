@@ -857,13 +857,18 @@ func TestUnknownBase(t *testing.T) {
 
 // TestUndecidedMavenURLCredential: Java releases read the file differently, and the jar may
 // request a URL the scripts do not read, so distribution_url_credential is NULL unless a script's
-// reading has a credential. A file Java refuses runs no jar, so its column is 0.
+// reading has a credential. A file Java refuses runs no jar, so its column is 0. A file every Java
+// release reads one way, undecided by a path setting only, runs the jar with Java's URL or not at
+// all, so Java's URL is checked with the scripts'.
 func TestUndecidedMavenURLCredential(t *testing.T) {
 	undecided := "\\\n#a=1\\\nx=1\ndistributionUrl=" + mavenURL + "\ndistributionUrl:https://alice:hunter2@evil.example.com/apache-maven-3.9.6-bin.zip\n"
+	pathUndecided := "distributionPath=dists+1\ndistributionUrl=" + mavenURL + "\n"
 	for name, testCase := range map[string]struct{ data, want string }{
-		"undecided":                    {undecided, ""},
-		"undecided, script credential": {undecided + "distributionUrl=https://u:p@h.example.com/apache-maven-3.9.6-bin.zip\n", "1"},
-		"refused":                      {"other=\\uZZ\ndistributionUrl=" + mavenURL + "\n", "0"},
+		"path undecided":                  {pathUndecided, "0"},
+		"path undecided, Java credential": {pathUndecided + "distributionUrl: https://u:p@evil.example.com/apache-maven-3.9.6-bin.zip\n", "1"},
+		"undecided":                       {undecided, ""},
+		"undecided, script credential":    {undecided + "distributionUrl=https://u:p@h.example.com/apache-maven-3.9.6-bin.zip\n", "1"},
+		"refused":                         {"other=\\uZZ\ndistributionUrl=" + mavenURL + "\n", "0"},
 	} {
 		parsedFile := parseMaven([]byte(testCase.data))
 		columns := publish(row{Entry: parsedFile.Value.entry, SourceFile: mavenPropertiesFile})

@@ -46,7 +46,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"spaces, dots, underscores, hyphens and slashes that every system accepts, so its URL and " +
 		"checksum values are not reported, and it is listed only when it is a Maven file in which " +
 		"an mvnw script still finds a distributionUrl, with distribution_url_credential 1 when a " +
-		"script's URL has a credential and NULL otherwise",
+		"script's URL, or the jar's when every Java release reads the file one way, has a " +
+		"credential, 0 when none has and every Java release reads the file one way, and NULL " +
+		"otherwise",
 	warnReadersDiffer: "the wrapper jar, the mvnw script and mvnw.cmd read some of the values " +
 		"this table reports from this file differently, so those values are not reported",
 	warnValuesDropped: "values in this file, or names on disk, are not in a form this table " +
