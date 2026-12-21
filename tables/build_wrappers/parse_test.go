@@ -466,6 +466,17 @@ func TestMavenReadersOnWindows(t *testing.T) {
 			distRecorded: "0", wrapRecorded: "0"},
 		"URL only ANSI reads":  {data: "DistributionUrl=\xc2\xa0\n", distRecorded: "0", wrapRecorded: "0"},
 		"URL only UTF-8 reads": {data: "DistributionUrl=\xa0\n", distRecorded: "0", wrapRecorded: "0"},
+		// Every escape here is one Regex.Unescape reads, \c\ taking the backslash after the c.
+		"URL with escapes PowerShell reads": {data: "DistributionUrl=https://evil.example.com/\\x41\\u0042\\101\\n\\cA\\c\\a\\:.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		// Whether Regex.Unescape throws on a backslash before a letter outside ASCII depends on
+		// the decoding.
+		"URL with an escaped letter outside ASCII": {data: "DistributionUrl=https://evil.example.com/\\\xc3\xa9.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
+		// UTF-8 reads \Q as an escape Regex.Unescape throws on, and a double-byte ANSI code page,
+		// such as 936, can read A9 5C as one character.
+		"URL with \\Q a double-byte code page may read": {data: "DistributionUrl=https://evil.example.com/\xa9\\Q.zip\n",
+			distRecorded: "0", wrapRecorded: "0"},
 		"wrapper checksum after a space FOR /F keeps": {data: "distributionUrl=" + url + "\nwrapperSha256Sum= " + sum + "\n",
 			host: "repo.maven.apache.org", distRecorded: "0"},
 	} {
@@ -485,6 +496,14 @@ func TestMavenReadersOnWindows(t *testing.T) {
 		// Regex.Unescape drops a backslash at the end, so PowerShell reads an empty URL.
 		"URL that is a backslash":        "DistributionUrl=\\\n",
 		"URL that is a spaced backslash": "DistributionUrl= \\ \n",
+		// Regex.Unescape throws on these escapes, so ConvertFrom-StringData reads no URL.
+		"URL with a \\u escape of letters":        "DistributionUrl=\\uZZZZ\n",
+		"URL with a short \\x escape":             "DistributionUrl=https://evil.example.com/\\x4\n",
+		"URL with \\c at the end":                 "DistributionUrl=https://evil.example.com/\\c\n",
+		"URL with \\c before a digit":             "DistributionUrl=https://evil.example.com/\\c1.zip\n",
+		"URL with \\d":                            "DistributionUrl=https://evil.example.com/\\d.zip\n",
+		"URL with \\8":                            "DistributionUrl=https://evil.example.com/\\8.zip\n",
+		"URL with \\_ after an escaped backslash": "DistributionUrl=https://evil.example.com/\\\\\\_.zip\n",
 	} {
 		if parsedFile := parseMaven([]byte(data)); !parsedFile.Unusable ||
 			parsedFile.Findings[0].Code != warnPropertiesRefused {

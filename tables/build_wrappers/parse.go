@@ -700,6 +700,61 @@ func unescape(value []byte) string {
 	return out.String()
 }
 
+// regexUnescapeThrows reports whether Regex.Unescape certainly throws on value, a value
+// ConvertFrom-StringData read (RegexParser.Unescape, ScanCharEscape, ScanHex and ScanControl in
+// .NET Framework): a backslash before u or x not followed by four or two hexadecimal digits,
+// before c at the end or not followed by a character from @ to _ or from a to z, or before an
+// ASCII letter, digit or underscore that starts no other escape, such as \d, \8 or \_, which
+// IsWordChar matches. A backslash before a character outside ASCII throws only when that character
+// is a word character, which depends on the decoding, so it decides nothing, and the escapes after
+// it are still checked, as Regex.Unescape throws at the first escape it refuses. In a reading of
+// the ANSI code page (ansi), a double-byte code page can read a backslash as the second byte of a
+// character, so a value with a byte outside ASCII decides nothing.
+func regexUnescapeThrows(value []byte, ansi bool) bool {
+	if ansi && !ascii(value) {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] != '\\' {
+			continue
+		}
+		index++
+		if index == len(value) {
+			return false
+		}
+		char := value[index]
+		switch {
+		case char == 'u' || char == 'x':
+			digits := 2
+			if char == 'u' {
+				digits = 4
+			}
+			if index+digits >= len(value) || !onlyChars(string(value[index+1:index+1+digits]), hexDigits) {
+				return true
+			}
+			index += digits
+		case char == 'c':
+			if index+1 == len(value) {
+				return true
+			}
+			if next := value[index+1]; !(next >= '@' && next <= '_' || next >= 'a' && next <= 'z') {
+				return true
+			}
+			index++
+		case char >= '0' && char <= '7':
+			// ScanOctal reads up to three octal digits.
+			last := min(index+2, len(value)-1)
+			for index < last && value[index+1] >= '0' && value[index+1] <= '7' {
+				index++
+			}
+		case regexControlEscapes[char] != 0, char >= utf8.RuneSelf:
+		case char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '_':
+			return true
+		}
+	}
+	return false
+}
+
 // regexControlEscapes are Regex.Unescape's escapes of one letter for a control character.
 var regexControlEscapes = map[byte]byte{'a': 0x07, 'b': '\b', 'e': 0x1b, 'f': '\f', 'n': '\n', 'r': '\r',
 	't': '\t', 'v': '\v'}
@@ -1002,15 +1057,20 @@ func powerShellPlain(data []byte, key string, javaSet bool) bool {
 // Windows-1252 as the name Â, is listed with its values counted as readers that differ.
 func powerShellFindsValue(data []byte, key string) bool {
 	text, _ := powerShellText(data)
-	if powerShellANSI(data) && powerShellReadingFinds(text, key, ansiTrim) {
+	if powerShellANSI(data) && powerShellReadingFinds(text, key, true) {
 		return true
 	}
-	return powerShellReadingFinds(text, key, bytes.TrimSpace)
+	return powerShellReadingFinds(text, key, false)
 }
 
-// powerShellReadingFinds is powerShellFindsValue for one decoding of text, whose whitespace trim
-// removes.
-func powerShellReadingFinds(text []byte, key string, trim func([]byte) []byte) bool {
+// powerShellReadingFinds is powerShellFindsValue for one decoding of text: a single-byte ANSI code
+// page when ansi is set, whose whitespace ansiTrim removes, and UTF-8 otherwise, whose whitespace
+// bytes.TrimSpace removes.
+func powerShellReadingFinds(text []byte, key string, ansi bool) bool {
+	trim := bytes.TrimSpace
+	if ansi {
+		trim = ansiTrim
+	}
 	found, count := false, 0
 	for rest := text; len(rest) > 0; {
 		var line []byte
@@ -1028,9 +1088,10 @@ func powerShellReadingFinds(text []byte, key string, trim func([]byte) []byte) b
 			count++
 			// Regex.Unescape drops a backslash at the end of the trimmed value, so a value that is
 			// only a backslash is empty (RegexParser.Unescape in .NET Framework), and every other
-			// value that Regex.Unescape accepts keeps a character.
+			// value that Regex.Unescape accepts keeps a character. A value it throws on gives
+			// ConvertFrom-StringData no value at all.
 			value = trim(value)
-			found = len(value) > 0 && string(value) != `\`
+			found = len(value) > 0 && string(value) != `\` && !regexUnescapeThrows(value, ansi)
 		}
 	}
 	return found && count == 1
