@@ -148,13 +148,16 @@ func projectRows(states homeStates,
 		// file or loads a plugin, and a valid one sets only credentials, so the lock file's rows
 		// are incomplete and plugin_allowed is withheld. A stop before the look leaves it
 		// not ruled out, and the scan marks the project's rows incomplete.
-		projectAuth := !notSelected && projectAuthPresent(scope.Home, scope.Project.Rel, scope.Continue)
+		projectAuth, authBeside := false, false
+		if !notSelected {
+			projectAuth, authBeside = projectAuthPresent(scope.Home, scope.Project.Rel, scope.Continue)
+		}
 		// A project that is a Composer home has the home's auth.json, which Composer merges whole
 		// over config.json, so one the home's own read did not find makes the home's settings
 		// unknown for this project's rows too, and it is reported as the home's.
 		homeAuth := isHome && projectAuth && !dir.unread
 		if homeAuth {
-			dir = state.homeAuthSeen(dir.rel)
+			dir = state.homeAuthSeen(dir.rel, authBeside)
 		}
 		project := settingsLayer{}
 		switch {
@@ -274,7 +277,7 @@ func projectRows(states homeStates,
 		case homeListed(path):
 			// homeRows runs after every project of the account, so it lists the install record
 			// with the composer.json the lock file's rows were decided from.
-			state.useManifest(dir.rel, manifest, projectAuth)
+			state.useManifest(dir.rel, manifest, projectAuth, authBeside)
 			if homeChanged && lock.Present && filepath.Clean(scope.Project.Abs) != path {
 				// homeRows reports the change under the home's own spelling only.
 				report.now(manifestFile, projectscan.Warning{Code: warnSettingsChanged})
@@ -309,7 +312,7 @@ func projectRows(states homeStates,
 			// The account's homes take the observation too, as for the home's own spelling, so a
 			// later project's lock file is decided by the same test of whether the global install
 			// is unsure.
-			state.useManifest(dir.rel, manifest, projectAuth)
+			state.useManifest(dir.rel, manifest, projectAuth, authBeside)
 			dir.withManifest(manifest, projectAuth)
 			global, allow := globalSettings(globalReport, dir, state.unsure, homeReported{
 				manifestFile:   manifest.Noted || report.reportedFinding(manifestFile, dir.manifestFinding),

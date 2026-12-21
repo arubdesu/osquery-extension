@@ -921,6 +921,47 @@ func TestAnAbsentInstallRecordAHomeAuthJSONMayMoveIsReported(t *testing.T) {
 	}
 }
 
+// TestAHomeAuthJSONFoundAfterALinkLookMayMoveTheVendorDir: a Composer home whose own read found
+// no auth.json and could not look at its composer.json's kind, so it may be a link, takes an
+// auth.json its project's scan then finds beside that composer.json as the home's own, which may
+// set vendor-dir, so the absent install record is reported as php_vendor_dir_unread and the
+// home's lock file is unchecked. A scan that finds none leaves both out.
+func TestAHomeAuthJSONFoundAfterALinkLookMayMoveTheVendorDir(t *testing.T) {
+	original := lstatBelow
+	t.Cleanup(func() { lstatBelow = original })
+	for _, added := range []bool{true, false} {
+		home := filepath.Join(t.TempDir(), "alice")
+		composerHome := filepath.Join(home, composerHomeRel())
+		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), `{}`)
+		testutil.WriteFile(t, filepath.Join(composerHome, lockFile), lockWith(monologEntry))
+		claudeList(t, home, composerHome)
+		manifest, auth := filepath.Join(composerHome, manifestFile), filepath.Join(composerHome, authFile)
+		manifestLooks, authLooks := 0, 0
+		lstatBelow = func(root, rel string) (os.FileInfo, error) {
+			switch filepath.Join(root, rel) {
+			case manifest:
+				if manifestLooks++; manifestLooks == 1 {
+					return nil, &os.PathError{Op: "lstat", Path: rel, Err: os.ErrPermission}
+				}
+			case auth:
+				if authLooks++; authLooks == 2 && added {
+					// The auth.json added after the home's read.
+					testutil.WriteFile(t, auth, `{}`)
+				}
+			}
+			return original(root, rel)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		unread := hasWarning(rows, installedOtherFile, warnVendorDirUnread)
+		unchecked := hasWarning(rows, lockFile, warnLockfileRecordUnchecked)
+		if unread != added || unchecked != added || manifestLooks < 2 || authLooks < 2 ||
+			!hasWarning(rows, authFile, warnHomeAuthUnread) {
+			t.Errorf("added %v: %d composer.json and %d auth.json looks, warnings %v", added,
+				manifestLooks, authLooks, warnings(rows))
+		}
+	}
+}
+
 // TestALinkedHomeComposerJSONMakesTheHomeOpaque: Composer reads the auth.json beside the target
 // of a Composer home's composer.json that is a symbolic link, and the table never looks there, so
 // the global plugin and the project's plugin read plugin_allowed NULL, the lock file's rows are
@@ -2503,7 +2544,7 @@ func TestGlobalSureFollowsTheGlobalRowsPredicate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			state := &homeState{dirs: []composerHome{{rel: ".composer", exists: true, manifest: layer,
 				manifestPresent: true}}, globalChecked: true, globalOK: true}
-			state.useManifest(".composer", testCase.manifest, testCase.auth)
+			state.useManifest(".composer", testCase.manifest, testCase.auth, testCase.auth)
 			settings, _ := globalSettings(newReporter(""), state.dirs[0], state.unsure, homeReported{})
 			sure := state.globalSure(t.TempDir(), "alice", fsscan.ClassNone, func() bool { return true })
 			if sure == settings.homeUnsure {

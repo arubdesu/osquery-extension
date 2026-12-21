@@ -258,13 +258,14 @@ func (state *homeState) composerHomeOf(home, rel string,
 // as an auth.json the home's own read did not find does, the account's homes become unsure with
 // its findings, so every later project's plugin_allowed is withheld beside them, as Composer
 // reads the home's auth.json before it loads any plugin (Factory.php:210-217,444-457 at 2.11.4).
-func (state *homeState) useManifest(rel string, manifest parseResult, auth bool) {
+// beside is projectAuthPresent's, as homeAuthSeen takes it.
+func (state *homeState) useManifest(rel string, manifest parseResult, auth, beside bool) {
 	for index := range state.dirs {
 		if state.dirs[index].rel != rel {
 			continue
 		}
 		if auth {
-			state.homeAuthSeen(rel)
+			state.homeAuthSeen(rel, beside)
 		}
 		state.dirs[index].withManifest(manifest, auth)
 		if !state.dirs[index].unsure() {
@@ -286,14 +287,18 @@ func (state *homeState) useManifest(rel string, manifest parseResult, auth bool)
 // config.json layer is recomputed, and the account's homes become unsure with the home's
 // findings, so the home's own lock file and install record and every later project's rows read
 // the same settings. The project's scan cannot tell the home's own auth.json from one beside a
-// linked composer.json's target, so the vendor-dir is taken as one it may move.
-func (state *homeState) homeAuthSeen(rel string) composerHome {
+// linked composer.json's target, so the vendor-dir is taken as one it may move. When the home's
+// own read took an auth.json as possible only beside a linked composer.json's target, which
+// cannot move the vendor-dir, and the project's scan found one beside the home's composer.json
+// itself (beside), as when one was added between the two looks, the vendor-dir is taken as one it
+// may move too.
+func (state *homeState) homeAuthSeen(rel string, beside bool) composerHome {
 	for index := range state.dirs {
 		dir := &state.dirs[index]
 		if dir.rel != rel {
 			continue
 		}
-		if !dir.auth && !dir.unread {
+		if !dir.unread && (!dir.auth || beside && !dir.config.vendorUnsure) {
 			dir.authOpaque(true)
 			dir.auth = true
 			state.relayer()
@@ -639,19 +644,25 @@ func manifestLinked(home, rel string) bool {
 // opened, and a composer.json that is a symbolic link, whose target's directory is not looked
 // at, counts as one that may have an auth.json beside it, and so does one whose kind could not be
 // looked at for any reason but its absence. continueReads is checked before each look, and a stop
-// leaves the auth.json not ruled out.
-func projectAuthPresent(home, rel string, continueReads func() bool) bool {
+// leaves the auth.json not ruled out. beside is set when the look at the auth.json beside the
+// composer.json itself found one or could not rule it out, and not for a link, a kind not looked
+// at or a stop, which leave it not ruled out without that look.
+func projectAuthPresent(home, rel string, continueReads func() bool) (present, beside bool) {
 	if !continueReads() {
-		return true
+		return true, false
 	}
 	info, err := lstatBelow(home, filepath.Join(rel, manifestFile))
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:
-		return true
+		return true, false
 	case err != nil && fsscan.ClassifyError(err) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(err):
-		return true
+		return true, false
 	}
-	return !continueReads() || authPresent(home, rel)
+	if !continueReads() {
+		return true, false
+	}
+	beside = authPresent(home, rel)
+	return beside, beside
 }
 
 // readSettingsFile reads a composer.json or config.json in a directory below the home. An absent
