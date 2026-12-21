@@ -421,8 +421,8 @@ func listRegularFiles(base, rel string, readLimit int) ([]string, int, bool, err
 var isProviderFile = providerFile
 
 // entryType is the type the directory listing gives entry, except that a file a storage provider
-// placed on Windows, such as a WOF-compressed file, is a regular file: Go gives it
-// os.ModeIrregular, as it gives a junction, and Gradle wrote it as a file.
+// placed on Windows, a WOF-compressed or Cloud Files file, is a regular file: Go gives it
+// os.ModeIrregular, as it gives a junction or a WSL symbolic link, and Gradle wrote it as a file.
 func entryType(entry fs.DirEntry) fs.FileMode {
 	kind := entry.Type()
 	if kind == fs.ModeIrregular && isProviderFile(entry) {
@@ -438,12 +438,11 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 // truncated reports that the directory held more. Each entry's type is the one the directory
 // listing gives, without a stat of the entry, so an entry the scan cannot stat is still counted.
 // links counts the symbolic links and the entries that are neither a file nor a directory, such as
-// a Windows junction, a FIFO or a socket, and the directories when it lists files, which the
-// caller reports. pkg/fsscan's ListSubdirNames
-// skips an entry it cannot stat and counts only links, so it is not used. Every directory listed
-// was found by the probe or named by its parent's listing, so an absent directory, one with a
-// regular file partway down its path, and a refusal, such as a link on the path, are each an
-// error.
+// a Windows junction, a WSL symbolic link, a FIFO or a socket, and the directories when it lists
+// files, which the caller reports. pkg/fsscan's ListSubdirNames skips an entry it cannot stat and
+// counts only links, so it is not used. Every directory listed was found by the probe or named
+// by its parent's listing, so an absent directory, one with a regular file partway down its path,
+// and a refusal, such as a link on the path, are each an error.
 func listEntries(base, rel string, readLimit int, dirs bool) (names []string, links int,
 	truncated bool, err error) {
 	dir, err := fsscan.OpenBeneath(base, rel)
