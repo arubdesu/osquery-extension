@@ -348,7 +348,11 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 	values, status := readProperties(data, mavenKeys)
 	if status == propertiesRead {
 		status = pathsStatus(values)
-		if baseRefused(values, baseMavenHome) {
+		// The jar reads distributionUrl first and throws when it is not set (readDistroUrl in
+		// WrapperExecutor at maven-wrapper-0.1.0, 0.5.6, 3.1.0 and 3.3.4), so a path setting it
+		// may refuse never decides such a file.
+		if _, hasURL := values[keyDistributionURL]; baseRefused(values, baseMavenHome) ||
+			status == propertiesUndecided && !hasURL {
 			status = propertiesRefused
 		}
 	}

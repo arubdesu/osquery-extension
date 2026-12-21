@@ -749,6 +749,22 @@ func TestMavenPathSettings(t *testing.T) {
 			t.Errorf("%s: got %+v, findings %v, want %s", name, entry, parsedFile.Findings, testCase.status)
 		}
 	}
+	// The jar reads distributionUrl before the paths and throws when it is not set, so a file
+	// without it is refused, and listed when a script reads a URL, with that URL's credential.
+	if parsedFile := parseMaven([]byte("distributionPath=dists+1\n")); !parsedFile.Unusable ||
+		len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != warnPropertiesRefused {
+		t.Errorf("no URL: got %+v, want refused", parsedFile)
+	}
+	noJavaURL := parseMaven([]byte("distributionPath=dists+1\nDistributionUrl=" + mavenURL + "\n"))
+	codes := findingCodes(noJavaURL)
+	columns := publish(row{Entry: noJavaURL.Value.entry, SourceFile: mavenPropertiesFile})
+	_, refused := codes[warnPropertiesRefused]
+	_, undecided := codes[warnPropertiesUndecided]
+	if !refused || undecided || noJavaURL.Unusable || !noJavaURL.Value.present ||
+		columns["distribution_url_credential"] != "0" {
+		t.Errorf("only PowerShell's URL: got %+v, findings %v, want refused, listed and credential 0",
+			noJavaURL.Value.entry, noJavaURL.Findings)
+	}
 	for name, setting := range map[string]string{
 		"default":        "distributionPath=wrapper/dists\nzipStorePath=wrapper/dists\n",
 		"leading slash":  "zipStorePath=\\\\m2\\\\dists\n",
