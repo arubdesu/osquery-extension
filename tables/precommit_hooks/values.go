@@ -4,10 +4,9 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 
-	"github.com/macadmins/osquery-extension/pkg/redact"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // The kinds of hook repository location, a closed set. pre-commit clones any location git
@@ -22,9 +21,6 @@ const (
 )
 
 var (
-	// A DNS name in lowercase or an IPv4 address, with an optional port. An IPv6 literal is not a
-	// host this table reports, and a host in another case is dropped rather than lowercased.
-	hostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$`)
 	// A URL scheme as git's is_url reads one: a letter or digit, then letters, digits, `+`, `.`
 	// and `-` (is_urlschemechar in url.c).
 	schemeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+.-]*$`)
@@ -108,97 +104,23 @@ func validWin32Component(component string) bool {
 // variable so tests can read a location as on either.
 var onWindows = runtime.GOOS == "windows"
 
-// credentialFree reports whether no value contains a known credential format. The grammars admit
-// letters, digits and a few punctuation marks, which a token is made of, so the grammar alone does
-// not keep a token out. The check uses only the formats ordinary names do not share
-// (redact.ContainsDistinctiveToken). A value that matches is dropped and counted, never reported
-// rewritten.
-func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
-}
-
 // validHookID reports whether a hook id can be reported. The length check runs first, so the
 // grammar and credential checks never scan an oversized value.
 func validHookID(id string) bool {
-	return len(id) <= maxHookIDLen && hookIDRe.MatchString(id) && credentialFree(id)
+	return len(id) <= maxHookIDLen && hookIDRe.MatchString(id) && valuecheck.CredentialFree(id)
 }
 
 // validRev reports whether a revision can be reported. A `..` or `//` is refused as git refuses
 // it in a ref name.
 func validRev(rev string) bool {
 	return len(rev) <= maxRevLen && revRe.MatchString(rev) && !strings.Contains(rev, "..") &&
-		!strings.Contains(rev, "//") && !strings.HasSuffix(rev, "/") && credentialFree(rev)
+		!strings.Contains(rev, "//") && !strings.HasSuffix(rev, "/") && valuecheck.CredentialFree(rev)
 }
 
 // validLanguageVersion reports whether a language version can be reported.
 func validLanguageVersion(version string) bool {
 	return len(version) <= maxLanguageVersionLen && languageVersionRe.MatchString(version) &&
-		credentialFree(version)
-}
-
-// validHost reports whether a repository host can be reported: hostRe's characters, each
-// dot-separated label 1 to 63 characters with a letter or digit at both ends, as a DNS name has,
-// and a port, when there is one, from 1 to 65535. A host whose labels are all numbers is reported
-// only as a dotted-decimal IPv4 address (canonicalIPv4).
-func validHost(host string) bool {
-	if len(host) > maxHostLen+6 || !hostRe.MatchString(host) || !credentialFree(host) {
-		return false
-	}
-	name, port, hasPort := strings.Cut(host, ":")
-	if number, err := strconv.Atoi(port); hasPort && (err != nil || number < 1 || number > 65535) {
-		return false
-	}
-	numeric := true
-	for rest := name; ; {
-		var label string
-		label, rest, _ = strings.Cut(rest, ".")
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		numeric = numeric && numberLabel(label)
-		if rest == "" {
-			return !numeric || canonicalIPv4(name)
-		}
-	}
-}
-
-// numberLabel reports whether a host label is a number as inet_aton and curl's ipv4_normalize
-// read one: decimal digits, octal with a leading 0, or hexadecimal after 0x.
-func numberLabel(label string) bool {
-	digits := strings.TrimPrefix(label, "0x")
-	if digits == "" {
-		return label == "0x"
-	}
-	for index := range len(digits) {
-		char := digits[index]
-		if !(char >= '0' && char <= '9' || len(digits) != len(label) && char >= 'a' && char <= 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-// canonicalIPv4 reports whether an address is four decimal parts from 0 to 255 with no leading
-// zero. git hands a host to curl or ssh as written, and both read one with fewer parts, an octal
-// or hexadecimal part or a single number as an IPv4 address too, so 127.1 is 127.0.0.1 and
-// 10.0.0.010 is 10.0.0.8. Only the dotted-decimal text names the address it connects to.
-func canonicalIPv4(address string) bool {
-	parts := strings.Split(address, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, part := range parts {
-		number, err := strconv.Atoi(part)
-		if err != nil || number > 255 || strconv.Itoa(number) != part {
-			return false
-		}
-	}
-	return true
+		valuecheck.CredentialFree(version)
 }
 
 // location is what a repository location says: how pre-commit fetches it and the host it is
@@ -226,7 +148,7 @@ func repoLocation(raw string) (location, bool) {
 	if raw == "" || len(raw) > maxRepoLen || strings.IndexByte(raw, 0) >= 0 {
 		return location{}, false
 	}
-	clean := credentialFree(raw)
+	clean := valuecheck.CredentialFree(raw)
 	scheme, rest, hasColon := strings.Cut(raw, ":")
 	// git hands a location that starts with a scheme, or with nothing, and `::` to the remote
 	// helper of that name, and the text after the `::` to the helper (transport_get in
@@ -374,11 +296,20 @@ func authorityLocation(kind, authority string, users, passwords, clean bool) (lo
 	return locate(kind, hostPort, clean)
 }
 
+// precommitHost is how git reads a hook repository's host, which pre-commit passes to
+// `git remote add` as written (git.init_repo in pre-commit 4.7.0): by the resolver rule, as
+// getaddrinfo reads it. A label starting `xn--` is reported as written, valid punycode or not, as
+// nothing between the configuration and the lookup decodes an ASCII host. git 2.52.0 hands it
+// unchanged to libcurl (CURLOPT_URL in http.c), to ssh (fill_ssh_args in connect.c) or to
+// getaddrinfo with no AI_IDN flag (git_tcp_connect_sock). curl 8.24.0 converts only a host with a
+// non-ASCII byte (peer_parse_host in lib/peer.c), and OpenSSH 10.6p2 refuses only a leading `-`,
+// white space, control characters and shell metacharacters in it (ssh_valid_hostname in
+// readconf.c) before its own getaddrinfo call.
+var precommitHost = valuecheck.HostRules{Punycode: true}
+
 // locate builds the location for a host. A host that fails its check, an uppercase one or an
 // IPv6 literal included, is left out and counted, and the kind is still reported.
 func locate(kind, host string, clean bool) (location, bool) {
-	if !validHost(host) {
-		return location{Kind: kind}, false
-	}
+	host, clean = valuecheck.Locate(host, clean, precommitHost)
 	return location{Kind: kind, Host: host}, clean
 }

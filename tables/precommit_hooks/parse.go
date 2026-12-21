@@ -45,7 +45,6 @@ const maxMergeDepth = 256
 const (
 	maxHookIDLen          = 128
 	maxRevLen             = 128
-	maxHostLen            = 253
 	maxRepoLen            = 2048
 	maxLanguageVersionLen = 64
 )

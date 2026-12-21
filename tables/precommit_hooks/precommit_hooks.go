@@ -34,6 +34,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/utils"
+	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
 // PrecommitHooksColumns returns the table schema. The columns run in the order the other project
@@ -129,7 +130,7 @@ func publish(r row) map[string]string {
 	if commitRe.MatchString(entry.Commit) {
 		published["commit_id"] = entry.Commit
 	}
-	if validHost(entry.RepoHost) {
+	if valuecheck.ValidHost(entry.RepoHost, precommitHost) {
 		published["repo_host"] = entry.RepoHost
 	}
 	if validLanguageVersion(entry.LanguageVersion) {

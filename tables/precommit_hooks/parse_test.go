@@ -659,6 +659,11 @@ func TestRepoLocation(t *testing.T) {
 		{"https://1.2.3.256/hooks", kindRemote, "", false},
 		{"https://1.2.3.4.5/hooks", kindRemote, "", false},
 		{"https://hooks.1.example/hooks", kindRemote, "hooks.1.example", true},
+		// git, libcurl and ssh look up an ASCII `xn--` label as written, valid punycode or not
+		// (precommitHost), so it is reported as written.
+		{"https://xn--bcher-kva.example/hooks", kindRemote, "xn--bcher-kva.example", true},
+		{"git@git.xn--zz.example:org/hooks", kindGit, "git.xn--zz.example", true},
+		{"ssh://git@xn--a.example:2222/org/hooks", kindGit, "xn--a.example:2222", true},
 		{"file:///srv/hooks", kindFile, "", true},
 		{"file://alice:hunter2@localhost/srv/hooks", kindFile, "", false},
 		{"file:///srv/hooks?x", kindFile, "", false},
