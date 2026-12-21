@@ -818,3 +818,48 @@ func TestNonTableCodexValuesAreNotReadAsAbsent(t *testing.T) {
 		t.Errorf("an empty env table: servers = %+v, err = %v; want a", servers, err)
 	}
 }
+
+// TestCodexKeysMatchExactly: Codex's serde reader matches keys exactly, and the TOML decoder
+// matches a struct field with strings.EqualFold. An MCP_SERVERS table, which Codex ignores,
+// listed its servers, and beside an mcp_servers that is not a table it hid the refusal. A server
+// key that differs from a field's key only by case, which Codex ignores, filled the field,
+// listing variables or a command Codex does not read, so that entry is counted.
+func TestCodexKeysMatchExactly(t *testing.T) {
+	const folded = "[MCP_SERVERS.a]\ncommand = \"npx\"\nargs = [\"-y\", \"example-pkg\"]\n"
+	if _, err := extractCodexTOML([]byte("mcp_servers = \"bad\"\n" + folded)); !errors.Is(err, errNoDecodableEntries) {
+		t.Errorf("an mcp_servers string beside MCP_SERVERS: err = %v, want %v", err, errNoDecodableEntries)
+	}
+	if servers, err := extractCodexTOML([]byte(folded)); err != nil || len(servers) != 0 {
+		t.Errorf("MCP_SERVERS alone: servers = %+v, err = %v; want none and no error", servers, err)
+	}
+	for _, fields := range []string{
+		"env = \"bad\"\nENV = { FOO = \"bar\" }",
+		"ENV = { FOO = \"bar\" }",
+		"env_http_headers = \"bad\"\nENV_HTTP_HEADERS = { Authorization = \"TOKEN\" }",
+		"Command = \"other-bin\"",
+		"Args = [\"other-pkg\"]",
+	} {
+		doc := "[mcp_servers.a]\ncommand = \"npx\"\n" + fields + "\n\n[mcp_servers.b]\ncommand = \"npx\"\n"
+		servers, err := extractCodexTOML([]byte(doc))
+		if err != nil {
+			t.Fatalf("%q: %v", fields, err)
+		}
+		names, skipped := map[string]bool{}, 0
+		for _, server := range servers {
+			if server.rawName != "" {
+				names[server.rawName] = true
+			}
+			if server.Warning.Code == warnEntriesSkipped {
+				skipped += server.Warning.Count
+			}
+		}
+		if names["a"] || !names["b"] || skipped != 1 {
+			t.Errorf("%q: servers %v, entries skipped %d; want only b and 1 skipped", fields, names, skipped)
+		}
+	}
+	// A key no field names is ignored whatever its case, as Codex ignores it.
+	servers, err := extractCodexTOML([]byte("[mcp_servers.a]\ncommand = \"npx\"\nStartup_Timeout_Sec = 5\n"))
+	if err != nil || len(servers) != 1 || servers[0].rawName != "a" {
+		t.Errorf("an unread key: servers = %+v, err = %v; want a", servers, err)
+	}
+}
