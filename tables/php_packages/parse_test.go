@@ -1305,13 +1305,13 @@ func TestInstalledScalarVersionLeavesTheRecordUnconfirmed(t *testing.T) {
 	for _, version := range []string{`false`, `-1`, `true`, `1`} {
 		document := `{"packages":[{"name":"a/b","version":` + version + `}],"dev":true,"dev-package-names":[]}`
 		result := parseInstalled([]byte(document), installedDefaultFile)
-		if len(result.Entries) != 1 || !result.Entries[0].LinksUnconfirmed {
+		if len(result.Entries) != 1 || !result.Entries[0].RecordUnconfirmed {
 			t.Errorf("version %s: entries %+v", version, result.Entries)
 		}
 	}
 	result := parseInstalled([]byte(`{"packages":[{"name":"a/b","version":"1.0.0"}],"dev":true,"dev-package-names":[]}`),
 		installedDefaultFile)
-	if len(result.Entries) != 1 || result.Entries[0].LinksUnconfirmed {
+	if len(result.Entries) != 1 || result.Entries[0].RecordUnconfirmed {
 		t.Errorf("string version: entries %+v", result.Entries)
 	}
 }

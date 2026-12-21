@@ -2448,9 +2448,10 @@ func TestAnUnsureHomeIsReportedOnlyBesideRows(t *testing.T) {
 // TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete: Composer loads the project's
 // install record, and the global install's beside a Composer home with a composer.json, and runs
 // isPluginAllowed on each plugin before it reads composer.lock, so the lock file's rows are
-// complete only when each record was fully read and every plugin in it is allowed or denied,
-// and, beside a plugin not refused in either record, every package in both has an autoload in the
-// confirmed forms, and incomplete beside one php_lockfile_install_record_unchecked otherwise.
+// complete only when each record was fully read, every plugin in it is allowed or denied and no
+// entry has a target-dir with a NUL character, which stops Composer on Windows, and, beside a
+// plugin not refused in either record, every package in both has an autoload in the confirmed
+// forms, and incomplete beside one php_lockfile_install_record_unchecked otherwise.
 func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 	deprecated := strings.Replace(installersEntry, "composer/installers",
 		"composer/package-versions-deprecated", 1)
@@ -2565,6 +2566,8 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 		"a target-dir pattern before an allowed plugin's PSR-4 path": {
 			manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
 			installed: installedWith(nil, targeted(autoloaded(installersEntry, `{"psr-4":{"A\\":"src/"}}`), "a*b"))},
+		"a target-dir with a NUL character and no plugin": {manifest: `{}`, pluginAPI: "2.6.0",
+			installed: installedWith(nil, `{"target-dir":"a\u0000b",`+monologEntry[1:]), incomplete: true},
 		"a nested autoload path and no plugin": {manifest: `{"config":{"allow-plugins":true}}`,
 			pluginAPI: "2.6.0", installed: installedWith(nil, autoloaded(monologEntry, nested))},
 		"a nested autoload path beside a denied plugin": {manifest: `{"config":{"allow-plugins":false}}`,

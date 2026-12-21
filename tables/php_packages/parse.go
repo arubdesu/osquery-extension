@@ -48,10 +48,11 @@ type phpEntry struct {
 	// PluginManager::registerPackage checks before isPluginAllowed, and ClassConfirmed when it has
 	// the extra.class registerPackage checks after it, as pluginRegistrable confirms them.
 	APIConfirmed, ClassConfirmed bool
-	// LinksUnconfirmed is set on an install record's entry with a link constraint linksConfirmed
+	// RecordUnconfirmed is set on an install record's entry with a link constraint linksConfirmed
 	// does not confirm, or a version that is not a string, either of which may make Composer
-	// refuse the record.
-	LinksUnconfirmed bool
+	// refuse the record, or a `target-dir` with a NUL character, which may stop Composer when it
+	// checks the package is installed.
+	RecordUnconfirmed bool
 	// AutoloadUnconfirmed is set on an install record's entry whose `autoload` autoloadConfirmed
 	// does not confirm, which may make Composer stop when it loads a plugin.
 	AutoloadUnconfirmed bool
@@ -363,9 +364,18 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 	// createObject normalizes the cast version, which throws for false or "-1" unless a string
 	// version_normalized is there, and FilesystemRepository::initialize loads each entry outside
 	// its try (ArrayLoader.php:122-145 and FilesystemRepository.php:117-119 at 2.11.4), so a
-	// withheld version leaves the record unconfirmed whatever version_normalized says.
+	// withheld version leaves the record unconfirmed whatever version_normalized says. On Windows,
+	// purgePackages, before any command reads composer.lock, and registerPackage, for each package
+	// a plugin requires, check the package is installed, and Filesystem::isJunction passes the
+	// install path, the target-dir at its end, to clearstatcache, whose ValueError on a NUL
+	// character nothing catches (Factory.php:460-467,605-612, PluginManager.php:264-268,
+	// LibraryInstaller.php:76-90,230-238 and Filesystem.php:877-884 at 2.11.4, and
+	// ext/standard/filestat.c:709-719 at php-8.4.0). Elsewhere is_readable, is_file and is_dir
+	// return false for such a path (filestat.c:739-745,811-817), so the record is left unconfirmed on
+	// every platform, a false incomplete accepted outside Windows.
 	if installed {
-		entry.LinksUnconfirmed = versionWithheld || !linksConfirmed(members, members.version)
+		entry.RecordUnconfirmed = versionWithheld || !linksConfirmed(members, members.version) ||
+			targetDirHasNUL(members.targetDir)
 		entry.AutoloadUnconfirmed = !autoloadConfirmed(members.autoload, members.targetDir)
 	}
 	if !jsonscan.Null(members.packageType) {
@@ -751,6 +761,12 @@ func targetDirConfirmed(targetDir []byte, kind string) bool {
 	}
 	text, ok := jsonText(targetDir)
 	return ok && bytes.IndexByte(text, 0) < 0 && (kind != "classmap" || bytes.IndexByte(text, '*') < 0)
+}
+
+// targetDirHasNUL reports whether an entry's `target-dir` is a string with a NUL character.
+func targetDirHasNUL(targetDir []byte) bool {
+	text, ok := jsonText(targetDir)
+	return ok && bytes.IndexByte(text, 0) >= 0
 }
 
 // autoloadPathConfirmed reports whether a raw value is a path autoloadConfirmed confirms for the

@@ -451,8 +451,7 @@ func (report *reporter) blame(file string, setting settingMask) {
 // findings about the home's files are already reported. Its rows are complete when nothing was
 // left out and neither incomplete nor settings.homeUnsure is set. undecided is set when a plugin
 // row's plugin_allowed is NULL, a plugin's registration members are not confirmed, a package's
-// type is withheld, or an install record's entry has a link constraint linksConfirmed does not
-// confirm.
+// type is withheld, or an install record's entry is one RecordUnconfirmed describes.
 func (report *reporter) entries(result parseResult, sourceFile string, settings merged,
 	incomplete bool) (undecided bool) {
 	dropped := result.DroppedValues
@@ -468,8 +467,9 @@ func (report *reporter) entries(result parseResult, sourceFile string, settings 
 			}
 			report.blame(settings.preferFrom, settingPrefer)
 		}
-		if entry.LinksUnconfirmed {
-			// Composer may stop while it loads the install record.
+		if entry.RecordUnconfirmed {
+			// Composer may stop while it loads the install record or checks the package is
+			// installed.
 			undecided = true
 		}
 		switch entry.plugin() {
