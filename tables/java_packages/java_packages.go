@@ -220,7 +220,9 @@ func lockfileInCache(r row) bool {
 // value once trailing spaces are removed, and the value itself is named at least as many times as
 // the values of any other group. A row of another group that passes every term then passes terms
 // that each name the label, and a row of the label's group passes a term only through the label
-// or, under RTRIM, the label with trailing spaces, which the label passes too.
+// or, under RTRIM, the label with trailing spaces, which the label passes too. A value that
+// foldName makes equal to no name in the grammar, such as bad/1, matches no row, so it is in no
+// group, and group_id IN ('bad/1', 'BAD/1', 'A') labels A.
 // group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice, and labels B. The first such
 // value in sorted order is the label. When there is none, no value is certain to pass every term,
 // as the table does not see the collations: group_id = 'A' AND group_id COLLATE NOCASE = 'a' keeps
@@ -243,6 +245,9 @@ func namedCoordinates(queryContext table.QueryContext, column string) (folded []
 		value := constraint.Expression
 		named[value]++
 		trimmed := strings.TrimRight(value, " ")
+		if trimmed != "" && !foldableCoordinate(trimmed) {
+			continue
+		}
 		entry := groups[foldName(value)]
 		if entry == nil {
 			entry = &group{spelling: trimmed}

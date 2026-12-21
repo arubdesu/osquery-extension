@@ -56,6 +56,14 @@ func validCoordinate(value string) bool {
 		coordinateRe.MatchString(value) && !redact.ContainsDistinctiveToken(value)
 }
 
+// foldableCoordinate reports whether a name that differs from value only in ASCII case can pass
+// validCoordinate: value passes its length, character and dot checks, which do not depend on
+// case. The credential check does: AKIA followed by 16 uppercase letters or digits is an access
+// key ID format, and the same name in lowercase is not.
+func foldableCoordinate(value string) bool {
+	return len(value) <= maxCoordinateLen && value != "." && value != ".." && coordinateRe.MatchString(value)
+}
+
 func validVersion(value string) bool {
 	return len(value) <= maxCoordinateLen && versionRe.MatchString(value) &&
 		!redact.ContainsDistinctiveToken(value)

@@ -306,6 +306,12 @@ func TestCoordinateLabelPassesEveryTerm(t *testing.T) {
 			{"NOCASE", []string{"a", "B"}}, {"NOCASE", []string{"a", "C"}}}},
 		{name: "= 'A' AND = 'a' COLLATE NOCASE, which osquery passes as the reverse does",
 			terms: []term{{"BINARY", []string{"A"}}, {"NOCASE", []string{"a"}}}},
+		{name: "values outside the grammar in a larger group (Gemini)",
+			terms: []term{{"BINARY", []string{"bad/1", "BAD/1", log4jGroup}}}, label: log4jGroup},
+		{name: "a value with trailing spaces and a value outside the grammar under RTRIM (Gemini)",
+			terms: []term{{"RTRIM", []string{log4jGroup + " ", "bad/1"}}}, label: log4jGroup},
+		{name: "a space and a value outside the grammar under RTRIM (Gemini)",
+			terms: []term{{"RTRIM", []string{" ", "bad/1"}}}, unconstrained: true},
 	}
 	for _, testCase := range cases {
 		var values []string
@@ -345,6 +351,32 @@ func TestCoordinateConstraintWithAnEmptyValueKeepsWarnings(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
+// TestCoordinateConstraintOutsideTheGrammarKeepsWarnings: a named value that no folder's name can
+// match keeps neither a label from the diagnostic row nor the cache from being listed. A space
+// and bad/1 list the whole cache, and the row keeps an empty group_id, which RTRIM matches to the
+// space.
+func TestCoordinateConstraintOutsideTheGrammarKeepsWarnings(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, log4jGroup, "log4j-core", "2.17.1", strippedSHA1, "bad name.jar")
+	for _, testCase := range []struct {
+		named []string
+		label string
+	}{
+		{named: []string{"bad/1", "BAD/1", log4jGroup}, label: log4jGroup},
+		{named: []string{" ", "bad/1"}},
+	} {
+		rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{"group_id": testCase.named}))
+		want := []string{testCase.label + " " + cacheFolder + ": " + warnSentences[warnEntriesDropped] + " [count=1]"}
+		var got []string
+		for _, result := range rows {
+			got = append(got, result["group_id"]+" "+result["warning"])
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("group_id IN %q: rows = %q, want %q", testCase.named, got, want)
+		}
 	}
 }
 
