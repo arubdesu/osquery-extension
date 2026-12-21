@@ -648,6 +648,60 @@ func TestParseLockLongChainAllocation(t *testing.T) {
 	}
 }
 
+// TestParseLockManyNodesAllocation: a lock file at the size cap whose inputs name the smallest
+// distinct nodes, which are read past maxEntriesPerFile, is parsed within maxParseAllocation, as is
+// one whose rows end a chain of one-letter names, so each has a path that fits, with such nodes
+// after them.
+func TestParseLockManyNodesAllocation(t *testing.T) {
+	const pathNode = `"locked":{"type":"path","path":"./x"},"original":{"type":"path","path":"./x"}}`
+	// smallest names distinct smallest nodes from an inputs array until the file reaches the cap.
+	smallest := func(head, rest string) []byte {
+		var inputs, nodes strings.Builder
+		for index := 0; len(head)+len(rest)+inputs.Len()+nodes.Len() < maxLockFileSize-64; index++ {
+			if index > 0 {
+				inputs.WriteString(",")
+			}
+			name := "z" + shortKey(index)
+			inputs.WriteString(`"` + name + `"`)
+			nodes.WriteString(`,"` + name + `":{"locked":{"type":""},"original":{"type":""}}`)
+		}
+		return []byte(head + `"inputs":[` + inputs.String() + `]` + rest + nodes.String() + `}}`)
+	}
+	const depth = 250
+	var chain strings.Builder
+	for index := range depth - 1 {
+		chain.WriteString(`,"c` + itoa(index) + `":{"inputs":{"a":"c` + itoa(index+1) + `"},` + pathNode)
+	}
+	leaves := []string{`"h":"hub"`}
+	for index := range maxEntriesPerFile - depth - 1 {
+		leaves = append(leaves, `"l`+shortKey(index)+`":"p"`)
+	}
+	chain.WriteString(`,"c` + itoa(depth-1) + `":{"inputs":{` + strings.Join(leaves, ",") + `},` + pathNode)
+	chain.WriteString(`,"p":{` + pathNode)
+	for name, test := range map[string]struct {
+		data      []byte
+		entries   int
+		unchecked int
+	}{
+		"distinct smallest nodes": {smallest(`{"version":7,"root":"root","nodes":{"root":{`, `}`), 0, maxEntriesPerFile},
+		"chain then distinct smallest nodes": {smallest(`{"version":7,"root":"root","nodes":{"root":{"inputs":{"a":"c0"}}`+
+			chain.String()+`,"hub":{`, `,`+pathNode[:len(pathNode)-1]+`}`), maxEntriesPerFile, 0},
+	} {
+		if len(test.data) > maxLockFileSize || len(test.data) < maxLockFileSize-256 {
+			t.Fatalf("%s: %d bytes, want just under %d", name, len(test.data), maxLockFileSize)
+		}
+		result, allocated := allocatedBy(parseLock, test.data)
+		t.Logf("%s: allocated %d bytes", name, allocated)
+		if result.Malformed || !result.Truncated || len(result.Entries) != test.entries || result.Unchecked != test.unchecked {
+			t.Errorf("%s: %d entries, unchecked %d, truncated %v, malformed %v", name, len(result.Entries),
+				result.Unchecked, result.Truncated, result.Malformed)
+		}
+		if !raceEnabled && allocated > maxParseAllocation {
+			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, maxParseAllocation)
+		}
+	}
+}
+
 // TestParseLockInfo: getFlakeRef lays a node's `info` over `locked` for every version, so a node
 // with one is withheld and counted rather than listed with the revision `info` replaces, and an
 // `info` value jsonToAttrs refuses makes the file malformed.

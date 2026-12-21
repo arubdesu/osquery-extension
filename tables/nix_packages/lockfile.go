@@ -169,14 +169,18 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		}
 		return true
 	}
+	// pathOf reuses one buffer for each row's path, which no row keeps, so rows deep in a chain
+	// cost one buffer rather than one each.
+	var pathBuffer []string
 	pathOf := func(index int) []string {
-		var path []string
+		pathBuffer = pathBuffer[:0]
 		for ; index >= 0; index = queue[index].parent {
-			path = append(path, queue[index].name)
+			pathBuffer = append(pathBuffer, queue[index].name)
 		}
-		slices.Reverse(path)
-		return path
+		slices.Reverse(pathBuffer)
+		return pathBuffer
 	}
+	scratch := &lockScratch{}
 	if !enqueue(rootInputs, -1, true) {
 		return lockResult{Malformed: true}
 	}
@@ -192,7 +196,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 		item := queue[index]
 		known, wasRead := read[item.key]
 		if !item.revisit || !wasRead {
-			node, form := readLockNode(nodes[item.key])
+			node, form := readLockNode(nodes[item.key], scratch, !pastCap)
 			if form == formMalformed {
 				return lockResult{Malformed: true}
 			}
@@ -272,11 +276,50 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return nil, formModeled
 	}
-	node, isObject := jsonObject(raw)
+	node, isObject := readNodeFields(raw)
 	if !isObject {
 		return nil, formMalformed
 	}
-	return parseInputs(node["inputs"])
+	return parseInputs(node.inputs)
+}
+
+// nodeFields are the members of a node LockFile::LockFile and LockedNode::LockedNode read, each a
+// slice of the document and empty when absent, with a repeated key's last value.
+type nodeFields struct {
+	inputs, locked, original, info, flake, parent json.RawMessage
+}
+
+// readNodeFields reads the members of raw, a node, that the reader uses, and reports false for
+// anything other than an object. It builds no map and keeps no other member, and decodes only a
+// key with an escape, so a node costs no allocation of its own.
+func readNodeFields(raw json.RawMessage) (nodeFields, bool) {
+	raw = bytes.TrimSpace(raw)
+	if !isJSONObject(raw) {
+		return nodeFields{}, false
+	}
+	fields := nodeFields{}
+	eachObjectMember(raw, func(key, value json.RawMessage) {
+		name := key[1 : len(key)-1]
+		if bytes.IndexByte(name, '\\') >= 0 {
+			decoded, _ := jsonString(key)
+			name = []byte(decoded)
+		}
+		switch string(name) {
+		case "inputs":
+			fields.inputs = value
+		case "locked":
+			fields.locked = value
+		case "original":
+			fields.original = value
+		case "info":
+			fields.info = value
+		case "flake":
+			fields.flake = value
+		case "parent":
+			fields.parent = value
+		}
+	})
+	return fields, true
 }
 
 // parseInputs reads `inputs` as getInputs in LockFile::LockFile iterates it, with items(): an
@@ -286,6 +329,9 @@ func nodeInputs(raw json.RawMessage) ([]lockNodeRef, form) {
 // node or an array of strings, a follows path, and Nix refuses any other. Only the inputs that
 // name a node are returned.
 func parseInputs(raw json.RawMessage) ([]lockNodeRef, form) {
+	if len(raw) == 0 {
+		return nil, formModeled
+	}
 	refs := make([]lockNodeRef, 0, jsonItemCount(raw))
 	array := len(bytes.TrimSpace(raw)) > 0 && bytes.TrimSpace(raw)[0] == '['
 	refused := false
@@ -323,29 +369,53 @@ type lockNode struct {
 	droppedValues int
 }
 
+// lockScratch has the maps a node's `original`, `locked` and effective locked attributes are read
+// into, emptied and reused from one node to the next, so a file of many small nodes allocates
+// them once. A node's maps are read only during the readLockNode call that fills them, and no row
+// keeps one.
+type lockScratch struct {
+	original, locked, effective map[string]json.RawMessage
+}
+
+// scratchMapLimit is the most members a scratch map keeps for the next node. One that grew past
+// it is replaced rather than emptied, as emptying costs its whole capacity on every later node.
+const scratchMapLimit = 32
+
+// emptied returns attrs emptied to read count members into, or a new map sized for them when
+// attrs is nil or either is past scratchMapLimit.
+func emptied(attrs map[string]json.RawMessage, count int) map[string]json.RawMessage {
+	if attrs == nil || len(attrs) > scratchMapLimit || count > scratchMapLimit {
+		return make(map[string]json.RawMessage, count)
+	}
+	clear(attrs)
+	return attrs
+}
+
 // readLockNode reads one node a string reference reached: LockedNode::LockedNode, then its inputs.
-func readLockNode(raw json.RawMessage) (lockNode, form) {
-	fields, isObject := jsonObject(raw)
+// A node past maxEntriesPerFile, listed false, gets only the checks that make Nix refuse the file,
+// and is returned as formModeled when it passes them, since no row is built from it.
+func readLockNode(raw json.RawMessage, scratch *lockScratch, listed bool) (lockNode, form) {
+	fields, isObject := readNodeFields(raw)
 	if !isObject {
 		return lockNode{}, formMalformed
 	}
 	node := lockNode{}
-	inputs, inputsForm := parseInputs(fields["inputs"])
+	inputs, inputsForm := parseInputs(fields.inputs)
 	if inputsForm == formMalformed {
 		return lockNode{}, formMalformed
 	}
 	node.inputs = inputs
-	original, originalForm := inputAttrs(fields["original"])
-	var locked map[string]json.RawMessage
+	original, originalForm := inputAttrs(fields.original, &scratch.original)
+	var locked, effective map[string]json.RawMessage
 	var lockedForm form
 	infoForm := formModeled
-	effective := map[string]json.RawMessage(nil)
 	// jsonToAttrs iterates items(), which gives nothing for null, an empty object or an empty
 	// array, so such an `info` lays nothing over `locked` and the node is read as one without it.
-	if raw, present := fields["info"]; present && jsonItemCount(raw) > 0 && !isNull(raw) {
-		lockedForm, infoForm, effective = lockedWithInfo(fields["locked"], raw)
+	if raw := fields.info; len(raw) > 0 && jsonItemCount(raw) > 0 && !isNull(raw) {
+		scratch.effective = emptied(scratch.effective, 0)
+		lockedForm, infoForm, effective = lockedWithInfo(fields.locked, raw, scratch.effective)
 	} else {
-		locked, lockedForm = inputAttrs(fields["locked"])
+		locked, lockedForm = inputAttrs(fields.locked, &scratch.locked)
 	}
 	if lockedForm == formMalformed || originalForm == formMalformed || infoForm == formMalformed ||
 		forgeRefused(locked) || forgeRefused(original) || forgeRefused(effective) ||
@@ -353,7 +423,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 		return lockNode{}, formMalformed
 	}
 	node.entry.IsFlake = "1"
-	if raw, present := fields["flake"]; present {
+	if raw := fields.flake; len(raw) > 0 {
 		switch string(bytes.TrimSpace(raw)) {
 		case "true":
 		case "false":
@@ -367,7 +437,7 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 	// from_json only without implicit conversions, so the cast constructs the list from the value,
 	// and get<std::vector<std::string>> throws on null or any value that is not an array of
 	// strings.
-	if raw, present := fields["parent"]; present {
+	if raw := fields.parent; len(raw) > 0 {
 		allStrings := len(raw) > 0 && raw[0] == '['
 		if !allStrings || !eachJSONItem(raw, func(_ int, _ string, element json.RawMessage) bool {
 			_, allStrings = jsonString(element)
@@ -375,6 +445,9 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 		}) || !allStrings {
 			return lockNode{}, formMalformed
 		}
+	}
+	if !listed {
+		return node, formModeled
 	}
 	if lockedForm == formUnmodeled || originalForm == formUnmodeled || infoForm == formUnmodeled {
 		return node, formUnmodeled
@@ -399,12 +472,12 @@ func readLockNode(raw json.RawMessage) (lockNode, form) {
 // checks after it read are kept in effective, plus the first attribute no forge input allows, so
 // forgeRefused finds one, and a large `locked` or `info` costs no copy of it. jsonToAttrs names an
 // array's members by index and any other value, which is one attribute, with an empty name, as
-// items() does.
-func lockedWithInfo(locked, info json.RawMessage) (lockedForm, infoForm form, effective map[string]json.RawMessage) {
+// items() does. The attributes are kept in effective, an empty map, which is returned when the node
+// is not refused.
+func lockedWithInfo(locked, info json.RawMessage, effective map[string]json.RawMessage) (lockedForm, infoForm form, kept map[string]json.RawMessage) {
 	if len(locked) == 0 {
 		return formMalformed, formModeled, nil
 	}
-	effective = map[string]json.RawMessage{}
 	refused, foreign := false, false
 	walk := func(raw json.RawMessage) {
 		if len(raw) == 0 {
@@ -480,10 +553,16 @@ func lockedNarHashMistyped(attrs map[string]json.RawMessage) bool {
 // inputAttrs reads `locked` or `original` as jsonToAttrs in src/libfetchers/attrs.cc reads it: an
 // object whose values are numbers, strings or booleans, any other value refused. One that is
 // missing or not an object is refused too, by getFlakeRef or by Input::fromAttrs finding no
-// `type`, as is one commonAttrsMistyped reports.
-func inputAttrs(raw json.RawMessage) (map[string]json.RawMessage, form) {
-	attrs, isObject := jsonObject(raw)
-	if !isObject {
+// `type`, as is one commonAttrsMistyped reports. The attributes are read into the map scratch
+// points to, which emptied empties or replaces first.
+func inputAttrs(raw json.RawMessage, scratch *map[string]json.RawMessage) (map[string]json.RawMessage, form) {
+	raw = bytes.TrimSpace(raw)
+	if !isJSONObject(raw) {
+		return nil, formMalformed
+	}
+	*scratch = emptied(*scratch, jsonItemCount(raw))
+	attrs := *scratch
+	if !addMembers(raw, attrs) {
 		return nil, formMalformed
 	}
 	for _, value := range attrs {
@@ -1052,17 +1131,28 @@ func eachJSONItem(raw json.RawMessage, visit func(index int, key string, value j
 // for anything other than an object.
 func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+	if !isJSONObject(raw) {
 		return nil, false
 	}
 	members := make(map[string]json.RawMessage, jsonItemCount(raw))
+	return members, addMembers(raw, members)
+}
+
+// isJSONObject reports whether raw, with no whitespace around it, is a valid JSON object.
+func isJSONObject(raw json.RawMessage) bool {
+	return len(raw) > 0 && raw[0] == '{' && json.Valid(raw)
+}
+
+// addMembers adds the members of raw, a valid JSON object with no whitespace around it, to
+// members, as jsonObject returns them, and reports whether every key decodes.
+func addMembers(raw json.RawMessage, members map[string]json.RawMessage) bool {
 	decoded := true
 	eachObjectMember(raw, func(key, value json.RawMessage) {
 		name, isString := jsonString(key)
 		decoded = decoded && isString
 		members[name] = value
 	})
-	return members, decoded
+	return decoded
 }
 
 // jsonItemCount returns the number of members written in raw, valid JSON, without decoding them:
