@@ -104,9 +104,10 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 // A group_id or artifact_id constraint narrows the cache listing to the folders it names. SQLite
 // applies the constraint to every row the generator returns, so a diagnostic row, whose group_id
 // and artifact_id are empty, is returned once with the group and module that namedCoordinates
-// chooses, which the constraint keeps, and the query still shows why its answer may be short. One
-// copy, not one for each named pair, keeps the rows returned within the scan's caps whatever the
-// number of values the query names.
+// chooses, which every term osquery passes keeps, and the query still shows why its answer may be
+// short. When no value is certain to pass every term, the column stays empty. One copy, not one
+// for each named pair, keeps the rows returned within the scan's caps whatever the number of
+// values the query names.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
@@ -199,43 +200,90 @@ func lockfileInCache(r row) bool {
 
 // namedCoordinates returns the values equality constraints on column name that a row can have,
 // as foldName compares them, sorted, and the value a diagnostic row reports in the column. It
-// returns nil when the query does not constrain the column to equality or asks for an empty value,
-// or spaces alone, which only diagnostic rows have. A value outside the grammar once its trailing
-// spaces are removed matches no folder by any collation foldName covers, so a constraint that
-// names only such values gives an empty list, and the cache is not listed.
+// returns nil when the query does not constrain the column to equality, or when the label is
+// empty, which only diagnostic rows have, so that they report the whole cache. A value outside
+// the grammar once its trailing spaces are removed matches no folder by any collation foldName
+// covers, so a constraint that names only such values gives an empty list, and the cache is not
+// listed.
 //
-// The label is the value in the grammar that the most constraints name, and of those the first in
-// sorted order, without its trailing spaces. osquery passes each = term on the column, and each
-// value of an IN list, to the table as one equality constraint (xBestIndex and xFilter in
-// osquery/sql/virtual_table.cpp at 5.24.1), and SQLite builds an IN list into an index, which
-// has each value once. So a value that every term names is named the most times, and a row with
-// it passes each term: group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice.
+// osquery passes each = term on the column, and each value of an IN list, to the table as one
+// equality constraint, without the term it came from or the collation that compares it
+// (xBestIndex and xFilter in osquery/sql/virtual_table.cpp at 5.24.1). The label is a value that
+// every term keeps whenever a row can pass them all, under BINARY, NOCASE or RTRIM:
+//
+//   - A term keeps a row only when it names a value of the row's group, the values foldName makes
+//     equal to the row's, so there are at most as many terms as values named in that group.
+//   - SQLite builds an IN list into an index, which has each value once, so a term names a value
+//     at most once, and a value named as many times as there are terms is named by every term.
+//
+// So a value without trailing spaces is the label when every value named in its group is that
+// value once trailing spaces are removed, and the value itself is named at least as many times as
+// the values of any other group. A row of another group that passes every term then passes terms
+// that each name the label, and a row of the label's group passes a term only through the label
+// or, under RTRIM, the label with trailing spaces, which the label passes too.
+// group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice, and labels B. The first such
+// value in sorted order is the label. When there is none, no value is certain to pass every term,
+// as the table does not see the collations: group_id = 'A' AND group_id COLLATE NOCASE = 'a' keeps
+// only A, and the reverse only a, so the label is empty and SQLite drops the diagnostic rows.
 func namedCoordinates(queryContext table.QueryContext, column string) (folded []string, label string) {
 	if utils.EqualityConstraints(queryContext, column) == nil {
 		return nil, ""
 	}
-	counts := map[string]int{}
+	// named counts each value as the query wrote it. A group is the values foldName makes equal,
+	// with the number named and the one spelling they have once trailing spaces are removed, or
+	// mixed when they have more than one.
+	type group struct {
+		size     int
+		spelling string
+		mixed    bool
+	}
+	named := map[string]int{}
+	groups := map[string]*group{}
 	for _, constraint := range queryContext.Constraints[column].Constraints {
-		counts[constraint.Expression]++
-	}
-	values := make([]string, 0, len(counts))
-	for value := range counts {
-		values = append(values, value)
-	}
-	sort.Strings(values)
-	folded = []string{}
-	best := 0
-	for _, value := range values {
+		value := constraint.Expression
+		named[value]++
 		trimmed := strings.TrimRight(value, " ")
-		if trimmed == "" {
-			return nil, ""
+		entry := groups[foldName(value)]
+		if entry == nil {
+			entry = &group{spelling: trimmed}
+			groups[foldName(value)] = entry
 		}
-		if !validCoordinate(trimmed) {
-			continue
+		entry.size++
+		entry.mixed = entry.mixed || trimmed != entry.spelling
+	}
+	// The two largest groups give the largest group other than any one group.
+	var largest, second int
+	var largestKey string
+	var candidates []string
+	for key, entry := range groups {
+		switch {
+		case entry.size > largest:
+			largest, second, largestKey = entry.size, largest, key
+		case entry.size > second:
+			second = entry.size
 		}
-		folded = append(folded, foldName(trimmed))
-		if counts[value] > best {
-			best, label = counts[value], trimmed
+		if !entry.mixed && (entry.spelling == "" || validCoordinate(entry.spelling)) {
+			candidates = append(candidates, entry.spelling)
+		}
+	}
+	sort.Strings(candidates)
+	for _, candidate := range candidates {
+		other := largest
+		if foldName(candidate) == largestKey {
+			other = second
+		}
+		if named[candidate] >= other {
+			if candidate == "" {
+				return nil, ""
+			}
+			label = candidate
+			break
+		}
+	}
+	folded = []string{}
+	for value := range named {
+		if trimmed := strings.TrimRight(value, " "); trimmed != "" && validCoordinate(trimmed) {
+			folded = append(folded, foldName(trimmed))
 		}
 	}
 	slices.Sort(folded)

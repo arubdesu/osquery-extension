@@ -256,6 +256,98 @@ func TestCoordinateConstraintLabelsWithTheValueEveryTermNames(t *testing.T) {
 	}
 }
 
+// collates reports whether SQLite's built-in collation keeps left = right. The values are ASCII,
+// so strings.EqualFold folds as NOCASE does.
+func collates(collation, left, right string) bool {
+	switch collation {
+	case "NOCASE":
+		return strings.EqualFold(left, right)
+	case "RTRIM":
+		return strings.TrimRight(left, " ") == strings.TrimRight(right, " ")
+	}
+	return left == right
+}
+
+// TestCoordinateLabelPassesEveryTerm: the label of a diagnostic row passes every = and IN term
+// osquery passes on the column, under the collation each term uses, or is empty when the values
+// osquery passes, which say neither the term nor the collation, leave more than one value
+// possible. Each reviewer's query is one case, on group_id and on artifact_id.
+func TestCoordinateLabelPassesEveryTerm(t *testing.T) {
+	type term struct {
+		collation string
+		values    []string
+	}
+	cases := []struct {
+		name  string
+		terms []term
+		label string
+		// unconstrained is set when the label is empty because an empty value passes every term,
+		// so the whole cache is listed.
+		unconstrained bool
+	}{
+		{name: "an IN list with an empty value, and an = term (Sol)",
+			terms: []term{{"BINARY", []string{"", "Z"}}, {"BINARY", []string{"Z"}}}, label: "Z"},
+		{name: "a value with trailing spaces that sorts first (Gemini)",
+			terms: []term{{"BINARY", []string{"com.example.a ", log4jGroup}}}, label: log4jGroup},
+		{name: "two IN lists under BINARY (CodeRabbit)",
+			terms: []term{{"BINARY", []string{"A", "B"}}, {"BINARY", []string{"a", "B"}}}, label: "B"},
+		{name: "an IN list and an = term",
+			terms: []term{{"BINARY", []string{"A", "Org.Example"}}, {"BINARY", []string{"Org.Example"}}},
+			label: "Org.Example"},
+		{name: "one IN list", terms: []term{{"NOCASE", []string{"B", "A"}}}, label: "A"},
+		{name: "a value with trailing spaces under RTRIM", terms: []term{{"RTRIM", []string{"A  "}}}, label: "A"},
+		{name: "an empty value in every IN list",
+			terms: []term{{"BINARY", []string{"", "A"}}, {"BINARY", []string{"", "B"}}}, unconstrained: true},
+		{name: "NOCASE IN lists that BINARY on either changes (Sol)",
+			terms: []term{{"NOCASE", []string{"A", "Z"}}, {"NOCASE", []string{"B", "z"}}}},
+		{name: "two NOCASE IN lists (CodeRabbit)",
+			terms: []term{{"NOCASE", []string{"A", "B"}}, {"NOCASE", []string{"b", "C"}}}},
+		{name: "three NOCASE IN lists (CodeRabbit)", terms: []term{{"NOCASE", []string{"A", "B"}},
+			{"NOCASE", []string{"a", "B"}}, {"NOCASE", []string{"a", "C"}}}},
+		{name: "= 'A' AND = 'a' COLLATE NOCASE, which osquery passes as the reverse does",
+			terms: []term{{"BINARY", []string{"A"}}, {"NOCASE", []string{"a"}}}},
+	}
+	for _, testCase := range cases {
+		var values []string
+		for _, term := range testCase.terms {
+			values = append(values, term.values...)
+		}
+		for _, column := range []string{"group_id", "artifact_id"} {
+			folded, label := namedCoordinates(equals(map[string][]string{column: values}), column)
+			if label != testCase.label || (folded == nil) != testCase.unconstrained {
+				t.Errorf("%s on %s: label %q, list %q, want %q, unconstrained %v", testCase.name, column,
+					label, folded, testCase.label, testCase.unconstrained)
+				continue
+			}
+			for _, term := range testCase.terms {
+				if label != "" && !slices.ContainsFunc(term.values, func(value string) bool {
+					return collates(term.collation, label, value)
+				}) {
+					t.Errorf("%s on %s: label %q fails %s IN %q", testCase.name, column, label,
+						term.collation, term.values)
+				}
+			}
+		}
+	}
+}
+
+// TestCoordinateConstraintWithAnEmptyValueKeepsWarnings: a group_id IN list of an empty value and
+// Z, with group_id = 'Z', returns the diagnostic row of a dropped name labeled Z, which both terms
+// keep.
+func TestCoordinateConstraintWithAnEmptyValueKeepsWarnings(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "Z", "lib", "1", "1", "bad name.jar")
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{"group_id": {"", "Z", "Z"}}))
+	want := []string{"Z " + cacheFolder + ": " + warnSentences[warnEntriesDropped] + " [count=1]"}
+	var got []string
+	for _, r := range rows {
+		got = append(got, r["group_id"]+" "+r["warning"])
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 // TestCoordinateConstraintDoesNotMultiplyWarnings: a query naming hundreds of groups and modules
 // gets each diagnostic row once, not once for each named pair.
 func TestCoordinateConstraintDoesNotMultiplyWarnings(t *testing.T) {
