@@ -378,7 +378,8 @@ type lockScratch struct {
 }
 
 // scratchMapLimit is the most members a scratch map keeps for the next node. One that grew past
-// it is replaced rather than emptied, as emptying costs its whole capacity on every later node.
+// it, or was made for more members than it, is replaced rather than emptied, as emptying costs
+// its whole capacity on every later node.
 const scratchMapLimit = 32
 
 // emptied returns attrs emptied to read count members into, or a new map sized for them when
@@ -554,14 +555,21 @@ func lockedNarHashMistyped(attrs map[string]json.RawMessage) bool {
 // object whose values are numbers, strings or booleans, any other value refused. One that is
 // missing or not an object is refused too, by getFlakeRef or by Input::fromAttrs finding no
 // `type`, as is one commonAttrsMistyped reports. The attributes are read into the map scratch
-// points to, which emptied empties or replaces first.
+// points to, which emptied empties or replaces first. A map made for more than scratchMapLimit
+// members is not kept for the next node, since repeated keys can leave it with few members and
+// emptying it, or ranging over it, costs its whole capacity, so a node of 80,000 repeated `path`
+// members does not make each later node's read cost that capacity.
 func inputAttrs(raw json.RawMessage, scratch *map[string]json.RawMessage) (map[string]json.RawMessage, form) {
 	raw = bytes.TrimSpace(raw)
 	if !isJSONObject(raw) {
 		return nil, formMalformed
 	}
-	*scratch = emptied(*scratch, jsonItemCount(raw))
-	attrs := *scratch
+	count := jsonItemCount(raw)
+	attrs := emptied(*scratch, count)
+	*scratch = attrs
+	if count > scratchMapLimit {
+		*scratch = nil
+	}
 	if !addMembers(raw, attrs) {
 		return nil, formMalformed
 	}

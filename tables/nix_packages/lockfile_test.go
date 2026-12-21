@@ -702,6 +702,26 @@ func TestParseLockManyNodesAllocation(t *testing.T) {
 	}
 }
 
+// TestInputAttrsDropsOversizedScratch: a scratch map made for more than scratchMapLimit members,
+// which repeated keys leave with two, is not reused for the next node, and a small one is.
+func TestInputAttrsDropsOversizedScratch(t *testing.T) {
+	address := func(attrs map[string]json.RawMessage) uintptr { return reflect.ValueOf(attrs).Pointer() }
+	small := json.RawMessage(`{"type":"path","path":"./x"}`)
+	var scratch map[string]json.RawMessage
+	repeated := json.RawMessage(`{"type":"path"` + strings.Repeat(`,"path":"./x"`, 1000) + `}`)
+	big, form := inputAttrs(repeated, &scratch)
+	if form != formModeled || len(big) != 2 {
+		t.Fatalf("repeated keys: form %v, %d members", form, len(big))
+	}
+	next, form := inputAttrs(small, &scratch)
+	if form != formModeled || address(next) == address(big) {
+		t.Errorf("the map made for 1,001 members was reused for the next node")
+	}
+	if again, _ := inputAttrs(small, &scratch); address(again) != address(next) {
+		t.Errorf("a small scratch map was not reused")
+	}
+}
+
 // TestParseLockInfo: getFlakeRef lays a node's `info` over `locked` for every version, so a node
 // with one is withheld and counted rather than listed with the revision `info` replaces, and an
 // `info` value jsonToAttrs refuses makes the file malformed.
