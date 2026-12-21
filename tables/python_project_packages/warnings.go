@@ -87,7 +87,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	warnEntriesDropped: "entries in this lock file have a name or version outside the Python " +
 		"package grammar, longer than this table reports, or containing a known credential " +
 		"format, or are not structured as the format writes an entry, or are uv.lock packages " +
-		"that may be the project's root when more than one may be, and are not listed",
+		"that may be the project's root when more than one may be, when uv does not count it as " +
+		"a workspace member, or beside manifest requirements or dependency groups, and are not " +
+		"listed",
 	warnValuesDropped: "values in this lock file, a package's location, file hashes, artifact " +
 		"kinds or group names, or a uv.lock package's relationship, dependency type or groups from a manifest " +
 		"requirement that may name another package of that name, or none, or a poetry.lock " +

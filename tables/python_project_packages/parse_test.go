@@ -516,6 +516,53 @@ func TestUVCompetingRootsCounted(t *testing.T) {
 	}
 }
 
+// TestUVRootOutsideMembersContested: uv's `Lock::new` counts a package at `editable = "."` as a
+// workspace member only when `[manifest] members` names it or is empty, and uv writes manifest
+// requirements and dependency groups only with no package at the root, so a root outside a
+// nonempty member list, or beside manifest declarations, is left out and counted, and what its
+// declarations and the manifest's would give is withheld.
+func TestUVRootOutsideMembersContested(t *testing.T) {
+	other := "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\nsource = { editable = \".\" }\n" +
+		"dependencies = [{ name = \"dep-b\" }]\n\n"
+	member := "[[package]]\nname = \"member-a\"\nversion = \"0.1.0\"\n" +
+		"source = { editable = \"packages/member-a\" }\ndependencies = [{ name = \"other\" }]\n\n"
+	for name, testCase := range map[string]struct {
+		lock    string
+		decided bool
+	}{
+		"outside the members": {uvLock("[manifest]\nmembers = [\"member-a\"]\n\n", member, other,
+			uvRegistry("dep-b", "2.0.0")), false},
+		"beside manifest groups": {uvLock("[manifest.dependency-groups]\ndev = [{ name = \"pytest\" }]\n\n",
+			other, uvRegistry("dep-b", "2.0.0"), uvRegistry("pytest", "8.0")), false},
+		"beside manifest requirements": {uvLock("[manifest]\nrequirements = [{ name = \"pytest\" }]\n\n",
+			other, uvRegistry("dep-b", "2.0.0"), uvRegistry("pytest", "8.0")), false},
+		"a member": {uvLock("[manifest]\nmembers = [\"member-a\", \"other\"]\n\n", member, other,
+			uvRegistry("dep-b", "2.0.0")), true},
+		"no manifest": {uvLock(other, uvRegistry("dep-b", "2.0.0")), true},
+	} {
+		result := parseUV([]byte(testCase.lock))
+		entries := byName(result)
+		dep := entries["dep-b@2.0.0"]
+		_, otherListed := entries["other@1.0.0"]
+		switch {
+		case result.Malformed || otherListed || len(result.Entries) == 0:
+			t.Errorf("%s: %+v, want dep-b listed and other not", name, result)
+		case testCase.decided && (dep.Relationship != relationshipDirectRoot ||
+			dep.DependencyType != dependencyTypeProd || result.Dropped != 0):
+			t.Errorf("%s: dep-b %+v, %d dropped, want direct_root, prod and none dropped", name, dep,
+				result.Dropped)
+		case !testCase.decided && (dep.Relationship != "" || dep.DependencyType != "" ||
+			result.Dropped != 1 || result.DroppedValues == 0):
+			t.Errorf("%s: dep-b %+v, %d dropped, %d values dropped, want no relationship or type, "+
+				"other dropped and the values counted", name, dep, result.Dropped, result.DroppedValues)
+		}
+		if pytest, listed := entries["pytest@8.0"]; listed && !testCase.decided &&
+			(pytest.Relationship != "" || pytest.DependencyType != "" || len(pytest.Groups) != 0) {
+			t.Errorf("%s: pytest %+v, want no relationship, type or group", name, pytest)
+		}
+	}
+}
+
 // TestUVStructArrays: uv's serde derive reads a struct with no flattened field from an array too,
 // field by field, so an empty `[manifest]` or `metadata` array is the default, a struct whose first
 // element is a table or whose required field is missing is refused, a manifest, sdist or wheel in

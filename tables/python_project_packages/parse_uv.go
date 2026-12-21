@@ -178,6 +178,7 @@ func parseUV(data []byte) parseResult {
 	if !ok {
 		return malformed
 	}
+	rootless := uvRootlessManifest(document["manifest"])
 	packages := make([]uvPackage, 0, min(len(tables), maxRecordsPerFile))
 	for _, table := range tables {
 		if !budget.record() {
@@ -212,7 +213,7 @@ func parseUV(data []byte) parseResult {
 		return parseResult{FormUnmodeled: true}
 	}
 	gathered := newCollector(strconv.FormatInt(version, 10))
-	listUVPackages(gathered, packages, manifestSections, members, resolver, !budget.spent)
+	listUVPackages(gathered, packages, manifestSections, members, rootless, resolver, !budget.spent)
 	budget.mark(&gathered.result)
 	result := gathered.finish()
 	result.Unchecked = unchecked
@@ -904,6 +905,24 @@ func readUVManifest(value any, order *uvKeyOrder, budget *recordBudget,
 		return nil, nil, false
 	}
 	return append(sections, groups...), members, true
+}
+
+// uvRootlessManifest reports whether `[manifest]` has requirements or dependency groups, which uv
+// 0.13.14 writes only for a lock file with no package at the root: requirements for a script,
+// whose lock file is not uv.lock, and dependency groups for a workspace root with no `[project]`
+// table (`Workspace::requirements` and `Workspace::workspace_dependency_groups` in
+// crates/uv-workspace/src/workspace.rs).
+func uvRootlessManifest(value any) bool {
+	manifest, _ := value.(map[string]any)
+	requirements := 0
+	switch typed := manifest["requirements"].(type) {
+	case []any:
+		requirements = len(typed)
+	case []map[string]any:
+		requirements = len(typed)
+	}
+	groups, _ := manifest["dependency-groups"].(map[string]any)
+	return requirements > 0 || len(groups) > 0
 }
 
 // readUVPackage reads one `[[package]]` table and reports whether uv's schema accepts it. The
@@ -2487,15 +2506,18 @@ func readUVDependencies(value any, requirements bool,
 // the package whose source is `editable = "."` or `virtual = "."`, or the member whose source is
 // `directory = "."`, as uv's `Lock::root` finds it, and the manifest's requirements and groups are
 // its declarations too. A workspace member, named in `[manifest] members`, and the root are not
-// listed. With several packages that may be the root, each one that is not a member is left out
-// and counted, as the project the file is for decides which one is the root and which ones uv
-// installs as pinned packages. A dependency names a package by its name, and by its version and source as well when the
+// listed. The root is not decided with several packages that may be the root, a package at
+// `editable = "."` or `virtual = "."` that uv's `Lock::new` does not count as a workspace member,
+// or a root beside manifest requirements or dependency groups (rootless), as the project the file
+// is for decides which one is the root and which ones uv installs as pinned packages, so each
+// such package that is not a member is left out and counted, and its declarations and the
+// manifest's are contested. A dependency names a package by its name, and by its version and source as well when the
 // name alone does not pick one, and each form is matched as written. A package with no version, a
 // source tree whose version is dynamic, is skipped without a count. When complete is false, a
 // record or declaration was past a limit, so only a direct_root relationship and a prod type,
 // which nothing raises, are given, and no groups.
 func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSection,
-	members map[string]struct{}, resolver uvResolver, complete bool) {
+	members map[string]struct{}, rootless bool, resolver uvResolver, complete bool) {
 	// declaration is what every declaration of one dependency key gives, gathered once, so
 	// attributing it to the packages it names costs the same however often it is declared.
 	type declaration struct {
@@ -2561,9 +2583,6 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			}
 		}
 	}
-	declare(manifest, relationshipDirectRoot, true)
-	own := make([]bool, len(packages))
-	known := len(members) > 0 || len(declared) > 0 || len(uncertain) > 0
 	// uv's `Lock::root` takes the first of several packages that may be the root, in its sorted
 	// order, and the project the file is for decides which one an install uses, so with more
 	// than one, each one's declarations are kept as contested, and what they would raise is
@@ -2574,16 +2593,34 @@ func listUVPackages(gathered *collector, packages []uvPackage, manifest []uvSect
 			roots++
 		}
 	}
-	// competing is, for each package, whether it is one of several that may be the root and is
-	// not a workspace member, so uv may install it as a pinned package.
+	// uv 0.13.14 writes manifest requirements and dependency groups only for a lock file with no
+	// package at the root (uvRootlessManifest), so beside a root the project the file is for
+	// decides whether they are its declarations, and they are contested too.
+	if roots > 0 && rootless {
+		manifest = slices.Clone(manifest)
+		for each := range manifest {
+			manifest[each].contested = true
+		}
+	}
+	declare(manifest, relationshipDirectRoot, true)
+	own := make([]bool, len(packages))
+	known := len(members) > 0 || len(declared) > 0 || len(uncertain) > 0
+	// competing is, for each package, whether it may be the root when the root is not decided,
+	// and is not a workspace member, so uv may install it as a pinned package.
 	competing := make([]bool, len(packages))
 	for index, read := range packages {
 		var root bool
 		root, own[index] = uvOwnership(read, members)
 		_, member := members[pep503Name(read.name)]
-		competing[index] = root && roots > 1 && !member
+		// uv's `Lock::new` counts a package at `editable = "."` or `virtual = "."` as a workspace
+		// member only when `[manifest] members` names it or is empty, and uv writes every
+		// package at the root as a member, so one outside a nonempty member list, and a root
+		// beside manifest requirements or dependency groups, may be a pinned package of a
+		// project with another root.
+		undecided := root && (roots > 1 || rootless || (len(members) > 0 && !member))
+		competing[index] = undecided && !member
 		switch {
-		case root && roots > 1:
+		case undecided:
 			contested := slices.Clone(read.sections)
 			for each := range contested {
 				contested[each].contested = true
