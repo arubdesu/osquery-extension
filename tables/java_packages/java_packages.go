@@ -21,8 +21,8 @@
 // because a user names their directories. It is redacted for known token formats and
 // credential-named assignments and must be absolute, clean and inside the home it was found in,
 // or it is emptied. The warning rows about a path a project_path constraint names contain that
-// path as the query wrote it, and those under a group_id or artifact_id constraint contain the
-// first group and module it names: the query writer's text, not a byte a scanned account chose.
+// path as the query wrote it, and those under a group_id or artifact_id constraint contain a
+// group and module it names: the query writer's text, not a byte a scanned account chose.
 package java_packages
 
 import (
@@ -102,9 +102,9 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 //
 // A group_id or artifact_id constraint narrows the cache listing to the folders it names. SQLite
 // applies the constraint to every row the generator returns, so a diagnostic row, whose group_id
-// and artifact_id are empty, is returned once with the first group and module the query names,
-// which the constraint keeps, and the query still shows why its answer may be short. One copy,
-// not one for each named pair, keeps the rows returned within the scan's caps whatever the
+// and artifact_id are empty, is returned once with the group and module that namedCoordinates
+// chooses, which the constraint keeps, and the query still shows why its answer may be short. One
+// copy, not one for each named pair, keeps the rows returned within the scan's caps whatever the
 // number of values the query names.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
@@ -169,37 +169,48 @@ func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 		r.Home != "" && r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))
 }
 
-// namedCoordinates returns the values an equality constraint on column names that a row can
-// have, as foldName compares them, sorted, and the value a diagnostic row reports in the column:
-// the first named value in sorted order, without its trailing spaces. It returns nil when the
-// query does not constrain the column to equality or asks for an empty value, or spaces alone,
-// which only diagnostic rows have. A value outside the grammar once its trailing spaces are
-// removed matches no folder by any collation foldName covers, so a constraint that names only
-// such values gives an empty list, and the cache is not listed.
+// namedCoordinates returns the values equality constraints on column name that a row can have,
+// as foldName compares them, sorted, and the value a diagnostic row reports in the column. It
+// returns nil when the query does not constrain the column to equality or asks for an empty value,
+// or spaces alone, which only diagnostic rows have. A value outside the grammar once its trailing
+// spaces are removed matches no folder by any collation foldName covers, so a constraint that
+// names only such values gives an empty list, and the cache is not listed.
+//
+// The label is the value in the grammar that the most constraints name, and of those the first in
+// sorted order, without its trailing spaces. osquery passes each = term on the column, and each
+// value of an IN list, to the table as one equality constraint (xBestIndex and xFilter in
+// osquery/sql/virtual_table.cpp at 5.24.1), and SQLite builds an IN list into an index, which
+// holds each value once. So a value that every term names is named the most times, and a row with
+// it passes each term: group_id IN ('A', 'B') AND group_id = 'B' gives A once and B twice.
 func namedCoordinates(queryContext table.QueryContext, column string) (folded []string, label string) {
-	values := utils.EqualityConstraints(queryContext, column)
-	if values == nil {
+	if utils.EqualityConstraints(queryContext, column) == nil {
 		return nil, ""
 	}
-	named := []string{}
-	for value := range values {
+	counts := map[string]int{}
+	for _, constraint := range queryContext.Constraints[column].Constraints {
+		counts[constraint.Expression]++
+	}
+	values := make([]string, 0, len(counts))
+	for value := range counts {
+		values = append(values, value)
+	}
+	sort.Strings(values)
+	folded = []string{}
+	best := 0
+	for _, value := range values {
 		trimmed := strings.TrimRight(value, " ")
 		if trimmed == "" {
 			return nil, ""
 		}
-		if validCoordinate(trimmed) {
-			named = append(named, trimmed)
+		if !validCoordinate(trimmed) {
+			continue
+		}
+		folded = append(folded, foldName(trimmed))
+		if counts[value] > best {
+			best, label = counts[value], trimmed
 		}
 	}
-	sort.Strings(named)
-	folded = make([]string, 0, len(named))
-	for _, value := range named {
-		folded = append(folded, foldName(value))
-	}
 	slices.Sort(folded)
-	if len(named) > 0 {
-		label = named[0]
-	}
 	return slices.Compact(folded), label
 }
 

@@ -200,7 +200,7 @@ func TestFindingsReachTheTable(t *testing.T) {
 }
 
 // TestCoordinateConstraintKeepsWarnings: under a group_id and artifact_id constraint a diagnostic
-// row is returned once with the first named group and module, so SQLite keeps it, and a listed
+// row is returned once with a named group and module, so SQLite keeps it, and a listed
 // row is returned as it is.
 func TestCoordinateConstraintKeepsWarnings(t *testing.T) {
 	rows := run(t, unreachable{}, equals(map[string][]string{"group_id": {log4jGroup, "bad/group"},
@@ -231,6 +231,28 @@ func TestCoordinateConstraintMatchesWithoutCase(t *testing.T) {
 		if got := packages(rows); !slices.Equal(got, want) || len(warnings(rows)) != 0 {
 			t.Errorf("group_id = %q: rows = %q, warnings %q, want %q", named, got, warnings(rows), want)
 		}
+	}
+}
+
+// TestCoordinateConstraintLabelsWithTheValueEveryTermNames: osquery passes an IN term's values
+// and an = term's value on the same column as one list, so group_id IN ('A', 'Org.Example') AND
+// group_id = 'Org.Example' names Org.Example twice, and a diagnostic row reports it, which both
+// terms keep, not A.
+func TestCoordinateConstraintLabelsWithTheValueEveryTermNames(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "Org.Example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
+	cacheFile(t, home, "Org.Example", "lib", "1.0", strippedSHA1, "bad name.jar")
+	rows := run(t, roster(map[string]string{"alice": home}), equals(map[string][]string{
+		"group_id": {"A", "Org.Example", "Org.Example"}}))
+	var kept []string
+	for _, r := range rows {
+		if r["group_id"] == "Org.Example" {
+			kept = append(kept, r["file_name"]+" "+r["scan_complete"]+" "+r["warning"])
+		}
+	}
+	want := []string{"lib-1.0.jar 0 ", " 0 " + cacheFolder + ": " + warnSentences[warnEntriesDropped] + " [count=1]"}
+	if !slices.Equal(kept, want) {
+		t.Errorf("rows SQLite keeps = %q, want %q", kept, want)
 	}
 }
 
