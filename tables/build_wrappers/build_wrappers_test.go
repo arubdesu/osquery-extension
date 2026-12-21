@@ -1318,6 +1318,30 @@ func TestMavenConf(t *testing.T) {
 	}
 }
 
+// TestMavenCoreJarInTheReadCap: the maven-core jar and its build.properties count in the read cap
+// for a distribution's version, with bin/m2.conf and the other class path files, so a cap one byte
+// short of all of them leaves the version unreported.
+func TestMavenCoreJarInTheReadCap(t *testing.T) {
+	home := ".m2/wrapper/dists/apache-maven-3.9.6-bin/1a1a1a1a/"
+	build := "version=3.9.6\n"
+	core := jarWith(t, mavenBuildEntry, build)
+	layout := map[string]string{
+		home + "apache-maven-3.9.6-bin.zip":                              "zip",
+		home + "apache-maven-3.9.6/lib/maven-core-3.9.6.jar":             core,
+		home + "apache-maven-3.9.6/conf/logging/simplelogger.properties": "org.slf4j.simpleLogger.defaultLogLevel=info\n",
+		home + "apache-maven-3.9.6/bin/m2.conf":                          stockM2Conf,
+	}
+	saved := maxClassPathBytes
+	t.Cleanup(func() { maxClassPathBytes = saved })
+	all := int64(len(core) + len(build) + len(stockM2Conf))
+	for limit, want := range map[int64]string{all: "1a1a1a1a 3.9.6 1", all - 1: "1a1a1a1a  0"} {
+		maxClassPathBytes = limit
+		if got, _ := homeRows(t, layout, "distribution_hash", "distribution_version", "scan_complete"); strings.Join(got, "\n") != want {
+			t.Errorf("cap %d of %d: rows = %q, want %q", limit, all, strings.Join(got, "\n"), want)
+		}
+	}
+}
+
 // TestMavenCoreJarOtherNames: Maven loads every lib/*.jar whatever its name, so with no
 // maven-core-<version>.jar a jar of another name can hold the build.properties Maven reports.
 // maven-core-.jar is a maven-core jar whose name states no version, so it differs from the version

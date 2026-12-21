@@ -252,7 +252,10 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.undecided = true
 		return content
 	}
-	build, found, read := scan.jarEntry(filepath.Join(distRel, "lib"), jars[0], mavenBuildEntry)
+	// The maven-core jar and its build.properties are taken from the distribution's read budget,
+	// maxClassPathBytes, before the rest of the class path is read.
+	build, size, found, read := scan.jarEntryWithin(filepath.Join(distRel, "lib"), jars[0], mavenBuildEntry,
+		min(maxJarSize, maxClassPathBytes))
 	if !read || !found {
 		content.undecided = true
 		return content
@@ -272,7 +275,7 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 		content.differs = true
 		return content
 	}
-	if !scan.mavenClassPathClear(distRel, names, jars[0]) {
+	if !scan.mavenClassPathClear(distRel, names, jars[0], maxClassPathBytes-size-int64(len(build))) {
 		content.undecided = true
 		return content
 	}
@@ -287,8 +290,10 @@ func (scan *folderScan) mavenContent(distRel, inner string) distributionContent 
 var mavenExtDirs = []string{filepath.Join("lib", "ext", "redisson"), filepath.Join("lib", "ext", "hazelcast"),
 	filepath.Join("lib", "ext")}
 
-// maxClassPathBytes caps the jars mavenClassPathClear reads for one distribution, about six times
-// the lib of a stock Maven 3.9 distribution. A variable so tests can lower it.
+// maxClassPathBytes caps what is read for one Maven distribution's version: the maven-core jar and
+// its build.properties, then bin/m2.conf and the class path jars and manifests mavenClassPathClear
+// reads, about six times the lib of a stock Maven 3.9 distribution. A variable so tests can lower
+// it.
 var maxClassPathBytes int64 = 64 << 20
 
 // mavenLauncherPrefix starts the name of the launcher jar in boot that each Maven runner puts on
@@ -345,7 +350,7 @@ func (scan *folderScan) mavenStatesNoVersion(distRel string, libNames []string) 
 	if scan.stopped || unsure {
 		return false
 	}
-	return !found || scan.mavenClassPathClear(distRel, libNames, "")
+	return !found || scan.mavenClassPathClear(distRel, libNames, "", maxClassPathBytes)
 }
 
 // classworldsLinesAre reports whether the lines ConfigurationParser.parse at
@@ -390,11 +395,10 @@ func classworldsLinesAre(raw []byte, want []string) bool {
 // no class path entries (jarAddsClassPath). conf/logging must be a directory with no such file,
 // compared in any case, as a regular file there is loaded as a jar and a case-insensitive
 // filesystem finds the file in any case. Every other *.jar must be such a jar as well. A listing
-// that fails or is cut short, a jar it cannot read, and reading more than maxClassPathBytes of
-// m2.conf, jars and manifests leave the version undecided, and so does a stop, which the query is
-// checked for before each listing.
-func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string) bool {
-	budget := maxClassPathBytes
+// that fails or is cut short, a jar it cannot read, and reading more than budget, what is left of
+// maxClassPathBytes, of m2.conf, jars and manifests leave the version undecided, and so does a
+// stop, which the query is checked for before each listing.
+func (scan *folderScan) mavenClassPathClear(distRel string, libNames []string, core string, budget int64) bool {
 	if !scan.mavenConfStock(distRel, &budget) {
 		return false
 	}
