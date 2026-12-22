@@ -51,13 +51,13 @@ In each recorded project the table reads `.terraform.lock.hcl` at the project ro
 | `provider_name` | the provider type in the address, such as `aws` |
 | `version` | the version the lock selected |
 | `constraints` | the version constraints the lock satisfied, such as `~> 5.0` or `>= 4.0.0, < 6.0.0`; empty when the lock records none |
-| `hashes_recorded` | `1` when the lock has a `hashes` attribute that is a list with at least one entry, whether or not an entry could be used, or that is not a list at all; `0` when it has none, or an empty list |
-| `hash_count` | the number of entries in the form Terraform writes, `zh:` and 64 lowercase hex digits or `h1:` and the base64 encoding of a SHA-256 digest |
-| `hashes` | those entries in file order, separated by commas |
 | `project_path` | the absolute path of the project directory; empty on a warning row about the user rather than one project |
 | `user` | the account name, as osquery's `users` table reports it: the account whose recorded projects led to the row, and the column a `user` constraint narrows the scan by |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)` (see "Joining with `users`"); on Windows it is only the last part of the SID, which two accounts can share |
 | `user_id` | the whole SID on Windows, where `uid` is only its last part, and the uid on macOS and Linux; empty when it is in neither form |
+| `hashes_recorded` | `1` when the lock has a `hashes` attribute that is a list with at least one entry, whether or not an entry could be used, or that is not a list at all; `0` when it has none, or an empty list |
+| `hash_count` | the number of entries in the form Terraform writes, `zh:` and 64 lowercase hex digits or `h1:` and the base64 encoding of a SHA-256 digest |
+| `hashes` | those entries in file order, separated by commas |
 | `scan_complete` | `1` (yes) when the project's lock file was read in full with nothing left out; `0` (no) otherwise, and on every diagnostic row |
 | `warning` | empty on a provider row; on a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply (`count=`, `limit=`, `line=`, `reason=` or `source=`), and prefixed with `.terraform.lock.hcl:` and a space when the problem is in the lock file, so `warning LIKE '.terraform.lock.hcl:%'` selects them |
 

@@ -36,8 +36,9 @@ import (
 )
 
 // TerraformProvidersColumns returns the table schema. The columns run in the order go_modules
-// uses: the provider, the project and user it was found for, what the lock file records for it,
-// and whether the project's listing is complete.
+// uses: the provider, its version and the constraints the lock satisfied, the project and user it
+// was found for, the hashes the lock file records for it, and whether the project's listing is
+// complete.
 //
 // The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
 // osquery from indexing every other column, as --extensions_default_index does one with no
@@ -55,12 +56,6 @@ func TerraformProvidersColumns() []table.ColumnDefinition {
 		// records none.
 		table.TextColumn("version", table.OptimizedColumn()),
 		table.TextColumn("constraints", table.OptimizedColumn()),
-		// 1 when the lock has a hashes list with at least one entry. hash_count is the number of
-		// entries in the form Terraform writes, `zh:` and `h1:`, and hashes lists them separated
-		// by commas. recorded = 1 with a count of 0 is a list this table could not use.
-		table.IntegerColumn("hashes_recorded", table.OptimizedColumn()),
-		table.IntegerColumn("hash_count", table.OptimizedColumn()),
-		table.TextColumn("hashes", table.OptimizedColumn()),
 		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
 		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
 		table.TextColumn("project_path", table.IndexColumn()),
@@ -71,6 +66,12 @@ func TerraformProvidersColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id", table.OptimizedColumn()),
+		// 1 when the lock has a hashes list with at least one entry. hash_count is the number of
+		// entries in the form Terraform writes, `zh:` and `h1:`, and hashes lists them separated
+		// by commas. recorded = 1 with a count of 0 is a list this table could not use.
+		table.IntegerColumn("hashes_recorded", table.OptimizedColumn()),
+		table.IntegerColumn("hash_count", table.OptimizedColumn()),
+		table.TextColumn("hashes", table.OptimizedColumn()),
 		// 1 when the project's lock file was read in full. 0 on every diagnostic row.
 		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
 		table.TextColumn("warning", table.OptimizedColumn()),
