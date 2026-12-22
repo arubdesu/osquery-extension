@@ -59,7 +59,6 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | --- | --- | --- | --- |
 | `name` | TEXT | all | the package name from a store path's name on a profile row, as `nix profile list` derives it (the name ends at the first `-` not followed by a letter), the profile's name on a generation row, and the input's name on a lockfile row |
 | `version` | TEXT | profile, generation | the rest of the store path's name |
-| `source` | TEXT | all | `profile`, `generation` or `lockfile` |
 | `profile` | TEXT | profile, generation | the name of the profile's link in its profiles directory, so the rows of two profiles in one directory can be told apart and a package row joined to its generation row |
 | `element_name` | TEXT | profile | the element's key in a version 3 manifest. An empty key is left out and counted in `values_dropped` |
 | `attr_path` | TEXT | profile, lockfile | the element's `attrPath`, or the input's path from the root with its names joined by `/` |
@@ -70,13 +69,15 @@ The store database `/nix/var/nix/db/db.sqlite` is Nix's own record of every vali
 | `input_type` | TEXT | profile, lockfile | the fetcher type: `github`, `gitlab`, `sourcehut`, `git`, `hg`, `tarball`, `file` or `path` |
 | `source_host` | TEXT | profile, lockfile | the host the input is fetched from, never the URL, and the default host Nix uses for a `github`, `gitlab` or `sourcehut` input that names none |
 | `repo` | TEXT | profile, lockfile | `owner/repo` on a forge, left out and counted in `values_dropped` when either is empty |
-| `rev`, `ref`, `nar_hash`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records; `ref` is the original's when the locked input has none, and a ref or NAR hash that contains a credential format is left out of a listed row and counted in `values_dropped`, with no other ref reported in its place |
+| `rev`, `ref`, `last_modified` | TEXT, BIGINT | profile, lockfile | what the lock records. `ref` is the original's when the locked input has none, and a ref that contains a credential format is left out of a listed row and counted in `values_dropped`, with no other ref reported in its place |
 | `relationship` | TEXT | lockfile | `direct` for an input the root node names, `indirect` otherwise |
 | `is_flake` | INTEGER | lockfile | `0` for an input with `flake = false` |
+| `source` | TEXT | all | `profile`, `generation` or `lockfile` |
 | `source_file` | TEXT | profile, lockfile | `manifest.json` or `flake.lock` |
 | `format_version` | INTEGER | profile, lockfile | the version the file declares |
 | `project_path` | TEXT | all | the project on a lockfile row, and the profiles directory on a profile or generation row |
 | `user`, `uid`, `user_id` | TEXT, BIGINT, TEXT | home and per-user rows | the account, as osquery's `users` table reports it |
+| `nar_hash` | TEXT | profile, lockfile | the NAR hash the lock records, left out of a listed row and counted in `values_dropped` when it contains a credential format |
 | `scan_complete` | INTEGER | all | `1` when the row's own file, or its own links, were read in full with nothing left out, and `0` on every warning row |
 | `warning` | TEXT | warning rows | a fixed sentence, prefixed with the file it is about |
 

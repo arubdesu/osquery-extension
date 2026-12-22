@@ -32,7 +32,10 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
-// NixPackagesColumns returns the table schema.
+// NixPackagesColumns returns the table schema. The columns run in the order go_modules uses: the
+// package or input, the profile and element it is in, what the manifest or lock records for it
+// and where it is fetched from, the kind of record and the file it comes from, the project and
+// user it was found for, the NAR hash the lock records, and whether the listing is complete.
 func NixPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The package name and version from a store path's name, as `nix profile list` derives
@@ -40,8 +43,6 @@ func NixPackagesColumns() []table.ColumnDefinition {
 		// is the input's, and its version is empty.
 		table.TextColumn("name"),
 		table.TextColumn("version"),
-		// profile, generation or lockfile.
-		table.TextColumn("source"),
 		// The profile a profile or generation row belongs to, as its link in the profiles
 		// directory is named.
 		table.TextColumn("profile"),
@@ -66,12 +67,13 @@ func NixPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("repo"),
 		table.TextColumn("rev"),
 		table.TextColumn("ref"),
-		table.TextColumn("nar_hash"),
 		table.BigIntColumn("last_modified"),
 		// direct for an input the root names, indirect otherwise, and 0 for an input with
 		// `flake = false`, on lockfile rows.
 		table.TextColumn("relationship"),
 		table.IntegerColumn("is_flake"),
+		// profile, generation or lockfile.
+		table.TextColumn("source"),
 		// flake.lock or manifest.json, and the version it declares.
 		table.TextColumn("source_file"),
 		table.IntegerColumn("format_version"),
@@ -83,6 +85,8 @@ func NixPackagesColumns() []table.ColumnDefinition {
 		// and is not indexed, as in js_packages.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		table.TextColumn("user_id"),
+		// The narHash the lock records for the flake an element or input comes from.
+		table.TextColumn("nar_hash"),
 		// 1 when the row's own file, or its own links, were read in full with nothing left out.
 		// 0 on every diagnostic row.
 		table.IntegerColumn("scan_complete"),
