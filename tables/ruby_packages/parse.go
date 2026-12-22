@@ -508,7 +508,7 @@ func (option *sparseOption) add(value string) {
 // refused reports whether Source::Git#normalize_sparse_checkout raises for the option: it reads
 // nothing for none or a single false, and raises unless every value is a nonempty string.
 func (option sparseOption) refused() bool {
-	return option.count > 0 && !(option.count == 1 && option.singleFalse) && option.bad
+	return option.count > 0 && (option.count != 1 || !option.singleFalse) && option.bad
 }
 
 // rootPathOption is a PATH section's root_path option as parse_source collects it, without its
@@ -536,7 +536,7 @@ func (option *rootPathOption) add(value string) {
 // set reports whether Source::Path uses the option, which `options["root_path"] || root` does
 // unless there is none or a single false.
 func (option rootPathOption) set() bool {
-	return option.count > 0 && !(option.count == 1 && option.singleFalse)
+	return option.count > 0 && (option.count != 1 || !option.singleFalse)
 }
 
 // refused reports whether File.expand_path raises for the option as its directory: an Array, true
