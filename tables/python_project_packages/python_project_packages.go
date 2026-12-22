@@ -40,11 +40,11 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
-// PythonProjectPackagesColumns returns the table schema. The columns run in the order js_packages
-// uses: the package, how the lock file records the project's dependence on it, the kind of record
-// and the file it comes from, where it is fetched from, what the lock file records to verify it,
-// the project and user it was found for, and whether the project's listing is complete. The kinds
-// of files it records follow where it is fetched from.
+// PythonProjectPackagesColumns returns the table schema. The columns run in the order go_modules
+// uses: the package, how the lock file records the project's dependence on it, where it is
+// fetched from and the kinds of files it records, the kind of record and the file it comes from,
+// the project and user it was found for, what the lock file records to verify it, and whether the
+// project's listing is complete.
 func PythonProjectPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The name as the lock file writes it, not normalized, and the version it pins.
@@ -59,12 +59,6 @@ func PythonProjectPackagesColumns() []table.ColumnDefinition {
 		// The dependency groups or categories the file assigns the package to, as written,
 		// separated by commas.
 		table.TextColumn("dependency_groups"),
-		// What the row's package record comes from: lockfile on every package row, empty on a
-		// diagnostic row.
-		table.TextColumn("source"),
-		// The lock file the row came from, and the format version it declares.
-		table.TextColumn("source_file"),
-		table.TextColumn("lockfile_version"),
 		// remote (an index or an http or https URL), git or local, and the host the file fetches
 		// the package from when it records one.
 		table.TextColumn("resolved_kind"),
@@ -75,12 +69,12 @@ func PythonProjectPackagesColumns() []table.ColumnDefinition {
 		// (built where no recorded wheel matches the platform), or empty for a package not from a
 		// registry, where the file does not say, or where the value was withheld.
 		table.TextColumn("artifact_kinds"),
-		// 1 when the file has a hash for any of the package's files. hash_count is the number in
-		// the form `<algorithm>:<hex digest>`, and hashes lists them separated by commas.
-		// recorded = 1 with a count of 0 is a list this table could not use.
-		table.IntegerColumn("hashes_recorded"),
-		table.IntegerColumn("hash_count"),
-		table.TextColumn("hashes"),
+		// What the row's package record comes from: lockfile on every package row, empty on a
+		// diagnostic row.
+		table.TextColumn("source"),
+		// The lock file the row came from, and the format version it declares.
+		table.TextColumn("source_file"),
+		table.TextColumn("lockfile_version"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -92,6 +86,12 @@ func PythonProjectPackagesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// 1 when the file has a hash for any of the package's files. hash_count is the number in
+		// the form `<algorithm>:<hex digest>`, and hashes lists them separated by commas.
+		// recorded = 1 with a count of 0 is a list this table could not use.
+		table.IntegerColumn("hashes_recorded"),
+		table.IntegerColumn("hash_count"),
+		table.TextColumn("hashes"),
 		// 1 when the lock file the row comes from was read in full with nothing left out, such as
 		// an entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. The project's other lock files do not affect it. 0 on every diagnostic row.
