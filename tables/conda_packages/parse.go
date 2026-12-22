@@ -261,8 +261,8 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 	// a bool (Field.validate and Entity.__init__ in conda/auxlib/entity.py at 26.11.0), and this
 	// table does not list it.
 	buildNumber := wanted["build_number"]
-	if jsonNull(buildNumber) || !(jsonIntegerRe.Match(buildNumber) ||
-		bytes.Equal(buildNumber, []byte("true")) || bytes.Equal(buildNumber, []byte("false"))) {
+	if jsonNull(buildNumber) || (!jsonIntegerRe.Match(buildNumber) &&
+		!bytes.Equal(buildNumber, []byte("true")) && !bytes.Equal(buildNumber, []byte("false"))) {
 		return parsedRecord{outcome: recordUnparsed}
 	}
 	// conda list builds a PrefixRecord from every record of the environment, so a record with a
@@ -1384,7 +1384,7 @@ func parseHistory(data []byte) historyResult {
 	for dist, last := range mentions {
 		// A dist whose last revision has a `-` and a `+` line about it is counted as ambiguous
 		// whichever line comes last.
-		if !(last.linked || last.duplicate) || last.revision < wholeState {
+		if (!last.linked && !last.duplicate) || last.revision < wholeState {
 			continue
 		}
 		tool := ""
@@ -1551,21 +1551,10 @@ func revisionTool(cmd, version string) string {
 	return found
 }
 
-// programTool is the tool a program path names: its last path component, without `.exe` or
+// programToolAt is the tool the program path cmd[:end] names, whose last two path separators are
+// at last and previous, or -1 where there is none: its last path component, without `.exe` or
 // `-script.py`, when that is conda, mamba or micromamba. `python -m conda` makes argv[0] the
 // module's `conda/__main__.py`, and its directory then names the tool.
-func programTool(program string) string {
-	last, previous := -1, -1
-	for index := 0; index < len(program); index++ {
-		if program[index] == '/' || program[index] == '\\' {
-			previous, last = last, index
-		}
-	}
-	return programToolAt(program, len(program), last, previous)
-}
-
-// programToolAt is programTool for the program cmd[:end], whose last two path separators are at
-// last and previous, or -1 where there is none.
 func programToolAt(cmd string, end, last, previous int) string {
 	component := cmd[last+1 : end]
 	if component == "__main__.py" && last >= 0 {
