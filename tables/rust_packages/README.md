@@ -204,30 +204,30 @@ The extracted copy is what Cargo last extracted, not a verification of it. Cargo
 | `version` | TEXT | The version the lock file pins, a semantic version |
 | `relationship` | TEXT | On a lock file row, `direct_root` when the root package declares the package, `direct_workspace` when only another workspace member does, and `indirect` otherwise (see "How the manifests are read"). Empty when the manifests do not establish it, and on an installed row |
 | `dependency_type` | TEXT | For a package a workspace member declares, `prod`, `optional`, `build` or `dev`, from the manifest tables that declare it, the first of these when there are several. Empty for an `indirect` package, on an installed row, and when the manifests do not establish it |
-| `source` | TEXT | `lockfile` for a package a project's `Cargo.lock` pins, `installed` for a package a home's `.crates.toml` lists, empty on a diagnostic row |
-| `source_file` | TEXT | `Cargo.lock` or `.crates.toml` on a package row, and empty on a warning row, whose sentence starts with the file it is about |
-| `lockfile_version` | TEXT | `1`, `2`, `3` or `4`: the format Cargo reads the file as, empty when it depends on the workspace, and on an installed row |
 | `resolved_kind` | TEXT | `remote` for a registry, `git` for a git repository, `local` for a package on this disk or a registry on this disk |
 | `resolved_host` | TEXT | The host of the registry index or git repository, with a port when the URL has one. Empty for a `local` package and for a URL outside the allowlist |
 | `runs_at_build` | INTEGER | On a lock file row of a crates.io package, `1` when its extracted `Cargo.toml` in the home's `.cargo` gives it a build script or makes it a proc-macro library, code Cargo runs on this computer while it builds the project, `0` when it gives neither, and NULL when no such manifest was extracted, a copy could not be read, is outside the subset of the form `cargo package` writes that the table decides, or names a build script file that is not there, or the two copies Cargo may build differ (see "Code that runs at build"). NULL on every other row |
-| `checksum_recorded` | INTEGER | `1` when the file has a checksum Cargo keeps for the package, `0` when it has none, as for a package from git or on this disk, and NULL when whether Cargo keeps one depends on the workspace or on which of several records of one package it reads, and on every installed row, as the install record has no checksum |
-| `checksum` | TEXT | The SHA-256 digest of the package's `.crate` file in lowercase hexadecimal, as Cargo writes it. `checksum_recorded = 1` with no checksum is a value this table does not report, which a `values_dropped` row also counts |
 | `binaries` | TEXT | On an installed row, the executables `.crates.toml` records the install put in the install root's `bin` folder, with the platform's suffix such as `.exe`, sorted and joined by commas. Empty when which list Cargo reads is not established, and on a lock file row |
 | `install_profile` | TEXT | On an installed row, the profile `.crates2.json` records for the package's latest install, such as `release` or `debug`, which may not be the one every listed executable was built with (see step 8 of "How the install record is read"). Empty when `.crates2.json` has no record Cargo keeps for the package, or only the defaults Cargo writes for a package whose build it did not record, and on a lock file row |
 | `install_target` | TEXT | The target triple `.crates2.json` records, empty when it records none, as for a package installed before Cargo recorded it |
 | `install_features` | TEXT | The features named with `--features` that `.crates2.json` records, sorted and joined by commas |
 | `install_all_features` | INTEGER | `1` when `.crates2.json` records `--all-features`, `0` when it records that it was not given, NULL when there is no record |
 | `install_no_default_features` | INTEGER | `1` when `.crates2.json` records `--no-default-features`, `0` when it records that it was not given, NULL when there is no record |
+| `source` | TEXT | `lockfile` for a package a project's `Cargo.lock` pins, `installed` for a package a home's `.crates.toml` lists, empty on a diagnostic row |
+| `source_file` | TEXT | `Cargo.lock` or `.crates.toml` on a package row, and empty on a warning row, whose sentence starts with the file it is about |
+| `lockfile_version` | TEXT | `1`, `2`, `3` or `4`: the format Cargo reads the file as, empty when it depends on the workspace, and on an installed row |
 | `project_path` | TEXT | The project's directory, or the home's `.cargo` on an installed row (see "What reaches a column") |
 | `user` | TEXT | The account the project was found for |
 | `uid` | BIGINT | The account's uid, matching core osquery's per-user tables. On Windows the last part of the SID |
 | `user_id` | TEXT | The whole SID on Windows, the uid on macOS and Linux |
+| `checksum_recorded` | INTEGER | `1` when the file has a checksum Cargo keeps for the package, `0` when it has none, as for a package from git or on this disk, and NULL when whether Cargo keeps one depends on the workspace or on which of several records of one package it reads, and on every installed row, as the install record has no checksum |
+| `checksum` | TEXT | The SHA-256 digest of the package's `.crate` file in lowercase hexadecimal, as Cargo writes it. `checksum_recorded = 1` with no checksum is a value this table does not report, which a `values_dropped` row also counts |
 | `scan_complete` | INTEGER | `1` when the row's lock file or install record was read in full with nothing left out, the project's manifests and the extracted manifests the row needs left nothing unresolved or unread, and the scan of its project was not stopped partway, `0` otherwise and on every diagnostic row |
 | `warning` | TEXT | Empty on a package row. A diagnostic sentence on a warning row (see "Warning codes") |
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the package a hunt filters on, its version, how the project depends on it and of which kind, the kind of record and the file it comes from, where it is fetched from, whether it runs code at build, what the lock file records to verify it, what an install put on disk and how it was built, the project and user it was found for, and whether the project's listing is complete.
+The columns run in the order `go_modules` uses: the package a hunt filters on, its version, how the project depends on it and of which kind, where it is fetched from, whether it runs code at build, what an install put on disk and how it was built, the kind of record and the file it comes from, the project and user it was found for, what the lock file records to verify it, and whether the project's listing is complete.
 
 ### What `scan_complete` means
 

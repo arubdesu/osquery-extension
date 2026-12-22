@@ -42,10 +42,11 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
-// RustPackagesColumns returns the table schema. The columns run in the order js_packages uses:
-// the package, how the lock file records the project's dependence on it, the kind of record and
-// the file it comes from, where it is fetched from, what the lock file records to verify it, the
-// project and user it was found for, and whether the project's listing is complete.
+// RustPackagesColumns returns the table schema. The columns run in the order go_modules uses:
+// the package, how the lock file records the project's dependence on it, where it is fetched
+// from, whether it runs code at build, what an install put on disk and how it was built, the kind
+// of record and the file it comes from, the project and user it was found for, what the lock file
+// records to verify it, and whether the project's listing is complete.
 func RustPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The name as the lock file writes it, and the version it pins.
@@ -59,14 +60,6 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// manifest tables that declare it, the first of these when there are several. Empty for an
 		// indirect package and when the manifests do not establish it.
 		table.TextColumn("dependency_type"),
-		// What the row's package record comes from: lockfile for a project's Cargo.lock, installed
-		// for a package .crates.toml in a home's .cargo lists, empty on a diagnostic row.
-		table.TextColumn("source"),
-		// The lock file the row came from, and the format version Cargo reads it as: 3 or 4 as
-		// the file declares, 1 or 2 for a file with no version, empty when which of the two Cargo
-		// reads depends on the workspace.
-		table.TextColumn("source_file"),
-		table.TextColumn("lockfile_version"),
 		// remote (a registry), git or local (a package on this disk, or a registry on this disk),
 		// and the host of the registry index or git repository when the file records one.
 		table.TextColumn("resolved_kind"),
@@ -76,12 +69,6 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// runs on this computer while it builds the project, 0 when it gives neither, and NULL when
 		// no such manifest was read or it does not establish either. NULL on every other row.
 		table.IntegerColumn("runs_at_build"),
-		// 1 when the file has a checksum Cargo keeps for the package, 0 when it has none, and NULL
-		// when whether Cargo keeps one depends on the workspace. checksum is the SHA-256 digest of
-		// the package's .crate file in lowercase hexadecimal. recorded = 1 with no checksum is a
-		// value this table could not use.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
 		// On an installed row: the executables .crates.toml records the install put in the install
 		// root's bin folder, sorted and joined by commas, empty when which list Cargo reads is not
 		// established. Then how .crates2.json records the package was built: the profile, the
@@ -95,6 +82,14 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("install_features"),
 		table.IntegerColumn("install_all_features"),
 		table.IntegerColumn("install_no_default_features"),
+		// What the row's package record comes from: lockfile for a project's Cargo.lock, installed
+		// for a package .crates.toml in a home's .cargo lists, empty on a diagnostic row.
+		table.TextColumn("source"),
+		// The lock file the row came from, and the format version Cargo reads it as: 3 or 4 as
+		// the file declares, 1 or 2 for a file with no version, empty when which of the two Cargo
+		// reads depends on the workspace.
+		table.TextColumn("source_file"),
+		table.TextColumn("lockfile_version"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -106,6 +101,12 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// 1 when the file has a checksum Cargo keeps for the package, 0 when it has none, and NULL
+		// when whether Cargo keeps one depends on the workspace. checksum is the SHA-256 digest of
+		// the package's .crate file in lowercase hexadecimal. recorded = 1 with no checksum is a
+		// value this table could not use.
+		table.IntegerColumn("checksum_recorded"),
+		table.TextColumn("checksum"),
 		// 1 when the lock file the row comes from was read in full with nothing left out, such as
 		// an entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. 0 on every diagnostic row.
