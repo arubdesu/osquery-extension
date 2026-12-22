@@ -73,7 +73,8 @@ func TestParseLockMalformed(t *testing.T) {
 		"bad hash":         lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
 		"null hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
 		"repeated key":     lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "not found", "https://r/modules/a/1/MODULE.bazel": "not found"`, ""),
-		"hashes not map":   `{"lockFileVersion": 11, "registryFileHashes": []}`,
+		"hashes not map":   `{"lockFileVersion": 11, "registryFileHashes": "x"}`,
+		"yanked not map":   `{"lockFileVersion": 11, "selectedYankedVersions": true}`,
 		"yanked no @":      lockWith("11", "", `"a": "x"`),
 		"yanked bad":       lockWith("11", "", `"a@1..0": "x"`),
 		"yanked repeated":  lockWith("11", "", `"<root>": "x", "@_": "y"`),
@@ -81,6 +82,27 @@ func TestParseLockMalformed(t *testing.T) {
 		"yanked object":    lockWith("11", "", `"a@1.0": {}`),
 	} {
 		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockArrayMapsNotModeled: registryFileHashes or selectedYankedVersions written as an
+// array, which Gson's map adapter reads as [key, value] pairs and Bazel never writes, lists
+// nothing, with bazel_lockfile_not_modeled.
+func TestParseLockArrayMapsNotModeled(t *testing.T) {
+	source := `"https://r.example.com/modules/a/1.0/source.json": "not found"`
+	for name, text := range map[string]string{
+		"hashes pairs": `{"lockFileVersion": 28, "registryFileHashes": [` +
+			`["https://r.example.com/modules/a/1.0/source.json", "not found"]]}`,
+		"hashes empty": `{"lockFileVersion": 11, "registryFileHashes": []}`,
+		"yanked pairs": `{"lockFileVersion": 28, "registryFileHashes": {` + source +
+			`}, "selectedYankedVersions": [["a@1.0", "CVE"]]}`,
+		"yanked empty": `{"lockFileVersion": 28, "registryFileHashes": {` + source +
+			`}, "selectedYankedVersions": [ ]}`,
+	} {
+		result := parseLock([]byte(text))
+		if !result.NotModeled || result.Malformed || len(result.Entries) != 0 || result.Version == 0 {
 			t.Errorf("%s: %+v", name, result)
 		}
 	}

@@ -36,7 +36,9 @@ import (
 //   - selectedYankedVersions maps <name>@<version> to the reason a selected version was yanked,
 //     for versions the project allows. A key ModuleKey.fromString cannot parse fails the build.
 //   - A missing or null registryFileHashes, selectedYankedVersions, moduleExtensions, facts or
-//     factsVersions is an empty map.
+//     factsVersions is an empty map. Gson's map adapter also reads a map from an array of
+//     [key, value] arrays (MapTypeAdapterFactory.Adapter.read in Gson 2.9.0, which 7.2.0 pins,
+//     and 2.11.0, which 9.3.3 pins), which Bazel never writes and this table does not read.
 //
 // Strict JSON is required, as encoding/json reads it. Gson's lenient reader also accepts forms
 // Bazel never writes, such as comments, which this table reports as malformed.
@@ -249,12 +251,17 @@ type moduleKey struct{ registry, name, version string }
 type nameVersion struct{ name, version string }
 
 // readRegistryHashes reads registryFileHashes into one entry per module version, and reports
-// false for a value Bazel refuses. An absent member lists nothing. A JSON number, which Gson's
-// nextString reads as its text, sets NotModeled and reports false.
+// false for a value Bazel refuses. An absent member lists nothing. An array, which Gson's map
+// adapter reads as [key, value] pairs, and a JSON number for a hash, which Gson's nextString reads
+// as its text, set NotModeled and report false.
 func readRegistryHashes(raw json.RawMessage, result *lockResult) (map[moduleKey]*moduleEntry, bool) {
 	modules := map[moduleKey]*moduleEntry{}
 	if raw == nil {
 		return modules, true
+	}
+	if jsonArray(raw) {
+		result.NotModeled = true
+		return modules, false
 	}
 	records := 0
 	ok := forEachMember(raw, func(key string, value json.RawMessage) bool {
@@ -480,11 +487,16 @@ func validHost(host string) bool {
 // refuse, sets NotModeled. Two version 11 keys that differ only in a build part, which Bazel 7.2 reads as two and 7.3 as one, set NotModeled. A key with a second @, which
 // fromString ignores past it, is counted in values_dropped and leaves yanked undecided. A number,
 // which Gson's nextString reads as its text, or a boolean, which Gson's own String adapter reads as
-// text in Bazel 8.6.0 and earlier, which register no other, sets NotModeled and reports false.
+// text in Bazel 8.6.0 and earlier, which register no other, sets NotModeled and reports false, and
+// so does an array in place of the object, which Gson's map adapter reads as [key, value] pairs.
 func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct{}, bool, bool) {
 	yanked := map[nameVersion]struct{}{}
 	if raw == nil {
 		return yanked, true, true
+	}
+	if jsonArray(raw) {
+		result.NotModeled = true
+		return yanked, false, false
 	}
 	// built holds the module versions read from a version 11 key with a build part.
 	built := map[nameVersion]struct{}{}
@@ -554,6 +566,12 @@ func readYanked(raw json.RawMessage, result *lockResult) (map[nameVersion]struct
 		return true
 	})
 	return yanked, known, ok
+}
+
+// jsonArray reports whether raw, a valid JSON value, is an array.
+func jsonArray(raw json.RawMessage) bool {
+	trimmed := bytes.TrimLeft(raw, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '['
 }
 
 // jsonNumber reports whether value, a valid JSON value, is a number.
