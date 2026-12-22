@@ -39,10 +39,12 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
-// RubyPackagesColumns returns the table schema. The columns run in the order js_packages uses:
-// the gem, how the lockfile records the project's dependence on it, the kind of record and the
-// file it comes from, where it is fetched from, what the lockfile records to verify it, the
-// project and user it was found for, and whether the file's listing is complete.
+// RubyPackagesColumns returns the table schema. The columns run in the order go_modules uses:
+// the gem, how the lockfile records the project's dependence on it, where it is fetched from,
+// whether its native extension was built and whether it has one, the kind of record, the file and
+// gem directory it comes from and the Bundler version the lockfile records, the project and user
+// it was found for, what the lockfile records to verify it, and whether the file's listing is
+// complete.
 func RubyPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name"),
@@ -55,29 +57,11 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// a gem from a PATH section declares it, indirect when the file has DEPENDENCIES and it is
 		// neither, and empty when the file has none or a cap leaves it unknown.
 		table.TextColumn("relationship"),
-		// lockfile for a gem a lockfile pins, installed for one a gem directory has, and empty on a
-		// diagnostic row.
-		table.TextColumn("source"),
-		// The lockfile the row came from, or for an installed gem specifications or
-		// specifications/default, the directory of the gem directory its specification is in, and
-		// the gem directory, empty on a lockfile row.
-		table.TextColumn("source_file"),
-		table.TextColumn("gem_dir"),
-		// The Bundler version the lockfile's BUNDLED WITH section records.
-		table.TextColumn("bundler_version"),
 		// remote for a GEM section with http or https servers, git, local for a PATH section or a
 		// file gem server, or plugin for a PLUGIN SOURCE section, and the host of a GEM section's
 		// one server or a GIT section's repository when it is in the URL allowlist.
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
-		// 1 when the lockfile's CHECKSUMS section records a checksum for the gem, or for a
-		// content-addressed gem with none there each of its CONTENT ADDRESSES lines does, 0 when
-		// it has a CHECKSUMS section that records none, as for a gem from git or a path, and NULL
-		// when the file has no CHECKSUMS section, which Bundler before 2.5 never writes, or only
-		// some of a gem's content addresses have one. checksum is the sha256 checksum as
-		// `sha256=<hex>`.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
 		// On an installed row, 1 when the gem lists native extensions and RubyGems' build marker,
 		// gem.build_complete, is in the gem directory's extensions for it, 0 when it lists some and
 		// none is, and NULL when it lists none, is a default gem, or the marker could not be looked
@@ -88,6 +72,16 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		// when it names none. NULL on a lockfile row, as a lockfile does not record extensions:
 		// platform there tells the source gem, ruby, from a precompiled platform gem.
 		table.IntegerColumn("has_extensions"),
+		// lockfile for a gem a lockfile pins, installed for one a gem directory has, and empty on a
+		// diagnostic row.
+		table.TextColumn("source"),
+		// The lockfile the row came from, or for an installed gem specifications or
+		// specifications/default, the directory of the gem directory its specification is in, and
+		// the gem directory, empty on a lockfile row.
+		table.TextColumn("source_file"),
+		table.TextColumn("gem_dir"),
+		// The Bundler version the lockfile's BUNDLED WITH section records.
+		table.TextColumn("bundler_version"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -97,6 +91,14 @@ func RubyPackagesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// 1 when the lockfile's CHECKSUMS section records a checksum for the gem, or for a
+		// content-addressed gem with none there each of its CONTENT ADDRESSES lines does, 0 when
+		// it has a CHECKSUMS section that records none, as for a gem from git or a path, and NULL
+		// when the file has no CHECKSUMS section, which Bundler before 2.5 never writes, or only
+		// some of a gem's content addresses have one. checksum is the sha256 checksum as
+		// `sha256=<hex>`.
+		table.IntegerColumn("checksum_recorded"),
+		table.TextColumn("checksum"),
 		// 1 when the lockfile the row comes from was read in full with nothing left out, Bundler
 		// run at the project root reads it, and the scan of its project was not stopped partway.
 		// 0 on every diagnostic row.

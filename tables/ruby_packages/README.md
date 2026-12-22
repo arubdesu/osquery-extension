@@ -196,26 +196,26 @@ A section's remote, in one of the forms in "Remote forms", is reported as a kind
 | `version` | TEXT | the version the lockfile pins, as Gem::Version#to_s writes it |
 | `platform` | TEXT | `ruby` for a gem with no platform, or the platform as Gem::Platform#to_s writes it, such as `arm64-darwin`, `x86_64-linux-gnu` or `java` |
 | `relationship` | TEXT | `direct_root` when the lockfile's `DEPENDENCIES` lists the gem, `direct_workspace` when only a gem from a PATH section declares it, `indirect` when the file has `DEPENDENCIES` and it is neither, and empty when the file has none or a cap leaves it unknown |
+| `resolved_kind` | TEXT | `remote` for a GEM section whose remotes are http or https, `git` for a GIT section, `local` for a PATH section or a GEM section with `file` remotes, `plugin` for a PLUGIN SOURCE section, and empty for a GEM section with remotes of mixed kinds or with none |
+| `resolved_host` | TEXT | the host, with a port when the URL names one, of a GEM section's one remote or a GIT section's remote, when it is in the URL allowlist. A GEM remote is read as Bundler normalizes it, with a `/` appended when it does not end with one (`Bundler::URINormalizer.normalize_suffix`), so `https://gems.example/team` and `https://gems.example/team/` are one remote |
+| `extension_built` | INTEGER | on an installed row, whether the gem's native extension was built in every extension directory it has (see "Native extensions"), NULL where those directories disagree or one could not be looked in, and NULL on a lockfile row |
+| `has_extensions` | INTEGER | on an installed row, `1` when the gem's stub line of extensions names at least one native extension and `0` when it names none, and NULL on a lockfile row, as a lockfile does not record extensions (see "Native extensions") |
 | `source` | TEXT | `lockfile` on a lockfile's gem row, `installed` on an installed gem's row, empty on a diagnostic row |
 | `source_file` | TEXT | `Gemfile.lock` or `gems.locked`, or for an installed gem `specifications` or `specifications/default` |
 | `gem_dir` | TEXT | the gem directory an installed gem is in, empty on a lockfile row, checked as `project_path` is for a directory in a home and against a path grammar for a system directory |
 | `bundler_version` | TEXT | the version the file's `BUNDLED WITH` records, empty when it has none |
-| `resolved_kind` | TEXT | `remote` for a GEM section whose remotes are http or https, `git` for a GIT section, `local` for a PATH section or a GEM section with `file` remotes, `plugin` for a PLUGIN SOURCE section, and empty for a GEM section with remotes of mixed kinds or with none |
-| `resolved_host` | TEXT | the host, with a port when the URL names one, of a GEM section's one remote or a GIT section's remote, when it is in the URL allowlist. A GEM remote is read as Bundler normalizes it, with a `/` appended when it does not end with one (`Bundler::URINormalizer.normalize_suffix`), so `https://gems.example/team` and `https://gems.example/team/` are one remote |
-| `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section, or for a content-addressed gem with none there each of its `CONTENT ADDRESSES` lines, records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes, or when the checksum cap in "Size caps" was reached and none was kept for the gem, since the record may be one past the cap, or a content-addressed gem's checksum is not reported in the plain case in "How a lockfile is read" |
-| `checksum` | TEXT | the sha256 checksum as `sha256=<hex>`, empty when none is recorded or it is not reported |
-| `extension_built` | INTEGER | on an installed row, whether the gem's native extension was built in every extension directory it has (see "Native extensions"), NULL where those directories disagree or one could not be looked in, and NULL on a lockfile row |
-| `has_extensions` | INTEGER | on an installed row, `1` when the gem's stub line of extensions names at least one native extension and `0` when it names none, and NULL on a lockfile row, as a lockfile does not record extensions (see "Native extensions") |
 | `project_path` | TEXT | the project directory, the gem directory for a gem directory in a home, and empty for a system gem directory |
 | `user` | TEXT | the account the project or gem directory was found for, empty for a system gem directory |
 | `uid` | BIGINT | the account's uid, or on Windows the last part of its SID |
 | `user_id` | TEXT | the whole SID on Windows, the uid on macOS and Linux |
+| `checksum_recorded` | INTEGER | `1` when the file's `CHECKSUMS` section, or for a content-addressed gem with none there each of its `CONTENT ADDRESSES` lines, records a checksum for the gem, `0` when it has a `CHECKSUMS` section that records none, as for a gem from git or a path, and NULL when the file has no `CHECKSUMS` section, which Bundler before 2.5 never writes, or when the checksum cap in "Size caps" was reached and none was kept for the gem, since the record may be one past the cap, or a content-addressed gem's checksum is not reported in the plain case in "How a lockfile is read" |
+| `checksum` | TEXT | the sha256 checksum as `sha256=<hex>`, empty when none is recorded or it is not reported |
 | `scan_complete` | INTEGER | see below |
 | `warning` | TEXT | a diagnostic sentence, empty on a gem row |
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, the kind of record, the file and gem directory it comes from, where it is fetched from, what the lockfile records to verify it, whether its native extension was built and whether it has one, the project and user it was found for, and whether the file's listing is complete.
+The columns run in the order `go_modules` uses: the gem a hunt filters on, its version and platform, how the lockfile records the project's dependence on it, where it is fetched from, whether its native extension was built and whether it has one, the kind of record, the file and gem directory it comes from and the Bundler version the lockfile records, the project and user it was found for, what the lockfile records to verify it, and whether the file's listing is complete.
 
 `checksum_recorded` and `checksum` tell an absent record from an unusable one. `0` and empty means the `CHECKSUMS` section records none for the gem. `1` and empty means a record exists and is not in a form this table reports, such as one of another algorithm, which is counted in a `values_dropped` row.
 
