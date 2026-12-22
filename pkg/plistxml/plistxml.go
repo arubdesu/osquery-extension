@@ -316,7 +316,7 @@ func (ps *parser) tag() (tag, error) {
 		return tag{}, errMalformed
 	case ps.data[at] != '>':
 		return tag{}, errUnsupported
-	case !elements[found.name] && !(found.end && found.name == "plist"):
+	case !elements[found.name] && (!found.end || found.name != "plist"):
 		return tag{}, errUnsupported
 	}
 	ps.at = at + 1

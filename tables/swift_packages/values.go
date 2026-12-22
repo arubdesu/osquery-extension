@@ -87,8 +87,8 @@ func checkVersion(version string) versionVerdict {
 		return versionNotReported
 	}
 	for _, char := range []byte(version) {
-		if char >= 0x80 || !(char == '.' || char == '-' || char == '+' || char >= '0' && char <= '9' ||
-			char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z') {
+		if char >= 0x80 || (char != '.' && char != '-' && char != '+' && (char < '0' || char > '9') &&
+			(char < 'a' || char > 'z') && (char < 'A' || char > 'Z')) {
 			return versionRefused
 		}
 	}
@@ -220,7 +220,7 @@ func validHost(host string) bool {
 	// A last label of digits, or `0x` and hexadecimal digits, makes the host an address.
 	last := labels[len(labels)-1]
 	if strings.Trim(last, "0123456789") != "" &&
-		!(strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "") {
+		(!strings.HasPrefix(last, "0x") || strings.Trim(last[2:], "0123456789abcdef") != "") {
 		return true
 	}
 	address, err := netip.ParseAddr(name)
