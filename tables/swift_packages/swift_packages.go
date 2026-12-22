@@ -39,9 +39,10 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
-// SwiftPackagesColumns returns the table schema. The columns run in the order js_packages uses:
-// the package, the kind of record and the file it comes from, where it is fetched from, its
-// artifact, the project and user it was found for, and whether the file's listing is complete.
+// SwiftPackagesColumns returns the table schema. The columns run in the order go_modules uses:
+// the package, its state, where it is fetched from, its artifact, the kind of record and the file
+// it comes from, the project and user it was found for, the artifact's checksum, and whether the
+// file's listing is complete.
 func SwiftPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// SwiftPM's identity for the package, as the file records it or, for a version 1 pin, as
@@ -54,9 +55,6 @@ func SwiftPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("version"),
 		table.TextColumn("branch"),
 		table.TextColumn("revision"),
-		// resolved for a Package.resolved pin, installed for a dependency the workspace state
-		// records, artifact for a binary artifact it records. Empty on a diagnostic row.
-		table.TextColumn("source"),
 		// On an installed row, how SwiftPM has the package: checkout, registry_download, local,
 		// edited or custom.
 		table.TextColumn("state"),
@@ -65,12 +63,14 @@ func SwiftPackagesColumns() []table.ColumnDefinition {
 		table.TextColumn("resolved_kind"),
 		table.TextColumn("resolved_host"),
 		// On an artifact row: the binary target's name, xcframework, artifacts_archive or unknown,
-		// the artifact bundle's types SwiftPM keeps joined by commas, such as executable, which a
-		// plugin runs at build, and the checksum the workspace state records.
+		// and the artifact bundle's types SwiftPM keeps joined by commas, such as executable, which
+		// a plugin runs at build.
 		table.TextColumn("artifact_target"),
 		table.TextColumn("artifact_kind"),
 		table.TextColumn("artifact_types"),
-		table.TextColumn("artifact_checksum"),
+		// resolved for a Package.resolved pin, installed for a dependency the workspace state
+		// records, artifact for a binary artifact it records. Empty on a diagnostic row.
+		table.TextColumn("source"),
 		// The file the row came from, relative to project_path, or, for a workspace state in
 		// DerivedData, to install_path, and the format version the file declares.
 		table.TextColumn("source_file"),
@@ -89,6 +89,8 @@ func SwiftPackagesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// On an artifact row, the checksum the workspace state records.
+		table.TextColumn("artifact_checksum"),
 		// 1 when the file the row comes from was read in full with nothing left out, such as an
 		// entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. 0 on every diagnostic row.

@@ -51,14 +51,13 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 | `version` | the version pinned, checked out or downloaded; empty when the record has none |
 | `branch` | the branch a pin or checkout follows; empty when it has none |
 | `revision` | the commit, 40 or 64 lowercase hex digits; empty when the record has none, as for a registry package |
-| `source` | `resolved`, `installed` or `artifact`; empty on a diagnostic row |
 | `state` | on an installed row: `checkout`, `registry_download`, `local` (a directory dependency), `edited` (`swift package edit`) or `custom` |
 | `resolved_kind` | `remote` (a git repository), `local` (a repository or directory on this disk) or `registry` |
 | `resolved_host` | the host of a remote location, with a port when it has one; never the URL, and empty for a registry package, because `Package.resolved` records no registry location |
 | `artifact_target` | on an artifact row, the binary target's name |
 | `artifact_kind` | on an artifact row: `xcframework`, `artifacts_archive` or `unknown`; empty when a version 5 path is outside the form read |
 | `artifact_types` | on an artifact row, the artifact bundle's types SwiftPM keeps, such as `executable`, joined by commas; empty, and counted in `values_dropped`, when more than 8 of the types are ones SwiftPM keeps, or a type is not ASCII, since SwiftPM matches types as Swift strings, which treat canonically equivalent Unicode forms as equal |
-| `artifact_checksum` | on an artifact row, the SHA-256 checksum the workspace state records, 64 lowercase hex digits |
+| `source` | `resolved`, `installed` or `artifact`; empty on a diagnostic row |
 | `source_file` | the file the row comes from: `Package.resolved` or `.build/workspace-state.json` relative to `project_path`, `*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` or `*.xcworkspace/xcshareddata/swiftpm/Package.resolved` relative to `project_path`, with `*` for the name the user chose, or `SourcePackages/workspace-state.json` relative to `install_path` |
 | `file_version` | the format version the file declares: 1, 2 or 3 for `Package.resolved`, 5, 6 or 7 for a workspace state |
 | `install_path` | on an installed or artifact row, the directory the workspace state is in: the project's `.build`, or the project's DerivedData directory |
@@ -66,12 +65,13 @@ Xcode is closed source and links SwiftPM's library for its package support, so i
 | `user` | the account name, as osquery's `users` table reports it |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`; on Windows it is only the last part of the SID |
 | `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
+| `artifact_checksum` | on an artifact row, the SHA-256 checksum the workspace state records, 64 lowercase hex digits |
 | `scan_complete` | `1` (yes) when the file the row comes from was read in full with nothing left out; `0` (no) otherwise, and on every diagnostic row |
 | `warning` | empty on a package row; on a diagnostic row, a fixed sentence for the kind of problem, followed in brackets by whichever details apply, and prefixed with the file's `source_file` name, a colon and a space when the problem is in one file |
 
 ### Column order
 
-The columns run in the order `js_packages` uses: the package, the kind of record and its state, where it is fetched from, its artifact, the file it comes from, the project and user it was found for, and whether the file's listing is complete.
+The columns run in the order `go_modules` uses: the package, its state, where it is fetched from, its artifact, the kind of record and the file it comes from, the project and user it was found for, the artifact's checksum, and whether the file's listing is complete.
 
 ### What `scan_complete` means
 

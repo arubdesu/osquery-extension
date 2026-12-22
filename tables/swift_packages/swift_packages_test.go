@@ -390,9 +390,9 @@ func TestExampleOutput(t *testing.T) {
 	dir := filepath.Join(home, filepath.FromSlash(derivedDataRel), "App-"+hash)
 	testutil.WriteFile(t, filepath.Join(dir, fileInfoPlist), infoPlist(t, filepath.Join(app, "App.xcodeproj")))
 	testutil.WriteFile(t, filepath.Join(dir, filepath.FromSlash(fileDerivedState)), derivedState)
-	columns := []string{"package_identity", "version", "revision", "source", "state",
-		"resolved_kind", "resolved_host", "artifact_types", "source_file", "install_path",
-		"project_path", "scan_complete"}
+	columns := []string{"package_identity", "version", "revision", "state", "resolved_kind",
+		"resolved_host", "artifact_types", "source", "source_file", "install_path", "project_path",
+		"scan_complete"}
 	var selected []map[string]string
 	for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
 		if r["package_identity"] != "swiftlint" {
