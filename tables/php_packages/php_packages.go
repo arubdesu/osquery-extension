@@ -31,9 +31,10 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/valuecheck"
 )
 
-// PHPPackagesColumns returns the table schema, in the order js_packages uses: the package, how
-// the project depends on it, where the row comes from, where it is fetched from, whether it is a
-// plugin and whether it runs, what the file records to verify it, and the project and user.
+// PHPPackagesColumns returns the table schema, in the order go_modules uses: the package, how
+// the project depends on it, where it is fetched from, whether it is a plugin and whether it runs,
+// the commit it pins, the kind of record and the file it comes from, the project and user it was
+// found for, what the file records to verify it, and whether the listing is complete.
 func PHPPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name"),
@@ -48,11 +49,6 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		// prod or dev, from packages or packages-dev in a lock file and dev-package-names in an
 		// install record, and empty when the file does not record it.
 		table.TextColumn("dependency_type"),
-		// lockfile, installed or phar.
-		table.TextColumn("source"),
-		table.TextColumn("source_file"),
-		// The Plugin API version of the Composer that wrote a lock file.
-		table.TextColumn("plugin_api_version"),
 		// remote, git or local, and the host of the recorded URL a fresh install with the merged
 		// settings takes first: the dist URL's, else the source URL's. The URL itself is never
 		// reported.
@@ -70,17 +66,22 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		// The commit ID the entry pins: the source reference, or the dist reference when there is
 		// no source.
 		table.TextColumn("reference"),
-		// 1 when the dist records a shasum, and the SHA-1 itself.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
-		// The SHA-256 of a composer.phar present at the project root.
-		table.TextColumn("phar_sha256"),
+		// lockfile, installed or phar.
+		table.TextColumn("source"),
+		table.TextColumn("source_file"),
+		// The Plugin API version of the Composer that wrote a lock file.
+		table.TextColumn("plugin_api_version"),
 		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
 		// Matches the uid of core osquery's per-user tables. OptimizedColumn alone keeps osquery
 		// from indexing it, as js_packages does.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		table.TextColumn("user_id"),
+		// 1 when the dist records a shasum, and the SHA-1 itself.
+		table.IntegerColumn("checksum_recorded"),
+		table.TextColumn("checksum"),
+		// The SHA-256 of a composer.phar present at the project root.
+		table.TextColumn("phar_sha256"),
 		// 1 when the file the row comes from was read in full with nothing left out and the scan
 		// of its project was not stopped. 0 on every diagnostic row.
 		table.IntegerColumn("scan_complete"),
