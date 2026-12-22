@@ -550,13 +550,14 @@ func TestBazelHostWithFailedVersion(t *testing.T) {
 }
 
 // TestBazelVersionWithheld: a fixed version Bazelisk accepts and this table does not report is
-// counted, so the row is incomplete.
+// counted with no host, so the row is incomplete.
 func TestBazelVersionWithheld(t *testing.T) {
 	for name, version := range map[string]string{"long": "7.4.1-" + strings.Repeat("a", 60),
 		"credential": "7.4.1-ghp_" + strings.Repeat("a", 36)} {
 		home, _ := projectWith(t, map[string]string{bazelVersionFile: version, "MODULE.bazel": ""})
 		rows, warned := bazelRows(t, home)
-		if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["scan_complete"] != "0" ||
+		if len(rows) != 1 || rows[0]["version"] != "" || rows[0]["distribution_host"] != "" ||
+			rows[0]["scan_complete"] != "0" ||
 			!strings.Contains(warned, ".bazelversion: values in this file") {
 			t.Errorf("%s: rows = %v, warnings = %s", name, rows, warned)
 		}

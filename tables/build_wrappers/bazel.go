@@ -592,7 +592,8 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	if exact {
 		if !validBazelVersion(value) {
 			// A fixed version this table does not report, too long or with a known credential
-			// format, is counted with its host, so the row is not complete without it.
+			// format, is counted, and its host is withheld with it, as for a version Bazelisk
+			// refuses, so the row is not complete.
 			return "", "", true
 		}
 		version = value
