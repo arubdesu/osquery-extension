@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"hash/maphash"
+	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -23,7 +24,8 @@ import (
 //     file's text and parses the digits with Integer.parseInt. A file with no match, or another
 //     version than the Bazel's own, is ignored. A version that does not fit an int, or JSON Gson
 //     cannot read into BazelLockFileValue, fails the build. Lock file version 11 is Bazel 7.2.0's,
-//     and 28 is 8.9.0's, 9.3.3's and 10.0.0rc4's.
+//     and 28 is 8.9.0's, 9.3.3's and 10.0.0rc4's. Bazel never compares that version with the
+//     top-level lockFileVersion, which Gson reads with JsonReader.nextInt.
 //   - registryFileHashes maps the URL of each registry file Bazel fetched to its SHA-256, 64 hex
 //     digits in either case, or to "not found" when the file did not exist. Any other value fails
 //     the build (OptionalChecksumTypeAdapter, DownloadCache.KeyType.SHA256), and so does a key
@@ -161,12 +163,20 @@ func parseLock(data []byte) lockResult {
 			delete(top, member)
 		}
 	}
-	version, ok := lockfileVersion(data, top["lockFileVersion"])
+	version, digits, ok := lockfileVersion(data)
 	if !ok {
 		return lockResult{Malformed: true}
 	}
 	if version < minLockfileVersion || version > maxLockfileVersion {
+		// Bazel 7.2.0 to 10.0.0rc4 ignore the file before Gson reads it, whatever the top-level
+		// lockFileVersion is.
 		return lockResult{Unsupported: true, Version: version}
+	}
+	switch topVersionForm(top["lockFileVersion"], digits) {
+	case versionRefused:
+		return lockResult{Malformed: true}
+	case versionOther:
+		return lockResult{NotModeled: true, Version: version}
 	}
 	result := lockResult{Version: version}
 	yanked, yankedKnown, ok := readYanked(top["selectedYankedVersions"], &result)
@@ -226,22 +236,58 @@ func parseLock(data []byte) lockResult {
 	return result
 }
 
-// lockfileVersion is the version Bazel reads: the first match of LOCKFILE_VERSION_PATTERN, when
-// it fits an int and is the top-level lockFileVersion, an integer in the same digits, so that
-// Gson reads the same value. Anything else is not a version both read as one.
-func lockfileVersion(data []byte, raw json.RawMessage) (int, bool) {
+// lockfileVersion is the version Bazel reads, the first match of LOCKFILE_VERSION_PATTERN, and
+// its digits. ok is false when there is no match, which Bazel ignores, or the match does not fit an
+// int, which Integer.parseInt refuses.
+func lockfileVersion(data []byte) (version int, digits []byte, ok bool) {
 	match := lockfileVersionRe.FindSubmatch(data)
 	if match == nil {
-		return 0, false
+		return 0, nil, false
 	}
-	version, err := strconv.ParseInt(string(match[1]), 10, 32)
+	parsed, err := strconv.ParseInt(string(match[1]), 10, 32)
 	if err != nil {
-		return 0, false
+		return 0, nil, false
 	}
-	if !bytes.Equal(bytes.TrimSpace(raw), match[1]) {
-		return 0, false
+	return int(parsed), match[1], true
+}
+
+// versionForm is what Gson makes of the top-level lockFileVersion beside the digits Bazel finds.
+type versionForm int
+
+const (
+	// versionSame is an integer in the same digits, which Gson reads as the same value.
+	versionSame versionForm = iota
+	// versionOther is a value Gson reads, or can read, as an int, which this table does not model.
+	versionOther
+	// versionRefused is a value nextInt refuses, which fails the read.
+	versionRefused
+)
+
+// topVersionForm reads the top-level lockFileVersion, raw, as Gson reads BazelLockFileValue's int
+// with JsonReader.nextInt (Gson 2.9.0, which Bazel 7.2.0 uses, and 2.11.0, which 9.3.3 uses),
+// beside digits, the first match of LOCKFILE_VERSION_PATTERN. It is versionOther when absent or
+// null, which the generated reader skips, leaving the builder's LOCK_FILE_VERSION, when a number
+// whose value is an integer that fits an int in other digits, such as 28.0, 28e0 or another
+// integer, and when a string, whose text nextInt parses with Integer.parseInt or else
+// Double.parseDouble, which this table does not check. Another number, an object, an array and a
+// boolean are versionRefused.
+func topVersionForm(raw json.RawMessage, digits []byte) versionForm {
+	trimmed := bytes.TrimSpace(raw)
+	switch {
+	case bytes.Equal(trimmed, digits):
+		return versionSame
+	case len(trimmed) == 0 || trimmed[0] == '"' || bytes.Equal(trimmed, []byte("null")):
+		return versionOther
+	case jsonNumber(trimmed):
+		// nextInt refuses a long past an int, and reads any other number with Double.parseDouble,
+		// refusing one that is not an integer in an int's range. ParseFloat rounds as parseDouble
+		// does, and gives an infinity past a double's range, which is outside an int's.
+		value, _ := strconv.ParseFloat(string(trimmed), 64)
+		if value == math.Trunc(value) && value >= math.MinInt32 && value <= math.MaxInt32 {
+			return versionOther
+		}
 	}
-	return int(version), true
+	return versionRefused
 }
 
 // moduleKey is one module version in one registry.

@@ -68,7 +68,11 @@ func TestParseLockMalformed(t *testing.T) {
 		"space before :":   `{"lockFileVersion" : 11}`,
 		"string version":   `{"lockFileVersion": "11"}`,
 		"version too big":  `{"lockFileVersion": 99999999999}`,
-		"nested first":     `{"x": {"lockFileVersion": 28}, "lockFileVersion": 11}`,
+		"fraction":         `{"lockFileVersion": 28.5}`,
+		"long past int":    `{"x": {"lockFileVersion": 28}, "lockFileVersion": 2147483648}`,
+		"past double":      `{"x": {"lockFileVersion": 28}, "lockFileVersion": 1e400}`,
+		"object version":   `{"x": {"lockFileVersion": 28}, "lockFileVersion": {}}`,
+		"boolean version":  `{"x": {"lockFileVersion": 28}, "lockFileVersion": true}`,
 		"comment":          "// c\n" + lockWith("11", "", ""),
 		"bad hash":         lockWith("11", `"https://r/modules/a/1/MODULE.bazel": "abc"`, ""),
 		"null hash":        lockWith("11", `"https://r/modules/a/1/MODULE.bazel": null`, ""),
@@ -82,6 +86,40 @@ func TestParseLockMalformed(t *testing.T) {
 		"yanked object":    lockWith("11", "", `"a@1.0": {}`),
 	} {
 		if result := parseLock([]byte(text)); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockVersionFormsNotModeled: a top-level lockFileVersion that Gson's nextInt reads, or
+// can read, in other digits than the first match of Bazel's pattern, or none, which Bazel never
+// compares with that match, lists nothing, with bazel_lockfile_not_modeled.
+func TestParseLockVersionFormsNotModeled(t *testing.T) {
+	hashes := `"registryFileHashes": {"https://r.example.com/modules/a/1.0/source.json": "not found"}`
+	for name, text := range map[string]string{
+		"zero fraction":       `{"lockFileVersion": 28.0, ` + hashes + `}`,
+		"exponent":            `{"lockFileVersion": 28E+0, ` + hashes + `}`,
+		"nested first, other": `{"x": {"lockFileVersion": 28}, "lockFileVersion": 11, ` + hashes + `}`,
+		"nested first, none":  `{"x": {"lockFileVersion": 28}, ` + hashes + `}`,
+		"nested first, null":  `{"x": {"lockFileVersion": 28}, "lockFileVersion": null, ` + hashes + `}`,
+		"nested first, text":  `{"x": {"lockFileVersion": 28}, "lockFileVersion": "28", ` + hashes + `}`,
+	} {
+		result := parseLock([]byte(text))
+		if !result.NotModeled || result.Malformed || len(result.Entries) != 0 || result.Version != 28 {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+// TestParseLockFirstMatchUnsupported: a first match of Bazel's pattern outside 11 to 28 is
+// unsupported whatever the top-level lockFileVersion, as Bazel 7.2.0 to 10.0.0rc4 ignore the file
+// before Gson reads it.
+func TestParseLockFirstMatchUnsupported(t *testing.T) {
+	for name, text := range map[string]string{
+		"fraction":     `{"lockFileVersion": 5.5}`,
+		"nested first": `{"x": {"lockFileVersion": 5}, "lockFileVersion": 28}`,
+	} {
+		if result := parseLock([]byte(text)); !result.Unsupported || result.Malformed || result.Version != 5 {
 			t.Errorf("%s: %+v", name, result)
 		}
 	}

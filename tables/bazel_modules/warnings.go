@@ -38,8 +38,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"facts or factsVersions in a form this table does not check against Bazel's reader, which " +
 		"can ignore or refuse the file, or has a key Bazel can read as different text, or a number " +
 		"or boolean where Bazel reads text, or a registryFileHashes or selectedYankedVersions " +
-		"array, or a yanked version identifier past an int in version 18 or earlier, so none of " +
-		"its modules are listed",
+		"array, or a top-level lockFileVersion other than the digits Bazel finds first, or a " +
+		"yanked version identifier past an int in version 18 or earlier, so none of its modules " +
+		"are listed",
 	warnValuesDropped: "registry file hashes or yanked versions in this lock file have a URL, " +
 		"module name, version or hash outside the form this table reads, so those entries or " +
 		"values are not reported",
