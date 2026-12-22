@@ -38,10 +38,11 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
-// CondaPackagesColumns returns the table schema. The columns run in the order the other package
-// tables use: the package, where it was fetched from and its digests, the tool that linked it,
-// the environment and how it was found, the record it comes from, the project and user it was
-// found for, and whether the environment's listing is complete.
+// CondaPackagesColumns returns the table schema. The columns run in the order go_modules uses:
+// the package, where it was fetched from, the tool that linked it and whether it has link
+// scripts, the environment and how it was found, the record it comes from, the project and user
+// it was found for, the digests the record states, and whether the environment's listing is
+// complete.
 func CondaPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name"),
@@ -59,11 +60,6 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		// for a file:/// URL, and the host of a remote one. The URL itself is never reported.
 		table.TextColumn("url_kind"),
 		table.TextColumn("url_host"),
-		// The digests the record states for the package file, as lowercase hexadecimal, empty
-		// when it states none. They are what the file states, not a verification of the files on
-		// disk.
-		table.TextColumn("md5"),
-		table.TextColumn("sha256"),
 		// mamba (mamba 2 or micromamba) when the environment's conda-meta/history establishes
 		// that libmamba last linked this exact package, and empty when it does not, which
 		// includes every package in a pixi environment and every package whose last line conda's
@@ -97,6 +93,11 @@ func CondaPackagesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id"),
+		// The digests the record states for the package file, as lowercase hexadecimal, empty
+		// when it states none. They are what the file states, not a verification of the files on
+		// disk.
+		table.TextColumn("md5"),
+		table.TextColumn("sha256"),
 		// 1 when the environment the row comes from was read in full with nothing left out, such
 		// as a record not listed or a value not reported, and the scan was not stopped partway.
 		// 0 on every diagnostic row.
