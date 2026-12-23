@@ -23,6 +23,9 @@ type sourceFile[F any] struct {
 	// present is set when the file was read, whether or not it held an entry, so a refused
 	// sibling is reported beside an empty file too.
 	present bool
+	// unread is set on a file of a Nearest search that ended at a Refused name or at a directory
+	// the storage checks refuse, so nothing was read.
+	unread bool
 }
 
 // readSource reads and parses one source file in a project. file is a path relative to the

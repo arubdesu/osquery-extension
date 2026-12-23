@@ -3,7 +3,8 @@
 //
 // A scan reads the projects each client recorded for an account (see pkg/devclients for why those
 // lists replace a directory walk), then the named files in each project through pkg/fsscan: files
-// at the project root, or at fixed paths below it. It never walks a directory tree.
+// at the project root, or at fixed paths below it, and, for a table with Nearest, named files in
+// the directories from the project root up to the home. It never walks a directory tree.
 //
 // The scan owns everything that does not depend on what the files hold: the account roster from
 // osquery's users table, the account and project_path filters, the home probe and the storage
@@ -68,7 +69,8 @@ type Scanner[E Entry, P, F any] struct {
 	Seams func() Seams
 	// Parse parses one source file that was read in full.
 	Parse func(file string, data []byte) Parsed[F]
-	// Build turns the parsed files of one project, in the order of Files, into its listed rows. A
+	// Build turns the parsed files of one project, in the order of Files and then those Nearest
+	// finds, into its listed rows. A
 	// file that is absent or unusable is the zero F. Build leaves Home, ProjectPath and
 	// ScanComplete to the scan, which sets them: a project's rows are complete unless a finding
 	// about any of its files, or a stop before all were read, says otherwise.
@@ -109,6 +111,17 @@ type Scanner[E Entry, P, F any] struct {
 	// ScanComplete. The rows count against the output caps as project rows do, per ProjectPath,
 	// and are not listed once a cap, the time budget or a cancellation stopped the projects.
 	HomeRows func(scope HomeScope) []Row[E, P]
+	// Nearest, when set, is a file looked for in the nearest directory at or above each project
+	// root, up to and including the home. Build's values then go on, after one for each of Files,
+	// with its value, those of the files read beside it, and one for each name it stats there;
+	// see projectRows.
+	Nearest *Nearest
+	// Stat, when set, names files at each project root that are opened to see whether they are
+	// there and never read, such as an .npmrc, which can hold credentials. Build's values then go
+	// on, after those of Files and Nearest, with one for each: the zero F, passed through Noted
+	// when an entry with the name is there, anything but a directory, device or FIFO, a link
+	// included, or when a stop left it unchecked.
+	Stat []string
 }
 
 // HomeScope is what HomeRows reads in one home with.
