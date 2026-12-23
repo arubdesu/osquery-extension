@@ -124,7 +124,8 @@ type Scanner[E Entry, P, F any] struct {
 	// HomeFolders are the directories HomeRows sets as ProjectPath, relative to the home and
 	// clean, when they are fixed. Each is HomeRows' alone: one a client records, or a project_path
 	// constraint names, is not read as a project too. A directory inside one can still be a
-	// project.
+	// project. A project_path constraint can name one longer than devclients.MaxProjectPathLen,
+	// since HomeRows' rows have no such limit.
 	HomeFolders []string
 	// Nearest, when set, is a file looked for in the nearest directory at or above each project
 	// root, up to and including the home. Build's values then go on, after one for each of Files,
@@ -293,15 +294,15 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	}
 
 	// A named path no published project_path can equal is not read for: one not written as
-	// project_path publishes it, one redaction would change, or one longer than the collector
-	// admits. namedPathRows reports the first kind. A set left empty reads nothing, which is
+	// project_path publishes it, one redaction would change, or one longer than reportableLength
+	// allows. namedPathRows reports the first kind. A set left empty reads nothing, which is
 	// different from no constraint.
 	scanFilter := pathFilter
 	if pathFilter != nil {
 		scanFilter = make(map[string]struct{}, len(pathFilter))
 		for path := range pathFilter {
 			publishedForm, redacted := namedPathForm(path)
-			if publishedForm && !redacted && len(path) <= devclients.MaxProjectPathLen {
+			if publishedForm && !redacted && scan.reportableLength(path) {
 				scanFilter[path] = struct{}{}
 			}
 		}
@@ -460,7 +461,7 @@ func (scan Scanner[E, P, F]) rosterRows(userFilter map[string]struct{}, w Warnin
 // when the query names project paths, once for each path a row could match, with that path as
 // project_path, so the constraint does not filter the warning out and leave an empty result
 // that reads as "no rows here". It does not say whether a path is inside any home, which the
-// scan never learned. A path redaction would change, or one longer than the collector admits,
+// scan never learned. A path redaction would change, or one longer than reportableLength allows,
 // gets none, as in namedPathRows.
 func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string]struct{},
 	w Warning) []Row[E, P] {
@@ -476,7 +477,7 @@ func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string
 	out := make([]Row[E, P], 0, len(paths)*len(rows))
 	for _, path := range paths {
 		_, redacted := namedPathForm(path)
-		if redacted || len(path) > devclients.MaxProjectPathLen {
+		if redacted || !scan.reportableLength(path) {
 			continue
 		}
 		for _, r := range rows {

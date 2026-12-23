@@ -75,8 +75,11 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	storedElsewhere := map[fsscan.ErrClass]int{}
 	if pathFilter != nil {
 		// A named path goes through the same containment and caps a recorded one does.
+		// A longer one is a HomeFolders path, which is HomeRows' alone.
 		for _, path := range named {
-			collector.Add(path, devclients.OriginQuery, false)
+			if len(path) <= devclients.MaxProjectPathLen {
+				collector.Add(path, devclients.OriginQuery, false)
+			}
 		}
 	} else if !scan.AddRecordedProjects(ctx, account, homeStorage, deadline, collector,
 		storedElsewhere, note) {
