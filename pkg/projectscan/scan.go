@@ -175,7 +175,9 @@ type Scanner[E Entry, P, F any] struct {
 	// account has the name, and keeps the name alone otherwise. It reports its own stops, under the
 	// accounts they leave rows unlisted for, as only it knows which those are:
 	// WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the directory, and
-	// WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. The scan applies the
+	// WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. It returns no row or
+	// output cap code, which are the scan's to report, and gives a listing it cuts itself a code of
+	// the table's. The scan applies the
 	// output caps to the listed rows one account at a time, in the order each account first
 	// appears, with what the homes left of them, and reports a cap under each account it cut that
 	// neither the homes nor SharedRows had already told of a stop. It is not called when there are

@@ -80,7 +80,9 @@ func (scan Scanner[E, P, F]) namedPathRows(pathFilter, userFilter map[string]str
 
 // reportableLength reports whether a row can have path as its project_path for all its length says:
 // one the collector admits, or a longer one that ends as one of HomeFolders in some home does. The
-// homes are not needed, so it answers when the roster could not be read too.
+// homes are not needed, so it answers when the roster could not be read too, and a path that ends so
+// and is no HomeRows folder gets the row a shorter one with nothing at it gets, saying why, rather
+// than silence. The path is the query's own text, so the query's length bounds it.
 func (scan Scanner[E, P, F]) reportableLength(path string) bool {
 	return len(path) <= devclients.MaxProjectPathLen ||
 		slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
