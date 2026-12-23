@@ -130,13 +130,15 @@ type Scanner[E Entry, P, F any] struct {
 	// Nearest, when set, is a file looked for in the nearest directory at or above each project
 	// root, up to and including the home. Build's values then go on, after one for each of Files,
 	// with its value, those of the files read beside it, and one for each name it stats there;
-	// see projectRows.
+	// see projectRows. A stop for the time budget or a cancellation before or during its reads,
+	// the last included, marks the project's rows incomplete and ends the account's scan.
 	Nearest *Nearest
 	// Stat, when set, names files at each project root that are opened to see whether they are
 	// there and never read, such as an .npmrc, which can hold credentials. Build's values then go
 	// on, after those of Files and Nearest, with one for each: the zero F, passed through Noted
 	// when an entry with the name is there, anything but a directory, device or FIFO, a link
-	// included, or when a stop left it unchecked.
+	// included, or when a stop left it unchecked. A stop before or during them, the last included,
+	// marks the project's rows incomplete and ends the account's scan.
 	Stat []string
 	// Expand, when set, reads files a project's parsed files name, such as the member manifests a
 	// workspace manifest lists, after Files, Nearest, Stat and Observe and before Build. It gets a
@@ -144,8 +146,10 @@ type Scanner[E Entry, P, F any] struct {
 	// It calls scope.Continue before each listing and read, and once that returns false it stops:
 	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan.
 	// The scan checks the budget once more after it returns, so a stop during its last read does
-	// the same. A stop before it, which leaves it unread, such as one before Observe, marks the project's rows
-	// incomplete too.
+	// the same. The scan also checks the budget before calling it, and a stop before it, such as one
+	// while the last of Files is read, leaves it uncalled: Build gets the unexpanded
+	// values, the ones Expand would have got, so it must not rely on any that only Expand adds,
+	// and the project's rows are incomplete too.
 	Expand func(scope ProjectScope, values []F) []F
 	// ProjectRows, when set, lists rows read below each recorded project's root at paths that
 	// depend on what is there, such as the version directories of an install tree or the

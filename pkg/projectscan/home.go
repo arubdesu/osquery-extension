@@ -230,7 +230,14 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 				stats[index] = true
 				continue
 			}
-			stats[index] = entryAt(home, filepath.Join(project.Rel, name))
+			stats[index] = statEntry(home, filepath.Join(project.Rel, name))
+		}
+		// Checked once more, so a stop during the last read Nearest or Stat makes, with no check
+		// after it, marks the project's rows incomplete and ends the account's scan.
+		if !stopped && (scan.Nearest != nil || len(scan.Stat) > 0) &&
+			!fsscan.BudgetRemains(ctx, deadline) {
+			note(Warning{Code: budgetCode(ctx)})
+			stopped, partial = true, true
 		}
 		// A related file at the root that is only counted, such as a go.work: counted whether or
 		// not the root has the files read, since without them the project would look as if it
@@ -254,9 +261,15 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 				}}
 		}
 		// Files the parsed files name, such as a workspace's member manifests, are read before
-		// Build. A stop while they are read marks the project's rows incomplete, and so does a stop
-		// before, such as at Observe, that leaves them unread.
+		// Build. The budget is checked before Expand is called, so a stop during the read before
+		// it leaves Build the values as they are rather than what a stopped Expand returns. A stop
+		// while they are read marks the project's rows incomplete, and so does a stop before, such
+		// as at Observe, that leaves them unread.
 		var expand func(values []F) []F
+		if !stopped && scan.Expand != nil && !fsscan.BudgetRemains(ctx, deadline) {
+			note(Warning{Code: budgetCode(ctx)})
+			stopped = true
+		}
 		switch {
 		case scan.Expand != nil && stopped:
 			partial = true

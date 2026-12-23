@@ -194,6 +194,9 @@ func entryAt(home, rel string) bool {
 	return err != nil || info.Mode().IsRegular()
 }
 
+// statEntry looks for each of Scanner.Stat. Tests replace it to stop the scan during a look.
+var statEntry = entryAt
+
 // ancestorDirs lists the directories an upward search from rel, relative to the home, visits:
 // rel, then each parent up to the home, ".". A path the home does not contain, absolute or
 // leading with "..", is searched at itself only. On Windows a volume or UNC share root is never

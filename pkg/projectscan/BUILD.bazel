@@ -37,6 +37,7 @@ go_test(
         "projectrows_test.go",
         "projectscan_test.go",
         "shared_test.go",
+        "stopboundary_test.go",
     ],
     embed = [":projectscan"],
     deps = [
