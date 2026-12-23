@@ -274,7 +274,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		case scan.Expand != nil && stopped:
 			partial = true
 		case scan.Expand != nil:
-			expand = func(values []F) []F { return scan.Expand(scope, values) }
+			// Checked once more after it returns and before Build, so a stop during its last read,
+			// with no Continue after it, is told from one during Build, which reads nothing.
+			expand = func(values []F) []F {
+				values = scan.Expand(scope, values)
+				scope.Continue()
+				return values
+			}
 		}
 		wasStopped := stopped
 		rows, values := scan.projectRows(home, project, files, read, nearest, stats, expand)
@@ -282,14 +288,11 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			note(Warning{Code: budgetCode(ctx)})
 			partial = true
 		}
-		// A stop during Expand's last read or the last Parse, with no check after it, is found
-		// here: it marks the project's rows incomplete when Expand ran, and a ProjectRows that
-		// reads nothing is not run with a stopped budget.
-		if !stopped && (expand != nil || scan.ProjectRows != nil) &&
-			!fsscan.BudgetRemains(ctx, deadline) {
+		// A stop during the last Parse or Build, with no check after it, is found here, so a
+		// ProjectRows that reads nothing is not run with a stopped budget.
+		if !stopped && scan.ProjectRows != nil && !fsscan.BudgetRemains(ctx, deadline) {
 			note(Warning{Code: budgetCode(ctx)})
 			stopped = true
-			partial = partial || expand != nil
 		}
 		// Rows read below the root at paths that depend on what is there.
 		// Without CompletePerSource, a finding about any file Files names marks ProjectRows' rows

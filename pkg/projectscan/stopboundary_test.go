@@ -15,7 +15,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
-// The steps of one project, in the order the scan runs them.
+// The steps of one project, in the order the scan runs them, then the home's and the query's.
 const (
 	stepFiles       = "Files"
 	stepNearest     = "Nearest"
@@ -24,10 +24,13 @@ const (
 	stepExpand      = "Expand"
 	stepBuild       = "Build"
 	stepProjectRows = "ProjectRows"
+	stepHomeRows    = "HomeRows"
+	stepSharedRows  = "SharedRows"
 )
 
 // TestAStopDuringAStepsLastRead: a cancellation, or the time budget running out, during the last
-// read of each step of a project, with no check inside the step after it, starts no later hook.
+// read of each step of a project, with no check inside the step after it, starts no later hook,
+// or for HomeRows gives it no read.
 // The rows already read are listed, incomplete when the step is a hook whose reads the rows depend
 // on or a later Nearest, Stat, Expand or ProjectRows was skipped, and complete when every read
 // they depend on was made. The stop is reported once when it marked the rows, skipped a hook or
@@ -35,12 +38,16 @@ const (
 func TestAStopDuringAStepsLastRead(t *testing.T) {
 	const nearestFile, statFile = "settings.txt", "stat.txt"
 	for _, test := range []struct {
-		// during is the step the stop comes in, and after the only step set after it, if any.
-		during, after string
-		complete      bool
+		// during is the step the stop comes in, after a later hook that is set, if any, and
+		// before an earlier one that finished its reads.
+		during, after, before string
+		complete              bool
 		// silent is set when nothing was left unread, so a home with no other project has no
 		// stop row.
 		silent bool
+		// shared is set when only SharedRows was left uncalled, so a home with no other project
+		// has the stop reported as one before the shared directory.
+		shared bool
 	}{
 		{during: stepFiles, complete: true, silent: true},
 		{during: stepFiles, after: stepNearest},
@@ -65,10 +72,27 @@ func TestAStopDuringAStepsLastRead(t *testing.T) {
 		{during: stepBuild, complete: true, silent: true},
 		{during: stepBuild, after: stepProjectRows},
 		{during: stepProjectRows},
+		{during: stepFiles, after: stepHomeRows, complete: true},
+		{during: stepFiles, after: stepSharedRows, complete: true, shared: true},
+		{during: stepNearest, after: stepHomeRows},
+		{during: stepNearest, after: stepSharedRows},
+		{during: stepStat, after: stepHomeRows},
+		{during: stepStat, after: stepSharedRows},
+		{during: stepExpand, after: stepHomeRows},
+		{during: stepExpand, after: stepSharedRows},
+		{during: stepProjectRows, after: stepHomeRows},
+		{during: stepProjectRows, after: stepSharedRows},
+		{during: stepBuild, after: stepHomeRows, complete: true},
+		{during: stepBuild, after: stepSharedRows, complete: true, shared: true},
+		// Expand finished its reads before the stop, so it leaves the rows complete.
+		{before: stepExpand, during: stepBuild, complete: true, silent: true},
+		{before: stepExpand, during: stepBuild, after: stepProjectRows},
+		{before: stepExpand, during: stepBuild, after: stepHomeRows, complete: true},
+		{before: stepExpand, during: stepBuild, after: stepSharedRows, complete: true, shared: true},
 	} {
 		for _, code := range []Code{WarnCancelledInHome, WarnBudgetExhaustedInHome} {
 			for _, another := range []bool{false, true} {
-				name := test.during + " then " + test.after + " " + string(code) + " " +
+				name := test.before + " " + test.during + " then " + test.after + " " + string(code) + " " +
 					strconv.FormatBool(another)
 				t.Run(name, func(t *testing.T) {
 					// The bubble's clock moves only when the stop sleeps, so no read can outlast
@@ -112,7 +136,7 @@ func TestAStopDuringAStepsLastRead(t *testing.T) {
 							step(stepBuild)
 							return build(project, values)
 						}
-						set := []string{test.during, test.after}
+						set := []string{test.before, test.during, test.after}
 						if slices.Contains(set, stepNearest) {
 							scan.Nearest = &Nearest{File: nearestFile}
 						}
@@ -148,6 +172,21 @@ func TestAStopDuringAStepsLastRead(t *testing.T) {
 								return nil
 							}
 						}
+						if slices.Contains(set, stepHomeRows) {
+							scan.HomeRows = func(scope HomeScope) []Row[testEntry, struct{}] {
+								if scope.Continue() {
+									step(stepHomeRows)
+								}
+								return nil
+							}
+						}
+						if slices.Contains(set, stepSharedRows) {
+							scan.SharedRows = func(context.Context, []fsscan.UserHome,
+								time.Time) []Row[testEntry, struct{}] {
+								step(stepSharedRows)
+								return nil
+							}
+						}
 
 						found := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}),
 							nil, nil)
@@ -164,7 +203,12 @@ func TestAStopDuringAStepsLastRead(t *testing.T) {
 							t.Errorf("listed %q, want root alone", listed)
 						}
 						var want []Code
-						if another || !test.silent {
+						switch {
+						case test.shared && !another && code == WarnCancelledInHome:
+							want = []Code{WarnCancelledPreShared}
+						case test.shared && !another:
+							want = []Code{WarnBudgetExhaustedPreShared}
+						case another || !test.silent:
 							want = []Code{code}
 						}
 						if codes := rowWarnings(found); !reflect.DeepEqual(codes, want) {

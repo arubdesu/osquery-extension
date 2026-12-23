@@ -145,8 +145,8 @@ type Scanner[E Entry, P, F any] struct {
 	// scope to read in and the values Build would get, and returns the values Build gets instead.
 	// It calls scope.Continue before each listing and read, and once that returns false it stops:
 	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan.
-	// The scan checks the budget once more after it returns, so a stop during its last read does
-	// the same. The scan also checks the budget before calling it, and a stop before it, such as one
+	// The scan checks the budget once more after it returns and before Build, so a stop during its
+	// last read does the same, and one during Build does not. The scan also checks the budget before calling it, and a stop before it, such as one
 	// while the last of Files is read, leaves it uncalled: Build gets the unexpanded
 	// values, the ones Expand would have got, so it must not rely on any that only Expand adds,
 	// and the project's rows are incomplete too.
