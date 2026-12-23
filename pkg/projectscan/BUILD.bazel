@@ -31,6 +31,7 @@ go_test(
     srcs = [
         "dropped_test.go",
         "expand_test.go",
+        "homefolders_test.go",
         "homeonly_test.go",
         "nearestwith_test.go",
         "projectrows_test.go",

@@ -3,6 +3,7 @@ package projectscan
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -113,6 +114,10 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	// What each directory gave a Nearest search, so projects that share a parent search it once.
 	nearestDirs := map[string]*nearestDir[F]{}
 	for _, project := range projects {
+		// HomeRows lists this directory, so its rows and findings are not a project's too.
+		if scan.isHomeFolder(project.Rel) {
+			continue
+		}
 		// The checks run in order of cost, each at the first point it can be answered. The
 		// cloud-folder rule is a string comparison on the recorded path.
 		if seams.UnderCloudStorage(project.Rel) {
@@ -360,6 +365,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 func (scan Scanner[E, P, F]) readsProjects() bool {
 	return len(scan.Files) > 0 || scan.Nearest != nil || len(scan.Stat) > 0 || scan.Observe != nil ||
 		scan.Expand != nil || scan.ProjectRows != nil
+}
+
+// isHomeFolder reports whether rel, a path relative to a home, is one of HomeFolders.
+func (scan Scanner[E, P, F]) isHomeFolder(rel string) bool {
+	return slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
+		return fsscan.SamePathKey(folder) == fsscan.SamePathKey(rel)
+	})
 }
 
 // homeRows lists the rows HomeRows reads in one home, labeled with it, keeping those a

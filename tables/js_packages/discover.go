@@ -121,7 +121,8 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Observe:     binaryLockAt,
 	ObserveCode: warnBinaryBunLockfile,
 	// The package managers Corepack downloaded, in its default install folders in each home.
-	HomeRows: corepackRows,
+	HomeRows:    corepackRows,
+	HomeFolders: corepackFolders(),
 }
 
 // parseFile parses one lockfile or install record read in full, by its path. Each reason the

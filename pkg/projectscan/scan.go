@@ -121,6 +121,11 @@ type Scanner[E Entry, P, F any] struct {
 	// ProjectRows, reads no project list, and HomeRows is its whole listing, called once per home
 	// after the home probe. A project_path constraint still applies to its rows' ProjectPath.
 	HomeRows func(scope HomeScope) []Row[E, P]
+	// HomeFolders are the directories HomeRows sets as ProjectPath, relative to the home and
+	// clean, when they are fixed. Each is HomeRows' alone: one a client records, or a project_path
+	// constraint names, is not read as a project too. A directory inside one can still be a
+	// project.
+	HomeFolders []string
 	// Nearest, when set, is a file looked for in the nearest directory at or above each project
 	// root, up to and including the home. Build's values then go on, after one for each of Files,
 	// with its value, those of the files read beside it, and one for each name it stats there;

@@ -846,6 +846,25 @@ func TestCorepackDownloadsAreInstalledRows(t *testing.T) {
 	}
 }
 
+// TestACorepackFolderIsNotAProject: a Corepack folder a client records, or a project_path
+// constraint names, gives its .corepack rows alone, though it has a lockfile at its root.
+func TestACorepackFolderIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, folder := range corepackFolders() {
+		path := filepath.Join(home, folder)
+		testutil.WriteFile(t, filepath.Join(path, "yarn", "4.5.0", corepackMarkerFile), `{}`)
+		testutil.WriteFile(t, filepath.Join(path, packageLockFile), minimalLock("lodash", "4.17.21"))
+		claudeList(t, home, path)
+		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
+			for _, r := range run(t, roster(map[string]string{"alice": home}), constraint) {
+				if r["source_file"] != corepackMarkerFile || r["package_name"] != "yarn" {
+					t.Errorf("%s %s: row %v, want .corepack rows alone", name, folder, r)
+				}
+			}
+		}
+	}
+}
+
 // TestCorepackBuildMetadataFolderIsCounted: Corepack names a download's folder by the version
 // without build metadata, so a folder whose name has one, such as a copied backup with its
 // .corepack, is no download Corepack runs, and is counted rather than listed.
