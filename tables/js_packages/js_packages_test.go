@@ -856,10 +856,17 @@ func TestACorepackFolderIsNotAProject(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(path, packageLockFile), minimalLock("lodash", "4.17.21"))
 		claudeList(t, home, path)
 		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
+			listed := 0
 			for _, r := range run(t, roster(map[string]string{"alice": home}), constraint) {
 				if r["source_file"] != corepackMarkerFile || r["package_name"] != "yarn" {
 					t.Errorf("%s %s: row %v, want .corepack rows alone", name, folder, r)
 				}
+				if r["project_path"] == path {
+					listed++
+				}
+			}
+			if listed != 1 {
+				t.Errorf("%s %s: %d rows in the folder, want its one download", name, folder, listed)
 			}
 		}
 	}
