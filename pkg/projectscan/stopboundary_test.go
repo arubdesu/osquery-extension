@@ -211,3 +211,46 @@ func TestAStopDuringNearestsLastWithReadSkipsHomeRows(t *testing.T) {
 			found, calls, WarnCancelledInHome)
 	}
 }
+
+// TestAStopDuringTheProjectProbeSkipsTheHooks: a cancellation while a project's directory is probed,
+// on a Scanner with no Files, calls neither Expand nor ProjectRows, marks Build's row incomplete and
+// is reported once.
+func TestAStopDuringTheProjectProbeSkipsTheHooks(t *testing.T) {
+	for _, hook := range []string{stepExpand, stepProjectRows} {
+		home, project := fixtureHome(t, "root")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		scan := fixtureScanner()
+		scan.Files, scan.Parse = nil, nil
+		seams := DefaultSeams()
+		probe := seams.ProbeProject
+		seams.ProbeProject = func(base, rel string) error {
+			if filepath.Join(base, rel) == project {
+				cancel()
+			}
+			return probe(base, rel)
+		}
+		scan.Seams = func() Seams { return seams }
+		scan.Build = func(devclients.Project, [][]string) []Row[testEntry, struct{}] {
+			return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "built"}}}
+		}
+		calls := 0
+		if hook == stepExpand {
+			scan.Expand = func(_ ProjectScope, values [][]string) [][]string {
+				calls++
+				return values
+			}
+		} else {
+			scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+				calls++
+				return nil
+			}
+		}
+		found := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+		if codes := rowWarnings(found); calls != 0 || len(found) != 2 || found[1].Entry.Name != "built" ||
+			found[1].ScanComplete || !reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
+			t.Errorf("%s: rows = %+v, called %d times, want built incomplete, one %s and no call", hook,
+				found, calls, WarnCancelledInHome)
+		}
+	}
+}
