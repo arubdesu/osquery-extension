@@ -101,8 +101,8 @@ type Scanner[E Entry, P, F any] struct {
 	// file sets it, because there is nothing else the refusal could be reported beside.
 	ReportRefusedLink bool
 	// CompletePerSource makes a listed row's ScanComplete describe its own source file: a finding
-	// about one file marks only the rows Build gave that file as SourceFile, so a malformed file
-	// leaves the rows of the project's other files complete. A stop that is not about one file, such
+	// about one file marks only the rows Build or ProjectRows gave that file as SourceFile, so a
+	// malformed file leaves the rows of the project's other files complete. A stop that is not about one file, such
 	// as a cap, the time budget or a cancellation, still marks every row of the project incomplete.
 	// A table whose rows each come from one file sets it. Left false, a finding about any file
 	// marks every row of the project incomplete, for a table whose rows combine several files.
@@ -156,13 +156,11 @@ type Scanner[E Entry, P, F any] struct {
 	// environments a tool keeps in the project, after Build's. It gets the values Build got, after
 	// Expand. The scan checks the budget before calling it, and it calls scope.Continue before
 	// each listing and read. Each row sets its SourceFile and its own ScanComplete, and the scan
-	// sets Home and ProjectPath to the project's. With CompletePerSource, a diagnostic row it
-	// returns with Incomplete set and a SourceFile marks every listed row of the project with that
-	// SourceFile incomplete, Build's and its own, for a finding about one file that only a read
-	// below the root establishes.
-	// Left false, a diagnostic row with Incomplete set marks every listed row of the project
-	// incomplete, Build's and its own, as a finding about any file does, and a finding about a
-	// file Files names marks its rows incomplete as it does Build's. A stop for the time
+	// sets Home and ProjectPath to the project's. A diagnostic row it returns with Incomplete set is
+	// for a finding that only a read below the root establishes. With CompletePerSource, that row,
+	// when it has a SourceFile, and a finding about a file Files names each mark every listed row of
+	// the project with that SourceFile incomplete, Build's and its own. Left false, each marks every
+	// listed row of the project incomplete. A stop for the time
 	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
 	// the project incomplete and ends the account's scan, as a stop between Files does. The scan
 	// checks the budget once more after it returns, so a stop during its last read does the same.

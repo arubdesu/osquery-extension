@@ -295,20 +295,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			stopped = true
 		}
 		// Rows read below the root at paths that depend on what is there.
-		// Without CompletePerSource, a finding about any file Files names marks ProjectRows' rows
-		// incomplete too, as projectRows marks Build's.
-		if scan.ProjectRows != nil && !scan.CompletePerSource {
-			for _, file := range files {
-				partial = partial || len(file.findings) > 0
-			}
-		}
 		switch {
 		case scan.ProjectRows != nil && stopped:
 			// A stop that skipped ProjectRows, such as the one before Observe, left its reads
 			// undone, so the project's rows are incomplete.
 			partial = true
 		case scan.ProjectRows != nil:
-			rows = scan.belowRootRows(home, project, rows, scan.ProjectRows(scope, values))
+			rows = scan.belowRootRows(home, project, files, rows, scan.ProjectRows(scope, values))
 			// Checked once more, so a stop during its last read, with no Continue after it,
 			// marks the project's rows incomplete and ends the account's scan.
 			if !scope.Continue() {
@@ -525,14 +518,20 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 
 // belowRootRows appends the rows ProjectRows returned to the rows Build gave the project, built.
 // Each is labeled with the project, and is complete only when it says so and is a listed row.
-// With CompletePerSource, a diagnostic row with Incomplete and a SourceFile marks every listed row
-// of the project with that SourceFile incomplete, Build's and ProjectRows'. Left false, a diagnostic row with Incomplete marks every
-// listed row of the project incomplete, Build's and ProjectRows', as a finding about any of the
-// project's files does.
+// With CompletePerSource, a finding about one of files, the project's Files as read, and a
+// diagnostic row with Incomplete and a SourceFile, each mark every listed row of the project with
+// that SourceFile incomplete, Build's and ProjectRows'. Left false, either marks every listed row
+// of the project incomplete.
 func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Project,
-	built, below []Row[E, P]) []Row[E, P] {
-	var marked map[string]bool
+	files []sourceFile[F], built, below []Row[E, P]) []Row[E, P] {
+	marked := make(map[string]bool)
 	whole := false
+	for index, file := range files {
+		if len(file.findings) > 0 {
+			marked[scan.Files[index]] = true
+			whole = whole || !scan.CompletePerSource
+		}
+	}
 	for _, r := range below {
 		r.Home, r.ProjectPath = home, project.Abs
 		r.ScanComplete = r.ScanComplete && !r.Incomplete && r.Entry.Listed()
@@ -540,9 +539,6 @@ func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Proje
 			if !scan.CompletePerSource {
 				whole = true
 			} else if r.SourceFile != "" {
-				if marked == nil {
-					marked = make(map[string]bool)
-				}
 				marked[r.SourceFile] = true
 			}
 		}

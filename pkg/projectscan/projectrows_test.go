@@ -2,9 +2,11 @@ package projectscan
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -343,5 +345,106 @@ func TestAStopDuringProjectRowsLastReadMarksTheProjectIncomplete(t *testing.T) {
 		!reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
 		t.Errorf("rows = %+v, ProjectRows called for %q, want both rows incomplete, one %s, and "+
 			"the second project unread", found, seen, WarnCancelledInHome)
+	}
+}
+
+// TestEverySourceOfAFindingMarksProjectRowsRows: with CompletePerSource, each finding about a file,
+// whether its read, its parse, where it is stored, a link or ProjectRows gives it, marks Build's and
+// ProjectRows' rows of that file incomplete and leaves the rows of other files as they were. What
+// Nearest or Stat could not read is no finding, so it marks no row.
+func TestEverySourceOfAFindingMarksProjectRowsRows(t *testing.T) {
+	const other = "other.lock"
+	type fixtureScan = Scanner[testEntry, struct{}, []string]
+	placeholder := func(scan *fixtureScan, name string) {
+		seams := DefaultSeams()
+		seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+			return filepath.Base(file.Name()) == name, nil
+		}
+		scan.Seams = func() Seams { return seams }
+	}
+	for name, test := range map[string]struct {
+		marker string
+		set    func(t *testing.T, scan *fixtureScan, project string)
+		// want is the finding, and none leaves every row complete.
+		want Code
+	}{
+		"no finding":    {marker: "a"},
+		"parse finding": {marker: "a bad", want: "fixture_bad_line"},
+		"too large":     {marker: strings.Repeat("a", 2<<10), want: WarnSourceTooLarge},
+		"cloud placeholder": {marker: "a", want: WarnSourceCloudPlaceholder,
+			set: func(_ *testing.T, scan *fixtureScan, _ string) { placeholder(scan, fixtureFile) }},
+		"unparseable": {marker: "a", want: WarnSourceUnusable,
+			set: func(_ *testing.T, scan *fixtureScan, _ string) {
+				scan.Parse = func(string, []byte) Parsed[[]string] { return Parsed[[]string]{Unusable: true} }
+			}},
+		"link refused": {marker: "a", want: WarnSourceLinkRefused,
+			set: func(t *testing.T, scan *fixtureScan, project string) {
+				testutil.WriteFile(t, filepath.Join(filepath.Dir(filepath.Dir(project)), "outside"), "a")
+				if err := os.Remove(filepath.Join(project, fixtureFile)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(filepath.Dir(filepath.Dir(project)), "outside"),
+					filepath.Join(project, fixtureFile)); err != nil {
+					t.Skipf("no symbolic links here: %v", err)
+				}
+				scan.ReportRefusedLink = true
+			}},
+		"ProjectRows diagnostic": {marker: "a", want: "fixture_below",
+			set: func(_ *testing.T, scan *fixtureScan, _ string) {
+				rows := scan.ProjectRows
+				scan.ProjectRows = func(scope ProjectScope, values [][]string) []Row[testEntry, struct{}] {
+					return append(rows(scope, values), Row[testEntry, struct{}]{SourceFile: fixtureFile,
+						Incomplete: true, Warning: Warning{Code: "fixture_below"}})
+				}
+			}},
+		"Nearest cloud placeholder": {marker: "a",
+			set: func(t *testing.T, scan *fixtureScan, project string) {
+				testutil.WriteFile(t, filepath.Join(project, "settings.txt"), "setting")
+				scan.Nearest = &Nearest{File: "settings.txt"}
+				placeholder(scan, "settings.txt")
+			}},
+		"Stat link": {marker: "a",
+			set: func(t *testing.T, scan *fixtureScan, project string) {
+				if err := os.Symlink(fixtureFile, filepath.Join(project, "stat.txt")); err != nil {
+					t.Skipf("no symbolic links here: %v", err)
+				}
+				scan.Stat = []string{"stat.txt"}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, project := fixtureHome(t, test.marker)
+			scan := fixtureScanner()
+			scan.CompletePerSource = true
+			scan.Build = func(devclients.Project, [][]string) []Row[testEntry, struct{}] {
+				return []Row[testEntry, struct{}]{{Entry: testEntry{Name: "built"}, SourceFile: fixtureFile}}
+			}
+			scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
+				return []Row[testEntry, struct{}]{
+					{Entry: testEntry{Name: "below same"}, SourceFile: fixtureFile, ScanComplete: true},
+					{Entry: testEntry{Name: "below other"}, SourceFile: other, ScanComplete: true},
+				}
+			}
+			if test.set != nil {
+				test.set(t, &scan, project)
+			}
+			found := scan.DiscoverAll(context.Background(),
+				fixtureRoster(map[string]string{"alice": home}), nil, nil)
+			complete := map[string]bool{}
+			for _, r := range found {
+				if r.Entry.Listed() {
+					complete[r.Entry.Name] = r.ScanComplete
+				}
+			}
+			clean := test.want == ""
+			want := map[string]bool{"built": clean, "below same": clean, "below other": true}
+			var wantCodes []Code
+			if !clean {
+				wantCodes = []Code{test.want}
+			}
+			if codes := rowWarnings(found); !reflect.DeepEqual(complete, want) ||
+				!reflect.DeepEqual(codes, wantCodes) {
+				t.Errorf("complete = %v, warnings %v, want %v and %v", complete, codes, want, wantCodes)
+			}
+		})
 	}
 }
