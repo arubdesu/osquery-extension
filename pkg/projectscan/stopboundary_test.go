@@ -179,3 +179,35 @@ func TestAStopDuringAStepsLastRead(t *testing.T) {
 		}
 	}
 }
+
+// TestAStopDuringNearestsLastWithReadSkipsHomeRows: a cancellation while the last of Nearest.With is
+// read marks the project's row incomplete, is reported once and leaves HomeRows uncalled.
+func TestAStopDuringNearestsLastWithReadSkipsHomeRows(t *testing.T) {
+	home, project := fixtureHome(t, "root")
+	testutil.WriteFile(t, filepath.Join(project, "settings.txt"), "setting")
+	testutil.WriteFile(t, filepath.Join(project, "with.txt"), "beside")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scan := fixtureScanner()
+	scan.Nearest = &Nearest{File: "settings.txt", With: []string{"with.txt"}}
+	parse := scan.Parse
+	scan.Parse = func(file string, data []byte) Parsed[[]string] {
+		if file == "with.txt" {
+			cancel()
+		}
+		return parse(file, data)
+	}
+	calls := 0
+	scan.HomeRows = func(scope HomeScope) []Row[testEntry, struct{}] {
+		calls++
+		scope.Continue()
+		return []Row[testEntry, struct{}]{{ProjectPath: filepath.Join(home, ".cache"),
+			Entry: testEntry{Name: "cached"}, ScanComplete: true}}
+	}
+	found := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if codes := rowWarnings(found); calls != 0 || len(found) != 2 || found[1].Entry.Name != "root" ||
+		found[1].ScanComplete || !reflect.DeepEqual(codes, []Code{WarnCancelledInHome}) {
+		t.Errorf("rows = %+v, HomeRows called %d times, want root incomplete, one %s and no call",
+			found, calls, WarnCancelledInHome)
+	}
+}
