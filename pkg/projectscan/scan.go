@@ -157,8 +157,9 @@ type Scanner[E Entry, P, F any] struct {
 	// Expand. The scan checks the budget before calling it, and it calls scope.Continue before
 	// each listing and read. Each row sets its SourceFile and its own ScanComplete, and the scan
 	// sets Home and ProjectPath to the project's. With CompletePerSource, a diagnostic row it
-	// returns with Incomplete set and a SourceFile marks the rows Build listed with that SourceFile
-	// incomplete too, for a finding about one file that only a read below the root establishes.
+	// returns with Incomplete set and a SourceFile marks every listed row of the project with that
+	// SourceFile incomplete, Build's and its own, for a finding about one file that only a read
+	// below the root establishes.
 	// Left false, a diagnostic row with Incomplete set marks every listed row of the project
 	// incomplete, Build's and its own, as a finding about any file does, and a finding about a
 	// file Files names marks its rows incomplete as it does Build's. A stop for the time

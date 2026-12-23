@@ -522,13 +522,12 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 
 // belowRootRows appends the rows ProjectRows returned to the rows Build gave the project, built.
 // Each is labeled with the project, and is complete only when it says so and is a listed row.
-// With CompletePerSource, a diagnostic row with Incomplete and a SourceFile marks the rows in
-// built with that SourceFile incomplete. Left false, a diagnostic row with Incomplete marks every
+// With CompletePerSource, a diagnostic row with Incomplete and a SourceFile marks every listed row
+// of the project with that SourceFile incomplete, Build's and ProjectRows'. Left false, a diagnostic row with Incomplete marks every
 // listed row of the project incomplete, Build's and ProjectRows', as a finding about any of the
 // project's files does.
 func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Project,
 	built, below []Row[E, P]) []Row[E, P] {
-	count := len(built)
 	var marked map[string]bool
 	whole := false
 	for _, r := range below {
@@ -552,7 +551,7 @@ func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Proje
 		}
 		return built
 	}
-	for index := range built[:count] {
+	for index := range built {
 		if marked[built[index].SourceFile] {
 			built[index].ScanComplete = false
 		}

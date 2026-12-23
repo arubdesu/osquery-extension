@@ -91,8 +91,8 @@ func TestProjectRowsGetsExpandedValues(t *testing.T) {
 }
 
 // TestAnIncompleteProjectRowsDiagnosticMarksItsFile: with CompletePerSource, a diagnostic row
-// ProjectRows returns with Incomplete and a SourceFile marks Build's rows of that file
-// incomplete, and leaves its other rows and its own listed rows as they were.
+// ProjectRows returns with Incomplete and a SourceFile marks every listed row of that
+// file incomplete, Build's and ProjectRows', and leaves the rows of other files as they were.
 func TestAnIncompleteProjectRowsDiagnosticMarksItsFile(t *testing.T) {
 	home, project := fixtureHome(t, "a b")
 	scan := fixtureScanner()
@@ -105,8 +105,12 @@ func TestAnIncompleteProjectRowsDiagnosticMarksItsFile(t *testing.T) {
 	}
 	scan.ProjectRows = func(ProjectScope, [][]string) []Row[testEntry, struct{}] {
 		return []Row[testEntry, struct{}]{
+			{Entry: testEntry{Name: "below same"}, SourceFile: fixtureFile, ScanComplete: true},
+			{Entry: testEntry{Name: "below own"}, SourceFile: "vendor/gems", ScanComplete: true},
 			{SourceFile: fixtureFile, Incomplete: true, Warning: Warning{Code: "fixture_bad_line"}},
+			{SourceFile: "vendor/gems", Incomplete: true, Warning: Warning{Code: "fixture_bad_line"}},
 			{Entry: testEntry{Name: "below"}, ScanComplete: true},
+			{Entry: testEntry{Name: "below other"}, SourceFile: "other", ScanComplete: true},
 			{Entry: testEntry{Name: "partial"}, ScanComplete: true, Incomplete: true},
 		}
 	}
@@ -118,7 +122,8 @@ func TestAnIncompleteProjectRowsDiagnosticMarksItsFile(t *testing.T) {
 			complete[r.Entry.Name] = r.ScanComplete
 		}
 	}
-	want := map[string]bool{"a": false, "b": true, "below": true, "partial": false}
+	want := map[string]bool{"a": false, "b": true, "below same": false, "below own": false,
+		"below": true, "below other": true, "partial": false}
 	if !reflect.DeepEqual(complete, want) {
 		t.Errorf("complete = %v, want %v", complete, want)
 	}
