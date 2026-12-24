@@ -433,34 +433,24 @@ func TestACancelledQueryReportsCancellationWithoutAnAccount(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, so they are declared as indexed and optimized columns.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn())
-	wantPath := table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn())
-	wantUID := table.BigIntColumn("uid", table.OptimizedColumn())
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see TerraformProvidersColumns),
+// so a column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
 	found := 0
 	for _, column := range TerraformProvidersColumns() {
-		switch column.Name {
-		case "user":
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
 			found++
-			if column != want {
-				t.Errorf("user column = %+v, want %+v", column, want)
-			}
-		case "project_path":
-			found++
-			if column != wantPath {
-				t.Errorf("project_path column = %+v, want %+v", column, wantPath)
-			}
-		case "uid":
-			found++
-			if column != wantUID {
-				t.Errorf("uid column = %+v, want %+v", column, wantUID)
-			}
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if found != 3 {
-		t.Errorf("found %d of the user, project_path and uid columns, want 3", found)
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
 }
 

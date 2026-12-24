@@ -38,38 +38,42 @@ import (
 // TerraformProvidersColumns returns the table schema. The columns run in the order go_modules
 // uses: the provider, the project and user it was found for, what the lock file records for it,
 // and whether the project's listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an IN
+// list.
 func TerraformProvidersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The provider's fully qualified address, and its parts: the registry host, the namespace
 		// and the type.
-		table.TextColumn("provider_source"),
-		table.TextColumn("registry"),
-		table.TextColumn("namespace"),
-		table.TextColumn("provider_name"),
+		table.TextColumn("provider_source", table.OptimizedColumn()),
+		table.TextColumn("registry", table.OptimizedColumn()),
+		table.TextColumn("namespace", table.OptimizedColumn()),
+		table.TextColumn("provider_name", table.OptimizedColumn()),
 		// The version the lock selected, and the constraints it satisfied, empty when the lock
 		// records none.
-		table.TextColumn("version"),
-		table.TextColumn("constraints"),
+		table.TextColumn("version", table.OptimizedColumn()),
+		table.TextColumn("constraints", table.OptimizedColumn()),
 		// 1 when the lock has a hashes list with at least one entry. hash_count is the number of
 		// entries in the form Terraform writes, `zh:` and `h1:`, and hashes lists them separated
 		// by commas. recorded = 1 with a count of 0 is a list this table could not use.
-		table.IntegerColumn("hashes_recorded"),
-		table.IntegerColumn("hash_count"),
-		table.TextColumn("hashes"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.IntegerColumn("hashes_recorded", table.OptimizedColumn()),
+		table.IntegerColumn("hash_count", table.OptimizedColumn()),
+		table.TextColumn("hashes", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share;
-		// user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
-		// SQLite otherwise matches uid after one scan.
+		// user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the project's lock file was read in full. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

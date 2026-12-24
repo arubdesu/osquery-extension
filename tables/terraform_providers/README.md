@@ -219,6 +219,8 @@ The caps bound the extension's work; they are not set to fit a log pipeline. `ha
 
 One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
 
+A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Joining with `users`](#joining-with-users)), has the budget and the row and byte caps for each scan.
+
 ## Accounts that share a home
 
 Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it, the uid on macOS and Linux or the SID on Windows, and reports that scan's rows under every account with the same identity and home; accounts with different identities are scanned separately, because each read is judged against the account it is for. A home already scanned in full is reused for the next account that shares it and its identity before the caps and the deadline are consulted, as long as its rows fit what the caps have left; a scan a cap stopped is not reused, and the next account sharing the home is told the cap was reached before its scan. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
@@ -226,6 +228,10 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 ## Narrowing by user
 
 `WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it reads every account.
+
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
+
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `version IN (...)`, is one scan of every account that SQLite filters.
 
 ## Narrowing by project
 
@@ -236,6 +242,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 - A finding about the named project's lock file keeps its `project_path`, so it is returned with the project's rows.
 - A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`. A path that redaction would change, or one longer than 1,024 bytes, gets no row and is not read for.
 - Equality only, and all of it or none, as for `user`.
+- `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in the list adds a scan that reads every list.
 
 ## Joining with `users`
 
@@ -253,7 +260,7 @@ SELECT u.username, u.description, t.*
 FROM terraform_providers t LEFT JOIN users u ON u.uuid = t.user_id;
 ```
 
-A plain `JOIN` also scans once, and drops the rows that have no `uid`: `uid` is declared so that osquery does not index it, so SQLite reads the table once and matches `uid` itself, as in [go_modules](../go_modules/README.md).
+A plain `JOIN users USING (uid)` also scans once, and drops the rows that have no `uid`: osquery indexes `uid` in `users` and not here, so SQLite reads this table first and looks up each row's account, as in [go_modules](../go_modules/README.md#joining-with-users).
 
 ## Example queries
 
