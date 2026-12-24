@@ -394,6 +394,8 @@ The YAML parser builds a tree of the whole document, and the construction keeps 
 
 One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. In the cache it is checked before the storage check of the cache directory, of each clone and of each hook environment directory, and again after each storage check, before the listing or the read that follows it, before a clone's `.git` is opened, before its FETCH_HEAD, its `.gitmodules`, its `.git/logs/HEAD`, its HEAD and its `.git/config` are read, before its `.git/shallow` is read, before its `.git/FETCH_HEAD`'s modification time is read ahead of its contents, before each of the modification times of its `.git/FETCH_HEAD`, `.git/logs/HEAD` and `.git/HEAD` is read for the order, before its remote-tracking ref's log is read or `.git/logs/refs` is looked for, before each of the two reads of its `.git/config`'s modification time for its location, before `setup.py` is looked for in a clone with no `.git` or no FETCH_HEAD, before `.git/config` is read in a clone with a `.git`, no FETCH_HEAD and `setup.py`, before an environment's `.install_state_v1` is read after its `.install_state_v2` was not found, before an environment directory with no install state is listed for `golang`, `julia`, `node`, `python`, `ruby` or `rust`. An installed environment is listed once its install state is found, with no further read, so a stop after it keeps it. The cache is read after the projects, so a budget the projects use up leaves the cache unread, with a `budget_exhausted_during_home` row. A clone the budget stops before its git files or its `setup.py` are read has no rows. A clone the budget stops later lists the environments read so far, marked incomplete, no clone after it is read, and a `budget_exhausted_during_home` or `cancelled_during_home` row with an empty `cache_path` and `project_path` reports the stop.
 
+A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Narrowing by user](#narrowing-by-user), [Narrowing by project](#narrowing-by-project) and [Joining with other tables](#joining-with-other-tables)), has the budget and the row and byte caps for each scan.
+
 ## Accounts that share a home
 
 Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it, the projects and the cache together, and reports that scan's rows under every account with the same identity and home. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
@@ -401,6 +403,10 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 ## Narrowing by user
 
 `WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it reads every account.
+
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
+
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `rev IN (...)` with any number of values, is one scan of every account that SQLite filters.
 
 ## Narrowing by project
 
@@ -412,6 +418,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 - A finding about the named project's configuration keeps its `project_path`, so it is returned with the project's rows.
 - A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`. A path that redaction would change, or one longer than 1,024 bytes that does not end as the cache directory's does (`/.cache/pre-commit`), gets no row and is not read for. A longer one that does end so gets the same rows as a shorter path, whether or not it is the cache directory of a home the query scanned.
 - Equality only, and all of it or none, as for `user`.
+- `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in the list adds a scan that reads every list and the cache. Each scan applies the rules above to its own path, so a list that names a clone and the cache directory returns `precommit_cache_links` and `precommit_cache_truncated` for each of the two.
 
 ## Joining with `users`
 
@@ -428,6 +435,10 @@ On Windows, join on the whole SID, which `user_id` has and osquery's `users` tab
 SELECT u.username, u.description, p.*
 FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
 ```
+
+## Joining with other tables
+
+SQLite scans the table on the inner side of a join once per row of the outer side. `LEFT JOIN` and `CROSS JOIN` let the query fix the order, because the table on their left is the outer side. A plain `JOIN` leaves the order to SQLite, and one with another table of this extension on a column other than `user` or `project_path` can rescan that table once per row of this one. To look for a list of revisions, use `rev IN (SELECT ...)`, which is one scan whatever the length of the list.
 
 ## Example queries
 

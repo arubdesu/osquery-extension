@@ -40,44 +40,48 @@ import (
 // PrecommitHooksColumns returns the table schema. The columns run in the order the other project
 // tables use: the hook and the repository that provides it, what it runs with, where it was found
 // and for which user, and whether the row's file was read in full.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func PrecommitHooksColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The hook's id, empty on a cache row: the cache records repositories, not hooks.
-		table.TextColumn("hook_id"),
+		table.TextColumn("hook_id", table.OptimizedColumn()),
 		// How pre-commit fetches the hook repository, remote (http or https), git (ssh), file, or
 		// local or meta for hooks that need no repository, and the host the configured location
 		// names, before git applies any url.<base>.insteadOf rewrite, which can fetch from
 		// another host.
-		table.TextColumn("repo_kind"),
-		table.TextColumn("repo_host"),
+		table.TextColumn("repo_kind", table.OptimizedColumn()),
+		table.TextColumn("repo_host", table.OptimizedColumn()),
 		// The revision the configuration pins, as written, or that pre-commit fetched into the
 		// cache, as git names it, so `refs/heads/main` in a configuration is `main` on its cache
 		// row, and on a cache row the commit it checked out.
-		table.TextColumn("rev"),
-		table.TextColumn("commit_id"),
+		table.TextColumn("rev", table.OptimizedColumn()),
+		table.TextColumn("commit_id", table.OptimizedColumn()),
 		// The language and language_version a configuration writes for the hook, empty when it
 		// takes the hook repository's, or those of a cached hook environment.
-		table.TextColumn("language"),
-		table.TextColumn("language_version"),
+		table.TextColumn("language", table.OptimizedColumn()),
+		table.TextColumn("language_version", table.OptimizedColumn()),
 		// config for a configuration's hook, cache for a repository in pre-commit's cache.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The clone's directory in pre-commit's cache, on a cache row and a warning about it.
-		table.TextColumn("cache_path"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("cache_path", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share, and
-		// user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
-		// SQLite otherwise matches uid after one scan.
+		// user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the row's own files were read in full: the project's configuration, or the clone's
 		// git files and directory. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

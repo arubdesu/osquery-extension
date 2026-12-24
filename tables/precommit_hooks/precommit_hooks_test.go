@@ -192,27 +192,24 @@ func TestRosterFailures(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path reach the generator, and uid is
-// not indexed.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
-	seen := map[string]int{}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see PrecommitHooksColumns), so a
+// column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
+	found := 0
 	for _, column := range PrecommitHooksColumns() {
-		if expected, ok := want[column.Name]; ok {
-			seen[column.Name]++
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	for name := range want {
-		if seen[name] != 1 {
-			t.Errorf("%s column appears %d times, want once", name, seen[name])
-		}
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
 }
 
