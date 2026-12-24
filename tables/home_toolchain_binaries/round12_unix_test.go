@@ -280,6 +280,9 @@ func TestSharedUIDRowsAreBoundedBeforeTheCaps(t *testing.T) {
 		makeExecutable(t, filepath.Join(state.prefix, "bin", name))
 		entries = append(entries, fsscan.ListedEntry{Name: name, Owner: uid, Perm: 0o755})
 	}
+	if testutil.PrivilegedOwner(filepath.Join(state.prefix, "bin", entries[0].Name)) {
+		t.Skip("root owns the fixture, and root's entries are not attributed")
+	}
 	state.listPrefix = func(string, string, int) ([]fsscan.ListedEntry, bool, error) {
 		return entries, false, nil
 	}
