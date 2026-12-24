@@ -177,7 +177,8 @@ type wrapperStats struct {
 	root, earlier bool
 	// rcNotFile is set when the first .bazeliskrc from the project root up to the home that is
 	// not absent or a directory, which Bazelisk's ws.FindFile stops at, is not a regular file,
-	// such as a FIFO, which projectscan's upward search walks past.
+	// such as a FIFO, which projectscan's upward search walks past, and when none was looked at
+	// because .bazelversion was not there.
 	rcNotFile bool
 	// rcAtHome is set when that .bazeliskrc is a regular file or a symbolic link in the home
 	// itself, ~/.bazeliskrc, which the home scan reads again.
@@ -234,6 +235,10 @@ func (probe *wrapperProbe) observe(home string, homeStorage fsscan.ErrClass, pro
 	// can exist all the same.
 	if there, _, known := statBeneath(home, filepath.Join(projectRel, bazelVersionFile)); there || !known {
 		stats.rcNotFile, stats.rcAtHome = nearestRcNotFile(home, homeStorage, projectRel, probe.budget)
+	} else {
+		// Build makes a Bazel row only from a .bazelversion the scan read, so one that is absent
+		// here changed in between, and no .bazeliskrc was looked at for it.
+		stats.rcNotFile = true
 	}
 	probe.rel, probe.stats = projectRel, stats
 }
