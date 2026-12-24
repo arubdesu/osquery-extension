@@ -428,6 +428,9 @@ func parseCargo(data []byte) parseResult {
 				if result.Entries[at].Host != record.source.Host {
 					result.Entries[at].Host = ""
 				}
+				if dirs, _ := sourceDirs(result.Entries[at].buildSource); len(dirs) == 0 {
+					result.Entries[at].buildSource = record.sourceText
+				}
 				continue
 			}
 		}
@@ -441,7 +444,8 @@ func parseCargo(data []byte) parseResult {
 			identities[identity] = len(result.Entries)
 		}
 		entry := lockEntry{Name: strings.Clone(record.name), Version: strings.Clone(record.version),
-			LockfileVersion: lockfileVersion, Kind: kindLocal, record: index}
+			LockfileVersion: lockfileVersion, Kind: kindLocal, record: index,
+			buildSource: record.sourceText}
 		sourceDropped, sameUndecided := false, false
 		if record.hasSource {
 			entry.Kind, entry.Host = record.source.Kind, strings.Clone(record.source.Host)
@@ -468,6 +472,7 @@ func parseCargo(data []byte) parseResult {
 				entry.Host = ""
 			}
 		}
+		entry.sourceUndecided = sameUndecided || unread
 		checksum := checksums[index]
 		if sameUndecided {
 			checksum = checksumFor{unknown: true}
@@ -501,6 +506,7 @@ func parseCargo(data []byte) parseResult {
 	for at := range merged {
 		entry := &result.Entries[at]
 		entry.ChecksumRecorded, entry.Checksum, entry.ChecksumUnknown = false, "", true
+		entry.sourceUndecided = true
 		result.Unchecked++
 		if checksumDroppedAt[at] {
 			result.DroppedValues--

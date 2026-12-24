@@ -69,6 +69,12 @@ type lockEntry struct {
 	RunsAtBuild   bool
 	BuildKnown    bool
 	buildWithheld bool
+	// buildSource is the source readBuildManifests looks for the extracted copy by: the record's as
+	// written or, for a package several records name, the first of theirs that is crates.io's.
+	// sourceUndecided is set when the package is, or may be, one another record names by another
+	// source, so which source Cargo extracts it from is not established.
+	buildSource     string
+	sourceUndecided bool
 	// typeUnknown is set when the manifests leave the dependency type undecided.
 	typeUnknown bool
 	// sourceOrder orders entries that tie on every reported sort key: the canonical source Cargo

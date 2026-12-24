@@ -83,7 +83,8 @@ const (
 // is also checked before each probe of an extraction directory and each open of `.cargo-ok` for
 // its identity. At most
 // maxPackageManifests packages are read, in the entries' order. Each entry past the cap, left
-// unread once the budget stops the reads, or whose verdict is buildWithheld, is marked
+// unread once the budget stops the reads, whose verdict is buildWithheld, or that is or may be one
+// package with a record of another source (sourceUndecided), is marked
 // buildWithheld and counted in one finding, which has the cap only when an entry was past it. A
 // .cargo the storage checks refuse is not read, and every entry it would have been read for is
 // buildWithheld, as is an extraction directory they refuse. A .cargo that is absent is not read
@@ -100,7 +101,7 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 		if entry.Installed || entry.record < 0 || entry.record >= len(lock.records) {
 			continue
 		}
-		dirs, older := sourceDirs(lock.records[entry.record].sourceText)
+		dirs, older := sourceDirs(entry.buildSource)
 		if len(dirs) == 0 || !validName(entry.Name) || !validVersion(entry.Version) {
 			continue
 		}
@@ -123,6 +124,12 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 		}
 		if !readable {
 			halted = true
+			withhold(entry)
+			continue
+		}
+		// Which of the package's sources Cargo extracts it from is not established, and one other
+		// than crates.io's as Cargo writes it has a directory of its own.
+		if entry.sourceUndecided {
 			withhold(entry)
 			continue
 		}

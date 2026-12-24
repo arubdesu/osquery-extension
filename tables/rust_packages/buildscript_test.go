@@ -67,6 +67,58 @@ func stableShortHash(kind byte, canonicalURL string) string {
 	return hex.EncodeToString(out[:])
 }
 
+// TestAPackageOfTwoSourcesHasNoVerdict: a crates.io record that is, or may be, one package with
+// another record leaves which directory Cargo extracts it into undecided, whatever the records'
+// order, and one beside a record of another package keeps its verdict. With no .cargo nothing is
+// counted.
+func TestAPackageOfTwoSourcesHasNoVerdict(t *testing.T) {
+	home := t.TempDir()
+	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{
+		cargoManifestFile: generated("[package]\nname = \"demo\"\nversion = \"1.0.0\"\nbuild = false\n")})
+	record := func(source string) string {
+		return strings.Replace(registryPackage("demo", "1.0.0"), cratesIO, source, 1)
+	}
+	for name, test := range map[string]struct {
+		first, second string
+		known         bool
+		withheld      int
+	}{
+		"one record":            {record(cratesIO), "", true, 0},
+		"a trailing slash":      {record(cratesIO), record(cratesIO + "/"), false, 1},
+		"a source not decided":  {record(cratesIO), record("registry+https://GITHUB.com/rust-lang/crates.io-index/"), false, 1},
+		"another registry":      {record(cratesIO), record("registry+https://example.com/index"), true, 0},
+		"no source as Cargo's":  {record(cratesIO + "/"), record("registry+http://github.com/rust-lang/crates.io-index"), false, 0},
+		"a record not read":     {record(cratesIO), "", false, 1},
+		"a sparse registry too": {record(cratesIO), record("sparse+https://index.crates.io/"), true, 0},
+		"a git package too":     {record(cratesIO), record("git+https://github.com/example/demo#" + strings.Repeat("a", 40)), true, 0},
+	} {
+		for _, records := range [][]string{{test.first, test.second}, {test.second, test.first}} {
+			text := cargoLock(records...)
+			if name == "a record not read" {
+				text = "package = [[\"x\", \"1.0.0\", \"\", \"\", [], \"\"], { name = \"demo\", version = \"1.0.0\", source = \"" + cratesIO + "\" }]\n"
+			}
+			lock := parseCargo([]byte(text))
+			readBuildManifests(testScope(home, 100), &lock)
+			known, withheld := false, 0
+			for _, entry := range lock.Entries {
+				known = known || entry.BuildKnown
+				if entry.buildWithheld {
+					withheld++
+				}
+			}
+			if len(lock.Entries) == 0 || known != test.known || withheld != test.withheld {
+				t.Errorf("%s: entries = %+v, known %v and %d withheld, want %v and %d", name, lock.Entries,
+					known, withheld, test.known, test.withheld)
+			}
+		}
+	}
+	lock := parseCargo([]byte(cargoLock(record(cratesIO), record(cratesIO+"/"))))
+	readBuildManifests(testScope(t.TempDir(), 100), &lock)
+	if len(lock.Entries) != 1 || lock.Entries[0].buildWithheld || len(lock.manifestFindings) != 0 {
+		t.Errorf("no .cargo: entries = %+v, findings = %v, want nothing counted", lock.Entries, lock.manifestFindings)
+	}
+}
+
 // TestCratesIOSourceDirectories: the port reproduces the short hashes in Cargo 0.101.0's
 // `test_stable_hash` (src/workspace/source_id.rs), where SourceKind::Registry is discriminant 2
 // and SparseRegistry 3, and gives the two crates.io directories readBuildManifests opens.
