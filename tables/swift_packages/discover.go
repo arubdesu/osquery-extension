@@ -37,7 +37,7 @@ const (
 	sourceArtifact  = "artifact"
 )
 
-// Bounds on what one query reads and returns.
+// Bounds on what one scan reads and returns.
 const (
 	// maxFileSize bounds the read of one Package.resolved or workspace state. SwiftPM writes a few
 	// hundred bytes per package, so 4 MiB is far past any real project.
@@ -47,7 +47,7 @@ const (
 	maxEntriesPerFile = 5000
 	// maxArtifactTypes bounds the types one artifact bundle reports. SwiftPM knows five.
 	maxArtifactTypes = 8
-	// maxRows and maxOutputBytes bound the package rows one query returns across every account,
+	// maxRows and maxOutputBytes bound the package rows one scan returns across every account,
 	// so a host where users control many large files cannot grow the extension's memory without
 	// limit. Reaching either is reported, and the rows kept from the project it stops in are
 	// marked incomplete.

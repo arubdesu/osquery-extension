@@ -77,7 +77,7 @@ The columns run in the order `go_modules` uses: the package, its state, where it
 
 ### What `scan_complete` means
 
-`scan_complete` describes the row's own `source_file`, as in `js_packages`: a malformed workspace state leaves the same project's `Package.resolved` rows complete. On a package row, `scan_complete = 0` means that the file could not be read in full or something in it was left out (an entry dropped, a value not reported, a location whose host was not read, or entries past the per-file cap), or that the query's row cap, byte cap, time budget or cancellation stopped partway through the project. A stop before an Xcode project's `Package.resolved` is read marks the rows already read from its DerivedData workspace state `0` too, since a `project_path` constraint would otherwise leave them without the home's stop warning. Every diagnostic row reads `0`.
+`scan_complete` describes the row's own `source_file`, as in `js_packages`: a malformed workspace state leaves the same project's `Package.resolved` rows complete. On a package row, `scan_complete = 0` means that the file could not be read in full or something in it was left out (an entry dropped, a value not reported, a location whose host was not read, or entries past the per-file cap), or that the scan's row cap, byte cap or time budget, or the query's cancellation, stopped partway through the project. A stop before an Xcode project's `Package.resolved` is read marks the rows already read from its DerivedData workspace state `0` too, since a `project_path` constraint would otherwise leave them without the home's stop warning. Every diagnostic row reads `0`.
 
 A problem finding a user's projects, or listing DerivedData, is a warning row with no package row of its own, and does not change the rows of the files that were read. The descriptive warning rows, which describe what the table reads rather than something it failed to read, start with "recorded project", as in every table of this family, `swift_derived_data_older` included.
 
@@ -157,8 +157,8 @@ Every file is read from the account's home down, one component at a time with sy
 | entries from one file | 5,000 | the rest of the file is checked but not listed, so a file SwiftPM refuses for an entry past the cap still lists nothing; an `entries_truncated` row |
 | entries listed in DerivedData | 5,000 | entries past it are not read; a `swift_derived_data_truncated` row |
 | project directories read in DerivedData | 200, the most recently modified | older ones are not read; a descriptive `swift_derived_data_older` row |
-| package rows in one query | 20,000 | as in `js_packages`: `row_limit_reached_during_home` and `row_limit_reached_before_home` rows |
-| bytes of package rows in one query | 32 MiB | as in `js_packages`: `output_size_reached_during_home` and `output_size_reached_before_home` rows |
+| package rows in one scan | 20,000 | as in `js_packages`: `row_limit_reached_during_home` and `row_limit_reached_before_home` rows |
+| bytes of package rows in one scan | 32 MiB | as in `js_packages`: `output_size_reached_during_home` and `output_size_reached_before_home` rows |
 
 The project list caps, the time budget, accounts that share a home, narrowing by user and joining with `users` are as in [go_modules](../go_modules/README.md).
 
