@@ -595,9 +595,52 @@ func TestStrayLinksKeepsAnOutsideLinkTheEarlierCountMissed(t *testing.T) {
 		}
 	}
 	rd := reader{base: home, home: true, proceed: func() bool { return true }}
-	count, outside, _, _ := rd.strayLinks("entry", []string{"a"}, 1)
+	count, outside, _, _, _ := rd.strayLinks("entry", []string{"a"}, 1)
 	if count != 1 || !slices.Equal(outside, []string{"escape"}) {
 		t.Errorf("count %d outside %v, want 1 and [escape]", count, outside)
+	}
+}
+
+// TestALinkAddedBetweenListingsHidesNoOutsideLink: a runtime directory full to the cap has an
+// outside link, zz-link, and a link into its bundle is added before one of the budget checks, each
+// in turn. The outside link is there throughout, so whenever the link is added, before, between or
+// after the two listings, the runtime is never listed complete. Added between them, it puts
+// zz-link past the second listing's cap and is itself taken from the first one's count.
+func TestALinkAddedBetweenListingsHidesNoOutsideLink(t *testing.T) {
+	asdf := location{kind: locationAsdf, folder: filepath.Join(".asdf", "installs", "java"),
+		homes: toolHomes, nested: true}
+	for _, loc := range []location{asdf, homeLocations("darwin")[1]} {
+		for addAt := 1; ; addAt++ {
+			home := filepath.Join(t.TempDir(), "alice")
+			entry := filepath.Join(home, loc.folder, "zulu-17")
+			testutil.WriteFile(t, filepath.Join(entry, "a.jdk", bundleHome, releaseFile), zuluRelease)
+			for index := range maxNested - 2 {
+				testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("m%02d.txt", index)), "")
+			}
+			if err := os.Symlink("/nonexistent/jdk", filepath.Join(entry, "zz-link")); err != nil {
+				t.Skipf("symlinks unavailable here: %v", err)
+			}
+			calls := 0
+			rd := reader{base: home, home: true, proceed: func() bool {
+				if calls++; calls == addAt {
+					if err := os.Symlink("a.jdk/Contents/Home/bin", filepath.Join(entry, "b-link")); err != nil {
+						t.Error(err)
+					}
+				}
+				return true
+			}}
+			rows, _ := rd.read(loc)
+			if len(rows) == 0 || !rows[0].Entry.Found {
+				t.Fatalf("%s, link added at check %d: rows %+v, want the runtime listed", loc.kind, addAt, rows)
+			}
+			if rows[0].ScanComplete {
+				t.Errorf("%s, link added at check %d: the runtime is complete beside an outside link",
+					loc.kind, addAt)
+			}
+			if calls < addAt {
+				break
+			}
+		}
 	}
 }
 

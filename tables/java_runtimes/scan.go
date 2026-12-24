@@ -533,8 +533,12 @@ func (rd reader) entry(loc location, entryRel string) (found []row, findings []p
 		}
 	}
 	if links > 0 {
-		stray, outside, forwarding, halted := rd.strayLinks(entryRel, subdirs, links)
+		stray, outside, forwarding, truncated, halted := rd.strayLinks(entryRel, subdirs, links)
 		refused += stray
+		// The first listing can have reported the same, and read keeps one finding of each kind.
+		if truncated {
+			findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested})
+		}
 		// A refused home behind an outside link is counted with it, and one behind a link into a
 		// subdirectory is passed over only when the release file the link leads to is one tried in
 		// that subdirectory, such as a Zulu archive's release -> zulu-17.jdk/Contents/Home/release,
@@ -605,7 +609,10 @@ func (rd reader) survey(dirRel string) (dir gradleDir, err error, stopped bool) 
 	}
 	dir = gradleDir{subdirs: subdirs, truncated: truncated}
 	if links > 0 {
-		dir.outside, dir.outsideNames, dir.forwarding, stopped = rd.strayLinks(dirRel, subdirs, links)
+		var relisted bool
+		dir.outside, dir.outsideNames, dir.forwarding, relisted, stopped = rd.strayLinks(dirRel,
+			subdirs, links)
+		dir.truncated = dir.truncated || relisted
 	}
 	dir.bundled = slices.ContainsFunc(subdirs, isBundle) ||
 		slices.ContainsFunc(dir.outsideNames, isBundle)
@@ -1078,15 +1085,17 @@ func namesItself(dirPath, text string) bool {
 // A link whose text cannot be read, as on Windows, is counted. The links forwarding into subdirs
 // are taken from the given number, which an earlier listing counted, and the count is never less
 // than the outside links this listing read, so a link the two listings do not share cannot hide
-// one. stopped reports that the budget ran out first, and every link not read is counted.
+// one it read. truncated reports that this listing was past the cap, so an outside link the
+// earlier one counted may be neither read here nor left in the count. stopped reports that the
+// budget ran out first, and every link not read is counted.
 func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count int,
-	outside []string, forwarding map[string]string, stopped bool) {
+	outside []string, forwarding map[string]string, truncated, stopped bool) {
 	if !rd.proceed() {
-		return links, nil, nil, true
+		return links, nil, nil, false, true
 	}
-	listed, _, err := fsscan.ListDirNamesCapped(rd.base, entryRel, maxNested)
+	listed, truncated, err := fsscan.ListDirNamesCapped(rd.base, entryRel, maxNested)
 	if err != nil {
-		return links, nil, nil, false
+		return links, nil, nil, false, false
 	}
 	entryPath := filepath.Join(rd.base, entryRel)
 	for _, name := range listed {
@@ -1094,7 +1103,7 @@ func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count
 			continue
 		}
 		if !rd.proceed() {
-			return max(links-len(forwarding), len(outside)), outside, forwarding, true
+			return max(links-len(forwarding), len(outside)), outside, forwarding, truncated, true
 		}
 		target, err := fsscan.ReadLinkBeneath(rd.base, entryRel, name)
 		switch {
@@ -1108,7 +1117,7 @@ func (rd reader) strayLinks(entryRel string, subdirs []string, links int) (count
 			outside = append(outside, name)
 		}
 	}
-	return max(links-len(forwarding), len(outside)), outside, forwarding, false
+	return max(links-len(forwarding), len(outside)), outside, forwarding, truncated, false
 }
 
 // forwardsInto reports whether a link's text, relative or absolute, names a path in one of dirs,
