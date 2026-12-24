@@ -118,6 +118,18 @@ func TestFileFindingsReachTheTable(t *testing.T) {
 	}
 }
 
+// TestRepeatedKeyWarning: the warning about a lock file with one key twice in a JSON object names
+// that cause.
+func TestRepeatedKeyWarning(t *testing.T) {
+	const url = `"https://bcr.bazel.build/modules/a/1.0/MODULE.bazel": "` + sumA + `"`
+	home, _ := projectWith(t, lockWith("28", url+","+url, ""))
+	rows := run(t, home)
+	if len(rows) != 1 || !strings.Contains(rows[0]["warning"], "or has a key twice in one JSON object") ||
+		rows[0]["module_name"] != "" || rows[0]["scan_complete"] != "0" {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
 // TestPublicationRules: a value outside its grammar never reaches a column, whatever the entry
 // has.
 func TestPublicationRules(t *testing.T) {

@@ -30,8 +30,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	Unread:  "its lock file lists no modules or was not read",
 }, map[warnCode]string{
 	warnLockMalformed: "this MODULE.bazel.lock is not a JSON object whose lockFileVersion Bazel " +
-		"reads as an integer, or has a registry file hash or yanked version Bazel refuses, so " +
-		"none of its modules are listed",
+		"reads as an integer, or has a key twice in one JSON object, or a registry file hash or " +
+		"yanked version Bazel refuses, so none of its modules are listed",
 	warnLockVersionUnsupported: "this MODULE.bazel.lock has a lockFileVersion other than 11 " +
 		"to 28, 30 and 31, the versions Bazel 7.2.0 to 10.0.0 and prereleases of 11.0.0 write, so " +
 		"none of its modules are listed",
