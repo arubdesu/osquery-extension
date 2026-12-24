@@ -40,44 +40,48 @@ import (
 // the module version, how go.mod declares it, the project and user it was found for, what
 // go.sum records for it, and whether the project's listing is complete. The table README's
 // "Column order" section gives the reasoning; mcp_servers follows the same order.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an IN
+// list.
 func GoModulesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		table.TextColumn("module_path"),
-		table.TextColumn("version"),
+		table.TextColumn("module_path", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// direct or indirect when go.mod requires this version; empty when it does not.
-		table.TextColumn("mod_relationship"),
+		table.TextColumn("mod_relationship", table.OptimizedColumn()),
 		// The module a go.mod replace directive substitutes, and its version.
-		table.TextColumn("replace_module"),
-		table.TextColumn("replace_version"),
+		table.TextColumn("replace_module", table.OptimizedColumn()),
+		table.TextColumn("replace_version", table.OptimizedColumn()),
 		// 1 when a replace directive substitutes a local directory, which is not published.
-		table.IntegerColumn("replace_local"),
+		table.IntegerColumn("replace_local", table.OptimizedColumn()),
 		// The project's own module path, from the module line of its go.mod.
-		table.TextColumn("project_module"),
+		table.TextColumn("project_module", table.OptimizedColumn()),
 		// The go and toolchain lines of the project's go.mod: what the project declares, not the
 		// compiler a build used, which GOTOOLCHAIN, an installed compiler or CI can change.
-		table.TextColumn("go_directive"),
-		table.TextColumn("toolchain_directive"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		// The uid column of osquery's users table, as core osquery's per-user tables publish it,
-		// so `JOIN users USING (uid)` works. On Windows osquery fills it with the last component
-		// of the SID, which two accounts can share; user_id holds the whole SID. OptimizedColumn
-		// alone keeps osquery from indexing it, as --extensions_default_index does a column with
-		// no options: the scan does not narrow by uid, so an index would make `JOIN users USING
-		// (uid)` one full scan per users row, where SQLite otherwise matches uid after one scan.
+		table.TextColumn("go_directive", table.OptimizedColumn()),
+		table.TextColumn("toolchain_directive", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
+		// The uid column of osquery's users table, as core osquery's per-user tables publish it, so
+		// `JOIN users USING (uid)` works. On Windows osquery fills it with the last component of the
+		// SID, which two accounts can share; user_id holds the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The uid on macOS and Linux, the SID on Windows, as osquery's users table reports it.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// What go.sum records for this version, for its contents and for its go.mod file: 1
 		// when go.sum has a line of that kind, and the hash, as h1: and a base64 SHA-256 digest.
 		// _recorded = 0 is an absent record; 1 with an empty hash is two lines that disagree.
-		table.IntegerColumn("module_hash_recorded"),
-		table.TextColumn("module_hash"),
-		table.IntegerColumn("go_mod_hash_recorded"),
-		table.TextColumn("go_mod_hash"),
+		table.IntegerColumn("module_hash_recorded", table.OptimizedColumn()),
+		table.TextColumn("module_hash", table.OptimizedColumn()),
+		table.IntegerColumn("go_mod_hash_recorded", table.OptimizedColumn()),
+		table.TextColumn("go_mod_hash", table.OptimizedColumn()),
 		// 1 when the project's go.mod and go.sum were read in full. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

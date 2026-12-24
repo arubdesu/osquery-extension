@@ -1588,24 +1588,24 @@ func TestRowBytesBoundsTheEncodedRow(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, declared as indexed and optimized columns, so a change to the declaration fails here.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see GoModulesColumns), so a
+// column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
+	found := 0
 	for _, column := range GoModulesColumns() {
-		if expected, declared := want[column.Name]; declared {
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
-			delete(want, column.Name)
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("columns %v are missing", want)
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
 }
 
