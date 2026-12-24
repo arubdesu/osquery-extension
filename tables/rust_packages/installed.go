@@ -790,12 +790,21 @@ func uncheckedDetails(records map[string]detailRecord) int {
 	return count
 }
 
+// gitCommit is the commit an install key's git source names, the text after its URL's `#`, or ""
+// when it has none.
+func gitCommit(key string) string {
+	_, commit, _ := strings.Cut(key, "#")
+	return strings.TrimSuffix(commit, ")")
+}
+
 // matchDetails sets each installed package's build details from the .crates2.json record Cargo
 // keeps for it: the one whose key is the same PackageId. A package with no such record has none,
 // as Cargo then fills in defaults rather than reading them, and neither does one whose record has
-// only those defaults, which Cargo writes for it when it next saves the file. A package with several such records,
-// whose order decides the one Cargo keeps, or a record that may be its PackageId, gets none and is
-// counted in unmatched. A matched record with a value that failed its check is counted in dropped.
+// only those defaults, which Cargo writes for it when it next saves the file. A package with
+// several such records, whose order decides the one Cargo keeps, a record that may be its
+// PackageId, a record that lists other executables, or a git package whose record names another
+// commit, gets none and is counted in unmatched. A matched record with a value that failed its
+// check is counted in dropped.
 // Records are grouped by name and version, so the work is linear.
 func matchDetails(installs []installed, records map[string]detailRecord) (unmatched, dropped int) {
 	type group struct {
@@ -825,6 +834,7 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 			continue
 		}
 		record, exact := records[install.key]
+		recordKey := install.key
 		matches, doubt := 0, false
 		if install.id.source.Key == "" {
 			// Only the record with the same key as written is certainly this PackageId, and any
@@ -837,7 +847,8 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 			keys := found.byKey[install.id.source.Key]
 			matches, doubt = len(keys), len(found.unknown) > 0
 			if matches == 1 {
-				record = records[keys[0]]
+				recordKey = keys[0]
+				record = records[recordKey]
 			}
 		}
 		switch {
@@ -852,6 +863,11 @@ func matchDetails(installs []installed, records map[string]detailRecord) (unmatc
 			// only .crates.toml or removed an executable and reinstalled another. sync_v1 keeps
 			// these details beside .crates.toml's executables, but they may describe an earlier
 			// build.
+			unmatched++
+		case matches == 1 && install.id.source.Prefix == sourceGit &&
+			gitCommit(install.key) != gitCommit(recordKey):
+			// One PackageId to Cargo, as SourceId::cmp compares no commit, but built from another
+			// commit, as when only .crates.toml was saved after a reinstall from git.
 			unmatched++
 		case matches == 1:
 			install.entry.Details = true

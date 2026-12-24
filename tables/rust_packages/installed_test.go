@@ -795,6 +795,33 @@ func TestInstallDetailsListingFewerExecutables(t *testing.T) {
 	}
 }
 
+// TestInstallDetailsOfAnotherCommit: a .crates2.json record of a git package at another commit, as a
+// Cargo that saved only .crates.toml after a reinstall leaves it, is one PackageId to Cargo and
+// describes another build, so it gives no build details and is counted.
+func TestInstallDetailsOfAnotherCommit(t *testing.T) {
+	const source = "tool 1.0.0 (git+https://github.com/example/tool"
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for name, testCase := range map[string]struct {
+		record, details string
+		want            bool
+	}{
+		"the same commit":             {source + "#" + first + ")", source + "#" + first + ")", true},
+		"the same commit, a .git URL": {source + "#" + first + ")", source + ".git#" + first + ")", true},
+		"another commit":              {source + "#" + second + ")", source + "#" + first + ")", false},
+		"another commit of a branch": {source + "?branch=dev#" + second + ")",
+			source + "?branch=dev#" + first + ")", false},
+		"no commit in one": {source + "#" + first + ")", source + ")", false},
+	} {
+		installs, _ := parseInstallRecord([]byte("[v1]\n\"" + testCase.record + "\" = [\"tool\"]\n"))
+		details := parseInstallDetails([]byte(`{"installs":{"` + testCase.details + `":` +
+			installInfo(`"tool"`, `"f"`, "debug") + `}}`))
+		unmatched, _ := matchDetails(installs, details.Records)
+		if len(installs) != 1 || installs[0].entry.Details != testCase.want || (unmatched == 0) != testCase.want {
+			t.Errorf("%s: installs = %+v, unmatched = %d, want details %v", name, installs, unmatched, testCase.want)
+		}
+	}
+}
+
 // TestInstallDetailsMissingADroppedExecutable: an executable .crates.toml lists that the binaries
 // column drops, such as a name past maxBinaryLen, is still one the .crates2.json record must list,
 // so a record with only the kept names has no build details.
