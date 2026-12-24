@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,7 +51,8 @@ import (
 //     64-bit platform and lib on a 32-bit one
 //   - where root's `bundle install` installs when it is not where root's `gem install` does, as
 //     the Ruby's operating_system.rb changes only the gem command: `/usr/share/gems` for Ruby 2.5 to
-//     3.1 on RHEL 8 and 9 and their rebuilds, `/usr/share/ruby3.2-gems` for Amazon Linux's ruby3.2,
+//     3.1 on RHEL 8 and 9 and their rebuilds, and on the other distributions packagedGemsOnly
+//     names, `/usr/share/ruby3.2-gems` for Amazon Linux's ruby3.2,
 //     `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections from rh-ruby25 on, and
 //     `/usr/<libdir>/ruby/gems/<ABI version>` on Gentoo. Packages put gems there too
 //   - the official Docker image: `/usr/local/bundle`, its GEM_HOME and a gem directory itself
@@ -182,35 +184,57 @@ var readOSRelease = func() string {
 }
 
 // sharedGemDirs are the directories packages put gems in that root's gems go to as well on some
-// distributions and not on others, so packagedGemsOnly decides whether each is read.
+// distributions and not on others. Each is read unless packagedGemsOnly knows the distribution.
 var sharedGemDirs = []string{usrLibGems, usrLib64Gems, usrShareGems}
 
+// debianFamily are the names os-release gives Debian and Ubuntu in ID or ID_LIKE, and the IDs of
+// distributions derived from them whose os-release has no ID_LIKE.
+var debianFamily = []string{"debian", "ubuntu", "deepin", "devuan", "pureos", "vyos"}
+
 // packagedGemsOnly reports whether base, one of sharedGemDirs, has only packaged gems on the
-// distribution os-release names. /usr/<libdir>/ruby/gems has only those on Debian and what is
-// derived from it, whose rubygems-integration names /var/lib/gems for root's. /usr/share/gems has
-// root's too on RHEL 8 and 9 and their rebuilds: the operating_system.rb of their Ruby 2.5 to 3.1
-// gives `gem install` another directory and leaves Gem.default_dir, where root's `bundle install`
-// installs (Bundler::Settings::Path#base_path), at /usr/share/gems.
+// distribution os-release names. A distribution it does not know has base read, as its packaged
+// gems listed with root's are true rows, and root's gems left out would be missing with no warning.
+// /usr/<libdir>/ruby/gems has only packaged gems on Debian and what is derived from it, whose
+// rubygems-integration names /var/lib/gems for root's. /usr/share/gems has root's too where
+// operating_system.rb gives `gem install` another directory and leaves Gem.default_dir, where root's
+// `bundle install` installs (Bundler::Settings::Path#base_path), at /usr/share/gems: Fedora 28 to
+// 39, RHEL 8 and 9 and their rebuilds, Amazon Linux 2, Azure Linux and openEuler. It has only
+// packaged gems where Gem.default_dir is /usr/local/share/gems: Fedora from 40 on, RHEL 7, RHEL 10
+// and Mageia 10, and Amazon Linux 2023, whose Rubies have directories of their own.
 func packagedGemsOnly(base, osRelease string) bool {
+	var id string
 	var names []string
-	var major string
+	var major int
 	for _, line := range strings.Split(osRelease, "\n") {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-		value = strings.Trim(value, `"'`)
+		value = strings.ToLower(strings.Trim(value, `"'`))
 		switch key {
-		case "ID", "ID_LIKE":
+		case "ID":
+			id = value
+			names = append(names, value)
+		case "ID_LIKE":
 			names = append(names, strings.Fields(value)...)
 		case "VERSION_ID":
-			major, _, _ = strings.Cut(value, ".")
+			number, _, _ := strings.Cut(value, ".")
+			// A version that is not a number, such as Kylin's V10, is none this function knows.
+			major, _ = strconv.Atoi(number)
 		}
 	}
 	named := func(wanted ...string) bool {
 		return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(wanted, name) })
 	}
-	if base == usrShareGems {
-		return !named("rhel", "centos", "ol") || major != "8" && major != "9"
+	if base != usrShareGems {
+		return named(debianFamily...)
 	}
-	return named("debian", "ubuntu")
+	switch id {
+	case "fedora":
+		return major >= 40
+	case "amzn":
+		return major == 2023
+	case "mageia":
+		return major >= 10
+	}
+	return named("rhel", "centos", "ol") && (major == 7 || major >= 10)
 }
 
 // aliasedLibDir reports whether base, a `<prefix>/lib/ruby/gems` or `<prefix>/lib64/ruby/gems`,

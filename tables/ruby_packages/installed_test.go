@@ -361,35 +361,101 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 
 // TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory: /usr/lib/ruby/gems has root's gems
 // on Alpine, Gentoo and others, and only packaged gems on Debian and what is derived from it.
-// /usr/share/gems has those of root's `bundle install` on RHEL 8 and 9 and their rebuilds, and
-// only packaged gems on Fedora, RHEL 10 and others. Neither is read where it has only packaged gems.
+// /usr/share/gems has those of root's `bundle install` on RHEL 8 and 9, their rebuilds and others,
+// and only packaged gems on Fedora 40, RHEL 10 and others. Neither is read where it has only
+// packaged gems, and both are where the distribution is not known. The values are those of each
+// distribution's own os-release.
 func TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory(t *testing.T) {
-	for osRelease, want := range map[string]struct{ lib, share bool }{
-		"": {false, true},
-		"NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.23.0\n":              {false, true},
-		"ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n":            {false, true},
-		"PRETTY_NAME=\"Not debian\"\nID=arch\n":                              {false, true},
-		"ID='gentoo'\n":                                                      {false, true},
-		"ID=debian\nVERSION_ID=\"9\"\n":                                      {true, true},
-		"ID=ubuntu\nID_LIKE=debian\n":                                        {true, true},
-		"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n":                          {true, true},
-		"ID=fedora\nVERSION_ID=44\n":                                         {false, true},
-		"ID=\"amzn\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"2023\"\n":             {false, true},
-		"ID=\"rhel\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"10.1\"\n":             {false, true},
-		"ID=\"rhel\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"9.7\"\n":              {false, false},
-		"ID=\"ol\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"8.10\"\n":               {false, false},
-		"ID=\"centos\"\nID_LIKE=\"rhel fedora\"\nVERSION_ID=\"9\"\n":         {false, false},
-		"ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.7\"\n": {false, false},
-	} {
-		for base, only := range map[string]bool{usrLibGems: want.lib, usrLib64Gems: want.lib, usrShareGems: want.share} {
+	check := func(name, osRelease string, lib, share bool) {
+		t.Helper()
+		for base, only := range map[string]bool{usrLibGems: lib, usrLib64Gems: lib, usrShareGems: share} {
 			if got := packagedGemsOnly(base, osRelease); got != only {
-				t.Errorf("packagedGemsOnly(%s, %q) = %v, want %v", base, osRelease, got, only)
+				t.Errorf("%s: packagedGemsOnly(%s, %q) = %v, want %v", name, base, osRelease, got, only)
 			}
 		}
 	}
+	check("no os-release", "", false, false)
+	check("another key", "PRETTY_NAME=\"Not debian\"\nID=arch\n", false, false)
+	check("single quotes", "ID='rhel'\nVERSION_ID='10.1'\n", false, true)
+	for _, release := range []struct {
+		name, id, like, version string
+		lib, share              bool
+	}{
+		{"AlmaLinux 8", "almalinux", "rhel centos fedora", "8.10", false, false},
+		{"AlmaLinux 9", "almalinux", "rhel centos fedora", "9.9", false, false},
+		{"CentOS Stream 8", "centos", "rhel fedora", "8", false, false},
+		{"CentOS Stream 9", "centos", "rhel fedora", "9", false, false},
+		{"Circle Linux 8", "circle", "rhel fedora", "8.6", false, false},
+		{"CloudLinux 8", "cloudlinux", "rhel fedora centos", "8.10", false, false},
+		{"CloudLinux 9", "cloudlinux", "rhel centos fedora", "9.8", false, false},
+		{"EuroLinux 8", "eurolinux", "rhel fedora centos", "8.10", false, false},
+		{"EuroLinux 9", "eurolinux", "rhel fedora centos", "9.4", false, false},
+		{"MIRACLE LINUX 8", "miraclelinux", "rhel fedora", "8", false, false},
+		{"MIRACLE LINUX 9", "miraclelinux", "rhel fedora", "9.8", false, false},
+		{"Navy Linux 8", "navylinux", "rhel fedora", "8", false, false},
+		{"Oracle Linux 8", "ol", "fedora", "8.10", false, false},
+		{"Oracle Linux 9", "ol", "fedora", "9.9", false, false},
+		{"RHEL 8", "rhel", "fedora", "8.10", false, false},
+		{"RHEL 9", "rhel", "fedora", "9.9", false, false},
+		{"Rocky Linux 8", "rocky", "rhel centos fedora", "8.10", false, false},
+		{"Rocky Linux 9", "rocky", "rhel centos fedora", "9.9", false, false},
+		{"VzLinux 8", "virtuozzo", "rhel fedora", "8", false, false},
+		{"VzLinux 9", "virtuozzo", "rhel fedora", "9", false, false},
+		{"Alibaba Cloud Linux 3", "alinux", "rhel fedora centos", "3", false, false},
+		{"Anolis OS 8", "anolis", "rhel fedora centos", "8.8", false, false},
+		{"OpenCloudOS 8", "opencloudos", "rhel fedora", "8.10", false, false},
+		{"OpenCloudOS 9", "opencloudos", "opencloudos", "9.6", false, false},
+		{"TencentOS 3", "tencentos", "rhel fedora centos", "3.1", false, false},
+		{"Amazon Linux 2", "amzn", "centos rhel fedora", "2", false, false},
+		{"Azure Linux 3", "azurelinux", "", "3.0", false, false},
+		{"CBL-Mariner 2", "mariner", "", "2.0", false, false},
+		{"Fedora 28", "fedora", "", "28", false, false},
+		{"Fedora 39", "fedora", "", "39", false, false},
+		{"openEuler 22.03", "openEuler", "", "22.03", false, false},
+		{"openEuler 24.03", "openEuler", "", "24.03", false, false},
+		{"Mageia 9", "mageia", "mandriva fedora", "9", false, false},
+		{"Kylin V10", "kylin", "", "V10", false, false},
+		{"Alpine", "alpine", "", "3.23.0", false, false},
+		{"Arch", "arch", "", "", false, false},
+		{"Gentoo", "gentoo", "", "2.18", false, false},
+		{"openSUSE Tumbleweed", "opensuse-tumbleweed", "opensuse suse", "", false, false},
+		{"an unknown distribution", "unknown", "", "1", false, false},
+		{"AlmaLinux 10", "almalinux", "rhel centos fedora", "10.3", false, true},
+		{"Amazon Linux 2023", "amzn", "fedora", "2023", false, true},
+		{"CentOS Stream 10", "centos", "rhel fedora", "10", false, true},
+		{"Fedora 40", "fedora", "", "40", false, true},
+		{"Fedora 44", "fedora", "", "44", false, true},
+		{"Mageia 10", "mageia", "mandriva fedora", "10", false, true},
+		{"Nobara 40", "nobara", "rhel centos fedora", "40", false, true},
+		{"Oracle Linux 10", "ol", "fedora", "10.3", false, true},
+		{"RHEL 10", "rhel", "centos fedora", "10.3", false, true},
+		{"Rocky Linux 10", "rocky", "rhel centos fedora", "10.2", false, true},
+		{"Scientific Linux 7", "scientific", "rhel centos fedora", "7.5", false, true},
+		{"Virtuozzo 7", "virtuozzo", "rhel fedora", "7", false, true},
+		{"Debian 13", "debian", "", "13", true, false},
+		{"Deepin 20.9", "Deepin", "", "20.9", true, false},
+		{"Deepin 25", "deepin", "", "25", true, false},
+		{"Devuan with no ID_LIKE", "devuan", "", "", true, false},
+		{"Kali", "kali", "debian", "2026.3", true, false},
+		{"Linux Mint 22", "linuxmint", "ubuntu debian", "22.3", true, false},
+		{"PureOS 10", "pureos", "", "10.0", true, false},
+		{"Raspbian 11", "raspbian", "debian", "11", true, false},
+		{"Ubuntu", "ubuntu", "debian", "24.04", true, false},
+		{"VyOS", "vyos", "", "2026.03", true, false},
+		{"Zorin 16", "zorin", "ubuntu", "16", true, false},
+	} {
+		osRelease := "NAME=\"" + release.name + "\"\nID=\"" + release.id + "\"\n"
+		if release.like != "" {
+			osRelease += "ID_LIKE=\"" + release.like + "\"\n"
+		}
+		if release.version != "" {
+			osRelease += "VERSION_ID=\"" + release.version + "\"\n"
+		}
+		check(release.name, osRelease, release.lib, release.share)
+	}
 	saved := readOSRelease
 	t.Cleanup(func() { systemRoots, readOSRelease = func() []systemRoot { return nil }, saved })
-	systemRoots = func() []systemRoot { return []systemRoot{{usrLibGems, nil}, {usrLib64Gems, nil}, {usrShareGems, nil}} }
+	systemRoots = func() []systemRoot { return []systemRoot{{usrLibGems, nil}, {usrLib64Gems, nil}} }
 	reads := 0
 	readOSRelease = func() string { reads++; return "ID=debian\n" }
 	if rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps); len(rows) != 0 || reads != 1 {

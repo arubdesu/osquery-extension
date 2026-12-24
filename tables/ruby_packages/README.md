@@ -176,14 +176,23 @@ Root's `bundle install` with no `path` set installs into `Gem.default_dir` (`Bun
 
 | Distribution and version checked | Where root's `bundle install` installs |
 | --- | --- |
-| RHEL 8 and 9 and their rebuilds, Ruby 2.5 to 3.1 | `/usr/share/gems` |
+| RHEL 8 and 9 and their rebuilds, Ruby 2.5 to 3.1, Fedora 28 to 39, Amazon Linux 2 with `ruby2.6` or `ruby3.0` from its extras, openEuler 20.03 to 25.09, Azure Linux 2.0 and 3.0, and OpenCloudOS Stream | `/usr/share/gems` |
 | Amazon Linux 2023, `ruby3.2` | `/usr/share/ruby3.2-gems` |
 | RHEL 7 software collections, `rh-ruby25` to `rh-ruby30` | `/opt/rh/rh-ruby30/root/usr/share/gems` |
 | Gentoo, dev-ruby/rubygems 4.0.4 | `/usr/lib64/ruby/gems/<ABI>`, or `/usr/lib/ruby/gems/<ABI>` on a 32-bit platform |
 
 In these four, in `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems` on the distributions above, and in Amazon Linux's `/usr/share/gems/ruby4.0`, the distribution's packages put gems too: the ones Ruby ships with, and on openSUSE every `rubygem-` package. Nothing in the directory says which gem came from a package, so both are listed, because leaving the directory out would hide each gem root installed. A packaged gem there is also an RPM package on openSUSE, RHEL and Amazon Linux, under the package's name, and a distribution can fix a vulnerability in it without changing the gem version the row reports. To find out whether a row there is a package, ask the package manager who owns the gem specification, such as `rpm -qf`, `apk info --who-owns`, `pacman -Qo` or `xbps-query -o` and `<gem_dir>/specifications/<full name>.gemspec`. A file no package owns was installed by `gem install` or `bundle install`. When `/usr/lib64` is a symbolic link to `lib`, as on Arch and Void, or `/usr/lib` one to `lib64`, as on Solus, the gems are listed once, under the directory itself, with no row about the link.
 
-Debian and Ubuntu, and the distributions derived from them, have only packaged gems in `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems`, as root's go elsewhere, so neither is read there. `/usr/share/gems` has only packaged gems on Fedora, Mageia, Amazon Linux and RHEL 10, so it is read only on RHEL 8 and 9 and their rebuilds. The table tells by the `ID`, `ID_LIKE` and `VERSION_ID` values of `/usr/lib/os-release`. When that file cannot be read, the first two are read and `/usr/share/gems` is not. The other directories packages put gems in are not read either, as each has packaged gems alone and the OS package tables list the packages: `/usr/share/rubygems-integration` and `/usr/lib/<architecture>/rubygems-integration` on Debian and Ubuntu (`lib/gem2deb/gem_installer.rb` in gem2deb), `/usr/share/ruby3.4-gems` on Amazon Linux, `/usr/share/ruby4.0/gems` on RHEL 10, and `/nix/store` on NixOS.
+Debian and Ubuntu, and the distributions derived from them, have only packaged gems in `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems`, as root's go elsewhere, so neither is read there. `/usr/share/gems` has only packaged gems on Fedora from 40 on, RHEL 7 and 10 and their rebuilds, Mageia from 10 on and Amazon Linux 2023, so it is not read there. The table tells by `/usr/lib/os-release`:
+
+| Folder | Not read when |
+| --- | --- |
+| `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems` | `ID` or `ID_LIKE` has `debian` or `ubuntu`, or, for the derived distributions that set no `ID_LIKE`, `deepin`, `devuan`, `pureos` or `vyos` |
+| `/usr/share/gems` | `ID` is `fedora` and `VERSION_ID` is 40 or later, `ID` is `amzn` and it is 2023, `ID` is `mageia` and it is 10 or later, or, with any other `ID`, `ID` or `ID_LIKE` has `rhel`, `centos` or `ol` and it is 7, or 10 or later |
+
+On any other distribution, and when that file cannot be read, these folders are read. On a distribution not named here the rows can then include gems that came from packages, which are installed all the same, and no gem root installed is left out without a warning. RHEL 8 and 9 and their rebuilds, such as AlmaLinux, Circle Linux, CloudLinux, EuroLinux, MIRACLE LINUX, Navy Linux, Oracle Linux, Rocky Linux and VzLinux, need no rule for that reason, nor do the distributions built from the same Ruby packages under versions of their own, such as Alibaba Cloud Linux 3 and TencentOS 3.
+
+The other directories packages put gems in are not read either, as each has packaged gems alone and the OS package tables list the packages: `/usr/share/rubygems-integration` and `/usr/lib/<architecture>/rubygems-integration` on Debian and Ubuntu (`lib/gem2deb/gem_installer.rb` in gem2deb), `/usr/share/ruby3.4-gems` on Amazon Linux, `/usr/share/ruby4.0/gems` on RHEL 10, and `/nix/store` on NixOS.
 
 Not read are a gem installed in a Flatpak application's own data, `~/.var/app/<application>/data/gem`, whose path has the application's name, since no Ruby on Flathub was found that installs there, and the Rubies of Remi's repositories, which have no Ruby collection in `/opt/remi`. Clear Linux, discontinued in August 2025, put root's gems in `/usr/lib64/ruby/gems/<ABI>`, which is read.
 
