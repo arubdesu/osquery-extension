@@ -1663,6 +1663,7 @@ func TestHasLinkScripts(t *testing.T) {
 		`["\u017fcripts/.openssl-post-link.bat"]`:                         "",
 		"[\"bin/.openssl-pre-unlin\u212a.sh\"]":                           "",
 		`["bin/.openssl-post-lin\u212a.sh", "bin/.OPENSSL-post-link.sh"]`: "1",
+		`["bin/.openssl-post-link.sh", "bin/.openssl-post-lin\u212a.sh"]`: "1",
 		// conda keeps the package's spelling, so these may be the script at another spelling.
 		`["bin/./.openssl-post-link.sh"]`:                              "",
 		`["bin//.openssl-post-link.sh"]`:                               "",
@@ -1672,6 +1673,7 @@ func TestHasLinkScripts(t *testing.T) {
 		`["Scripts\\.\\.openssl-post-link.bat"]`:                       "",
 		`["bin\u002f.\u002f.openssl-pre-link.sh"]`:                     "",
 		`["bin/./.openssl-post-link.sh", "bin/.openssl-post-link.sh"]`: "1",
+		`["bin/.openssl-post-link.sh", "bin/./.openssl-post-link.sh"]`: "1",
 		`["bin/./openssl", "lib/bin/.openssl-post-link.sh"]`:           "0",
 	} {
 		got := parseRecord(opensslFile, []byte(record(map[string]string{"files": files})))
