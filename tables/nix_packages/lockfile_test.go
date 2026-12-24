@@ -255,6 +255,8 @@ func TestParseLockInputTypes(t *testing.T) {
 		"github enterprise": {`{"locked":{"type":"github","host":"git.corp.example.com","owner":"o","repo":"r","rev":"` + revA +
 			`","narHash":"` + narHashA + `"},"original":{"type":"github","host":"git.corp.example.com","owner":"o","repo":"r"}}`,
 			typeGitHub, "git.corp.example.com", "o/r"},
+		"github without hash": {`{"locked":{"type":"github","owner":"o","repo":"r","rev":"` + revA + `","treeHash":"` + revB +
+			`","lastModified":1},"original":{"type":"github","owner":"o","repo":"r"}}`, typeGitHub, "github.com", "o/r"},
 		"git https": {`{"locked":{"type":"git","url":"https://git.corp.example.com/team/repo","ref":"main","rev":"` + revA +
 			`","narHash":"` + narHashA + `","lastModified":1,"revCount":5,"submodules":true},"original":{"type":"git","url":"https://git.corp.example.com/team/repo","ref":"main"}}`,
 			typeGit, "git.corp.example.com", ""},
@@ -355,9 +357,9 @@ func TestParseLockMistypedNarHash(t *testing.T) {
 func TestParseLockUncheckedInputs(t *testing.T) {
 	good := githubNode("NixOS", "nixpkgs", "", "")
 	for name, node := range map[string]string{
-		"unknown type":       `{"locked":{"type":"svn","url":"x"},"original":{"type":"svn","url":"x"}}`,
-		"forge without hash": strings.Replace(good, `"narHash":"`+narHashA+`",`, "", 1),
-		"bad nar hash":       strings.Replace(good, narHashA, "sha256-x", 1),
+		"unknown type":      `{"locked":{"type":"svn","url":"x"},"original":{"type":"svn","url":"x"}}`,
+		"forge without rev": strings.Replace(good, `"rev":"`+revA+`",`, "", 1),
+		"bad nar hash":      strings.Replace(good, narHashA, "sha256-x", 1),
 		// A 32-character revision is a length parseAny reads as nix32, and __final an attribute
 		// every input allows, so neither is taken as refused.
 		"nix32-length rev":     strings.Replace(good, revA, strings.Repeat("0", 32), 1),

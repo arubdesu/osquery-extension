@@ -214,7 +214,7 @@ func TestParseFlakeURLForms(t *testing.T) {
 		"path":             {pathLocked, "path:/srv/flake", typePath, "", false},
 		"git":              {gitLocked, "git+https://git.corp.example.com/team/flake?ref=main", typeGit, "git.corp.example.com", false},
 		"flake id":         {lockedRipgrep, "nixpkgs", typeGitHub, "github.com", false},
-		"github no hash":   {"github:NixOS/nixpkgs/" + revA, "nixpkgs", "", "", true},
+		"github no hash":   {"github:NixOS/nixpkgs/" + revA, "flake:nixpkgs", typeGitHub, "github.com", false},
 		"tarball":          {"https://corp.example.com/x.tar.gz?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "https://corp.example.com/x.tar.gz", "", "", true},
 		"unknown param":    {lockedRipgrep + "&x=1", "nixpkgs", "", "", true},
 		"repeated param":   {lockedRipgrep + "&narHash=x", "nixpkgs", "", "", true},

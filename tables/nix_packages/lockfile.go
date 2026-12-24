@@ -809,9 +809,11 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 		if treeHash, present := values["treeHash"]; present && !revRe.MatchString(treeHash) {
 			return inputModel{}, false
 		}
-		// Trusting a forge's tarball by its revision alone is a setting, so a locked forge input
-		// is modeled only with the NAR hash Nix writes beside the revision.
-		if locked && (!hasRev || !hasNarHash) {
+		// GitArchiveInputScheme::isLocked in github.cc needs a revision alone, as
+		// trust-tarballs-from-git-forges is true by default. Nix 2.20.0 and earlier write a forge
+		// reference in a manifest with no NAR hash (toURL in github.cc), and ProfileManifest does
+		// not check one for it.
+		if locked && !hasRev {
 			return inputModel{}, false
 		}
 		if !hasHost {
