@@ -220,7 +220,9 @@ type environment struct {
 // query is what one query's scan shares between an account's projects and home, and the output
 // caps it shares with every account.
 type query struct {
-	// pathFilter is the query's project_path constraint, nil when it has none.
+	// pathFilter is the query's project_path constraint, nil when it has none. osquery runs one scan
+	// per path of an IN list, as project_path is not an OptimizedColumn, so it has several paths only
+	// when `=` terms are joined with AND or another caller passes them.
 	pathFilter map[string]struct{}
 	// account is the home and owner the identities in read belong to, and read the environments
 	// read for that account so far. The scan lists one account's projects and then its home, so
