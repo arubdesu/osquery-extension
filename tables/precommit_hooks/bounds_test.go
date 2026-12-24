@@ -384,6 +384,7 @@ func TestTextCheckIsLinear(t *testing.T) {
 		"refused, bangs":     {"x: [" + strings.Repeat("! '", 43000) + "\n", true, false, false},
 		"refused, quotes":    {"x: [" + strings.Repeat("'! \"", 32000) + "\n", false, false, true},
 		"loaded, tags":       {"x: [" + strings.Repeat("!a b, ", 21000) + "c]\nrepos: []\n", true, true, false},
+		"loaded, block bang": {strings.Repeat("- |\n  ! a\n", 11900), false, true, true},
 		"loaded, plain bang": {"x: [" + strings.Repeat("a ! b, ", 18000) + "c]\nrepos: []\n", false, true, false},
 	} {
 		if len(testCase.data) > maxConfigFileSize {

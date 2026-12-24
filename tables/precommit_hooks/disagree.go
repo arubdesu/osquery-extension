@@ -24,8 +24,8 @@ import (
 //     follow either directly, as in `{?! "<<": x}`.
 //   - a tab outside a comment and a quoted scalar (unreadableText).
 //
-// When yaml.v3 loads the file, its quoted scalars, and its plain scalars on one line with a `!`,
-// are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
+// When yaml.v3 loads the file, its quoted scalars, its block scalars' text (blockText) and its plain
+// scalars on one line with a `!` are found from yaml.v3's nodes (quotedSpans), and any node yaml.v3 gives a tag is withheld too,
 // as is a flow plain scalar ending with `:`, a block scalar header followed by `#`, an explicit
 // key in a flow sequence, or a flow mapping's key directly after its `?` (nodeDisagreements).
 // When yaml.v3 refuses the file, a quoted scalar is taken to start at a quote after white space, a
@@ -43,15 +43,17 @@ import (
 // The flow collections are found from yaml.v3's nodes (flowStarts). Inside one, all three end a
 // plain scalar at `[`, `{`, `,`, `]` and `}`, and an anchor or alias name has none of them, so
 // each one outside a comment and a quoted scalar is an indicator. A `#` after any other
-// character, as in the plain scalar `x,#y` outside a flow collection, is text. Text in a block
-// scalar or a plain scalar over more than one line is read as if it were outside one, so a file
-// with a tab in one, or a `!` in one where a tag can start, is withheld too.
+// character, as in the plain scalar `x,#y` outside a flow collection, is text. Text in a
+// plain scalar over more than one line, or in a block scalar blockText does not find, is read as if
+// it were outside one, so a file with a tab in one, or a `!` in one where a tag can start, is
+// withheld too.
 
 // span is the offsets of a scalar: a quoted one from its opening quote to after its closing one,
-// or a plain one on one line, which plain is set for.
+// a plain one on one line, which plain is set for, or the lines of a block one's text, which block
+// is set for.
 type span struct {
-	start, end int
-	plain      bool
+	start, end   int
+	plain, block bool
 }
 
 // directiveLines returns the number of lines in data that start with `%`, and the line of the
@@ -78,8 +80,8 @@ func directiveLines(data []byte) (count, line int) {
 	return count, lineOf(data, first)
 }
 
-// unreadableText returns the number of tags and tabs outside comments and the quoted spans in
-// data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
+// unreadableText returns the number of tags and tabs outside comments and the quoted and block
+// spans in data, and the line of the first, or 0 and 0. A plain span is checked for tabs only, as a `!`
 // after its first character is text. flows is the offsets of the `[` and `{` that start flow
 // collections, in order, after which a `#` directly after an indicator or a closing quote starts a
 // comment too. When detect is set, spans and flows are ignored and a quote after white space, a
@@ -114,10 +116,11 @@ func unreadableText(data []byte, spans []span, flows []int, detect bool) (count,
 			}
 			// A plain scalar on one line is followed by white space, a line break or an indicator,
 			// so only a quoted scalar can be followed directly by a `#`.
-			ended = !spans[0].plain
+			ended = !spans[0].plain && !spans[0].block
+			// A block scalar's text ends after a line break.
+			blank, opener = spans[0].block, spans[0].block
 			offset = spans[0].end
 			spans = spans[1:]
-			blank, opener = false, false
 			continue
 		}
 		char, size := rune(data[offset]), 1
@@ -314,8 +317,8 @@ func (build *construction) headerComment(node *yaml.Node) bool {
 	return len(text) > 0 && text[0] == '#'
 }
 
-// quotedSpans returns the span of each quoted scalar under root, and of each plain one on one line
-// with a `!` whose source is its value, in order. A scalar is placed at its anchor when it has one,
+// quotedSpans returns the span of each quoted scalar under root, of each block scalar's text, and
+// of each plain scalar on one line with a `!` whose source is its value, in order. A scalar is placed at its anchor when it has one,
 // which is skipped with any white space and comments after it. A scalar placed at a tag has no
 // span, so the tag is found. Aliases are not followed, so each scalar is read once, and the spans
 // do not overlap, so the scan is linear in the file.
@@ -323,7 +326,8 @@ func (build *construction) quotedSpans(root *yaml.Node) []span {
 	var spans []span
 	eachNode(root, func(node *yaml.Node) {
 		quoted := node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
-		if node.Kind != yaml.ScalarNode || (!quoted && (!plain(node) ||
+		block := node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0
+		if node.Kind != yaml.ScalarNode || (!quoted && !block && (!plain(node) ||
 			strings.IndexByte(node.Value, '!') < 0 || strings.ContainsAny(node.Value, lineBreaks))) {
 			return
 		}
@@ -340,12 +344,54 @@ func (build *construction) quotedSpans(root *yaml.Node) []span {
 		case len(text) == 0 || text[0] == '!':
 		case quoted && (text[0] == '\'' || text[0] == '"'):
 			spans = append(spans, span{start: start, end: quoteEnd(build.data, start)})
+		case block:
+			if from, end, found := blockText(build.data, start, node.Value); found {
+				spans = append(spans, span{start: from, end: end, block: true})
+			}
 		case !quoted && bytes.HasPrefix(text, []byte(node.Value)):
 			spans = append(spans, span{start: start, end: start + len(node.Value), plain: true})
 		}
 	})
 	slices.SortFunc(spans, func(left, right span) int { return left.start - right.start })
 	return spans
+}
+
+// blockText returns the offsets of the lines of a block scalar's text, from the line after its
+// header, which starts at start, to the end of its last line. All three loaders take the first line
+// with a character other than a space to set the indentation, and end the text before the next such
+// line with fewer spaces before it, so every character between is text, a `!` or a tab included
+// (scan_block_scalar in PyYAML's scanner.py, yaml_parser_scan_block_scalar in libyaml's scanner.c
+// and yaml.v3's scannerc.go). A header with an indentation indicator, and a scalar whose value has
+// only spaces and line breaks, which can end before that first line, are not found.
+func blockText(data []byte, start int, value string) (from, end int, found bool) {
+	header := start + bytesUntil(data[start:], lineBreaks)
+	if len(strings.Trim(value, " "+lineBreaks)) == 0 || (data[start] != '|' && data[start] != '>') ||
+		bytes.ContainsAny(data[start:min(start+3, header)], "123456789") {
+		return 0, 0, false
+	}
+	indent := -1
+	for offset := header; offset < len(data); {
+		_, size := utf8.DecodeRune(data[offset:])
+		offset += size
+		if from == 0 {
+			from, end = offset, offset
+		}
+		text := bytes.TrimLeft(data[offset:], " ")
+		spaces := len(data) - offset - len(text)
+		offset += spaces
+		if first, _ := utf8.DecodeRune(text); len(text) > 0 && !strings.ContainsRune(lineBreaks, first) {
+			if indent < 0 {
+				indent = spaces
+			}
+			if spaces < indent {
+				return from, end, true
+			}
+		}
+		offset += bytesUntil(data[offset:], lineBreaks)
+		_, size = utf8.DecodeRune(data[offset:])
+		end = offset + size
+	}
+	return from, end, indent >= 0
 }
 
 // flowStarts returns the offset of the `[` or `{` that starts each flow collection under root, in
