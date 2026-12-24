@@ -265,6 +265,11 @@ func TestParseLockInputTypes(t *testing.T) {
 			typeGit, "git.corp.example.com:2222", ""},
 		"git file": {`{"locked":{"type":"git","url":"file:///srv/repo","rev":"` + revA +
 			`"},"original":{"type":"git","url":"file:///srv/repo"}}`, typeGit, "", ""},
+		"git+ssh url": {`{"locked":{"type":"git","url":"git+ssh://git@git.corp.example.com/team/repo","ref":"main","rev":"` + revA +
+			`","narHash":"` + narHashA + `"},"original":{"type":"git","url":"git+ssh://git@git.corp.example.com/team/repo","ref":"main"}}`,
+			typeGit, "git.corp.example.com", ""},
+		"git+https url": {`{"locked":{"type":"git","url":"git+https://git.corp.example.com/team/repo","rev":"` + revA +
+			`"},"original":{"type":"git","url":"git+https://git.corp.example.com/team/repo"}}`, typeGit, "git.corp.example.com", ""},
 		"git relative file": {`{"locked":{"type":"git","url":"file:./sub","ref":"refs/heads/main","rev":"` + revA +
 			`","narHash":"` + narHashA + `"},"original":{"type":"git","url":"file:./sub"}}`, typeGit, "", ""},
 		"hg": {`{"locked":{"type":"hg","url":"https://hg.corp.example.com/repo","rev":"` + revA +
@@ -368,6 +373,7 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 		"final attribute":      githubNode("o", "r", `,"__final":true`, ""),
 		"indirect locked":      `{"locked":{"type":"indirect","id":"nixpkgs","narHash":"` + narHashA + `"},"original":{"type":"indirect","id":"nixpkgs"}}`,
 		"scp git url":          `{"locked":{"type":"git","url":"git@corp.example.com:r","rev":"` + revA + `"},"original":{"type":"git","url":"git@corp.example.com:r"}}`,
+		"hg with git+":         `{"locked":{"type":"hg","url":"git+https://corp.example.com/r","rev":"` + revA + `"},"original":{"type":"hg","url":"git+https://corp.example.com/r"}}`,
 		"git file with space":  `{"locked":{"type":"git","url":"file:./a b","rev":"` + revA + `"},"original":{"type":"git","url":"file:./a b"}}`,
 		"hg relative file":     `{"locked":{"type":"hg","url":"file:./r","rev":"` + revA + `"},"original":{"type":"hg","url":"file:./r"}}`,
 		"null rev":             `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + strings.Repeat("0", 40) + `"},"original":{"type":"git","url":"https://corp.example.com/r"}}`,

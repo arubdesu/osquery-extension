@@ -895,8 +895,13 @@ var locationSchemes = map[string]map[string][2]bool{
 // the host as written is not the one Nix uses.
 //
 // A git input may also name a local repository as `file:<path>` with no `//`, such as the
-// `file:./sub` Nix writes for `git+file:./sub`, which fixGitURL reads as a URL with no host.
+// `file:./sub` Nix writes for `git+file:./sub`, which fixGitURL reads as a URL with no host. The
+// `url` attribute of an input written with `type = "git"` may keep a `git+` before the scheme,
+// which fixGitURL drops.
 func parseLocation(raw, kind string) (location, bool) {
+	if kind == typeGit {
+		raw = strings.TrimPrefix(raw, "git+")
+	}
 	if local, isFile := strings.CutPrefix(raw, "file:"); isFile && kind == typeGit && !strings.HasPrefix(local, "//") {
 		return location{}, local != "" && local[0] != '?' && urlChars(raw)
 	}
