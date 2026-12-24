@@ -534,7 +534,7 @@ func TestALongDistributionFolderCanBeNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	for folder, distribution := range map[string]string{
 		gradleDistsFolder: "gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh",
 		mavenDistsFolder:  "apache-maven-3.9.6-bin/86516310",
