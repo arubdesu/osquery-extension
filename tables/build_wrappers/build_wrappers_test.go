@@ -480,28 +480,28 @@ func TestASymbolicLinkMarkerIsUndecided(t *testing.T) {
 	}
 }
 
-// TestADistributionFolderIsNotAProject: a dists folder that a client records or a project_path
-// constraint names gives its home rows alone, even with a wrapper properties file at its root.
+// TestADistributionFolderIsNotAProject: a dists folder, or Bazelisk's metadata folder, that a
+// client records or a project_path constraint names gives its home rows alone, even with a
+// wrapper properties file or .bazelversion at its root.
 func TestADistributionFolderIsNotAProject(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "alice")
-	for _, folder := range []struct{ rel, distribution, file, content string }{
-		{gradleDistsFolder, "gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh", gradlePropertiesFile, gradleProperties},
-		{mavenDistsFolder, "apache-maven-3.9.6-bin/86516310", mavenPropertiesFile, mavenProperties},
+	mapping := "bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64"
+	for _, folder := range []struct{ rel, distribution, stored, version, file, content string }{
+		{gradleDistsFolder, "gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh", "/", "8.5", gradlePropertiesFile, gradleProperties},
+		{mavenDistsFolder, "apache-maven-3.9.6-bin/86516310", "/", "3.9.6", mavenPropertiesFile, mavenProperties},
+		{bazeliskFolderFor(runtime.GOOS), mapping, strings.Repeat("1", 64), "7.4.1", bazelVersionFile, "8.0.0"},
 	} {
+		home := filepath.Join(t.TempDir(), "alice")
 		path := filepath.Join(home, filepath.FromSlash(folder.rel))
-		if err := os.MkdirAll(filepath.Join(path, filepath.FromSlash(folder.distribution)), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		homeLayout(t, home, map[string]string{folder.rel + "/" + folder.distribution: folder.stored})
 		testutil.WriteFile(t, filepath.Join(path, filepath.FromSlash(folder.file)), folder.content)
 		claudeList(t, home, path)
 		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
-			version := strings.Split(folder.distribution, "-")
 			found := 0
 			for _, r := range run(t, roster(map[string]string{"alice": home}), constraint) {
 				if r["source"] == sourceProject || r["warning"] != "" && !strings.HasPrefix(r["warning"], folder.rel+": ") {
 					t.Errorf("%s %s: row %v, want the folder's home rows alone", name, folder.rel, r)
 				}
-				if r["project_path"] == path && r["source"] == sourceHome && r["version"] == version[len(version)-2] {
+				if r["project_path"] == path && r["source"] == sourceHome && r["version"] == folder.version {
 					found++
 				}
 			}
@@ -512,15 +512,15 @@ func TestADistributionFolderIsNotAProject(t *testing.T) {
 	}
 }
 
-// TestALongDistributionFolderCanBeNamed: a project_path constraint that names a dists folder
-// longer than devclients.MaxProjectPathLen, as project_path reports it, gives the rows an
-// unconstrained query gives.
+// TestALongDistributionFolderCanBeNamed: a project_path constraint that names a dists folder, or
+// Bazelisk's metadata folder, longer than devclients.MaxProjectPathLen, as project_path reports
+// it, gives the rows an unconstrained query gives.
 func TestALongDistributionFolderCanBeNamed(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a home this long is past what Windows opens by path")
 	}
 	// The home is short enough to open by its absolute path on macOS, whose limit is 1,024 bytes
-	// with the terminating NUL, and each dists folder in it is longer.
+	// with the terminating NUL, and each folder in it is longer.
 	const homeLen = devclients.MaxProjectPathLen - 10
 	home := t.TempDir()
 	for homeLen-len(home) > 202 {
@@ -543,7 +543,15 @@ func TestALongDistributionFolderCanBeNamed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, folder := range []string{gradleDistsFolder, mavenDistsFolder} {
+	metadata := bazeliskFolderFor(runtime.GOOS)
+	if err := root.MkdirAll(filepath.Join(metadata, "bazelbuild"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mapping := filepath.Join(metadata, "bazelbuild", "bazel-7.4.1-"+runtime.GOOS+"-arm64")
+	if err := root.WriteFile(mapping, []byte(strings.Repeat("1", 64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{gradleDistsFolder, mavenDistsFolder, metadata} {
 		path := filepath.Join(home, folder)
 		var want []map[string]string
 		for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {

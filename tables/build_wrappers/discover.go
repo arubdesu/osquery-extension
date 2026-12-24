@@ -99,8 +99,10 @@ func newScanner(homes map[string]*bazelHome, budget func() bool) projectscan.Sca
 		Noted:    func(value parsed) parsed { value.noted = true; return value },
 		Publish:  measured,
 		HomeRows: func(scope projectscan.HomeScope) []row { return scanHome(scope, homes) },
-		// A distribution folder is listed by distributionRows alone, never as a project too.
-		HomeFolders: []string{filepath.FromSlash(gradleDistsFolder), filepath.FromSlash(mavenDistsFolder)},
+		// A distribution folder, or Bazelisk's metadata folder, is listed by distributionRows alone,
+		// never as a project too.
+		HomeFolders: []string{filepath.FromSlash(gradleDistsFolder), filepath.FromSlash(mavenDistsFolder),
+			filepath.FromSlash(bazeliskFolderFor(runtime.GOOS))},
 	}
 }
 
