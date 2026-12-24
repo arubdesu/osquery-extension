@@ -1966,9 +1966,9 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 // the name as it is, and pip reads the line with its vendored packaging 26.3, whose `Specifier`
 // takes `==` or `===`, optional white space and a version, and `InstallRequirement.is_pinned`
 // takes either operator as a pin. So `== 2.0.8` pins 2.0.8 as `==2.0.8` does. `===` compares the
-// text with each release's version as `str(Version)` writes it (`Specifier.filter`), so it pins
-// only a version in that form (pipenvWrittenVersion): `===1.07` matches no release, while `==1.07`
-// matches 1.7. White space other than spaces is not read.
+// text, whatever its case, with each release's version as `str(Version)` writes it, a local label
+// included (`Specifier.filter`), so it pins only a version in that form (pipenvWrittenVersion):
+// `===1.07` matches no release, while `==1.07` matches 1.7. White space other than spaces is not read.
 func pipenvPinned(pin string) (string, bool) {
 	if version, exact := strings.CutPrefix(pin, pipenvExactPin); exact {
 		version = strings.TrimLeft(version, " ")
@@ -1978,11 +1978,18 @@ func pipenvPinned(pin string) (string, bool) {
 	return strings.TrimLeft(version, " "), pinned
 }
 
-// pipenvWrittenVersion is a version as packaging's `Version.__str__` writes it, without a local
-// label: no number with a leading zero, no epoch of 0, and `a`, `b`, `rc`, `.post` and `.dev`
-// each with a number.
+// pipenvWrittenVersion is a version as packaging's `Version.__str__` writes it, with ASCII letters
+// in any case: no number with a leading zero, no epoch of 0, `a`, `b`, `rc`, `.post` and `.dev`
+// each with a number, and a local label's segments joined by `.`. The classes list both cases, as
+// Go's `(?i)` also matches the long s, which Python's `lower` leaves as it is.
 var pipenvWrittenVersion = regexp.MustCompile(`^(?:[1-9][0-9]*!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*` +
-	`(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$`)
+	`(?:(?:[aAbB]|[rR][cC])(?:0|[1-9][0-9]*))?(?:\.[pP][oO][sS][tT](?:0|[1-9][0-9]*))?` +
+	`(?:\.[dD][eE][vV](?:0|[1-9][0-9]*))?` +
+	`(?:\+` + pipenvLocalSegment + `(?:\.` + pipenvLocalSegment + `)*)?$`)
+
+// pipenvLocalSegment is a segment of a local label as `Version.__str__` writes it: a number with
+// no leading zero, or letters and digits with at least one letter.
+const pipenvLocalSegment = `(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z][0-9a-zA-Z]*)`
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is

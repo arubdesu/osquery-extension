@@ -4931,8 +4931,8 @@ func TestUVRegistryIndexKeptApartFromDirectory(t *testing.T) {
 }
 
 // TestPipenvPinForms: pip reads `==` or `===` with spaces before the version as a pin, and `===`
-// compares text with the version packaging writes, so one it would not write matches no release
-// and is dropped, as is a value that is not a pin.
+// compares text with the version packaging writes, a local label included and case aside, so one it
+// would not write matches no release and is dropped, as is a value that is not a pin.
 func TestPipenvPinForms(t *testing.T) {
 	for pin, want := range map[string]string{
 		"==2.0.8":            "2.0.8",
@@ -4945,7 +4945,19 @@ func TestPipenvPinForms(t *testing.T) {
 		"==1.07":             "1.07",
 		"===1.07":            "",
 		"===v1.7.1":          "",
-		"===1.0RC1":          "",
+		"===1.0RC1":          "1.0RC1",
+		"===1.0.POST1.Dev2":  "1.0.POST1.Dev2",
+		"===1.0+linux":       "1.0+linux",
+		"===1.0+Cu118.0a.7":  "1.0+Cu118.0a.7",
+		"=== 1!1.0a1+0":      "1!1.0a1+0",
+		"===1.0+01":          "",
+		"===1.0+a-b":         "",
+		"===1.0+a_b":         "",
+		"===1.0+a..b":        "",
+		"===1.0+":            "",
+		"===1.0+a.*":         "",
+		"===1.0.po\u017ft1":  "",
+		"===1.0+\u212a":      "",
 		"===1.0-1":           "",
 		"===1.0a":            "",
 		"===0!1.0":           "",
