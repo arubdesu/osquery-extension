@@ -46,33 +46,62 @@ var dirOwner = func(path string) (owner string, ok bool, err error) {
 	return strconv.FormatUint(uint64(stat.Uid), 10), true, nil
 }
 
-// groupInstalls reports whether every directory from root down to dir, both absolute, can be
-// written by root's group and not by every account, so only its owner, that group's members and
-// root can have put a file in dir. Each is opened with a symbolic link in any component refused.
-func groupInstalls(root, dir string) bool {
-	const groupWrite, otherWrite = 0o020, 0o002
+// The permission bits the group rule looks at.
+const groupWrite, otherWrite = 0o020, 0o002
+
+// groupInstalls returns root's group when every directory from root down to dir, both absolute,
+// belongs to it and can be written by it and not by every account, so only its owner, that group's
+// members and root can have put a file in dir. Each is opened with a symbolic link in any component
+// refused.
+func groupInstalls(root, dir string) (group uint32, ok bool) {
 	below, err := filepath.Rel(root, dir)
 	if err != nil {
-		return false
+		return 0, false
 	}
-	var group uint32
 	path := root
 	for index, component := range append([]string{""}, strings.Split(below, "/")...) {
 		path = filepath.Join(path, component)
 		opened, err := fsscan.OpenBeneath(systemBase, strings.TrimPrefix(path, systemBase))
 		if err != nil {
-			return false
+			return 0, false
 		}
 		info, err := opened.Stat()
 		_ = opened.Close()
 		if err != nil || !info.IsDir() {
-			return false
+			return 0, false
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || stat.Mode&groupWrite == 0 || stat.Mode&otherWrite != 0 || index > 0 && stat.Gid != group {
-			return false
+			return 0, false
 		}
 		group = stat.Gid
 	}
-	return true
+	return group, true
+}
+
+// groupFileOwner returns the uid of the owner of the file at path, absolute, when the file is one a
+// member of group installed (groupInstalled). The file is opened with a symbolic link in any
+// component refused, and is not read.
+func groupFileOwner(path string, group uint32) (owner string, ok bool) {
+	opened, err := fsscan.OpenBeneath(systemBase, strings.TrimPrefix(path, systemBase))
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = opened.Close() }()
+	info, err := opened.Stat()
+	if err != nil {
+		return "", false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !groupInstalled(uint32(stat.Mode), stat.Gid, group) {
+		return "", false
+	}
+	return strconv.FormatUint(uint64(stat.Uid), 10), true
+}
+
+// groupInstalled reports whether a file with this mode and group in a directory of group's is as a
+// member's install leaves it: of the directory's group, which a new file takes from a directory with
+// the setgid bit on Linux and from any directory on macOS, and not writable by every account.
+func groupInstalled(mode, fileGroup, group uint32) bool {
+	return fileGroup == group && mode&otherWrite == 0
 }

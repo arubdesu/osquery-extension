@@ -162,9 +162,9 @@ var (
 // multi-user installation, which its installer gives to root and the rvm group with mode 2775 and
 // whose /etc/rvmrc sets a umask that keeps what a member installs writable by the group
 // (setup_rvm_path_permissions_root and setup_etc_rvmrc in scripts/functions/installer at
-// 1.29.12). A gem specification there belongs to the member who installed it, so its owner is not
-// checked when groupInstalls says that only the group can have put it there. A variable so tests
-// can substitute directories of their own.
+// 1.29.12). A gem specification there belongs to the member who installed it, so the owner it must
+// have is its own when groupInstalls says that only the group can have put it there and
+// groupFileOwner that it is the group's. A variable so tests can substitute directories of their own.
 var groupInstallRoots = []string{rvmRubies, rvmGems}
 
 // osReleaseFile is where a distribution names itself, relative to systemBase. /etc/os-release is
@@ -316,21 +316,28 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 		if !ok {
 			continue
 		}
-		// anyOwner keeps, for each directory read, whether the owner of its files is not checked.
-		anyOwner := map[string]bool{}
+		// groups keeps, for each directory read, the group whose members install there, if any.
+		type installers struct {
+			group uint32
+			ok    bool
+		}
+		groups := map[string]installers{}
 		reader := gemReader{base: base, owner: owner, cont: cont,
 			read: func(rel string) ([]byte, error) {
 				dir := filepath.Dir(rel)
-				unchecked, known := anyOwner[dir]
-				if !known {
-					unchecked = slices.Contains(groupInstallRoots, root.base) &&
-						groupInstalls(root.base, filepath.Join(base, dir))
-					anyOwner[dir] = unchecked
+				members, known := groups[dir]
+				if !known && slices.Contains(groupInstallRoots, root.base) {
+					members.group, members.ok = groupInstalls(root.base, filepath.Join(base, dir))
+					groups[dir] = members
 				}
-				if unchecked {
-					return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, ""))
+				expected := owner
+				if members.ok {
+					// The read checks this owner on the file it opens.
+					if installer, ok := groupFileOwner(filepath.Join(base, rel), members.group); ok {
+						expected = installer
+					}
 				}
-				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
+				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, expected))
 			}}
 		dirs, findings, stopped := gemDirs(reader, start, root.steps)
 		for _, finding := range findings {

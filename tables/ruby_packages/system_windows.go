@@ -8,5 +8,7 @@ const systemBase = `\`
 // dirOwner reports no owner on Windows, which has no system gem directories at a fixed path.
 var dirOwner = func(string) (string, bool, error) { return "", false, nil }
 
-// groupInstalls is false on Windows, which has no system gem directories at a fixed path.
-func groupInstalls(string, string) bool { return false }
+// groupInstalls and groupFileOwner are false on Windows, which has no system gem directories at a
+// fixed path.
+func groupInstalls(string, string) (uint32, bool)  { return 0, false }
+func groupFileOwner(string, uint32) (string, bool) { return "", false }

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -365,8 +366,9 @@ func TestARubyABILinkRenamedBetweenListingsIsCounted(t *testing.T) {
 // TestAGemAGroupMemberInstalledIsListed: rvm's multi-user installation belongs to root and the rvm
 // group, and a gem a member installs without sudo belongs to the member. It is listed when every
 // directory down to it can be written by that group and not by every account. Any other gem that
-// neither the directory's owner nor root owns is refused and counted, and so is every such gem in a
-// system directory no group installs in. dirOwner gives the directory another owner than the
+// neither the directory's owner nor root owns is refused and counted: one whose specification is of
+// another group or writable by every account, and every such gem in a system directory no group
+// installs in. dirOwner gives the directory another owner than the
 // account running the test, which owns the files.
 func TestAGemAGroupMemberInstalledIsListed(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -387,15 +389,23 @@ func TestAGemAGroupMemberInstalledIsListed(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		base, gemDir, specs os.FileMode
 		group, listed       bool
+		// file is the specification's mode, 0664 as rvm's umask leaves it when 0, and otherGroup
+		// gives it another group of the test account's.
+		file       os.FileMode
+		otherGroup bool
 	}{
-		"rvm's modes":                          {0o775, 0o775, 0o775, true, true},
-		"rvm's modes with setgid":              {0o775 | os.ModeSetgid, 0o775 | os.ModeSetgid, 0o775 | os.ModeSetgid, true, true},
-		"no group installs there":              {0o775, 0o775, 0o775, false, false},
-		"specifications not the group's":       {0o775, 0o775, 0o755, true, false},
-		"a gem directory not the group's":      {0o775, 0o755, 0o775, true, false},
-		"specifications every account writes":  {0o775, 0o775, 0o777, true, false},
-		"a gem directory every account writes": {0o775, 0o777, 0o775, true, false},
-		"a sticky root every account writes":   {0o777 | os.ModeSticky, 0o775, 0o775, true, false},
+		"rvm's modes": {base: 0o775, gemDir: 0o775, specs: 0o775, group: true, listed: true},
+		"rvm's modes with setgid": {base: 0o775 | os.ModeSetgid, gemDir: 0o775 | os.ModeSetgid,
+			specs: 0o775 | os.ModeSetgid, group: true, listed: true},
+		"a specification without group write":  {base: 0o775, gemDir: 0o775, specs: 0o775, group: true, listed: true, file: 0o640},
+		"a specification every account writes": {base: 0o775, gemDir: 0o775, specs: 0o775, group: true, file: 0o666},
+		"a specification of another group":     {base: 0o775, gemDir: 0o775, specs: 0o775, group: true, otherGroup: true},
+		"no group installs there":              {base: 0o775, gemDir: 0o775, specs: 0o775},
+		"specifications not the group's":       {base: 0o775, gemDir: 0o775, specs: 0o755, group: true},
+		"a gem directory not the group's":      {base: 0o775, gemDir: 0o755, specs: 0o775, group: true},
+		"specifications every account writes":  {base: 0o775, gemDir: 0o775, specs: 0o777, group: true},
+		"a gem directory every account writes": {base: 0o775, gemDir: 0o777, specs: 0o775, group: true},
+		"a sticky root every account writes":   {base: 0o777 | os.ModeSticky, gemDir: 0o775, specs: 0o775, group: true},
 	} {
 		base := filepath.Join(systemTempDir(t), "gems")
 		gemDir := filepath.Join(base, "ruby-3.4.5")
@@ -405,6 +415,18 @@ func TestAGemAGroupMemberInstalledIsListed(t *testing.T) {
 			if err := os.Chmod(dir, mode); err != nil {
 				t.Fatal(err)
 			}
+		}
+		specification := filepath.Join(gemDir, specDir, "rack-3.0.0.gemspec")
+		mode := testCase.file
+		if mode == 0 {
+			mode = 0o664
+		}
+		if err := os.Chmod(specification, mode); err != nil {
+			t.Fatal(err)
+		}
+		if testCase.otherGroup && !giveAnotherGroup(t, specification) {
+			t.Logf("%s: the test account is in one group, so only TestAGroupsFileIsItsMembers covers it", name)
+			continue
 		}
 		systemRoots = func() []systemRoot { return []systemRoot{{base, []step{list(anyName)}}} }
 		groupInstallRoots = nil
@@ -422,6 +444,45 @@ func TestAGemAGroupMemberInstalledIsListed(t *testing.T) {
 		if got := warnings(rows); len(installedRows(rows)) != 0 || len(got) != 1 ||
 			!strings.Contains(got[0], "reason="+string(fsscan.ClassOwnerMismatch)) {
 			t.Errorf("%s: rows = %v, want one row with reason=owner_mismatch and no gem", name, rows)
+		}
+	}
+}
+
+// giveAnotherGroup gives a file a group of the test account's other than its own, and reports
+// whether there was one, as only root can give a file any other.
+func giveAnotherGroup(t *testing.T, path string) bool {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range groups {
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && uint32(group) != stat.Gid &&
+			os.Chown(path, -1, group) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAGroupsFileIsItsMembers: a file in a folder a group installs in is taken for a member's only
+// when it is of that group and not every account can write it.
+func TestAGroupsFileIsItsMembers(t *testing.T) {
+	const rvm, nogroup = 1001, 65534
+	for name, testCase := range map[string]struct {
+		mode, group uint32
+		want        bool
+	}{
+		"as rvm's umask leaves it": {0o100664, rvm, true}, "a member's own umask": {0o100640, rvm, true},
+		"another group": {0o100644, nogroup, false}, "root's group": {0o100644, 0, false},
+		"every account writes it": {0o100666, rvm, false}, "both": {0o100666, nogroup, false},
+	} {
+		if got := groupInstalled(testCase.mode, testCase.group, rvm); got != testCase.want {
+			t.Errorf("%s: %v, want %v", name, got, testCase.want)
 		}
 	}
 }
