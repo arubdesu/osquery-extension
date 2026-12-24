@@ -43,66 +43,72 @@ import (
 // scripts, the environment and how it was found, the record it comes from, the project and user
 // it was found for, the digests the record states, and whether the environment's listing is
 // complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func CondaPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		table.TextColumn("package_name"),
-		table.TextColumn("version"),
+		table.TextColumn("package_name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// The build string, such as `py312h7e3f9b1_0`, and the build number. Together with the
 		// name, version, channel and subdir they identify one package file in a channel.
-		table.TextColumn("build"),
-		table.BigIntColumn("build_number"),
+		table.TextColumn("build", table.OptimizedColumn()),
+		table.BigIntColumn("build_number", table.OptimizedColumn()),
 		// The channel as the record writes it, or its legacy schannel, a name such as
 		// `conda-forge` or an http or https URL, empty when the record has none, the unknown
 		// channel, or a local channel, and the subdir, such as `osx-arm64` or `noarch`.
-		table.TextColumn("channel"),
-		table.TextColumn("subdir"),
+		table.TextColumn("channel", table.OptimizedColumn()),
+		table.TextColumn("subdir", table.OptimizedColumn()),
 		// remote for a lowercase http or https download URL with a host this table reports, local
 		// for a file:/// URL, and the host of a remote one. The URL itself is never reported.
-		table.TextColumn("url_kind"),
-		table.TextColumn("url_host"),
+		table.TextColumn("url_kind", table.OptimizedColumn()),
+		table.TextColumn("url_host", table.OptimizedColumn()),
 		// mamba (mamba 2 or micromamba) when the environment's conda-meta/history establishes
 		// that libmamba last linked this exact package, and empty when it does not, which
 		// includes every package in a pixi environment and every package whose last line conda's
 		// History class wrote. See the table README for the rule.
-		table.TextColumn("linked_by"),
+		table.TextColumn("linked_by", table.OptimizedColumn()),
 		// 1 when the record's files list names a pre-link, post-link or pre-unlink script for the
 		// package, `bin/.<name>-<action>.sh` or `Scripts/.<name>-<action>.bat`, which conda and
 		// mamba run when they link or unlink it, 0 when the list was read and names none, and
 		// empty when the record has no list or one this table does not read. The scripts are not
 		// opened. See the table README.
-		table.IntegerColumn("has_link_scripts"),
+		table.IntegerColumn("has_link_scripts", table.OptimizedColumn()),
 		// The environment's directory, its prefix.
-		table.TextColumn("environment_path"),
+		table.TextColumn("environment_path", table.OptimizedColumn()),
 		// How the environment was found: environments_list for a prefix
 		// ~/.conda/environments.txt records, home_location for a fixed location in the home,
 		// project for an environment in a recorded project's .pixi/envs or
 		// .pixi/solve-group-envs, and system_location for a fixed location outside every home.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The package record the row comes from, `conda-meta/<name>-<version>-<build>.json`,
 		// relative to environment_path.
-		table.TextColumn("source_file"),
+		table.TextColumn("source_file", table.OptimizedColumn()),
 		// The recorded project for a project environment, or the environment when a project_path
 		// constraint names it, and the environment itself otherwise.
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		//
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share,
-		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row.
+		// while user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// The digests the record states for the package file, as lowercase hexadecimal, empty
 		// when it states none. They are what the file states, not a verification of the files on
 		// disk.
-		table.TextColumn("md5"),
-		table.TextColumn("sha256"),
+		table.TextColumn("md5", table.OptimizedColumn()),
+		table.TextColumn("sha256", table.OptimizedColumn()),
 		// 1 when the environment the row comes from was read in full with nothing left out, such
 		// as a record not listed or a value not reported, and the scan was not stopped partway.
 		// 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
