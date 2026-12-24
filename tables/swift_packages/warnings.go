@@ -75,7 +75,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"have a password, a user name other than git, a query or a fragment, so they are not " +
 		"reported and the packages are listed without them",
 	warnValuesUnchecked: "locations in this SwiftPM file are in a form this table does not read " +
-		"a host from, so the packages are listed without resolved_host",
+		"a host from, or belong to local pins and are not absolute paths, which SwiftPM reads only " +
+		"where a dependency mirror gives a path for them, so the packages are listed without " +
+		"resolved_host",
 	warnEntriesTruncated: "this SwiftPM file lists more packages than this scan reads, so " +
 		"packages past the limit are not listed",
 })

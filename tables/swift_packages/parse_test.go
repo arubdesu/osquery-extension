@@ -418,6 +418,22 @@ func TestStateForms(t *testing.T) {
 	}
 }
 
+// TestMirroredPinWarning: the warning for a local pin whose location is a URL says why the file's rows
+// are incomplete, after the opening words every values_unchecked row has.
+func TestMirroredPinWarning(t *testing.T) {
+	result := parsed(true, parseResolved([]byte(resolvedV2("3", pinV2(`"identity":"b",`+
+		`"kind":"localSourceControl","location":"https://github.com/a/b","state":{"revision":"`+
+		revisionA+`"}`)))))
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings %v, want one", result.Findings)
+	}
+	text := result.Findings[0].Render(warnSentences)
+	if !strings.HasPrefix(text, "locations in this SwiftPM file are in a form this table does not read a host from") ||
+		!strings.Contains(text, "local pins") || !strings.Contains(text, "dependency mirror") {
+		t.Errorf("warning %q, want its opening words and the local pin's cause", text)
+	}
+}
+
 // TestIdentityWithBuildNumber: a local package whose directory Flutter names by a plugin's version and
 // build number is listed, and so is a version 1 package name with a `+`.
 func TestIdentityWithBuildNumber(t *testing.T) {
