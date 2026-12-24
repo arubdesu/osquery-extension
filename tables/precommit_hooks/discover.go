@@ -19,9 +19,10 @@ import (
 const configFile = ".pre-commit-config.yaml"
 
 // maxConfigFileSize bounds the read of one configuration. pre-commit's own is about 1 KiB and a
-// large monorepo's tens of KiB. The YAML parser builds a tree of the whole document, which takes
-// up to about 130 bytes of memory for each byte of a crafted file, so the cap is lower than the
-// lock file tables use, and maxEntriesPerFile bounds the rows the bytes read can produce.
+// large monorepo's tens of KiB. The YAML parser builds a tree of the whole document, and a
+// crafted file at the cap has the parse allocate up to about 750 bytes for each of its bytes,
+// about 94 MiB, so the cap is lower than the lock file tables use, and maxEntriesPerFile bounds
+// the rows the bytes read can produce.
 const maxConfigFileSize = 128 << 10
 
 // maxRows bounds the hook rows one query returns across every account, so a host where users

@@ -12,10 +12,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// maxBytesPerInputByte bounds what a parse allocates for each byte of the file. yaml.v3 builds a
-// node for every scalar, and a flow sequence of one-letter items, the densest document a file can
-// be, measures about 127.
-const maxBytesPerInputByte = 160
+// maxBytesPerInputByte bounds what a parse allocates for each byte of a file at the size cap.
+// yaml.v3 builds a node for every scalar and two for each pair, and a pair can be two bytes, a key
+// with no value and its comma. A flow mapping of such keys measures about 290, and about 390 when
+// a merge key has it constructed for both PyYAML versions. The pairs merges collect come on top, up
+// to the work budget whatever the file's size, about 520 in all. A `\/` escape at the end of the file
+// has it parsed twice, about 750 in all, the costliest file measured.
+const maxBytesPerInputByte = 860
+
+// itemBytesPerInputByte is the closer bound of the forms with no such keys. A flow sequence of
+// one-digit items, the densest of them here, measures about 150.
+const itemBytesPerInputByte = 160
 
 // dense fills the file size cap with item between prefix and suffix, the last item written
 // without its separator, so the document is complete at the cap.
@@ -35,10 +42,25 @@ func TestParseAllocationIsBounded(t *testing.T) {
 	listed := func(result configResult) bool {
 		return !result.Malformed && !result.Truncated && !result.Undecided && result.UnreadableYAML == 0
 	}
+	valueless := map[string]bool{"keys with no value": true, "integer keys with no value": true,
+		"explicit empty keys": true, "small flow mappings": true, "empty keys in a sequence": true,
+		"merged keys with no value": true, "merges within the budget": true,
+		"merges and a slash escape": true}
 	for name, testCase := range map[string]struct {
 		data    string
 		outcome func(configResult) bool
 	}{
+		// The densest forms, keys with no value, have the bound maxBytesPerInputByte.
+		"keys with no value":         {dense("x: {", "a,", "a", "}\nrepos: []\n"), listed},
+		"integer keys with no value": {dense("x: {", "1,", "1", "}\nrepos: []\n"), listed},
+		"explicit empty keys":        {dense("x: {", "?,", "?", "}\nrepos: []\n"), listed},
+		"small flow mappings":        {dense("x: [", "{1,2},", "{1,2}", "]\nrepos: []\n"), listed},
+		"empty keys in a sequence":   {dense("x: [", "'':,", "'':", "]\nrepos: []\n"), listed},
+		"merged keys with no value":  {dense("x: {<<: {<<: {", "1,", "1", "}}}\nrepos: []\n"), listed},
+		"merges within the budget": {dense("m: &m {"+strings.Repeat("1,", 1800)+"1}\nx: ["+
+			strings.Repeat("{<<: *m},", 127)+"]\ny: {", "1,", "1", "}\nrepos: []\n"), listed},
+		"merges and a slash escape": {dense("m: &m {"+strings.Repeat("1,", 1800)+"1}\nx: ["+
+			strings.Repeat("{<<: *m},", 127)+"]\ny: {", "1,", "1", "}\nz: \"\\/\"\nrepos: []\n"), listed},
 		"flow sequence":  {dense("x: [", "a,", "a", "]\nrepos: []\n"), listed},
 		"block sequence": {dense("x:\n", "- a\n", "", "repos: []\n"), listed},
 		// Each scalar a resolver pattern types keeps its tag, in a table sized once.
@@ -98,7 +120,11 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		// The listed hooks are the result, at most maxEntriesPerFile, and append can allocate
 		// twice what they hold.
 		listing := uint64(len(result.Entries)) * 2 * uint64(unsafe.Sizeof(hookEntry{}))
-		if limit := uint64(len(input))*maxBytesPerInputByte + listing; allocated > limit {
+		perByte := uint64(itemBytesPerInputByte)
+		if valueless[name] {
+			perByte = maxBytesPerInputByte
+		}
+		if limit := uint64(len(input))*perByte + listing; allocated > limit {
 			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", name, allocated,
 				len(input), limit)
 		}
@@ -327,7 +353,7 @@ func TestRefusalRewriteIsTwoParses(t *testing.T) {
 			t.Errorf("%s: result %+v, want 2 unreadable places from line 2", flow, result)
 		}
 		allocated := after.TotalAlloc - before.TotalAlloc
-		if limit := uint64(len(input)) * maxBytesPerInputByte * 3; allocated > limit {
+		if limit := uint64(len(input)) * itemBytesPerInputByte * 3; allocated > limit {
 			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", flow, allocated,
 				len(input), limit)
 		}
