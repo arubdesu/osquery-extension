@@ -56,11 +56,15 @@ const (
 )
 
 // The hash grammars: Gradle's base-36 MD5, at most 25 characters with no leading zero, as
-// BigInteger.toString(36) writes it (validGradleHash also bounds its value), and Maven's, the 32-bit hash in hexadecimal with no leading
+// BigInteger.toString(36) writes it (base36GradleHash also bounds its value), or a
+// base-32 one of 25 characters, and Maven's, the 32-bit hash in hexadecimal with no leading
 // zero, as the jar's Integer.toHexString and only-mvnw's printf %x write it, or mvnw.cmd's
 // SHA-256, two digits per byte.
 var (
-	gradleHashRe  = regexp.MustCompile(`^(?:0|[1-9a-z][0-9a-z]{0,24})$`)
+	gradleHashRe = regexp.MustCompile(`^(?:0|[1-9a-z][0-9a-z]{0,24})$`)
+	// base32HashRe is a 25-character MD5 as Gradle wrappers before 2.2 write it, with
+	// BigInteger.toString(32) (PathAssembler.getMd5Hash at v2.1.0). Every such number is an MD5.
+	base32HashRe  = regexp.MustCompile(`^[1-9a-v][0-9a-v]{24}$`)
 	mavenHashRe   = regexp.MustCompile(`^(?:0|[1-9a-f][0-9a-f]{0,7}|[0-9a-f]{64})$`)
 	lowerSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -88,11 +92,17 @@ func validVersion(tool, version string) bool {
 // maxGradleHash is the largest MD5, 2^128-1, in base 36.
 const maxGradleHash = "f5lxx1zz5pnorynqglhzmsp33"
 
-// validGradleHash reports whether hash is a name PathAssembler.getHash can give a directory: a
-// base-36 number no larger than an MD5. Numbers of one length sort as text, as the digits sort
-// before the letters.
-func validGradleHash(hash string) bool {
+// base36GradleHash reports whether hash is a name a wrapper from Gradle 2.2 can give a directory
+// (PathAssembler.getHash): a base-36 number no larger than an MD5. Numbers of one length sort as
+// text, as the digits sort before the letters.
+func base36GradleHash(hash string) bool {
 	return gradleHashRe.MatchString(hash) && (len(hash) < len(maxGradleHash) || hash <= maxGradleHash)
+}
+
+// validGradleHash reports whether distribution_hash lists hash: a base36GradleHash name, or a
+// 25-character base-32 one, which about one MD5 in sixteen gives above maxGradleHash.
+func validGradleHash(hash string) bool {
+	return base36GradleHash(hash) || base32HashRe.MatchString(hash)
 }
 
 // validHash reports whether hash is in the grammar of tool's distribution directory names.
@@ -342,9 +352,10 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		}
 		entry.Installed = installedBit(ok && len(dirs) == 1 && launcher)
 		// Gradle from 2.2 names the directory with the URL's MD5 in base 36 (PathAssembler.getHash),
-		// and earlier wrappers in base 32, which can take 26 characters and whose reuse rules are
-		// not checked, so whether a wrapper reuses a directory with another name is not known.
-		if !validGradleHash(hash) {
+		// and earlier wrappers in base 32, which can take 26 characters or be above the largest
+		// base-36 MD5 and whose reuse rules are not checked, so whether a wrapper reuses a
+		// directory with another name is not known.
+		if !base36GradleHash(hash) {
 			undecided = true
 		}
 	}
