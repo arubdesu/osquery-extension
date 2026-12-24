@@ -4929,3 +4929,55 @@ func TestUVRegistryIndexKeptApartFromDirectory(t *testing.T) {
 		t.Errorf("%+v, want two entries", result)
 	}
 }
+
+// TestPipenvPinForms: pip reads `==` or `===` with spaces before the version as a pin, and `===`
+// compares text with the version packaging writes, so one it would not write matches no release
+// and is dropped, as is a value that is not a pin.
+func TestPipenvPinForms(t *testing.T) {
+	for pin, want := range map[string]string{
+		"==2.0.8":            "2.0.8",
+		"== 2.0.8":           "2.0.8",
+		"==  2.0.8":          "2.0.8",
+		"===1.7.1":           "1.7.1",
+		"=== 1.7.1":          "1.7.1",
+		"===1!1.0rc1.dev2":   "1!1.0rc1.dev2",
+		"===1.0.post1":       "1.0.post1",
+		"==1.07":             "1.07",
+		"===1.07":            "",
+		"===v1.7.1":          "",
+		"===1.0RC1":          "",
+		"===1.0-1":           "",
+		"===1.0a":            "",
+		"===0!1.0":           "",
+		"===1.7.*":           "",
+		"===foobar":          "",
+		"===":                "",
+		"== ":                "",
+		"== 2.0.*":           "",
+		"== = 2.0.8":         "",
+		"====1.7.1":          "",
+		"= 2.0.8":            "",
+		"== 2.0.8, != 2.0.9": "",
+		"~= 2.0.8":           "",
+		`==\t2.0.8`:          "",
+	} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": {"version": "`+
+			pin+`", "index": "pypi", "hashes": ["sha256:`+strings.Repeat("a", 64)+`"]}}`)))
+		if want == "" {
+			if result.Malformed || len(result.Entries) != 0 || result.Dropped != 1 {
+				t.Errorf("%q: %+v, want demo dropped", pin, result)
+			}
+			continue
+		}
+		if _, listed := byName(result)["demo@"+want]; !listed || result.Dropped != 0 {
+			t.Errorf("%q: %+v, want demo %s", pin, result, want)
+		}
+	}
+	// A string entry is written as `demo=={value}`, so its value has no operator of its own.
+	for _, value := range []string{"=1.7.1", " 1.7.1", "==1.7.1"} {
+		result := parsePipenv([]byte(pipfileLock(`"pipfile-spec": 6, `, `, "default": {"demo": "`+value+`"}`)))
+		if len(result.Entries) != 0 || result.Dropped != 1 {
+			t.Errorf("string %q: %+v, want demo dropped", value, result)
+		}
+	}
+}

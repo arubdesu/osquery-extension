@@ -37,6 +37,7 @@ const (
 	pipenvDefault    = "default"
 	pipenvDevelop    = "develop"
 	pipenvVersionPin = "=="
+	pipenvExactPin   = "==="
 )
 
 // maxJSONDepth bounds the objects and arrays Pipfile.lock nests, checked before it is decoded.
@@ -1811,7 +1812,7 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 		}
 		return
 	}
-	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)
+	version, pinned := pipenvPinned(pin)
 	// gathered.add drops a name or version that fails its check, so that is checked here first.
 	if !pinned || !validName(entry.name) || !validVersion(version) {
 		gathered.drop()
@@ -1942,6 +1943,29 @@ func listPipenvEntry(gathered *collector, entry pipenvEntry, category pipenvCate
 	}
 	gathered.add(found)
 }
+
+// pipenvPinned returns the version a package's `version` pins and reports whether it pins one.
+// `requirement_from_lockfile` (pipenv/utils/dependencies.py at v2026.12.6) writes the value after
+// the name as it is, and pip reads the line with its vendored packaging 26.3, whose `Specifier`
+// takes `==` or `===`, optional white space and a version, and `InstallRequirement.is_pinned`
+// takes either operator as a pin. So `== 2.0.8` pins 2.0.8 as `==2.0.8` does. `===` compares the
+// text with each release's version as `str(Version)` writes it (`Specifier.filter`), so it pins
+// only a version in that form (pipenvWrittenVersion): `===1.07` matches no release, while `==1.07`
+// matches 1.7. White space other than spaces is not read.
+func pipenvPinned(pin string) (string, bool) {
+	if version, exact := strings.CutPrefix(pin, pipenvExactPin); exact {
+		version = strings.TrimLeft(version, " ")
+		return version, pipenvWrittenVersion.MatchString(version)
+	}
+	version, pinned := strings.CutPrefix(pin, pipenvVersionPin)
+	return strings.TrimLeft(version, " "), pinned
+}
+
+// pipenvWrittenVersion is a version as packaging's `Version.__str__` writes it, without a local
+// label: no number with a leading zero, no epoch of 0, and `a`, `b`, `rc`, `.post` and `.dev`
+// each with a number.
+var pipenvWrittenVersion = regexp.MustCompile(`^(?:[1-9][0-9]*!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*` +
+	`(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?(?:\.post(?:0|[1-9][0-9]*))?(?:\.dev(?:0|[1-9][0-9]*))?$`)
 
 // pipenvJoinedFields reports whether `requirement_from_lockfile` joins an entry's `markers`,
 // `os_markers` and `extras` without an error: a `markers` or `os_markers` Python reads as true is
