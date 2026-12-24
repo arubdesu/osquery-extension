@@ -110,6 +110,21 @@ func TestParseLockfileKeepsDokkaLockIDs(t *testing.T) {
 	}
 }
 
+// TestValidLockIDFollowsGradle: every printable ASCII character is allowed in a lock ID except a
+// space, those NameValidator refuses in a configuration's name at v9.9.4, and the , and = a lock
+// file splits on. The Asciidoctor plugin's configuration is one with a $.
+func TestValidLockIDFollowsGradle(t *testing.T) {
+	for char := range 128 {
+		want := char > ' ' && char < 127 && !strings.ContainsRune(`/\:<>"?*|,=`, rune(char))
+		if got := validLockID("a" + string(rune(char)) + "b"); got != want {
+			t.Errorf("lock ID with %q: valid = %v, want %v", rune(char), got, want)
+		}
+	}
+	if id := "__$$asciidoctorj$$___r"; !validLockID(id) {
+		t.Errorf("lock ID %q refused", id)
+	}
+}
+
 // TestParseLockfileDropsValuesOutsideTheGrammar: an entry with a group, module or version outside
 // the grammar, or a known credential format, is dropped and counted, and lock IDs outside theirs,
 // or past the cap, leave the entry listed without them.

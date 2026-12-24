@@ -129,7 +129,7 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | the lock file | at most 4 MiB, UTF-8, and the line rules above | the file: `gradle_lockfile_malformed` or `source_too_large`, and nothing is listed from it |
 | `group_id`, `artifact_id` | ASCII letters, digits, `.`, `_` and `-`, not `.` or `..`, at most 256 bytes | an entry: `entries_dropped` |
 | `version` | printable ASCII without a space, `/`, `\` or `:`, at most 256 bytes | an entry: `entries_dropped` |
-| a lock ID | ASCII letters, digits, `.`, `_`, `-` and `~`, which ends the names of the Dokka plugin's internal configurations, such as `dokkaHtmlGeneratorRuntimeResolver~internal`, at most 128 bytes, at most 256 distinct for one entry, a repeat not counted | a value: `values_dropped`, and `configurations` is empty on that row |
+| a lock ID | printable ASCII without a space, `,`, `=` or a character Gradle refuses in a configuration's name (`/`, `\`, `:`, `<`, `>`, `"`, `?`, `*` and the vertical bar, `NameValidator` at `v9.9.4`), such as `compileClasspath`, the Dokka plugin's `dokkaHtmlGeneratorRuntimeResolver~internal` and the Asciidoctor plugin's `__$$asciidoctorj$$___r`, at most 128 bytes, at most 256 distinct for one entry, a repeat not counted | a value: `values_dropped`, and `configurations` is empty on that row |
 | `file_name` | the version grammar, not `.` or `..`, at most 255 bytes | an entry: `entries_dropped` |
 | a SHA-1 folder | 1 to 40 lowercase hexadecimal digits with no leading zero | its files: `entries_dropped` |
 | every value | contains no known credential format (`redact.ContainsDistinctiveToken`) | as for its grammar |
