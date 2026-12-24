@@ -1256,3 +1256,20 @@ func TestBazeliskCacheNojdkCommit(t *testing.T) {
 		}
 	}
 }
+
+// TestBazeliskrcProbeNotMade: a scan stopped before Observe never looks for a .bazeliskrc that is
+// not a regular file, which the upward search walks past, so the settings are unread.
+func TestBazeliskrcProbeNotMade(t *testing.T) {
+	values := make([]parsed, bazeliskrcIndex+1)
+	values[bazelVersionIndex] = parsed{present: true, bazelVersion: bazelVersionLine{text: "7.4.1"}}
+	values[bazeliskrcIndex] = parsed{present: true, bazeliskrc: bazeliskrc{keyUseBazelVersion: {text: "8.0.0"}}}
+	scanner := newScanner(map[string]*bazelHome{}, func() bool { return true })
+	rows := scanner.Build(devclients.Project{Rel: "app"}, values)
+	if len(rows) != 1 || rows[0].Entry.Bazel == nil {
+		t.Fatalf("rows = %+v", rows)
+	}
+	entry, result := resolveBazel(rows[0].Entry, &bazelHome{settings: bazeliskrc{}})
+	if entry.Version != "" || !result.configUnread || result.complete {
+		t.Errorf("version %q, result = %+v", entry.Version, result)
+	}
+}

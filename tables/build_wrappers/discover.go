@@ -143,13 +143,13 @@ func buildRows(values []parsed, stats *wrapperStats) []row {
 // ~/.bazeliskrc is known. Its wrapper is decided only when the project root is a workspace root,
 // so that Bazelisk looks for it there, and no wrapper it tries first can be there: then it is
 // tools/bazel when that was read, and none when it is absent or a directory. stats is nil when
-// the names were not looked at.
+// the names were not looked at, so which .bazeliskrc Bazelisk reads is not known either.
 func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	// Bazel's launcher reads this .bazelversion only at a root with one of its markers, and
 	// another file or none elsewhere, so the first lines are compared only where it reads this one.
 	readersDiffer := version.bazelReadersDiffer && (stats == nil || !stats.launcherElsewhere)
 	project := &bazelProject{version: version.bazelVersion, readersDiffer: readersDiffer,
-		nearest: rc.bazeliskrc, nearestUnread: rc.noted || (stats != nil && stats.rcNotFile),
+		nearest: rc.bazeliskrc, nearestUnread: rc.noted || stats == nil || stats.rcNotFile,
 		nearestAtHome: stats != nil && stats.rcAtHome}
 	switch {
 	case stats == nil || !stats.root || stats.earlier || (wrapper.noted && !stats.noWrapper):
