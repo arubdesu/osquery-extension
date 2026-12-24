@@ -126,8 +126,8 @@ The project, account, storage and read failure codes are the ones every table on
 | inputs, elements or store paths from one file | 5,000 |
 | entries read in one profiles directory | 4,096 |
 | profiles read in one directory | 64 |
-| rows in one query | 20,000 |
-| bytes of rows in one query | 32 MiB |
+| rows in one scan | 20,000 |
+| bytes of rows in one scan | 32 MiB |
 
 Both readers walk each JSON array and object in place, as slices of the file, and copy no array or object out of it, so parsing one file at the 4 MiB cap allocates at most 96 MiB whatever the file contains. The `flake.lock` reader reads each node's members without a map, reuses the maps it reads `locked` and `original` into from one node to the next, except one made for more than 32 members, which repeated keys can leave with few members and which would cost its whole size on every later node, builds nothing for a row from a node past the 5,000-input cap, which it reads only for the checks that make Nix refuse the file, and reuses one buffer for each input's path, so a file of many small nodes or a long chain of short input names stays under that bound too. The manifest reader reads the path segments and query parameters of an element's flake references in place, and stops reading a forge reference's path at a ref longer than the 255 bytes it models, so a reference of many segments or parameters stays under that bound. A test builds a file at the cap for each array and object either reader decodes and checks that bound, and others check it for a file of the smallest distinct nodes, for one whose rows end a chain of one-letter input names, and for a manifest element whose reference is a forge path of many segments or a query of many empty parameters.
 

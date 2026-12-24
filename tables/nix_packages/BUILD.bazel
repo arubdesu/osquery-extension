@@ -67,6 +67,7 @@ go_library(
 go_test(
     name = "nix_packages_test",
     srcs = [
+        "fuzz_test.go",
         "lockfile_test.go",
         "manifest_test.go",
         "nix_packages_test.go",
