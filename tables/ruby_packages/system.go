@@ -53,8 +53,11 @@ import (
 //     the Ruby's operating_system.rb changes only the gem command: `/usr/share/gems` for Ruby 2.5 to
 //     3.1 on RHEL 8 and 9 and their rebuilds, and on the other distributions packagedGemsOnly
 //     names, `/usr/share/ruby3.2-gems` for Amazon Linux's ruby3.2,
-//     `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections from rh-ruby25 on, and
+//     `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections, and
 //     `/usr/<libdir>/ruby/gems/<ABI version>` on Gentoo. Packages put gems there too
+//   - where root's `gem update --system` puts Bundler when it is in neither: the directory of the
+//     packaged default gems (install_default_bundler_gem in RubyGems' setup_command.rb), which is
+//     `/usr/share/ruby4.0/gems/ruby4.0` for RHEL 10's ruby4.0
 //   - the official Docker image: `/usr/local/bundle`, its GEM_HOME and a gem directory itself
 //   - the packaged Ruby of a distribution that sets no directory for root's gems, such as Alpine,
 //     Arch, openSUSE, Slackware, Solus and Void: `/usr/<libdir>/ruby/gems/<ABI version>`, where its
@@ -119,8 +122,9 @@ func systemRootsOn(platform string) []systemRoot {
 					{fixed("share/gems")}}}}},
 			systemRoot{amazonRuby40Gems, nil},
 			systemRoot{"/usr/share/ruby3.2-gems", nil},
+			systemRoot{"/usr/share/ruby4.0/gems/ruby4.0", nil},
 			systemRoot{usrShareGems, nil},
-			systemRoot{"/opt/rh", []step{list(bundlerCollectionRe.MatchString), fixed("root/usr/share/gems")}},
+			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString), fixed("root/usr/share/gems")}},
 			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString),
 				fixed("root/usr/local/share/gems")}},
 			systemRoot{"/usr/local/lib64/ruby/gems", []step{list(anyName)}},
@@ -151,9 +155,6 @@ var (
 	versionedRubyRe = regexp.MustCompile(`^ruby[0-9]+\.[0-9]+$`)
 	// collectionRubyRe is a Ruby software collection in /opt/rh, `rh-ruby30`.
 	collectionRubyRe = regexp.MustCompile(`^rh-ruby[0-9]+$`)
-	// bundlerCollectionRe is one whose Gem.default_dir, where root's `bundle install` installs, is
-	// the directory its packages put gems in, as on RHEL 8 (packagedGemsOnly).
-	bundlerCollectionRe = regexp.MustCompile(`^rh-ruby(?:2[567]|30)$`)
 	// localGemsRe is a gem directory of a Ruby that builds extensions outside it: the folder with
 	// share in it, and the versioned Ruby's name in one of the two forms, or neither.
 	localGemsRe = regexp.MustCompile(

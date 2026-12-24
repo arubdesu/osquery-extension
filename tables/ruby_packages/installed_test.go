@@ -317,6 +317,10 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 		{"/usr/share/gems", ""},
 		{"/usr/share/ruby3.2-gems", ""},
 		{"/opt/rh", "rh-ruby30/root/usr/share/gems"},
+		{"/opt/rh", "rh-ruby24/root/usr/share/gems"},
+		// The packaged default gems of RHEL 10's ruby4.0, where setup.rb of a newer RubyGems puts
+		// the Bundler it comes with.
+		{"/usr/share/ruby4.0/gems/ruby4.0", ""},
 		// gentoo-defaults-5.rb in dev-ruby/rubygems, on a 64-bit platform and a 32-bit one.
 		{"/usr/local/lib64/ruby/gems", "3.4.0"},
 		{"/usr/local/lib/ruby/gems", "3.4.0"},
@@ -603,6 +607,7 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 		"/usr/share/gems/ruby4.0":               {"/usr/lib64/gems/ruby4.0", "/usr/share/ruby4.0/lib64/gems/ruby/ruby"},
 		"/usr/local/share/ruby3.4-gems":         {"/usr/local/lib64/gems/ruby3.4", "/usr/local/lib/gems/ruby3.4"},
 		"/usr/local/share/ruby4.0/gems/ruby4.0": {"/usr/local/lib64/gems/ruby4.0", "/usr/local/lib/gems/ruby4.0"},
+		"/usr/share/ruby4.0/gems/ruby4.0":       {"/usr/lib64/gems/ruby4.0", "/usr/lib/gems/ruby4.0"},
 		"/opt/rh/rh-ruby30/root/usr/local/share/gems": {"/opt/rh/rh-ruby30/root/usr/local/lib64/gems/ruby",
 			"/opt/rh/rh-ruby30/root/usr/local/lib/gems/ruby"},
 		"/usr/local/bundle":   nil,
