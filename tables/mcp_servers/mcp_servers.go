@@ -77,53 +77,56 @@ import (
 // The columns run in the order a reader needs them: the server, what it runs, whether it is
 // live, the file and user it was found for, and whether the listing is complete. The table
 // README's "Column order" section gives the reasoning; go_modules follows the same order.
+//
+// The scan narrows by user, so it has IndexColumn. OptimizedColumn alone keeps osquery from
+// indexing every other column, as --extensions_default_index does one with no options: an index on
+// a column the scan does not narrow by costs one full scan per value in an IN list.
 func MCPServersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		table.TextColumn("server_name"),
-		table.TextColumn("client"),
-		table.TextColumn("transport"),
-		table.TextColumn("package_manager"),
-		table.TextColumn("package_name"),
-		table.TextColumn("requested_spec"),
+		table.TextColumn("server_name", table.OptimizedColumn()),
+		table.TextColumn("client", table.OptimizedColumn()),
+		table.TextColumn("transport", table.OptimizedColumn()),
+		table.TextColumn("package_manager", table.OptimizedColumn()),
+		table.TextColumn("package_name", table.OptimizedColumn()),
+		table.TextColumn("requested_spec", table.OptimizedColumn()),
 		// The version the configuration pins, never the version installed: `npx` resolves
 		// `@1.2.3` itself and may resolve it to something else, and an absent pin means
 		// unpinned rather than unknown -- a distinction an operator correlating against a
 		// vulnerability feed needs, and which `version` would hide.
-		table.TextColumn("pinned_version"),
-		table.TextColumn("confidence"),
+		table.TextColumn("pinned_version", table.OptimizedColumn()),
+		table.TextColumn("confidence", table.OptimizedColumn()),
 		// Replaces the previous `command` column. Just the executable name,
 		// no args, no flags, no paths. Whitespace-embedded args are stripped
 		// before this is written, while a path that merely contains a space --
 		// `C:\Program Files\nodejs\npx.cmd` -- is not mistaken for a pair of
 		// them. command.go decides which of the two a field is.
-		table.TextColumn("command_basename"),
-		table.IntegerColumn("args_count"),
-		table.TextColumn("url_endpoint"),
-		table.TextColumn("env_keys"),
-		table.IntegerColumn("disabled"),
+		table.TextColumn("command_basename", table.OptimizedColumn()),
+		table.IntegerColumn("args_count", table.OptimizedColumn()),
+		table.TextColumn("url_endpoint", table.OptimizedColumn()),
+		table.TextColumn("env_keys", table.OptimizedColumn()),
+		table.IntegerColumn("disabled", table.OptimizedColumn()),
 		// Whether a declared server is actually live. Claude Code treats a server in a
 		// project's .mcp.json as inert until approved, so `disabled = 0` on an unapproved
 		// server was a false positive in a security inventory. Deliberately a separate
 		// column: `disabled` means "the file said disabled", and folding approval into it
 		// would make one column mean different things depending on the client.
-		table.TextColumn("approval_state"),
-		table.TextColumn("source_path"),
-		table.TextColumn("source_context"),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		// The uid column of osquery's users table, as core osquery's per-user tables publish it,
-		// so `JOIN users USING (uid)` works. On Windows osquery fills it with the last component
-		// of the SID, which two accounts can share; user_id holds the whole SID. OptimizedColumn
-		// alone keeps osquery from indexing it, as --extensions_default_index does a column with
-		// no options: the scan does not narrow by uid, so an index would make `JOIN users USING
-		// (uid)` one full scan per users row, where SQLite otherwise matches uid after one scan.
+		table.TextColumn("approval_state", table.OptimizedColumn()),
+		table.TextColumn("source_path", table.OptimizedColumn()),
+		table.TextColumn("source_context", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("user", table.IndexColumn()),
+		// The uid column of osquery's users table, as core osquery's per-user tables publish it, so
+		// `JOIN users USING (uid)` works. On Windows osquery fills it with the last component of the
+		// SID, which two accounts can share; user_id holds the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when every server declared in source_path was listed and, for a server a Claude Code
 		// plugin declares, every source that plugin version's manifest declares was read. A
 		// finding about the user rather than this file is a row of its own and changes no server
 		// row. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

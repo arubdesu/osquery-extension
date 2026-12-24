@@ -455,6 +455,8 @@ Positional, not hashed. A server name is short and drawn from a small vocabulary
 
 `MACADMINS_EXTENSION_WALK_TIMEOUT` accepts a Go duration and bounds the whole query, shared across every account rather than granted per account — sized against osquery's watchdog on the assumption that one query costs one budget. Giving each home its own turns that into homes × budget, and a shared Mac with a handful of accounts then gets the whole extension killed, dropping every other table's rows.
 
+A query that scans the table more than once, as `user IN (...)` or a join can (see [Joining with `users`](#joining-with-users)), has the budget for each scan.
+
 An account the budget never reached says so under its own name rather than stopping quietly, because a user who was never scanned and a user with no MCP configuration are otherwise the same empty answer.
 
 The budget is checked before each read, and once more after the last project read of pass 5, the last read of the scan, so a query cancelled, or a deadline passed, during an account's final read is a `cancelled_during_home` or `budget_exhausted_during_home` row rather than an account that reads as fully scanned. The servers that read listed are kept. A stop the VS Code workspace pass already reported is one row.
@@ -505,7 +507,9 @@ WHERE scan_complete = 0 AND warning NOT LIKE 'recorded project%';
 
 ## Narrowing by user
 
-A `user` constraint reaches the generator and narrows the scan whatever `--extensions_default_index` is set to, because `user` is declared with `IndexColumn` and `OptimizedColumn`. Equality only, and all of it or none: `user = 'alice' OR user LIKE 'b%'` scans every home and filters afterwards, because `QueryContext` does not carry enough of the original boolean structure to prove the equality subset is sufficient. Scanning more than asked costs time; returning fewer rows than the query matches is a wrong answer. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it scans every home.
+A `user` constraint reaches the generator and narrows the scan whatever `--extensions_default_index` is set to, because `user` is declared with `IndexColumn`. Equality only, and all of it or none: `user = 'alice' OR user LIKE 'b%'` scans every home and filters afterwards, because `QueryContext` does not carry enough of the original boolean structure to prove the equality subset is sufficient. Scanning more than asked costs time; returning fewer rows than the query matches is a wrong answer. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it scans every home.
+
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account. No other column narrows the scan, so a constraint on one, such as `package_name IN (...)`, is one scan of every account that SQLite filters.
 
 The filter is applied to the roster *before* any filesystem call. Narrowing afterwards still stat'd every home on the host, so one dead automount belonging to an account nobody asked about could consume the budget of a query scoped to a single local user.
 
@@ -527,4 +531,4 @@ SELECT u.username, u.description, t.*
 FROM mcp_servers t LEFT JOIN users u ON u.uuid = t.user_id;
 ```
 
-A plain `JOIN` also scans once, and drops the rows that have no `uid`. `uid` is declared so that osquery does not index it, so SQLite reads the table once and matches `uid` itself; `go_modules` declares it the same way, and there, measured with osqueryi 5.24.1 on a development Mac with 133 rows in `users`, `FROM users JOIN go_modules USING (uid)` and the `LEFT JOIN` form each ran one scan. Joining on `user` is different: `user` is indexed, so each `users` row the join reaches is a scan constrained to that name, and every service account among them gets a row saying it was not inspected.
+A plain `JOIN users USING (uid)` also scans once, and drops the rows that have no `uid`: osquery indexes `uid` in `users` and not here, so SQLite reads this table first and looks up each row's account, as measured in [go_modules](../go_modules/README.md#joining-with-users). Joining on `user` is different: `user` is indexed, so each `users` row the join reaches is a scan constrained to that name, and every service account among them gets a row saying it was not inspected.

@@ -1000,23 +1000,24 @@ func TestAnOmittedAccountKeepsItsUID(t *testing.T) {
 	}
 }
 
-// TestTheAccountColumnIsIndexed: user is the constraint the scan narrows by, declared as an indexed
-// and optimized column, so a change to the declaration fails here.
-func TestTheAccountColumnIsIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user": table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":  table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user, the constraint the scan narrows by, is indexed
+// only, and every other column is optimized only (see MCPServersColumns), so a column added with
+// neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true}
+	found := 0
 	for _, column := range MCPServersColumns() {
-		if expected, declared := want[column.Name]; declared {
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
-			delete(want, column.Name)
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("columns %v are missing", want)
+	if found != len(narrowing) {
+		t.Errorf("found %d user columns, want %d", found, len(narrowing))
 	}
 }
 
