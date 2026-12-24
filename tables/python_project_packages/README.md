@@ -347,6 +347,8 @@ The caps bound the extension's work and are not set to fit a log pipeline. A pro
 
 One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way.
 
+A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Narrowing by user](#narrowing-by-user), [Narrowing by project](#narrowing-by-project) and [Joining with other tables](#joining-with-other-tables)), has the budget and the row and byte caps for each scan.
+
 ## Accounts that share a home
 
 Two accounts in osquery's `users` table can have the same home directory, such as `root` and `daemon` on macOS. The table scans a home once for each identity that has it and reports that scan's rows under every account with the same identity and home. [Accounts that share a home in the go_modules README](../go_modules/README.md#accounts-that-share-a-home) gives the details, which are the same.
@@ -354,6 +356,10 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 ## Narrowing by user
 
 `WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it reads every account.
+
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
+
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `package_name IN (...)` with any number of values, is one scan of every account that SQLite filters.
 
 ## Narrowing by project
 
@@ -363,6 +369,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 - Rows about the user have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list.
 - A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it: `project_path_without_rows` under each account whose home contains the path, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`.
 - Equality only, and all of it or none, as for `user`.
+- `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in the list adds a scan that reads every list.
 
 ## Joining with `users`
 
@@ -379,6 +386,10 @@ On Windows, `uid` is the last component of the SID, which two accounts can share
 SELECT u.username, u.description, t.*
 FROM python_project_packages t LEFT JOIN users u ON u.uuid = t.user_id;
 ```
+
+## Joining with other tables
+
+SQLite scans the table on the inner side of a join once per row of the outer side. `LEFT JOIN` and `CROSS JOIN` let the query fix the order, because the table on their left is the outer side. A plain `JOIN` leaves the order to SQLite, and one with another table of this extension on a column other than `user` or `project_path` can rescan that table once per row of this one. To look for a list of packages, use `package_name IN (SELECT ...)`, which is one scan whatever the length of the list.
 
 ## Example queries
 

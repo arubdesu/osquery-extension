@@ -460,25 +460,24 @@ func TestACancelledQueryAfterTheRosterReportsEachAccount(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, so they are declared as indexed and optimized columns, and uid is optimized only.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see PythonProjectPackagesColumns), so a
+// column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
 	found := 0
 	for _, column := range PythonProjectPackagesColumns() {
-		if expected, ok := want[column.Name]; ok {
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
 			found++
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if found != len(want) {
-		t.Errorf("found %d of the user, project_path and uid columns, want %d", found, len(want))
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
 }
 

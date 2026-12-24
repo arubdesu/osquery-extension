@@ -45,58 +45,62 @@ import (
 // fetched from and the kinds of files it records, the kind of record and the file it comes from,
 // the project and user it was found for, what the lock file records to verify it, and whether the
 // project's listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func PythonProjectPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The name as the lock file writes it, not normalized, and the version it pins.
-		table.TextColumn("package_name"),
-		table.TextColumn("version"),
+		table.TextColumn("package_name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// direct_root when the project's root package declares the package, direct_workspace when
 		// only another workspace member does, indirect when the lock file records the declarations
 		// and it is neither, and empty when the file cannot say (poetry.lock, Pipfile.lock).
-		table.TextColumn("relationship"),
+		table.TextColumn("relationship", table.OptimizedColumn()),
 		// prod, dev or optional where the file records it, otherwise empty.
-		table.TextColumn("dependency_type"),
+		table.TextColumn("dependency_type", table.OptimizedColumn()),
 		// The dependency groups or categories the file assigns the package to, as written,
 		// separated by commas.
-		table.TextColumn("dependency_groups"),
+		table.TextColumn("dependency_groups", table.OptimizedColumn()),
 		// remote (an index or an http or https URL), git or local, and the host the file fetches
 		// the package from when it records one.
-		table.TextColumn("resolved_kind"),
-		table.TextColumn("resolved_host"),
+		table.TextColumn("resolved_kind", table.OptimizedColumn()),
+		table.TextColumn("resolved_host", table.OptimizedColumn()),
 		// What the file records for the files an install of a registry package uses, which says
 		// whether an install from it runs the package's build backend: wheel (wheels only, never
 		// built), sdist (a source archive and no wheel, built on every install), sdist,wheel
 		// (built where no recorded wheel matches the platform), or empty for a package not from a
 		// registry, where the file does not say, or where the value was withheld.
-		table.TextColumn("artifact_kinds"),
+		table.TextColumn("artifact_kinds", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile on every package row, empty on a
 		// diagnostic row.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The lock file the row came from, and the format version it declares.
-		table.TextColumn("source_file"),
-		table.TextColumn("lockfile_version"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		table.TextColumn("lockfile_version", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share,
-		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
-		// SQLite otherwise matches uid after one scan.
+		// while user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the file has a hash for any of the package's files. hash_count is the number in
 		// the form `<algorithm>:<hex digest>`, and hashes lists them separated by commas.
 		// recorded = 1 with a count of 0 is a list this table could not use.
-		table.IntegerColumn("hashes_recorded"),
-		table.IntegerColumn("hash_count"),
-		table.TextColumn("hashes"),
+		table.IntegerColumn("hashes_recorded", table.OptimizedColumn()),
+		table.IntegerColumn("hash_count", table.OptimizedColumn()),
+		table.TextColumn("hashes", table.OptimizedColumn()),
 		// 1 when the lock file the row comes from was read in full with nothing left out, such as
 		// an entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. The project's other lock files do not affect it. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
