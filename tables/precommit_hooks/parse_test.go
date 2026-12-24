@@ -816,6 +816,10 @@ func TestValueGrammars(t *testing.T) {
 		{validRev, "v1~1", false},
 		{validLanguageVersion, "python3.12", true},
 		{validLanguageVersion, "default", true},
+		{validLanguageVersion, ">=3.11", true},
+		{validLanguageVersion, "<4", true},
+		{validLanguageVersion, ">=", false},
+		{validLanguageVersion, ">=3.11,<4", false},
 		{validLanguageVersion, "/usr/bin/python3", false},
 	} {
 		if got := testCase.check(testCase.value); got != testCase.want {

@@ -96,9 +96,10 @@ var (
 	// name with a space, `~`, `^`, `:`, `?`, `*`, `[`, a backslash or a control character
 	// (git-check-ref-format), and this grammar is narrower still.
 	revRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/+-]*$`)
-	// A language_version: a version number, a name such as python3.12, or default or system.
-	// A path, which pre-commit accepts for python, is dropped and counted.
-	languageVersionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	// A language_version: a version number, a name such as python3.12, or default or system, or
+	// one version specifier such as >=3.11, which pre-commit passes to virtualenv as it is
+	// written. A path, which pre-commit accepts for python, is dropped and counted.
+	languageVersionRe = regexp.MustCompile(`^(?:[<>=!~]=|[<>])?[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 )
 
 // configHook is one hook a configuration lists, before publish checks it again.
