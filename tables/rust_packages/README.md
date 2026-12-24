@@ -425,7 +425,7 @@ WHERE resolved_kind = 'git' OR (resolved_kind = 'remote' AND (CASE WHEN instr(re
   NOT IN ('', 'github.com', 'index.crates.io'));
 ```
 
-Packages from a registry with no checksum recorded in the lock file. Cargo still verifies a newly downloaded archive against the checksum in the registry index (`src/sources/registry/download.rs`), but the lock file has no checksum of its own to compare that one with:
+Packages from a remote registry with no checksum recorded in the lock file. A registry on this disk, a `file:` index, has `resolved_kind = 'local'`, so the query leaves its packages out. Cargo still verifies a newly downloaded archive against the checksum in the registry index (`src/sources/registry/download.rs`), but the lock file has no checksum of its own to compare that one with:
 
 ```sql
 SELECT user, project_path, package_name, version, resolved_host FROM rust_packages
