@@ -3,6 +3,7 @@ package ruby_packages
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -488,6 +489,76 @@ func TestTheFoldersFollowedFromOneListingAreCapped(t *testing.T) {
 	if got := warnings(rows); len(installedRows(rows)) != maxGemDirEntries || len(got) != 1 ||
 		!strings.Contains(got[0], "limit=256") {
 		t.Errorf("%d gems, warnings %q, want %d and one with limit=256", len(installedRows(rows)), got, maxGemDirEntries)
+	}
+}
+
+// TestEachCapOfAListingIsReported: a listing past 4,096 entries, whose names are checked after it
+// stops, and one with more than 256 folders to follow, each give a warning with that limit, and a
+// listing past both gives the two. No more than 256 folders are followed.
+func TestEachCapOfAListingIsReported(t *testing.T) {
+	saved := readDirEntries
+	t.Cleanup(func() { readDirEntries = saved })
+	for name, testCase := range map[string]struct {
+		others, versions, followed int
+		limits                     []int64
+	}{
+		"neither cap":                      {others: maxListedEntries - 256, versions: 256, followed: 256},
+		"more to follow":                   {versions: 257, followed: 256, limits: []int64{256}},
+		"more entries, none to follow":     {others: maxListedEntries + 1, limits: []int64{4096}},
+		"more entries, some to follow":     {others: maxListedEntries - 9, versions: 10, followed: 9, limits: []int64{4096}},
+		"more entries, all to follow":      {versions: maxListedEntries + 1, followed: 256, limits: []int64{4096, 256}},
+		"more entries, over 256 to follow": {others: 3800, versions: 300, followed: 256, limits: []int64{4096, 256}},
+	} {
+		base := t.TempDir()
+		cellar := filepath.Join(base, "Cellar")
+		if err := os.Mkdir(cellar, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for index := range testCase.others {
+			testutil.WriteFile(t, filepath.Join(cellar, fmt.Sprintf("aaa%04d", index)), "")
+		}
+		for index := range testCase.versions {
+			if err := os.Mkdir(filepath.Join(cellar, fmt.Sprintf("ruby@%04d", index)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The order a directory is read in is its file system's, so the others come first here.
+		readDirEntries = sortedDirEntries()
+		reader := gemReader{base: base, cont: func() bool { return true }}
+		dirs, findings, stopped := gemDirs(reader, "Cellar", []step{list(homebrewRubyName)})
+		var limits []int64
+		for _, finding := range findings {
+			if finding.warning.Code != warnEntriesTruncated || finding.rel != "Cellar" {
+				t.Errorf("%s: finding %+v", name, finding)
+			}
+			limits = append(limits, finding.warning.Limit)
+		}
+		if len(dirs) != testCase.followed || !slices.Equal(limits, testCase.limits) || stopped {
+			t.Errorf("%s: %d followed, limits %v, stopped %v, want %d and %v", name, len(dirs), limits,
+				stopped, testCase.followed, testCase.limits)
+		}
+	}
+}
+
+// sortedDirEntries reads a directory as File.ReadDir does, in the order of the names.
+func sortedDirEntries() func(*os.File, int) ([]os.DirEntry, error) {
+	var rest []os.DirEntry
+	read := false
+	return func(dir *os.File, count int) ([]os.DirEntry, error) {
+		if !read {
+			all, err := dir.ReadDir(-1)
+			if err != nil {
+				return nil, err
+			}
+			slices.SortFunc(all, func(left, right os.DirEntry) int { return strings.Compare(left.Name(), right.Name()) })
+			rest, read = all, true
+		}
+		if len(rest) == 0 {
+			return nil, io.EOF
+		}
+		batch := rest[:min(count, len(rest))]
+		rest = rest[len(batch):]
+		return batch, nil
 	}
 }
 

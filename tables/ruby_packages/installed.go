@@ -355,13 +355,15 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 			Count: links}})
 	}
 	names = slices.DeleteFunc(names, func(name string) bool { return !steps[0].keep(name) })
-	limit := int64(maxListedEntries)
-	if len(names) > maxGemDirEntries {
-		names, truncated, limit = names[:maxGemDirEntries], true, maxGemDirEntries
-	}
+	// One listing can reach both caps, and each is a finding with its own limit.
 	if truncated {
 		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnEntriesTruncated,
-			Limit: limit}})
+			Limit: maxListedEntries}})
+	}
+	if len(names) > maxGemDirEntries {
+		names = names[:maxGemDirEntries]
+		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnEntriesTruncated,
+			Limit: maxGemDirEntries}})
 	}
 	for _, name := range names {
 		found, more, halted := gemDirs(reader, filepath.Join(rel, name), steps[1:])
