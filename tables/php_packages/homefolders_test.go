@@ -12,6 +12,7 @@ import (
 	"github.com/osquery/osquery-go/plugin/table"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -159,4 +160,122 @@ func TestALongComposerHomeCanBeNamed(t *testing.T) {
 			t.Errorf("%s: packages = %v, warnings %q", name, got, warnings(rows))
 		}
 	}
+}
+
+// TestAStopAtEachCheckEndsTheComposerHomes: whichever budget check stops homeRows, the directory it
+// was reading has no complete row, the directories before it have the rows of a scan that did not
+// stop, the ones after it have none, and the budget is not checked again. A project's scan that kept
+// the home's install record changes none of it.
+func TestAStopAtEachCheckEndsTheComposerHomes(t *testing.T) {
+	savedKey := samePathKey
+	t.Cleanup(func() { samePathKey = savedKey })
+	const lower, upper = "appdata/roaming/composer", "APPDATA/ROAMING/COMPOSER"
+	for _, test := range []struct {
+		name string
+		// folders are the directories homeRows lists, in its order.
+		folders []string
+		named   bool
+		noLock  bool
+		kept    bool
+		listed  bool
+	}{
+		{name: "whole home", folders: []string{composerHomeRel()}},
+		{name: "whole home, record kept", folders: []string{composerHomeRel()}, kept: true},
+		{name: "no lock file", folders: []string{composerHomeRel()}, noLock: true},
+		{name: "no lock file, record kept", folders: []string{composerHomeRel()}, noLock: true, kept: true},
+		{name: "files listed by a project's scan", folders: []string{composerHomeRel()}, listed: true},
+		{name: "undecided", folders: []string{xdgComposerDir, dotComposerDir}},
+		{name: "undecided, no lock file", folders: []string{xdgComposerDir, dotComposerDir}, noLock: true},
+		{name: "two spellings", folders: []string{upper, lower}, named: true},
+		{name: "two spellings, no lock file", folders: []string{upper, lower}, named: true, noLock: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && len(test.folders) > 1 {
+				t.Skip("Windows has one Composer home, which both spellings name")
+			}
+			withSystemXDG(t, false)
+			home := filepath.Join(t.TempDir(), "alice")
+			var filter map[string]struct{}
+			samePathKey = savedKey
+			if test.named {
+				samePathKey, filter = strings.ToLower, map[string]struct{}{}
+			}
+			var paths []string
+			for _, folder := range test.folders {
+				path := filepath.Join(home, filepath.FromSlash(folder))
+				paths = append(paths, path)
+				composerHomeFiles(t, path)
+				if test.noLock {
+					if err := os.Remove(filepath.Join(path, lockFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if test.named {
+					filter[path] = struct{}{}
+				}
+			}
+			wanted := func(dir string) bool { _, found := filter[dir]; return filter == nil || found }
+			// scan returns each directory's rows and the number of budget checks, the first
+			// allowed of which let the read go on.
+			scan := func(allowed int) (map[string][]row, int) {
+				states, calls := &homeStates{}, 0
+				if test.kept {
+					states.stateFor(home, ownerID(), "", reading).globalRecord(home, ownerID(), "", reading)
+				}
+				if test.listed {
+					states.stateFor(home, ownerID(), "", reading).listed = map[string]bool{paths[0]: true}
+				}
+				listed := map[string][]row{}
+				for _, r := range homeRows(states, projectRows(states, wanted, filter == nil), filter)(
+					projectscan.HomeScope{Home: home, Owner: ownerID(), Wanted: wanted,
+						Continue: func() bool { calls++; return calls <= allowed }}) {
+					listed[r.ProjectPath] = append(listed[r.ProjectPath], r)
+				}
+				return listed, calls
+			}
+			whole, needed := scan(1 << 20)
+			for _, path := range paths {
+				if len(whole[path]) == 0 {
+					t.Fatalf("%s has no row in a scan that did not stop", path)
+				}
+				if complete := completeRows(whole[path]); complete == 0 && !strings.HasPrefix(test.name, "undecided") {
+					t.Fatalf("%s has no complete row in a scan that did not stop: %+v", path, whole[path])
+				}
+			}
+			for allowed := range needed {
+				listed, calls := scan(allowed)
+				if calls != allowed+1 {
+					t.Errorf("%d checks allowed: %d made", allowed, calls)
+				}
+				// The directory being read is the first without the rows of a whole scan.
+				reading := 0
+				for reading < len(paths) && reflect.DeepEqual(listed[paths[reading]], whole[paths[reading]]) {
+					reading++
+				}
+				if reading == len(paths) {
+					t.Errorf("%d checks allowed: the rows of a scan that did not stop", allowed)
+					continue
+				}
+				if completeRows(listed[paths[reading]]) != 0 {
+					t.Errorf("%d checks allowed: complete rows in %+v", allowed, listed[paths[reading]])
+				}
+				for _, path := range paths[reading+1:] {
+					if len(listed[path]) != 0 {
+						t.Errorf("%d checks allowed: rows after the stop %+v", allowed, listed[path])
+					}
+				}
+			}
+		})
+	}
+}
+
+// completeRows counts the rows with ScanComplete.
+func completeRows(rows []row) int {
+	complete := 0
+	for _, r := range rows {
+		if r.ScanComplete {
+			complete++
+		}
+	}
+	return complete
 }

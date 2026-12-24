@@ -2207,7 +2207,11 @@ func TestAStopInAComposerHomesFilesLeavesItsRowsIncomplete(t *testing.T) {
 			Wanted:   func(string) bool { return true },
 			Continue: func() bool { calls++; return calls <= allowed }}
 		list := projectRows(states, func(string) bool { return true }, true)
-		for _, r := range homeProjectRows(scope, project, list) {
+		rows, stopped := homeProjectRows(scope, project, list)
+		if stopped != (calls > allowed) {
+			t.Errorf("%d checks allowed, %d made: stopped %v", allowed, calls, stopped)
+		}
+		for _, r := range rows {
 			if r.ProjectPath != project.Abs || r.ScanComplete != (calls <= allowed) {
 				t.Errorf("%d checks allowed, %d made: row %+v", allowed, calls, r)
 			}

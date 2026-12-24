@@ -790,62 +790,108 @@ func homeRows(states *homeStates, list func(projectscan.ProjectScope, []parseRes
 			}
 			return nil
 		}
+		// Once a check stops the read, every later one does, so nothing after it is read.
+		allowed, stopped := scope.Continue, false
+		scope.Continue = func() bool {
+			stopped = stopped || !allowed()
+			return !stopped
+		}
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
-		var rows []row
 		defer func() { state.reads = nil }()
-		for _, spelling := range spellings {
-			if !state.listed[spelling.Abs] && folderReadable(scope, spelling.Rel) {
-				rows = append(rows, homeProjectRows(scope, spelling, list)...)
+		var rows []row
+		// add lists one directory. A stop while it is read leaves all of its rows incomplete,
+		// and the directories after it are not listed.
+		add := func(directoryRows func() []row) {
+			if stopped {
+				return
 			}
+			listed := directoryRows()
+			for index := range listed {
+				listed[index].ScanComplete = listed[index].ScanComplete && !stopped
+			}
+			rows = append(rows, listed...)
+		}
+		for _, spelling := range spellings {
+			add(func() []row { return spellingRows(state, scope, spelling, list) })
 		}
 		if state.undetermined {
-			// The conventional folder is there or not whatever the roaming folder is, and its
-			// files are listed as a project's are, incomplete, as the home is unsure.
-			path := filepath.Join(scope.Home, windowsComposerDir)
-			if scope.Wanted(path) && folderReadable(scope, windowsComposerDir) {
-				rows = append(rows, homeProjectRows(scope,
-					devclients.Project{Rel: windowsComposerDir, Abs: path}, list)...)
-			}
-			if !state.undeterminedReported {
-				rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
-					Warning: projectscan.Warning{Code: warnHomeUndetermined}})
-			}
+			add(func() []row { return undeterminedRows(state, scope, list) })
 			return rows
 		}
 		for index := range state.dirs {
-			dir := state.dirs[index]
-			path := filepath.Join(scope.Home, dir.rel)
-			if !dir.exists || !scope.Wanted(path) {
-				continue
-			}
-			if dir.unread {
-				rows = append(rows, row{ProjectPath: path, Warning: dir.finding})
-				continue
-			}
-			if !state.listed[path] {
-				rows = append(rows, homeProjectRows(scope, devclients.Project{Rel: dir.rel, Abs: path},
-					list)...)
-				// The project's rows leave what they read and reported in the home's state.
-				dir = state.dirs[index]
-			}
-			if state.undecided && !state.undecidedReported[dir.rel] {
-				rows = append(rows, row{ProjectPath: path,
-					Warning: projectscan.Warning{Code: warnHomeUndecided}})
-			}
-			rows = append(rows, globalRows(state, scope, dir, path, homeReported{
-				manifestFile: state.manifestReported[dir.rel], homeConfigFile: state.configReported[dir.rel],
-				authFile: state.authReported[dir.rel]})...)
+			add(func() []row { return composerHomeRows(state, scope, index, list) })
 		}
 		return rows
 	}
 }
 
+// spellingRows lists the Windows Composer home under a spelling a project_path constraint names it
+// by.
+func spellingRows(state *homeState, scope projectscan.HomeScope, spelling devclients.Project,
+	list func(projectscan.ProjectScope, []parseResult) []row) []row {
+	if state.listed[spelling.Abs] || !folderReadable(scope, spelling.Rel) {
+		return nil
+	}
+	rows, _ := homeProjectRows(scope, spelling, list)
+	return rows
+}
+
+// undeterminedRows lists the conventional Windows Composer home when the roaming folder could not
+// be determined. The folder is there or not whatever the roaming folder is, and its files are
+// listed as a project's are, incomplete, as the home is unsure.
+func undeterminedRows(state *homeState, scope projectscan.HomeScope,
+	list func(projectscan.ProjectScope, []parseResult) []row) []row {
+	path := filepath.Join(scope.Home, windowsComposerDir)
+	var rows []row
+	if scope.Wanted(path) && folderReadable(scope, windowsComposerDir) {
+		rows, _ = homeProjectRows(scope, devclients.Project{Rel: windowsComposerDir, Abs: path}, list)
+	}
+	if !state.undeterminedReported {
+		rows = append(rows, row{ProjectPath: path,
+			Warning: projectscan.Warning{Code: warnHomeUndetermined}})
+	}
+	return rows
+}
+
+// composerHomeRows lists the Composer home state.dirs[index]: its composer.lock and composer.phar,
+// unless a project's scan listed them, and its global install. A stop while the first two are read
+// leaves the global install unlisted, also when a project's scan kept its install record.
+func composerHomeRows(state *homeState, scope projectscan.HomeScope, index int,
+	list func(projectscan.ProjectScope, []parseResult) []row) []row {
+	dir := state.dirs[index]
+	path := filepath.Join(scope.Home, dir.rel)
+	if !dir.exists || !scope.Wanted(path) {
+		return nil
+	}
+	if dir.unread {
+		return []row{{ProjectPath: path, Warning: dir.finding}}
+	}
+	var rows []row
+	stopped := false
+	if !state.listed[path] {
+		rows, stopped = homeProjectRows(scope, devclients.Project{Rel: dir.rel, Abs: path}, list)
+		// The project's rows leave what they read and reported in the home's state.
+		dir = state.dirs[index]
+	}
+	if state.undecided && !state.undecidedReported[dir.rel] {
+		rows = append(rows, row{ProjectPath: path,
+			Warning: projectscan.Warning{Code: warnHomeUndecided}})
+	}
+	if stopped {
+		return rows
+	}
+	return append(rows, globalRows(state, scope, dir, path, homeReported{
+		manifestFile: state.manifestReported[dir.rel], homeConfigFile: state.configReported[dir.rel],
+		authFile: state.authReported[dir.rel]})...)
+}
+
 // homeProjectRows lists a Composer home's composer.lock and composer.phar as the scan lists a
 // project's: composer.json, composer.lock and composer.phar are read with the same checks, a file
 // that was not read or parsed is one finding, and list, which projectRows returned, gives the rows.
-// A stop leaves the files after it unread and the rows incomplete, and one before list skips it.
+// A stop, which it reports, leaves the files after it unread and the rows incomplete, and one before
+// list skips it.
 func homeProjectRows(scope projectscan.HomeScope, project devclients.Project,
-	list func(projectscan.ProjectScope, []parseResult) []row) []row {
+	list func(projectscan.ProjectScope, []parseResult) []row) ([]row, bool) {
 	stopped := false
 	projectScope := projectscan.ProjectScope{Home: scope.Home, Owner: scope.Owner,
 		Storage: scope.Storage, Project: project, Continue: func() bool {
@@ -880,7 +926,7 @@ func homeProjectRows(scope projectscan.HomeScope, project devclients.Project,
 		rows[index].ProjectPath = project.Abs
 		rows[index].ScanComplete = rows[index].ScanComplete && !stopped
 	}
-	return rows
+	return rows, stopped
 }
 
 // namedSpellings are the paths of pathFilter that name the Windows Composer home in another letter
