@@ -17,10 +17,12 @@ var (
 	// component with .git removed, lowercased, PackageIdentityParser in
 	// Sources/PackageModel/PackageIdentity.swift) or a registry identity, scope.name. SwiftPM
 	// decodes an identity in Package.resolved and the workspace state as any string and compares
-	// identities without regard to case.
-	identityRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	// identities without regard to case. A local package's identity is its directory's name, and
+	// Flutter names a plugin's directory by the plugin and its version, build number included, such
+	// as image_picker_ios-0.8.13+6.
+	identityRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	// nameRe is a package name, the name a version 1 pin or the workspace state records.
-	nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]{0,127}$`)
 	// versionRe is a version in the form TSCUtility's Version(versionString:) reads it and its
 	// description writes it back: three decimal identifiers with no leading zero, then optional
 	// pre-release and build identifiers of ASCII letters, digits and `-`, each part separated by

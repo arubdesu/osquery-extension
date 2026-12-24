@@ -84,7 +84,8 @@ type parseResult struct {
 	// read a host from, or of a local pin that are not an absolute path.
 	Dropped, DroppedValues, UncheckedValues int
 	// stringKinds and objectKinds are whether a version 7 workspace state has an artifact kind
-	// written as a string, as SwiftPM 6.1 writes it, and as an object, as 6.2 and later do, which only the parser uses.
+	// written as a string, as SwiftPM 6.1 writes it, and as an object, as 6.2 and later do. Only the
+	// parser uses them.
 	stringKinds, objectKinds bool
 }
 

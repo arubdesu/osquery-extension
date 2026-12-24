@@ -418,6 +418,30 @@ func TestStateForms(t *testing.T) {
 	}
 }
 
+// TestIdentityWithBuildNumber: a local package whose directory Flutter names by a plugin's version and
+// build number is listed, and so is a version 1 package name with a `+`.
+func TestIdentityWithBuildNumber(t *testing.T) {
+	const directory = "/opt/app/ios/Flutter/ephemeral/Packages/.packages/demo_plugin-0.8.13+6"
+	state := parseState([]byte(stateV7([]string{dependency("demo_plugin-0.8.13+6", "fileSystem", directory,
+		`{"name":"fileSystem","path":"`+directory+`"}`)}, nil)))
+	resolved := parseResolved([]byte(`{"object":{"pins":[{"package":"Demo+Extras","repositoryURL":` +
+		`"https://github.com/a/demo","state":{"revision":"` + revisionA + `"}}]},"version":1}`))
+	for want, result := range map[string]parseResult{
+		"installed demo_plugin-0.8.13+6 demo_plugin-0.8.13+6    local local ": state,
+		"resolved demo Demo+Extras   0123456  remote github.com":              resolved,
+	} {
+		if got := summary(result.Entries); len(got) != 1 || got[0] != want ||
+			len(parsed(true, result).Findings) != 0 {
+			t.Errorf("parsed %q (%+v), want %q alone", got, result, want)
+		}
+	}
+	if published := publish(row{Entry: entry{Identity: "demo_plugin-0.8.13+6", Name: "Demo+Extras",
+		Source: sourceInstalled}}); published["package_identity"] != "demo_plugin-0.8.13+6" ||
+		published["package_name"] != "Demo+Extras" {
+		t.Errorf("published %v, want the identity and name", published)
+	}
+}
+
 // TestArtifactKindAsString: the version 7 workspace state SwiftPM 6.1 writes, which has an artifact's
 // kind as a string where 6.2 and later write an object, is read in full.
 func TestArtifactKindAsString(t *testing.T) {
