@@ -52,6 +52,7 @@ var scanner = projectscan.Scanner[nixEntry, struct{}, lockResult]{
 	Build:             buildRows,
 	Publish:           publish,
 	HomeRows:          homeRows,
+	HomeFolders:       []string{homeProfilesRel},
 }
 
 // parseFile parses one flake.lock read in full. Each reason its listing is short is one finding.

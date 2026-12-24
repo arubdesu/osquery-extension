@@ -18,6 +18,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -252,6 +253,66 @@ func TestListsHomeProfile(t *testing.T) {
 	}
 	if got := warnings(rows); len(got) != 0 {
 		t.Errorf("warnings = %v", got)
+	}
+}
+
+// TestAProfilesDirectoryIsNotAProject: a home's profiles directory a client records, or a
+// project_path constraint names, gives its generation and profile rows alone, though it has a
+// flake.lock at its root.
+func TestAProfilesDirectoryIsNotAProject(t *testing.T) {
+	nixRoot(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	dir := filepath.Join(home, homeProfilesRel)
+	generationIn(t, dir, "profile", 7, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile", profileManifest())
+	onPath(t, home, dir, "profile")
+	testutil.WriteFile(t, filepath.Join(dir, lockFile), lockWith(`"nixpkgs":"nixpkgs"`,
+		`"nixpkgs":`+githubNode("NixOS", "nixpkgs", "", "")))
+	claudeList(t, home, dir)
+	for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": constrained("project_path", dir)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if len(rows) != 2 || len(bySource(rows, sourceGeneration)) != 1 || len(bySource(rows, sourceProfile)) != 1 {
+			t.Errorf("%s: rows = %v, want the generation and its one package alone", name, rows)
+		}
+	}
+}
+
+// TestALongProfilesDirectoryCanBeNamed: a project_path constraint that names a home's profiles
+// directory whose path is longer than devclients.MaxProjectPathLen gives the rows an
+// unconstrained query lists there.
+func TestALongProfilesDirectoryCanBeNamed(t *testing.T) {
+	nixRoot(t)
+	// The home's own path is one the test can create, and the profiles directory's is past the
+	// limit, so it is made relative to the home.
+	home := t.TempDir()
+	for want := devclients.MaxProjectPathLen - len(homeProfilesRel) + 1; len(home) < want; {
+		home = filepath.Join(home, strings.Repeat("a", min(200, max(1, want-len(home)-1))))
+	}
+	dir := filepath.Join(home, homeProfilesRel)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	storePath := filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile")
+	testutil.WriteFile(t, filepath.Join(storePath, manifestFile), profileManifest())
+	if err := root.MkdirAll(homeProfilesRel, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"profile-7-link": storePath, "profile": "profile-7-link"} {
+		if err := root.Symlink(target, filepath.Join(homeProfilesRel, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, constraint := range map[string]table.QueryContext{"unconstrained": {}, "named": constrained("project_path", dir)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		generations, packages := bySource(rows, sourceGeneration), bySource(rows, sourceProfile)
+		if len(dir) <= devclients.MaxProjectPathLen || len(generations) != 1 || generations[0]["generation"] != "7" ||
+			len(packages) != 1 || packages[0]["name"] != "ripgrep" || packages[0]["project_path"] != dir {
+			t.Errorf("%s: a path of %d bytes gives rows %v, want generation 7 and ripgrep", name, len(dir), rows)
+		}
 	}
 }
 
