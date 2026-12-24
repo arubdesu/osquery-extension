@@ -6,4 +6,7 @@ package ruby_packages
 const systemBase = `\`
 
 // dirOwner reports no owner on Windows, which has no system gem directories at a fixed path.
-func dirOwner(string) (string, bool, error) { return "", false, nil }
+var dirOwner = func(string) (string, bool, error) { return "", false, nil }
+
+// groupInstalls is false on Windows, which has no system gem directories at a fixed path.
+func groupInstalls(string, string) bool { return false }

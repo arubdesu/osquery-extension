@@ -52,7 +52,8 @@ import (
 //
 // Any other directory a Linux distribution puts packaged gems in is not read, as the OS package
 // tables list the packages. A system directory is read with its own owner as the owner its files
-// must have, or root, as a home's are read with the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
+// must have, or root, as a home's are read with the account's, except where a group installs
+// (groupInstallRoots), and its symbolic links, such as Ruby.framework's Current, are not followed and
 // not reported. Its fixed path is opened from the filesystem root one component at a time, so a
 // symbolic link in any folder on that path, such as /home/linuxbrew, is refused and is a
 // ruby_gem_dir_link_refused row about the fixed path. Its rows belong to no account, so `user` and `project_path` are empty, and a
@@ -82,8 +83,8 @@ func systemRootsOn(platform string) []systemRoot {
 	shared := []systemRoot{
 		{"/usr/local/lib/ruby/gems", []step{list(anyName)}},
 		{"/opt/rubies", []step{list(anyName), managedPrefix}},
-		{"/usr/local/rvm/rubies", []step{list(anyName), managedPrefix}},
-		{"/usr/local/rvm/gems", []step{list(anyName)}},
+		{rvmRubies, []step{list(anyName), managedPrefix}},
+		{rvmGems, []step{list(anyName)}},
 	}
 	switch platform {
 	case "darwin":
@@ -116,6 +117,8 @@ func systemRootsOn(platform string) []systemRoot {
 
 // The system directories a rule of their own applies to.
 const (
+	rvmRubies    = "/usr/local/rvm/rubies"
+	rvmGems      = "/usr/local/rvm/gems"
 	usrLibGems   = "/usr/lib/ruby/gems"
 	usrLib64Gems = "/usr/lib64/ruby/gems"
 )
@@ -132,6 +135,15 @@ var (
 	localGemsRe = regexp.MustCompile(
 		`^(.*)/share/(?:gems|(ruby[0-9]+\.[0-9]+)-gems|ruby[0-9]+\.[0-9]+/gems/(ruby[0-9]+\.[0-9]+))$`)
 )
+
+// groupInstallRoots are the system directories a group's members install in without sudo: rvm's
+// multi-user installation, which its installer gives to root and the rvm group with mode 2775 and
+// whose /etc/rvmrc sets a umask that keeps what a member installs writable by the group
+// (setup_rvm_path_permissions_root and setup_etc_rvmrc in scripts/functions/installer at
+// 1.29.12). A gem specification there belongs to the member who installed it, so its owner is not
+// checked when groupInstalls says that only the group can have put it there. A variable so tests
+// can substitute directories of their own.
+var groupInstallRoots = []string{rvmRubies, rvmGems}
 
 // osReleaseFile is where a distribution names itself, relative to systemBase. /etc/os-release is
 // a symbolic link to it.
@@ -259,8 +271,20 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 		if !ok {
 			continue
 		}
+		// anyOwner keeps, for each directory read, whether the owner of its files is not checked.
+		anyOwner := map[string]bool{}
 		reader := gemReader{base: base, owner: owner, cont: cont,
 			read: func(rel string) ([]byte, error) {
+				dir := filepath.Dir(rel)
+				unchecked, known := anyOwner[dir]
+				if !known {
+					unchecked = slices.Contains(groupInstallRoots, root.base) &&
+						groupInstalls(root.base, filepath.Join(base, dir))
+					anyOwner[dir] = unchecked
+				}
+				if unchecked {
+					return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, ""))
+				}
 				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
 			}}
 		dirs, findings, stopped := gemDirs(reader, start, root.steps)

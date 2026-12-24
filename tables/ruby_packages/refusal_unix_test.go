@@ -361,3 +361,67 @@ func TestARubyABILinkRenamedBetweenListingsIsCounted(t *testing.T) {
 		t.Errorf("count %d, stopped %v, want the renamed link counted", count, stopped)
 	}
 }
+
+// TestAGemAGroupMemberInstalledIsListed: rvm's multi-user installation belongs to root and the rvm
+// group, and a gem a member installs without sudo belongs to the member. It is listed when every
+// directory down to it can be written by that group and not by every account. Any other gem that
+// neither the directory's owner nor root owns is refused and counted, and so is every such gem in a
+// system directory no group installs in. dirOwner gives the directory another owner than the
+// account running the test, which owns the files.
+func TestAGemAGroupMemberInstalledIsListed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the fixture, and root's files pass the owner check")
+	}
+	savedOwner, savedRoots := dirOwner, groupInstallRoots
+	t.Cleanup(func() {
+		systemRoots, dirOwner, groupInstallRoots = func() []systemRoot { return nil }, savedOwner, savedRoots
+	})
+	if !reflect.DeepEqual(savedRoots, []string{"/usr/local/rvm/rubies", "/usr/local/rvm/gems"}) {
+		t.Errorf("a group installs in %q", savedRoots)
+	}
+	dirOwner = func(path string) (string, bool, error) {
+		_, ok, err := savedOwner(path)
+		uid, _ := otherAccount()
+		return uid, ok, err
+	}
+	for name, testCase := range map[string]struct {
+		base, gemDir, specs os.FileMode
+		group, listed       bool
+	}{
+		"rvm's modes":                          {0o775, 0o775, 0o775, true, true},
+		"rvm's modes with setgid":              {0o775 | os.ModeSetgid, 0o775 | os.ModeSetgid, 0o775 | os.ModeSetgid, true, true},
+		"no group installs there":              {0o775, 0o775, 0o775, false, false},
+		"specifications not the group's":       {0o775, 0o775, 0o755, true, false},
+		"a gem directory not the group's":      {0o775, 0o755, 0o775, true, false},
+		"specifications every account writes":  {0o775, 0o775, 0o777, true, false},
+		"a gem directory every account writes": {0o775, 0o777, 0o775, true, false},
+		"a sticky root every account writes":   {0o777 | os.ModeSticky, 0o775, 0o775, true, false},
+	} {
+		base := filepath.Join(systemTempDir(t), "gems")
+		gemDir := filepath.Join(base, "ruby-3.4.5")
+		installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+		for dir, mode := range map[string]os.FileMode{base: testCase.base, gemDir: testCase.gemDir,
+			filepath.Join(gemDir, specDir): testCase.specs} {
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		systemRoots = func() []systemRoot { return []systemRoot{{base, []step{list(anyName)}}} }
+		groupInstallRoots = nil
+		if testCase.group {
+			groupInstallRoots = []string{base}
+		}
+		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+		if testCase.listed {
+			want := []string{"rack@3.0.0 specifications " + gemDir + " "}
+			if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+				t.Errorf("%s: installed = %v, warnings %q, want %v", name, got, warnings(rows), want)
+			}
+			continue
+		}
+		if got := warnings(rows); len(installedRows(rows)) != 0 || len(got) != 1 ||
+			!strings.Contains(got[0], "reason="+string(fsscan.ClassOwnerMismatch)) {
+			t.Errorf("%s: rows = %v, want one row with reason=owner_mismatch and no gem", name, rows)
+		}
+	}
+}
