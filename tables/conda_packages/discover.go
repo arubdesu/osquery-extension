@@ -1556,18 +1556,12 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// modification times included, tells it from one pixi linked. A marked environment's
 	// linked_by is empty, as for any environment whose ledger does not establish the tool, and
 	// not counted.
-	// versionUnknown counts the listed packages whose linked_by the history would decide and
-	// leaves empty, as their revision states a conda version conda does not write.
-	// lineUnmatched counts those whose last `+` line does not spell the record's channel and
-	// subdir, see historyNamesRecord, which may be about a build from another channel or for
-	// another platform, or one whose record has no reported channel or subdir.
-	// relinkUnconfirmed counts those whose last `+` line is followed by a revision of another
-	// tool, or of none established, which may have relinked them without a line, or that have
-	// another line in the history, so the `+` line may restate them, or that is in a revision
-	// listing every package the environment holds.
-	// lineAmbiguous counts those whose last `+` line has more than one `::`, which conda splits
-	// at the first and this table at the last, or whose revision has another line about them.
-	versionUnknown, lineUnmatched, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0
+	// versionUnknown counts the listed packages whose linked_by the history leaves empty because
+	// their revision, or a later one, states a conda version neither conda nor libmamba writes. A
+	// history read in full that does not establish the tool for any other reason leaves linked_by
+	// empty and is no finding, as nothing was left unread: see parseHistory, and
+	// historyNamesRecord for a line that does not spell the record's channel and subdir.
+	versionUnknown := 0
 	linkedBy := func(entry condaEntry, urlDir string) string {
 		switch {
 		case !pixi && !markerUndecided && historyRead:
@@ -1575,17 +1569,10 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			if history.versionUnknown[dist] {
 				versionUnknown++
 			}
-			if history.relinkUnconfirmed[dist] {
-				relinkUnconfirmed++
-			}
-			if history.lineAmbiguous[dist] {
-				lineAmbiguous++
-			}
 			tool := history.linkedBy[dist]
 			text, stated := history.channel[dist]
 			if tool != "" && (!stated ||
 				!historyNamesRecord(text, entry.Channel, entry.Subdir, urlDir, history.libmamba[dist])) {
-				lineUnmatched++
 				return ""
 			}
 			return tool
@@ -1658,11 +1645,14 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)
 	}
-	// The history and the marker are read again once the records are, when a listed package has a
-	// linked_by, and when either read differs from the first, the history was appended to or the
-	// environment was replaced, such as removed and created again by another tool, meanwhile, so
-	// the records may not be the ones the first reads were about. Each linked_by is then withheld
-	// and counted rather than taken from another state of the environment. A stop before or
+	// The history and the marker are read again once the records are, and when either read differs
+	// from the first, the history was appended to or the environment was replaced, such as removed
+	// and created again by another tool, meanwhile, so the records may not be the ones the first
+	// reads were about. Each linked_by is then withheld rather than taken from another state of
+	// the environment, and every listed package is counted, one with no linked_by included, as the
+	// line that would establish its tool may be the one appended. An environment with pixi's
+	// marker is not read again, as its linked_by is empty whatever the history says, nor is one
+	// whose history or marker is a finding already. A stop before or
 	// between the second reads leaves the rows incomplete, with the stop as the reason, and
 	// withholds each linked_by, which was not read again.
 	historyChanged, attributed := 0, 0
@@ -1678,24 +1668,29 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// a record modified later than the history is one whose revision may not be written yet, and
 	// the history does not establish who linked it. The history is stated before it is read
 	// again, so a revision appended after the second read is never taken for one that covers a
-	// record, and each attributed record is stated after that, its linked_by withheld and counted
-	// when it was modified later than the history, or when either time could not be read. A
-	// record with the same time as the history is withheld too: file systems keep coarse times,
+	// record, and each attributed record is stated after that, its linked_by withheld when it was
+	// modified later than the history, which is no finding, as in an environment copied without
+	// its modification times. A record with the same time as the history is withheld too: file systems keep coarse times,
 	// such as Linux's, taken from a clock that advances once a scheduler tick, and FAT's, two
 	// seconds apart, so a record written just after the history was can have the history's time.
 	// The record's time, and the history's, is that of a file holding the bytes parsed, opened
-	// with the refusals of the first read, see checkedModTime, and a refusal is counted as a read
-	// failure. A stop leaves the rest withheld, with the stop as the reason.
-	historyOlder := 0
-	if attributed > 0 {
-		historyTime, historyStated := time.Time{}, false
-		if cont() {
+	// with the refusals of the first read, see checkedModTime. A refusal is counted as a read
+	// failure, a history that changed or is gone in conda_history_changed, and a record that did
+	// in conda_records_changed. A stop leaves the rest withheld, with the stop as the reason.
+	recordsRewritten := 0
+	if len(listed) > 0 && !pixi && !markerUndecided && (historyRead || historyFirst.absent) {
+		historyTime, historyStated, historyRewritten := time.Time{}, false, false
+		if attributed == 0 {
+			// No time is needed, as no linked_by is confirmed with it.
+		} else if cont() {
 			var err error
 			historyTime, err = checkedModTime(root, filepath.Join(metaRel, filepath.Base(historyFile)),
 				owner, contentOf(historyFirst.data, historyInfo))
 			historyStated = err == nil
 			if timeRefusal(err) {
 				failures[readFailure(err, maxHistorySize)]++
+			} else {
+				historyRewritten = err != nil
 			}
 		} else {
 			stopped = true
@@ -1707,13 +1702,13 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		}
 		if recheckStopped {
 			stopped = true
-		} else if !unchanged {
-			historyChanged = attributed
+		} else if !unchanged || historyRewritten {
+			historyChanged = len(listed)
 		}
 		for index := range listed {
 			switch {
 			case listed[index].LinkedBy == "":
-			case !unchanged:
+			case !unchanged || !historyStated:
 				listed[index].LinkedBy = ""
 			case !cont():
 				stopped = true
@@ -1724,10 +1719,11 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 					contents[listed[index].RecordFile])
 				if timeRefusal(err) {
 					failures[readFailure(err, maxRecordSize)]++
+				} else if err != nil {
+					recordsRewritten++
 				}
-				if !historyStated || err != nil || !recordTime.Before(historyTime) {
+				if err != nil || !recordTime.Before(historyTime) {
 					listed[index].LinkedBy = ""
-					historyOlder++
 				}
 			}
 		}
@@ -1763,11 +1759,8 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 		{warnChannelNotStated, channelMissing, condaMetaDir},
 		{warnLinkScriptsUndecided, scriptsUndecided, condaMetaDir},
 		{warnHistoryVersionUnknown, versionUnknown, historyFile},
-		{warnHistoryLineUnmatched, lineUnmatched, historyFile},
-		{warnHistoryRelinkUnconfirmed, relinkUnconfirmed, historyFile},
-		{warnHistoryLineAmbiguous, lineAmbiguous, historyFile},
 		{warnHistoryChanged, historyChanged, condaMetaDir},
-		{warnHistoryOlderThanRecord, historyOlder, condaMetaDir}} {
+		{warnRecordsChanged, recordsRewritten, condaMetaDir}} {
 		if counted.count > 0 {
 			findings = append(findings, diag(counted.source,
 				projectscan.Warning{Code: counted.code, Count: counted.count}))

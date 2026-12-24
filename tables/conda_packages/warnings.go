@@ -24,11 +24,7 @@ const (
 	warnPixiMarkerUndecided       warnCode = "pixi_marker_undecided"
 	warnHistoryUndecided          warnCode = "conda_history_undecided"
 	warnHistoryVersionUnknown     warnCode = "conda_history_version_unknown"
-	warnHistoryLineUnmatched      warnCode = "conda_history_line_unmatched"
 	warnHistoryChanged            warnCode = "conda_history_changed"
-	warnHistoryRelinkUnconfirmed  warnCode = "conda_history_relink_unconfirmed"
-	warnHistoryLineAmbiguous      warnCode = "conda_history_line_ambiguous"
-	warnHistoryOlderThanRecord    warnCode = "conda_history_older_than_record"
 	warnEntriesDropped            warnCode = "entries_dropped"
 	warnValuesDropped             warnCode = "values_dropped"
 	warnEntriesTruncated          warnCode = "entries_truncated"
@@ -103,38 +99,11 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"established and linked_by is empty",
 	warnHistoryUndecided: "this environment's history is not UTF-8 text, which conda cannot " +
 		"read, has a revision mixing + or - lines with whole-state lines, which conda refuses " +
-		"to read or append to, or has a command line with a non-ASCII character or whitespace other than " +
-		"spaces and tabs, which this table does not split into words as conda does, or has more " +
-		"revisions or distinct packages than this table reads, so which tool linked its " +
+		"to read or append to, or has more revisions or distinct packages than this table reads, so which tool linked its " +
 		"packages is not established and linked_by is empty",
 	warnHistoryVersionUnknown: "packages in this environment were last linked by a history " +
-		"revision whose conda version is not one conda writes, so which tool linked them is not " +
+		"revision whose conda version is not one conda writes, or before one, so which tool linked them is not " +
 		"established and their linked_by is empty",
-	warnHistoryLineUnmatched: "packages in this environment were last linked by a history " +
-		"line that does not name their record's channel and subdir in a spelling this table " +
-		"matches, or their record's channel or subdir is not reported, so the line may be about " +
-		"a package from another channel or built for another platform, which tool linked them " +
-		"is not established, and their linked_by is empty",
-	warnHistoryRelinkUnconfirmed: "packages in this environment were last linked by a history " +
-		"revision followed by a revision another tool wrote, one whose tool is not " +
-		"established, or one conda's History class wrote, mamba 1's included, which may have relinked them without writing a line, such as a forced " +
-		"reinstall, or by a line that is not their only line in the history and so may " +
-		"restate them, or that is in conda's first revision, or its first after one with no " +
-		"package line, which lists every package the environment holds, or that conda's " +
-		"History class wrote, which conda and mamba 1 use and which records the difference " +
-		"between the history and the records the environment holds rather than its own " +
-		"transaction, so a package a tool that writes no history linked gets a line too, " +
-		"so which tool last linked them is not established and their linked_by is empty",
-	warnHistoryLineAmbiguous: "packages in this environment were last linked by a history " +
-		"line with more than one ::, which conda and this table split at different places, so " +
-		"the line may name another package, or by a revision with more than one line about " +
-		"them, which conda applies in an order this table cannot know, so which tool linked " +
-		"them is not established, and their linked_by is empty",
-	warnHistoryOlderThanRecord: "package records in this environment were modified later than " +
-		"its conda-meta/history or at the same time, no longer hold the bytes they were read " +
-		"with, or their time or the history's could not be read, so the " +
-		"revision that linked them may not be written yet, which tool linked them is not " +
-		"established, and their linked_by is empty",
 	warnHistoryChanged: "this environment's conda-meta/history or pixi marker changed, or the " +
 		"environment or its conda-meta was replaced or could not be opened again to confirm it " +
 		"was not, while its " +

@@ -1099,18 +1099,17 @@ const libmambaCondaVersion = "3.8.0"
 // historyResult is what parseHistory made of an environment's conda-meta/history.
 type historyResult struct {
 	// undecided is a history that does not establish which tool linked each package: one that is
-	// not UTF-8, which conda cannot read, one with a `# cmd:` line cmdSplittable does not
-	// accept in a revision whose version is not libmamba's, or one with more revisions or
-	// distinct dists than maxHistoryEntries.
+	// not UTF-8, which conda cannot read, one with a revision conda refuses, or one with more
+	// revisions or distinct dists than maxHistoryEntries. It is a finding.
 	undecided bool
 	// revisions counts the revision headers, `==> <date> <==`.
 	revisions int
 	// linkedBy maps each `<name>-<version>-<build>` whose last mention is a `+` line to the tool
 	// that wrote that revision, or "" when the revision does not establish one.
 	linkedBy map[string]string
-	// versionUnknown holds each dist in linkedBy whose revision states a conda version that is
-	// neither libmamba's nor one historyVersionKnown accepts, so its tool is withheld rather than
-	// not established.
+	// versionUnknown holds each dist in linkedBy whose revision, or a later one, states a conda
+	// version that is neither libmamba's nor one historyVersionKnown accepts, so a revision no
+	// tool writes is why its tool is withheld.
 	versionUnknown map[string]bool
 	// channel maps each dist in linkedBy to the text its last mention states before its last `::`,
 	// the channel and, when the line states one, the subdir, or holds no entry when that mention has
@@ -1120,16 +1119,6 @@ type historyResult struct {
 	// libmamba holds each dist in channel whose last mention is in a revision with libmamba's
 	// version marker, see historyNamesRecord.
 	libmamba map[string]bool
-	// relinkUnconfirmed holds each dist whose last mention is a `+` line of a revision that
-	// established a tool, followed by a revision another tool wrote, or one whose tool is not
-	// established, or that is not the dist's only line in the history and so may restate it, or
-	// that is in a revision listing every package the environment holds that did not create it,
-	// or that is in a revision conda's History class wrote, see parseHistory. Its linkedBy is "".
-	relinkUnconfirmed map[string]bool
-	// lineAmbiguous holds each dist whose last mention is a `+` line with more than one `::`,
-	// which conda's dist_str_to_quad splits at the first and this table at the last, or whose last
-	// mention's revision has more than one line about it, see parseHistory. Its linkedBy is "".
-	lineAmbiguous map[string]bool
 }
 
 // pySpace is the whitespace Python's str.strip, str.split and a `\s` in a str pattern take, the
@@ -1281,8 +1270,8 @@ func parseHistory(data []byte) historyResult {
 				lines: previous.lines + 1}
 		}
 	})
-	// A command this table does not split leaves the whole history undecided, but only in a
-	// revision whose tool the command decides: libmamba's version marker decides a revision's
+	// A command this table does not split leaves every tool withheld, with no finding, as conda
+	// writes one for an environment with a non-ASCII name, but only in a revision whose tool the command decides: libmamba's version marker decides a revision's
 	// tool whatever its command is, as libmamba writes the command and the version on lines of
 	// their own (History::add_entry in libmamba/src/core/history.cpp at mamba 2.10.0).
 	// History.construct_states raises CondaHistoryError for a line that is neither a `+` nor a
@@ -1295,16 +1284,18 @@ func parseHistory(data []byte) historyResult {
 		unsplit = unsplit || (entry.unsplit && entry.version != libmambaCondaVersion)
 		mixed = mixed || (entry.diff && entry.state)
 	}
-	if unsplit || overflow || mixed {
+	if overflow || mixed {
 		return historyResult{undecided: true, linkedBy: map[string]string{},
 			versionUnknown: map[string]bool{}}
 	}
 	tools := make([]string, len(revisions))
-	unknown := make([]bool, len(revisions))
+	// lastUnknown is the last revision with a conda version neither conda nor libmamba writes.
+	lastUnknown := -1
 	for index, entry := range revisions {
 		tools[index] = revisionTool(entry.cmd, entry.version)
-		unknown[index] = entry.hasVersion && entry.version != libmambaCondaVersion &&
-			!historyVersionKnown(entry.version)
+		if entry.hasVersion && entry.version != libmambaCondaVersion && !historyVersionKnown(entry.version) {
+			lastUnknown = index
+		}
 	}
 	// conda's history records only the difference between the dists installed before and after a
 	// revision (History.update and write_changes in conda/history.py at 26.11.0), so a revision
@@ -1355,8 +1346,7 @@ func parseHistory(data []byte) historyResult {
 	// other line in the history may restate it rather than record a link, and this table does not
 	// replay the history to tell. linked_by is decided only for a dist with exactly one line in
 	// the whole history, and a dist with more than one, in any revisions and by any tool, is
-	// withheld and counted as an unconfirmed relink, or as ambiguous when its last revision holds
-	// two of them.
+	// withheld.
 	// A revision conda's History class writes when the state construct_states builds holds
 	// nothing, the first such revision in the history or the first after a revision with no
 	// package line, with only libmamba revisions between, has a `+` line for every dist the
@@ -1367,8 +1357,7 @@ func parseHistory(data []byte) historyResult {
 	// prefix as an environment only when conda-meta/history is there (PrefixData.is_environment in
 	// conda/core/prefix_data.py at 26.11.0), so `conda create` into a directory that holds records
 	// and no history continues into it without removing them (conda/cli/main_create.py), and its
-	// revision has a `+` line for each record already there. Such a line is withheld and counted as
-	// an unconfirmed relink.
+	// revision has a `+` line for each record already there. Such a line is withheld.
 	// historyClassRevision: conda's History class, which conda and mamba 1 use, writes no record
 	// of its own transaction. History.update writes the difference between the state
 	// construct_states builds from the history and the records the prefix holds (conda/history.py
@@ -1378,7 +1367,7 @@ func parseHistory(data []byte) historyResult {
 	// transaction linked and unlinked (MTransaction's link_dists and unlink_dists, written by
 	// History::add_entry, in libmamba/src/core/transaction.cpp and history.cpp at mamba 2.10.0).
 	// So only a libmamba revision establishes a tool, and a `+` line in any other revision that
-	// would otherwise have been attributed is withheld and counted as an unconfirmed relink.
+	// would otherwise have been attributed is withheld.
 	baseline := make([]bool, len(revisions))
 	pending := true
 	for index, entry := range revisions {
@@ -1393,28 +1382,28 @@ func parseHistory(data []byte) historyResult {
 	}
 	result := historyResult{revisions: len(revisions), linkedBy: make(map[string]string),
 		versionUnknown: make(map[string]bool), channel: make(map[string]string),
-		libmamba: make(map[string]bool), relinkUnconfirmed: make(map[string]bool),
-		lineAmbiguous: make(map[string]bool)}
+		libmamba: make(map[string]bool)}
 	for dist, last := range mentions {
-		// A dist whose last revision has a `-` and a `+` line about it is counted as ambiguous
-		// whichever line comes last.
+		// A dist whose last revision has a `-` and a `+` line about it is kept whichever line comes
+		// last, and establishes no tool.
 		if (!last.linked && !last.duplicate) || last.revision < wholeState {
 			continue
 		}
 		tool := ""
 		if !last.state {
 			tool = tools[last.revision]
-			if unknown[last.revision] && last.linked {
+			if last.linked && last.revision <= lastUnknown {
 				result.versionUnknown[dist] = true
 			}
 			switch {
 			case tool == "":
+			case unsplit:
+				tool = ""
 			case last.ambiguous || last.duplicate:
 				// conda's dist_str_to_quad splits a dist at its first `::` (conda/models/dist.py
 				// at 26.11.0), and this table at its last, so the line may name another package.
 				// A dist with two lines in its revision is applied in an order this table cannot
 				// know, see duplicate above.
-				result.lineAmbiguous[dist] = true
 				tool = ""
 			case last.lines > 1,
 				baseline[last.revision] && last.linked,
@@ -1422,7 +1411,6 @@ func parseHistory(data []byte) historyResult {
 				revisions[last.revision].version != libmambaCondaVersion:
 				// The last case is a revision conda's History class wrote, conda's or mamba 1's,
 				// see historyClassRevision.
-				result.relinkUnconfirmed[dist] = true
 				tool = ""
 			}
 		}

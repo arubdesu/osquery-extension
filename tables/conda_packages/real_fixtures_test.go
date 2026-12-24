@@ -80,18 +80,14 @@ func TestRealFixtureEnvironments(t *testing.T) {
 	if got := packages(rows); !reflect.DeepEqual(got, want) {
 		t.Errorf("packages = %q, want %q", got, want)
 	}
-	// openssl and python were linked by conda, and micromamba's later revision may have relinked
-	// them without a line, so their linked_by is withheld and counted. corp-tool's channel is not
-	// reported, as it has a token, so its line names no reported channel and is counted.
-	if got := warnings(rows); len(got) != 4 ||
+	// openssl and python were linked by conda, which the history can't prove, so their linked_by is
+	// empty, which is not counted. corp-tool's channel is not reported, as it has a token, which
+	// leaves its environment incomplete.
+	if got := warnings(rows); len(got) != 2 ||
 		!strings.HasPrefix(got[0], ".conda/environments.txt: ") ||
-		!strings.HasPrefix(got[1], "conda-meta/history: packages in this environment were last linked by a history line that does not name") ||
-		!strings.HasSuffix(got[1], "[count=1]") ||
-		!strings.HasPrefix(got[2], "conda-meta/history: packages in this environment were last linked by a history revision followed by") ||
-		!strings.HasSuffix(got[2], "[count=2]") ||
-		!strings.HasPrefix(got[3], "conda-meta: values in this environment's package records") ||
-		!strings.HasSuffix(got[3], "[count=1]") {
-		t.Errorf("warnings = %q, want the outside prefix, corp-tool's line, the relinks and corp-tool's channel", got)
+		!strings.HasPrefix(got[1], "conda-meta: values in this environment's package records") ||
+		!strings.HasSuffix(got[1], "[count=1]") {
+		t.Errorf("warnings = %q, want the outside prefix and corp-tool's channel", got)
 	}
 	// The fixture's one credential is corp-tool's anaconda.org token, checked as that exact
 	// value, so a temporary directory whose name holds a word such as TOKEN is not taken for it.
