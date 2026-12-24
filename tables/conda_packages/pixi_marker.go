@@ -46,6 +46,10 @@ var (
 	pixiPlatformNameRe = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9-]{0,254}[A-Za-z0-9])?$`)
 )
 
+// pixiVersionWithoutHashRe is the versions of pixi whose marker has no environment_lock_file_hash,
+// see pixiMarkerWithoutHash.
+var pixiVersionWithoutHashRe = regexp.MustCompile(`^0\.(2[4-9]|3[0-5])\.[0-9]{1,9}$`)
+
 // pixiReservedNames are the family selectors a platform name cannot be (family_name_to_selector
 // in crates/pixi_manifest/src/target.rs at pixi v0.87.0).
 var pixiReservedNames = map[string]struct{}{"linux": {}, "unix": {}, "win": {}, "osx": {},
@@ -55,7 +59,8 @@ var pixiReservedNames = map[string]struct{}{"linux": {}, "unix": {}, "win": {}, 
 // object with a string manifest_path, environment_name, pixi_version and
 // environment_lock_file_hash (LockedEnvironmentHash is a String), no field the struct names
 // stated twice, which serde's derived deserializer refuses, and each optional field absent or of
-// the type it deserializes as.
+// the type it deserializes as. The hash may be absent from a marker an older pixi wrote, see
+// pixiMarkerWithoutHash.
 func pixiMarkerValid(data []byte) bool {
 	if !utf8.Valid(data) || jsonTooDeep(data) || !json.Valid(data) || jsonLoneSurrogate(data) {
 		return false
@@ -66,8 +71,11 @@ func pixiMarkerValid(data []byte) bool {
 	if !ok {
 		return false
 	}
-	for _, key := range []string{"manifest_path", "environment_name", "pixi_version",
-		"environment_lock_file_hash"} {
+	required := []string{"manifest_path", "environment_name", "pixi_version"}
+	if !pixiMarkerWithoutHash(fields) {
+		required = append(required, "environment_lock_file_hash")
+	}
+	for _, key := range required {
 		if _, isString := jsonString(fields[key]); !isString {
 			return false
 		}
@@ -106,6 +114,19 @@ func pixiMarkerValid(data []byte) bool {
 		}
 	}
 	return true
+}
+
+// pixiMarkerWithoutHash reports whether a marker's fields are those pixi v0.24.0 to v0.35.0 wrote:
+// a pixi_version in that range and none of the fields added later. Their EnvironmentFile had only
+// manifest_path, environment_name and pixi_version, and v0.36.0 added environment_lock_file_hash
+// (src/environment.rs at each tag). pixi v0.87.0 reads such a marker as none and installs the
+// environment again, but it is still one pixi wrote.
+func pixiMarkerWithoutHash(fields map[string][]byte) bool {
+	version, _ := jsonString(fields["pixi_version"])
+	return pixiVersionWithoutHashRe.MatchString(version) &&
+		fields["environment_lock_file_hash"] == nil && fields["resolved_platform"] == nil &&
+		fields["minimum_supported_platform"] == nil && fields["detector_virtual_packages"] == nil &&
+		fields["source_fingerprints"] == nil
 }
 
 // pixiDetectedVersion reports whether a raw JSON value deserializes as a DetectedVersion, a struct
