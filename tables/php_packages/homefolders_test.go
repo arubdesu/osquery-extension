@@ -385,3 +385,54 @@ func TestEachNamedSpellingOfAComposerHomeListsItsInstallRecord(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUnreadUndecidedHomeIsReportedAsBoth: when which Composer home Composer uses is undecided, one
+// that was not read has php_composer_home_unread and php_composer_home_undecided once each under its
+// path, listed with the other home or named alone, and from a project's scan of it.
+func TestAnUnreadUndecidedHomeIsReportedAsBoth(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has one Composer home")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	outside := t.TempDir()
+	xdg, dot := filepath.Join(home, xdgComposerDir), filepath.Join(home, dotComposerDir)
+	if err := os.MkdirAll(filepath.Dir(xdg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{xdg, dot} {
+		if err := os.Symlink(outside, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claudeList(t, home)
+	for _, test := range []struct {
+		constraint table.QueryContext
+		paths      []string
+	}{{table.QueryContext{}, []string{xdg, dot}}, {onPath(xdg), []string{xdg}}, {onPath(dot), []string{dot}}} {
+		rows := run(t, roster(map[string]string{"alice": home}), test.constraint)
+		if len(rows) != 2*len(test.paths) {
+			t.Errorf("%d rows for %q: %q", len(rows), test.paths, warnings(rows))
+		}
+		for _, path := range test.paths {
+			for _, code := range []projectscan.Code{warnHomeUnread, warnHomeUndecided} {
+				count := 0
+				for _, r := range rows {
+					if r["project_path"] == path && strings.HasPrefix(r["warning"], warnSentences[code]) {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Errorf("%s: %s reported %d times in %q", path, code, count, warnings(rows))
+				}
+			}
+		}
+	}
+	states := &homeStates{}
+	withSystemXDG(t, false)
+	rows := projectRows(states, func(string) bool { return false }, false)(projectscan.ProjectScope{
+		Home: home, Owner: ownerID(), Project: devclients.Project{Rel: dotComposerDir, Abs: dot},
+		Continue: reading}, make([]parseResult, len(sourceFiles)))
+	if !hasWarningRow(rows, "", warnHomeUnread) || !hasWarningRow(rows, "", warnHomeUndecided) || len(rows) != 2 {
+		t.Errorf("project rows %+v", rows)
+	}
+}

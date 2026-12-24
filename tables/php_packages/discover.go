@@ -326,6 +326,9 @@ func projectRows(states *homeStates, homeListed func(dir string) bool,
 			}
 		case dir.unread:
 			report.rows = append(report.rows, row{Warning: dir.finding})
+			if state.undecided && !report.reportedFinding(homeConfigFile, &undecidedFinding) {
+				report.rows = append(report.rows, row{Warning: undecidedFinding})
+			}
 		default:
 			// The install record has the global install's settings, so its findings are this
 			// home's own, not the other undecided home's that the project's config.json findings

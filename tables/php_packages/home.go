@@ -871,7 +871,8 @@ func undeterminedRows(state *homeState, scope projectscan.HomeScope,
 
 // composerHomeRows lists the Composer home state.dirs[index]: its composer.lock and composer.phar,
 // unless a project's scan listed them, and its global install. A stop while the first two are read
-// leaves the global install unlisted, also when a project's scan kept its install record.
+// leaves the global install unlisted, also when a project's scan kept its install record. A home that
+// was not read is one finding, beside php_composer_home_undecided when it may not be the home.
 func composerHomeRows(state *homeState, scope projectscan.HomeScope, index int,
 	list func(projectscan.ProjectScope, []parseResult) []row) []row {
 	dir := state.dirs[index]
@@ -879,12 +880,11 @@ func composerHomeRows(state *homeState, scope projectscan.HomeScope, index int,
 	if !dir.exists || !scope.Wanted(path) {
 		return nil
 	}
-	if dir.unread {
-		return []row{{ProjectPath: path, Warning: dir.finding}}
-	}
 	var rows []row
 	stopped := false
-	if !state.listed[path] {
+	if dir.unread {
+		rows = append(rows, row{ProjectPath: path, Warning: dir.finding})
+	} else if !state.listed[path] {
 		rows, stopped = homeProjectRows(scope, devclients.Project{Rel: dir.rel, Abs: path}, list)
 		// The project's rows leave what they read and reported in the home's state.
 		dir = state.dirs[index]
@@ -893,7 +893,7 @@ func composerHomeRows(state *homeState, scope projectscan.HomeScope, index int,
 		rows = append(rows, row{ProjectPath: path,
 			Warning: projectscan.Warning{Code: warnHomeUndecided}})
 	}
-	if stopped {
+	if stopped || dir.unread {
 		return rows
 	}
 	return append(rows, globalRows(state, scope, dir, path, homeReported{
