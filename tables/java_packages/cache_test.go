@@ -1,6 +1,7 @@
 package java_packages
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -380,6 +382,58 @@ func TestProviderFilesAreFiles(t *testing.T) {
 		}
 		if got := entryType(fakeEntry{fs.ModeSymlink}); got != fs.ModeSymlink {
 			t.Errorf("provider file %v: a link is %v", provider, got)
+		}
+	}
+}
+
+// shortReader is a directory of count entries whose every read skips the first ones it reaches, as
+// Go does on Linux with entries that vanished and whose type the filesystem left out.
+type shortReader struct{ next, count, skipped int }
+
+func (reader *shortReader) ReadDir(count int) ([]fs.DirEntry, error) {
+	var entries []fs.DirEntry
+	for asked := 0; asked < count && reader.next < reader.count; asked++ {
+		if asked >= reader.skipped {
+			entries = append(entries, fs.FileInfoToDirEntry(namedInfo(strconv.Itoa(reader.next))))
+		}
+		reader.next++
+	}
+	if len(entries) == 0 {
+		return nil, io.EOF
+	}
+	return entries, nil
+}
+
+// namedInfo is the fs.FileInfo of a file with a name and nothing else.
+type namedInfo string
+
+func (info namedInfo) Name() string  { return string(info) }
+func (namedInfo) Size() int64        { return 0 }
+func (namedInfo) Mode() fs.FileMode  { return 0 }
+func (namedInfo) ModTime() time.Time { return time.Time{} }
+func (namedInfo) IsDir() bool        { return false }
+func (namedInfo) Sys() any           { return nil }
+
+// TestReadEntriesReadsPastAShortRead: a read that returns fewer entries than asked, with no error
+// and entries left, does not end the listing, and a directory past the limit or the number of
+// reads is reported as cut.
+func TestReadEntriesReadsPastAShortRead(t *testing.T) {
+	for _, testCase := range []struct {
+		name                  string
+		count, limit, skipped int
+		listed                int
+		wantTruncated         bool
+	}{
+		{"one read and the end", 4, 4, 1, 3, false},
+		{"entries past the first read", 8, 4, 1, 4, true},
+		{"entries within the limit after a short read", 6, 4, 1, 4, false},
+		{"empty", 0, 4, 1, 0, false},
+		{"every read short", 1000, 20, 20, maxListingReads, true},
+	} {
+		entries, truncated, err := readEntries(&shortReader{count: testCase.count, skipped: testCase.skipped}, testCase.limit)
+		if err != nil || len(entries) != testCase.listed || truncated != testCase.wantTruncated {
+			t.Errorf("%s: %d entries, truncated %v, error %v, want %d and %v", testCase.name, len(entries),
+				truncated, err, testCase.listed, testCase.wantTruncated)
 		}
 	}
 }

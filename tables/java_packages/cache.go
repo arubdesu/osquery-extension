@@ -423,6 +423,39 @@ func entryType(entry fs.DirEntry) fs.FileMode {
 	return kind
 }
 
+// maxListingReads bounds the reads one listing makes. A first read that returns every entry is
+// followed by one that finds the end, so more than two are needed only when entries vanish.
+const maxListingReads = 8
+
+// entryReader is the part of *os.File readEntries reads a directory with.
+type entryReader interface {
+	ReadDir(count int) ([]fs.DirEntry, error)
+}
+
+// readEntries reads at most readLimit entries of dir, and reports whether it left any unread. It
+// reads until the end of the directory or past the limit, as one ReadDir can return fewer entries
+// than it was asked for with no error while more remain: on Linux it counts an entry against the
+// number asked for before it looks up a type the filesystem left out, and skips the entry when it
+// is gone (os/dir_unix.go at go1.27.3). Each read asks for one entry past the
+// whole limit, so one that finds nothing is at the end, unless more entries than the limit vanished
+// during it. A directory still short of its end after maxListingReads reads is reported as cut.
+func readEntries(dir entryReader, readLimit int) (entries []fs.DirEntry, truncated bool, err error) {
+	for range maxListingReads {
+		read, err := dir.ReadDir(readLimit + 1)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, false, err
+		}
+		entries = append(entries, read...)
+		if len(entries) > readLimit {
+			return entries[:readLimit], true, nil
+		}
+		if err != nil {
+			return entries, false, nil
+		}
+	}
+	return entries, true, nil
+}
+
 // listEntries lists the directories, or the regular files and the entries that may be in-progress
 // markers, directly inside rel, which is relative to base, sorted. An entry mayBeMarker matches is
 // listed whatever its type, as Gradle asks only whether a path with the marker's name exists
@@ -449,12 +482,9 @@ func listEntries(base, rel string, readLimit int, dirs bool) (names []string, li
 	if !info.IsDir() {
 		return nil, 0, false, fsscan.ErrNotRegular
 	}
-	entries, err := dir.ReadDir(readLimit + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
+	entries, truncated, err := readEntries(dir, readLimit)
+	if err != nil {
 		return nil, 0, false, err
-	}
-	if len(entries) > readLimit {
-		entries, truncated = entries[:readLimit], true
 	}
 	for _, entry := range entries {
 		if !dirs && mayBeMarker(entry.Name()) {
