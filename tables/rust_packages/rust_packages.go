@@ -47,28 +47,33 @@ import (
 // from, whether it runs code at build, what an install put on disk and how it was built, the kind
 // of record and the file it comes from, the project and user it was found for, what the lock file
 // records to verify it, and whether the project's listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func RustPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The name as the lock file writes it, and the version it pins.
-		table.TextColumn("package_name"),
-		table.TextColumn("version"),
+		table.TextColumn("package_name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// On a lock file row: direct_root when the root package declares the package,
 		// direct_workspace when only another workspace member does, and indirect otherwise. Empty
 		// when the manifests do not establish it, and on an installed row.
-		table.TextColumn("relationship"),
+		table.TextColumn("relationship", table.OptimizedColumn()),
 		// For a package a workspace member declares: prod, optional, build or dev, from the
 		// manifest tables that declare it, the first of these when there are several. Empty for an
 		// indirect package and when the manifests do not establish it.
-		table.TextColumn("dependency_type"),
+		table.TextColumn("dependency_type", table.OptimizedColumn()),
 		// remote (a registry), git or local (a package on this disk, or a registry on this disk),
 		// and the host of the registry index or git repository when the file records one.
-		table.TextColumn("resolved_kind"),
-		table.TextColumn("resolved_host"),
+		table.TextColumn("resolved_kind", table.OptimizedColumn()),
+		table.TextColumn("resolved_host", table.OptimizedColumn()),
 		// On a lock file row of a crates.io package: 1 when the package's Cargo.toml, extracted in
 		// the home's .cargo, gives it a build script or makes it a proc-macro library, code Cargo
 		// runs on this computer while it builds the project, 0 when it gives neither, and NULL when
 		// no such manifest was read or it does not establish either. NULL on every other row.
-		table.IntegerColumn("runs_at_build"),
+		table.IntegerColumn("runs_at_build", table.OptimizedColumn()),
 		// On an installed row: the executables .crates.toml records the install put in the install
 		// root's bin folder, sorted and joined by commas, empty when which list Cargo reads is not
 		// established. Then how .crates2.json records the package was built: the profile, the
@@ -76,42 +81,41 @@ func RustPackagesColumns() []table.ColumnDefinition {
 		// commas, and whether --all-features and --no-default-features were given. These are empty,
 		// and the two integers NULL, when .crates2.json has no record Cargo keeps for the package,
 		// and on every lock file row.
-		table.TextColumn("binaries"),
-		table.TextColumn("install_profile"),
-		table.TextColumn("install_target"),
-		table.TextColumn("install_features"),
-		table.IntegerColumn("install_all_features"),
-		table.IntegerColumn("install_no_default_features"),
+		table.TextColumn("binaries", table.OptimizedColumn()),
+		table.TextColumn("install_profile", table.OptimizedColumn()),
+		table.TextColumn("install_target", table.OptimizedColumn()),
+		table.TextColumn("install_features", table.OptimizedColumn()),
+		table.IntegerColumn("install_all_features", table.OptimizedColumn()),
+		table.IntegerColumn("install_no_default_features", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile for a project's Cargo.lock, installed
 		// for a package .crates.toml in a home's .cargo lists, empty on a diagnostic row.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The lock file the row came from, and the format version Cargo reads it as: 3 or 4 as
 		// the file declares, 1 or 2 for a file with no version, empty when which of the two Cargo
 		// reads depends on the workspace.
-		table.TextColumn("source_file"),
-		table.TextColumn("lockfile_version"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		table.TextColumn("lockfile_version", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share,
-		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
-		// SQLite otherwise matches uid after one scan.
+		// while user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the file has a checksum Cargo keeps for the package, 0 when it has none, and NULL
 		// when whether Cargo keeps one depends on the workspace. checksum is the SHA-256 digest of
 		// the package's .crate file in lowercase hexadecimal. recorded = 1 with no checksum is a
 		// value this table could not use.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
+		table.IntegerColumn("checksum_recorded", table.OptimizedColumn()),
+		table.TextColumn("checksum", table.OptimizedColumn()),
 		// 1 when the lock file the row comes from was read in full with nothing left out, such as
 		// an entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
