@@ -295,7 +295,11 @@ func TestALongProfilesDirectoryCanBeNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	storePath := filepath.Join(storeDir, "2c7rhnxzkq9rsy6ig4g0dkawp5kz8b2f-profile")
 	testutil.WriteFile(t, filepath.Join(storePath, manifestFile), profileManifest())
 	if err := root.MkdirAll(homeProfilesRel, 0o755); err != nil {
