@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "php_packages_test",
     srcs = [
+        "homefolders_test.go",
         "norace_test.go",
         "parse_test.go",
         "php_packages_test.go",

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -53,13 +54,19 @@ type row = projectscan.Row[phpEntry, struct{}]
 // without one. The Composer homes' settings are read once per account and query, and shared by
 // the account's projects and its global rows.
 func newScanner(pathFilter map[string]struct{}) projectscan.Scanner[phpEntry, struct{}, parseResult] {
-	states := homeStates{}
+	states := &homeStates{}
+	if runtime.GOOS != "windows" {
+		// One look decides homeFolders and which home each account uses, so the two cannot disagree.
+		present := systemXDGDir()
+		states.systemXDG = func() bool { return present }
+	}
 	// homeListed reports whether homeRows lists a Composer home, by its absolute path, as the
 	// scan's HomeScope.Wanted decides it.
 	homeListed := func(dir string) bool {
 		_, named := pathFilter[dir]
 		return pathFilter == nil || named
 	}
+	projects := projectRows(states, homeListed, pathFilter == nil)
 	return projectscan.Scanner[phpEntry, struct{}, parseResult]{
 		Files:          sourceFiles,
 		MaxFileSize:    maxLockfileSize,
@@ -74,8 +81,9 @@ func newScanner(pathFilter map[string]struct{}) projectscan.Scanner[phpEntry, st
 		Build:       func(devclients.Project, []parseResult) []row { return nil },
 		Noted:       func(value parseResult) parseResult { value.Noted = true; return value },
 		Publish:     publish,
-		ProjectRows: projectRows(states, homeListed),
-		HomeRows:    homeRows(states),
+		ProjectRows: projects,
+		HomeRows:    homeRows(states, projects, pathFilter),
+		HomeFolders: homeFolders(states.systemXDG),
 	}
 }
 
@@ -117,14 +125,23 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // project_path, has its install record listed with the global install's rules: by homeRows alone
 // when homeListed says homeRows lists that home, so it is not listed twice with two plugin_allowed
 // values, and here otherwise, as when a project_path constraint names the home in another letter
-// case.
-func projectRows(states homeStates,
-	homeListed func(dir string) bool) func(projectscan.ProjectScope, []parseResult) []row {
+// case. The scan does not call this for a directory homeFolders names: homeRows does, for each
+// Composer home whose files no project's scan listed, which state.listed tells it. everyPath is
+// set when the query has no project_path constraint, so a home's files listed under another
+// spelling of its path are not listed again under its own.
+func projectRows(states *homeStates, homeListed func(dir string) bool,
+	everyPath bool) func(projectscan.ProjectScope, []parseResult) []row {
 	return func(scope projectscan.ProjectScope, values []parseResult) []row {
 		manifest, lock, phar := values[0], values[1], values[2]
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		report := newReporter("")
 		dir, isHome := state.composerHomeOf(scope.Home, scope.Project.Rel, scope.Continue)
+		if isHome {
+			state.markReported(&state.listed, filepath.Clean(scope.Project.Abs))
+			if everyPath {
+				state.markReported(&state.listed, filepath.Join(scope.Home, dir.rel))
+			}
+		}
 		// A finding about the home's settings files is there only when the home is unsure,
 		// which withholds every plugin_allowed and leaves every package row incomplete, so
 		// each is reported once beside the project's lock file or install record, except the

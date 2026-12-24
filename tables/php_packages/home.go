@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -30,6 +31,21 @@ var (
 
 // windowsComposerDir is the Composer home in the conventional roaming application data folder.
 var windowsComposerDir = filepath.Join("AppData", "Roaming", "Composer")
+
+// homeFolders are the directories homeRows lists alone, as the scan's HomeFolders: every Composer
+// home it can list for any account, so none is scanned as a project too, and a project_path
+// constraint can name one past devclients.MaxProjectPathLen. When /etc/xdg is a directory,
+// .composer is left out. An account that has .config/composer does not use it, so homeRows does not
+// list it, and one a client recorded or the query names is an ordinary project.
+func homeFolders(systemXDG func() bool) []string {
+	switch {
+	case runtime.GOOS == "windows":
+		return []string{windowsComposerDir}
+	case systemXDG():
+		return []string{xdgComposerDir}
+	}
+	return []string{xdgComposerDir, dotComposerDir}
+}
 
 // systemXDGDir reports whether /etc/xdg is a directory, which makes Composer use the XDG layout
 // for every account. Tests substitute it.
@@ -107,6 +123,9 @@ type homeState struct {
 	// there, and undecidedReported each one beside which a project's rows reported
 	// php_composer_home_undecided there, so a finding is not reported twice.
 	manifestReported, configReported, authReported, undecidedReported map[string]bool
+	// listed names, by absolute path, each spelling of a Composer home whose composer.lock and
+	// composer.phar projectRows was called for, so homeRows does not list them again.
+	listed map[string]bool
 	// undeterminedReported is set when a project's rows under the Windows Composer home's path
 	// reported php_composer_home_undetermined.
 	undeterminedReported bool
@@ -362,30 +381,35 @@ func (dir *composerHome) withManifest(manifest parseResult, auth bool) {
 }
 
 // homeStates caches the current account's homeState for one query, keyed by home and owner.
-type homeStates map[string]*homeState
+// systemXDG is the query's one look at /etc/xdg, and systemXDGDir when it is nil.
+type homeStates struct {
+	accounts  map[string]*homeState
+	systemXDG func() bool
+}
 
 // stateFor returns the account's homeState, reading it on first use. continueReads is checked
 // before each read, and a stop leaves the state's unread parts unknown.
-func (states homeStates) stateFor(home, owner string, storage fsscan.ErrClass,
+func (states *homeStates) stateFor(home, owner string, storage fsscan.ErrClass,
 	continueReads func() bool) *homeState {
 	key := home + "\x00" + owner
-	if state, found := states[key]; found {
+	if state, found := states.accounts[key]; found {
 		return state
 	}
 	// Accounts are scanned one at a time, and an account's projects and homeRows come before the
 	// next account's, so another account's state, its settings and the reads it kept included,
 	// is dropped here, and at most one account's is kept, whatever the number of accounts.
-	for other := range states {
-		delete(states, other)
+	look := states.systemXDG
+	if look == nil {
+		look = systemXDGDir
 	}
-	state := readHomeState(home, owner, storage, continueReads)
-	states[key] = state
+	state := readHomeState(home, owner, storage, look, continueReads)
+	states.accounts = map[string]*homeState{key: state}
 	return state
 }
 
 // readHomeState reads an account's Composer homes and decides the config.json layer its projects
 // merge.
-func readHomeState(home, owner string, storage fsscan.ErrClass,
+func readHomeState(home, owner string, storage fsscan.ErrClass, systemXDG,
 	continueReads func() bool) *homeState {
 	state := &homeState{}
 	var candidates []string
@@ -412,7 +436,7 @@ func readHomeState(home, owner string, storage fsscan.ErrClass,
 	xdgLooked, xdgSystem := false, false
 	useXDG := func() bool {
 		if !xdgLooked {
-			xdgLooked, xdgSystem = true, systemXDGDir()
+			xdgLooked, xdgSystem = true, systemXDG()
 		}
 		return xdgSystem
 	}
@@ -749,13 +773,19 @@ func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file s
 // 2.11.4). Without a composer.json in the home, createComposer fails and Composer loads no global
 // plugin, so plugin_allowed is 0, unless the home is unsure. When which of two directories
 // Composer uses is undecided, each of the two that is there is listed and
-// php_composer_home_undecided is reported beside them.
-func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
+// php_composer_home_undecided is reported beside them. Each home listed is also a Composer project,
+// whose composer.lock and composer.phar list gives through homeProjectRows, unless a project's scan
+// listed them. pathFilter is the query's project_path constraint, nil without one: on Windows, one
+// that names the home in another letter case is no project of the scan's, so it is listed here
+// under the spelling the query has.
+func homeRows(states *homeStates, list func(projectscan.ProjectScope, []parseResult) []row,
+	pathFilter map[string]struct{}) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
-		if !composerHomeWanted(scope) {
+		spellings := namedSpellings(scope.Home, pathFilter)
+		if !composerHomeWanted(scope) && len(spellings) == 0 {
 			// No directory a row could be listed under is asked about, so nothing is read and
 			// the budget is not checked, and a read a project's scan kept is dropped.
-			if state, found := states[scope.Home+"\x00"+scope.Owner]; found {
+			if state, found := states.accounts[scope.Home+"\x00"+scope.Owner]; found {
 				state.reads = nil
 			}
 			return nil
@@ -763,14 +793,27 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 		state := states.stateFor(scope.Home, scope.Owner, scope.Storage, scope.Continue)
 		var rows []row
 		defer func() { state.reads = nil }()
+		for _, spelling := range spellings {
+			if !state.listed[spelling.Abs] && folderReadable(scope, spelling.Rel) {
+				rows = append(rows, homeProjectRows(scope, spelling, list)...)
+			}
+		}
 		if state.undetermined {
+			// The conventional folder is there or not whatever the roaming folder is, and its
+			// files are listed as a project's are, incomplete, as the home is unsure.
+			path := filepath.Join(scope.Home, windowsComposerDir)
+			if scope.Wanted(path) && folderReadable(scope, windowsComposerDir) {
+				rows = append(rows, homeProjectRows(scope,
+					devclients.Project{Rel: windowsComposerDir, Abs: path}, list)...)
+			}
 			if !state.undeterminedReported {
 				rows = append(rows, row{ProjectPath: filepath.Join(scope.Home, windowsComposerDir),
 					Warning: projectscan.Warning{Code: warnHomeUndetermined}})
 			}
 			return rows
 		}
-		for _, dir := range state.dirs {
+		for index := range state.dirs {
+			dir := state.dirs[index]
 			path := filepath.Join(scope.Home, dir.rel)
 			if !dir.exists || !scope.Wanted(path) {
 				continue
@@ -778,6 +821,12 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 			if dir.unread {
 				rows = append(rows, row{ProjectPath: path, Warning: dir.finding})
 				continue
+			}
+			if !state.listed[path] {
+				rows = append(rows, homeProjectRows(scope, devclients.Project{Rel: dir.rel, Abs: path},
+					list)...)
+				// The project's rows leave what they read and reported in the home's state.
+				dir = state.dirs[index]
 			}
 			if state.undecided && !state.undecidedReported[dir.rel] {
 				rows = append(rows, row{ProjectPath: path,
@@ -789,6 +838,78 @@ func homeRows(states homeStates) func(scope projectscan.HomeScope) []row {
 		}
 		return rows
 	}
+}
+
+// homeProjectRows lists a Composer home's composer.lock and composer.phar as the scan lists a
+// project's: composer.json, composer.lock and composer.phar are read with the same checks, a file
+// that was not read or parsed is one finding, and list, which projectRows returned, gives the rows.
+// A stop leaves the files after it unread and the rows incomplete, and one before list skips it.
+func homeProjectRows(scope projectscan.HomeScope, project devclients.Project,
+	list func(projectscan.ProjectScope, []parseResult) []row) []row {
+	stopped := false
+	projectScope := projectscan.ProjectScope{Home: scope.Home, Owner: scope.Owner,
+		Storage: scope.Storage, Project: project, Continue: func() bool {
+			stopped = stopped || !scope.Continue()
+			return !stopped
+		}}
+	var rows []row
+	values := make([]parseResult, len(sourceFiles))
+	for index, file := range sourceFiles {
+		if !projectScope.Continue() {
+			break
+		}
+		data, unread, present := readBelow(scope.Home, scope.Owner, scope.Storage, project.Rel, file,
+			maxLockfileSize)
+		var findings []projectscan.Warning
+		switch {
+		case unread != nil:
+			findings = []projectscan.Warning{*unread}
+		case present:
+			parsed := parseFile(file, data)
+			values[index], findings = parsed.Value, parsed.Findings
+		}
+		values[index].Noted = len(findings) > 0
+		for _, finding := range findings {
+			rows = append(rows, row{SourceFile: file, Warning: finding})
+		}
+	}
+	if !stopped {
+		rows = append(rows, list(projectScope, values)...)
+	}
+	for index := range rows {
+		rows[index].ProjectPath = project.Abs
+		rows[index].ScanComplete = rows[index].ScanComplete && !stopped
+	}
+	return rows
+}
+
+// namedSpellings are the paths of pathFilter that name the Windows Composer home in another letter
+// case, which the scan leaves to homeRows as it folds case there. Elsewhere such a path is a
+// project the scan reads, so there are none.
+func namedSpellings(home string, pathFilter map[string]struct{}) []devclients.Project {
+	var spellings []devclients.Project
+	for path := range pathFilter {
+		rel, err := fsscan.ContainProjectPath(home, path, false)
+		if err != nil || filepath.Join(home, rel) != path || rel == windowsComposerDir ||
+			samePathKey(rel) != samePathKey(windowsComposerDir) {
+			continue
+		}
+		spellings = append(spellings, devclients.Project{Rel: rel, Abs: path})
+	}
+	slices.SortFunc(spellings, func(first, second devclients.Project) int {
+		return strings.Compare(first.Abs, second.Abs)
+	})
+	return spellings
+}
+
+// folderReadable reports whether a directory below the home is there and stored where the scan
+// reads a project's, once the scope allows the look.
+func folderReadable(scope projectscan.HomeScope, rel string) bool {
+	if !scope.Continue() || seams.UnderCloudStorage(rel) {
+		return false
+	}
+	class := fsscan.ClassifyError(seams.ProbeProject(scope.Home, rel))
+	return class == fsscan.ClassNone || class == scope.Storage
 }
 
 // composerHomeWanted reports whether the query asks about a directory homeRows can list rows

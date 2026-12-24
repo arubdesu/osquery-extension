@@ -1,7 +1,7 @@
 // Package php_packages implements the php_packages table: one row per package a recorded
-// project's composer.lock pins, one per package the project's Composer install record lists, one
+// project's or a Composer home's composer.lock pins, one per package the project's Composer install record lists, one
 // per package each Composer home's global install record lists, and one per composer.phar
-// present at a project root.
+// present at a project root or in a Composer home.
 //
 // It is an inventory of the files Composer writes. It never runs Composer or PHP, does not
 // resolve packages or contact a repository, and its checksums are what the file states, not a

@@ -91,6 +91,11 @@ func onPath(paths ...string) table.QueryContext {
 		"project_path": {Constraints: constraints}}}
 }
 
+// homeRowsOf is homeRows as newScanner sets it for a query with no project_path constraint.
+func homeRowsOf(states *homeStates) func(projectscan.HomeScope) []row {
+	return homeRows(states, projectRows(states, func(string) bool { return true }, true), nil)
+}
+
 // claudeList records projects in Claude Code's project list.
 func claudeList(t testing.TB, home string, projects ...string) {
 	t.Helper()
@@ -1555,14 +1560,14 @@ func TestAComposerHomeAsAProjectUsesOneComposerJSON(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, false)
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
 	scanned := parseResult{Present: true,
 		Settings: readSettings([]byte(`{"config":{"allow-plugins":{"composer/installers":false}}}`), true)}
-	projectRows(states, func(string) bool { return true })(projectscan.ProjectScope{Home: home,
+	projectRows(states, func(string) bool { return true }, true)(projectscan.ProjectScope{Home: home,
 		Owner: ownerID(), Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome},
 		Continue: always}, []parseResult{scanned, {}, {}})
-	rows := homeRows(states)(projectscan.HomeScope{Home: home, Owner: ownerID(),
+	rows := homeRowsOf(states)(projectscan.HomeScope{Home: home, Owner: ownerID(),
 		Wanted: func(string) bool { return true }, Continue: always})
 	got := make([]map[string]string, 0, len(rows))
 	for _, r := range rows {
@@ -1596,7 +1601,7 @@ func TestAChangedHomeComposerJSONWithholdsTheHomesLockRows(t *testing.T) {
 			lock := parseLock([]byte(lockWith(installersEntry, monologEntry)))
 			lock.Present = true
 			manifest := parseResult{Present: true, Settings: readSettings([]byte(testCase.scanned), true)}
-			rows := projectRows(homeStates{}, func(string) bool { return true })(projectscan.ProjectScope{
+			rows := projectRows(&homeStates{}, func(string) bool { return true }, true)(projectscan.ProjectScope{
 				Home: home, Owner: ownerID(),
 				Project: devclients.Project{Rel: composerHomeRel(), Abs: composerHome}, Continue: always},
 				[]parseResult{manifest, lock, {}})
@@ -1629,9 +1634,9 @@ func TestAChangedHomeComposerJSONLeavesLaterLocksUnchecked(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, false)
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
-	scan := projectRows(states, func(string) bool { return true })
+	scan := projectRows(states, func(string) bool { return true }, true)
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
 	lock := parseLock([]byte(lockWith(monologEntry)))
 	lock.Present = true
@@ -1665,12 +1670,12 @@ func TestAChangedHomeComposerJSONLeavesLaterLocksUnchecked(t *testing.T) {
 func TestAStopBeforeTheAuthLookWithholdsPluginAllowed(t *testing.T) {
 	home, project := projectWith(t, map[string]string{manifestFile: allowInstallers})
 	// The account's Composer homes are already read, so the look is the first read left.
-	states := homeStates{home + "\x00" + ownerID(): &homeState{}}
+	states := &homeStates{accounts: map[string]*homeState{home + "\x00" + ownerID(): &homeState{}}}
 	looks := 0
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)}
 	lock := parseLock([]byte(lockWith(installersEntry)))
 	lock.Present = true
-	rows := projectRows(states, func(string) bool { return false })(projectscan.ProjectScope{
+	rows := projectRows(states, func(string) bool { return false }, false)(projectscan.ProjectScope{
 		Home: home, Owner: ownerID(), Project: devclients.Project{Rel: "site", Abs: project},
 		Continue: func() bool { looks++; return false }},
 		[]parseResult{manifest, lock, {}})
@@ -2164,12 +2169,71 @@ func TestAStopWhileReadingAComposerHomeListsNoHome(t *testing.T) {
 				calls++
 				return calls <= allowed
 			}}
-		rows := homeRows(homeStates{})(scope)
+		rows := homeRowsOf(&homeStates{})(scope)
 		for _, r := range rows {
 			if r.Warning.Code == warnHomeUnread || calls > allowed && r.Entry.Listed() {
 				t.Errorf("%d reads allowed: rows %+v", allowed, rows)
 			}
 		}
+	}
+}
+
+// TestAStopInAComposerHomesFilesLeavesItsRowsIncomplete: a Composer home's lock file and
+// composer.phar are complete only when no read of its files, and no look for its auth.json, was
+// stopped.
+func TestAStopInAComposerHomesFilesLeavesItsRowsIncomplete(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	composerHomeFiles(t, filepath.Join(home, composerHomeRel()))
+	withSystemXDG(t, false)
+	project := devclients.Project{Rel: composerHomeRel(), Abs: filepath.Join(home, composerHomeRel())}
+	complete := 0
+	for allowed := 0; allowed < 20; allowed++ {
+		states, calls := &homeStates{}, 0
+		states.stateFor(home, ownerID(), "", reading)
+		scope := projectscan.HomeScope{Home: home, Owner: ownerID(),
+			Wanted:   func(string) bool { return true },
+			Continue: func() bool { calls++; return calls <= allowed }}
+		list := projectRows(states, func(string) bool { return true }, true)
+		for _, r := range homeProjectRows(scope, project, list) {
+			if r.ProjectPath != project.Abs || r.ScanComplete != (calls <= allowed) {
+				t.Errorf("%d checks allowed, %d made: row %+v", allowed, calls, r)
+			}
+			if r.ScanComplete {
+				complete++
+			}
+		}
+	}
+	if complete == 0 {
+		t.Error("no row is ever complete")
+	}
+}
+
+// TestAWindowsComposerHomeNamedInAnotherCaseIsListed: the scan leaves a folder it takes as the
+// Windows Composer home, in any letter case, to homeRows, which lists the spelling a project_path
+// constraint names, once, and no other path.
+func TestAWindowsComposerHomeNamedInAnotherCaseIsListed(t *testing.T) {
+	saved := samePathKey
+	samePathKey = strings.ToLower
+	t.Cleanup(func() { samePathKey = saved })
+	withSystemXDG(t, false)
+	home := filepath.Join(t.TempDir(), "alice")
+	named := filepath.Join(home, "appdata", "roaming", "composer")
+	composerHomeFiles(t, named)
+	filter := map[string]struct{}{named: {}, filepath.Join(home, "other"): {}}
+	wanted := func(dir string) bool { _, found := filter[dir]; return found }
+	states := &homeStates{}
+	rows := homeRows(states, projectRows(states, wanted, false), filter)(projectscan.HomeScope{
+		Home: home, Owner: ownerID(), Wanted: wanted, Continue: reading})
+	listed := map[string]int{}
+	for _, r := range rows {
+		if r.ProjectPath != named {
+			t.Errorf("row %+v", r)
+		}
+		listed[r.SourceFile]++
+	}
+	want := map[string]int{lockFile: 1, pharFile: 1, installedDefaultFile: 1}
+	if !reflect.DeepEqual(listed, want) {
+		t.Errorf("rows for each file %v, want %v", listed, want)
 	}
 }
 
@@ -2190,9 +2254,9 @@ func TestAnUnwantedComposerHomeIsNotRead(t *testing.T) {
 			calls++
 			return true
 		}}
-	states := homeStates{}
-	if rows := homeRows(states)(scope); len(rows) != 0 || calls != 0 || len(states) != 0 {
-		t.Errorf("rows %+v, %d budget checks, %d accounts read", rows, calls, len(states))
+	states := &homeStates{}
+	if rows := homeRowsOf(states)(scope); len(rows) != 0 || calls != 0 || len(states.accounts) != 0 {
+		t.Errorf("rows %+v, %d budget checks, %d accounts read", rows, calls, len(states.accounts))
 	}
 }
 
@@ -2215,7 +2279,7 @@ func TestADecidedComposerHomeIgnoresALeftoverDotComposer(t *testing.T) {
 				calls++
 				return allowed < 0 || calls <= allowed
 			}}
-		return homeRows(homeStates{})(scope), calls
+		return homeRowsOf(&homeStates{})(scope), calls
 	}
 	_, needed := scan(-1)
 	testutil.WriteFile(t, filepath.Join(home, dotComposerDir, homeConfigFile), `{}`)
@@ -2858,9 +2922,9 @@ func TestAChangedHomeInAnotherCaseLeavesLaterLocksUnchecked(t *testing.T) {
 	saved := sameDirectory
 	sameDirectory = func(string, string, string, func() bool) bool { return true }
 	t.Cleanup(func() { sameDirectory = saved })
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
-	scan := projectRows(states, func(dir string) bool { return dir != composerHome })
+	scan := projectRows(states, func(dir string) bool { return dir != composerHome }, false)
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
 	lock := parseLock([]byte(lockWith(monologEntry)))
 	lock.Present = true
@@ -2898,9 +2962,9 @@ func TestAHomeAuthJSONSeenByTheHomesScanWithholdsLaterInstalledPlugins(t *testin
 	testutil.WriteFile(t, filepath.Join(home, "z", filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, false)
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
-	scan := projectRows(states, func(string) bool { return true })
+	scan := projectRows(states, func(string) bool { return true }, true)
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
 	scanAt := func(rel string, values parseResult) []row {
 		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
@@ -2932,9 +2996,9 @@ func TestAHomeAuthJSONSeenByTheHomesScanLeavesLaterSettingsUnknown(t *testing.T)
 	composerHome := filepath.Join(home, composerHomeRel())
 	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
 	withSystemXDG(t, false)
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
-	scan := projectRows(states, func(string) bool { return true })
+	scan := projectRows(states, func(string) bool { return true }, true)
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
 	scanAt := func(rel string, lock parseResult) []row {
 		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
@@ -2972,9 +3036,9 @@ func TestAHomeComposerJSONUnreadByTheHomesScanIsReportedLater(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, "z", filepath.FromSlash(installedDefaultFile)),
 		installedWith(nil, installersEntry))
 	withSystemXDG(t, false)
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
-	scan := projectRows(states, func(string) bool { return true })
+	scan := projectRows(states, func(string) bool { return true }, true)
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{"config":{"allow-plugins":true}}`), true)}
 	scanAt := func(rel string, values parseResult) []row {
 		return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
@@ -3001,14 +3065,14 @@ func TestAHomeComposerJSONUnreadByTheHomesScanIsReportedLater(t *testing.T) {
 func TestAnotherAccountsHomeStateIsDropped(t *testing.T) {
 	withSystemXDG(t, false)
 	root := t.TempDir()
-	states := homeStates{}
+	states := &homeStates{}
 	always := func() bool { return true }
 	for _, name := range []string{"alice", "bob", "carol"} {
 		home := filepath.Join(root, name)
 		testutil.WriteFile(t, filepath.Join(home, composerHomeRel(), manifestFile), allowInstallers)
 		states.stateFor(home, ownerID(), fsscan.ErrClass(""), always)
-		if _, found := states[home+"\x00"+ownerID()]; len(states) != 1 || !found {
-			t.Fatalf("states after %s: %d kept", name, len(states))
+		if _, found := states.accounts[home+"\x00"+ownerID()]; len(states.accounts) != 1 || !found {
+			t.Fatalf("states after %s: %d kept", name, len(states.accounts))
 		}
 	}
 }
@@ -3037,9 +3101,9 @@ func TestAHomeAuthJSONSeenByTheHomesScanLeavesItsOwnRowsSettingsUnknown(t *testi
 		composerHome := filepath.Join(home, own)
 		testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
 		withSystemXDG(t, false)
-		states := homeStates{}
+		states := &homeStates{}
 		always := func() bool { return true }
-		scan := projectRows(states, func(dir string) bool { return !otherCase })
+		scan := projectRows(states, func(dir string) bool { return !otherCase }, false)
 		manifest := parseResult{Present: true, Settings: readSettings([]byte(allowInstallers), true)}
 		scanAt := func(rel string, lock parseResult) []row {
 			return scan(projectscan.ProjectScope{Home: home, Owner: ownerID(),
@@ -3148,7 +3212,7 @@ func TestAProjectAuthLookStopsAfterTheComposerJSONLook(t *testing.T) {
 	lock := parseLock([]byte(lockWith(monologEntry)))
 	lock.Present = true
 	manifest := parseResult{Present: true, Settings: readSettings([]byte(`{}`), true)}
-	rows := projectRows(homeStates{}, func(string) bool { return false })(projectscan.ProjectScope{Home: home,
+	rows := projectRows(&homeStates{}, func(string) bool { return false }, false)(projectscan.ProjectScope{Home: home,
 		Owner: ownerID(), Project: devclients.Project{Rel: "a", Abs: filepath.Join(home, "a")},
 		Continue: func() bool { return !stopped }}, []parseResult{manifest, lock, {}})
 	if authLooked || !hasWarningRow(rows, authFile, warnProjectAuthUnread) {
