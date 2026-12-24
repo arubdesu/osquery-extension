@@ -83,6 +83,9 @@ type parseResult struct {
 	// or the credential check, and UncheckedValues the locations in a form this table does not
 	// read a host from, or of a local pin that are not an absolute path.
 	Dropped, DroppedValues, UncheckedValues int
+	// stringKinds and objectKinds are whether a version 7 workspace state has an artifact kind
+	// written as a string, as SwiftPM 6.1 writes it, and as an object, as 6.2 and later do, which only the parser uses.
+	stringKinds, objectKinds bool
 }
 
 // seams are the storage checks the scan makes, a variable so tests can substitute them: a

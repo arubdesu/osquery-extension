@@ -163,6 +163,10 @@ func parseState(data []byte) parseResult {
 	if failure != nil {
 		return refusal(failure)
 	}
+	if result.stringKinds && result.objectKinds {
+		return parseResult{Malformed: true}
+	}
+	result.stringKinds, result.objectKinds = false, false
 	return result
 }
 
@@ -546,19 +550,8 @@ func readArtifact(raw []byte, version int, result *parseResult) (artifact entry,
 			result.DroppedValues++
 		}
 	case 6:
-		kind, err := requiredString(members, "kind")
-		if err != nil {
+		if err := readKindName(members, &artifact); err != nil {
 			return entry{}, pairKey{}, err
-		}
-		switch kind {
-		case "xcframework":
-			artifact.ArtifactKind = artifactXCFramework
-		case "artifactsArchive":
-			artifact.ArtifactKind = artifactArchive
-		case "unknown":
-			artifact.ArtifactKind = artifactUnknown
-		default:
-			return entry{}, pairKey{}, errMalformed
 		}
 	default:
 		if err := readKindV7(members, &artifact, result); err != nil {
@@ -612,17 +605,45 @@ func kindForPath(path string) (string, bool) {
 	return artifactUnknown, true
 }
 
-// readKindV7 reads a version 7 artifact's kind, which Swift's synthesized enum coding writes as an
-// object with one key naming the case: {"xcframework":{}}, {"artifactsArchive":{}},
-// {"unknown":{}}, or {"typedArtifactsArchive":{"_0":[types]}}. The decoder refuses an object with
-// no key naming a case, or more than one, and ignores a key naming none. This table reads the
-// object with exactly one key, which names a case. Types are not reported, and are counted, when
-// there are more than maxArtifactTypes or one is not ASCII.
+// readKindName reads an artifact's kind written as a string, as version 6 writes it and SwiftPM 6.1
+// writes version 7.
+func readKindName(members object, target *entry) error {
+	kind, err := requiredString(members, "kind")
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case "xcframework":
+		target.ArtifactKind = artifactXCFramework
+	case "artifactsArchive":
+		target.ArtifactKind = artifactArchive
+	case "unknown":
+		target.ArtifactKind = artifactUnknown
+	default:
+		return errMalformed
+	}
+	return nil
+}
+
+// readKindV7 reads a version 7 artifact's kind. SwiftPM 6.1 writes and reads it as a string
+// (V7.Artifact.Kind in Workspace+State.swift at swift-6.1-RELEASE), and SwiftPM 6.2 and later as the
+// object Swift's synthesized enum coding writes, with no new file version. Each refuses the other's
+// form, so 6.2 and later discard a file 6.1 wrote at the next resolve, and no SwiftPM reads a file
+// with both, which parseState refuses. The object has one key naming the case: {"xcframework":{}},
+// {"artifactsArchive":{}}, {"unknown":{}}, or {"typedArtifactsArchive":{"_0":[types]}}. The decoder
+// refuses an object with no key naming a case, or more than one, and ignores a key naming none. This
+// table reads the object with exactly one key, which names a case. Types are not reported, and are
+// counted, when there are more than maxArtifactTypes or one is not ASCII.
 func readKindV7(members object, target *entry, result *parseResult) error {
+	if raw := members["kind"]; len(raw) > 0 && raw[0] == '"' {
+		result.stringKinds = true
+		return readKindName(members, target)
+	}
 	kind, err := requiredObject(members, "kind")
 	if err != nil {
 		return err
 	}
+	result.objectKinds = true
 	if len(kind) != 1 {
 		return errUnsupported
 	}

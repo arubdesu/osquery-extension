@@ -418,6 +418,21 @@ func TestStateForms(t *testing.T) {
 	}
 }
 
+// TestArtifactKindAsString: the version 7 workspace state SwiftPM 6.1 writes, which has an artifact's
+// kind as a string where 6.2 and later write an object, is read in full.
+func TestArtifactKindAsString(t *testing.T) {
+	for kind, want := range map[string]string{"xcframework": artifactXCFramework,
+		"artifactsArchive": artifactArchive, "unknown": artifactUnknown} {
+		result := parseState([]byte(stateV7(nil, []string{artifact("sdk", "SDK", `{"checksum":"`+checksumA+
+			`","type":"remote","url":"https://corp.example.com/SDK.zip"}`, "/opt/a/SDK", `"`+kind+`"`)})))
+		if got := parsed(false, result); len(result.Entries) != 1 || len(got.Findings) != 0 ||
+			result.Entries[0].ArtifactKind != want || result.Entries[0].ArtifactTypes != "" ||
+			result.Entries[0].ArtifactTarget != "SDK" || result.Entries[0].Host != "corp.example.com" {
+			t.Errorf("%s: parsed %+v, findings %v, want one %s artifact", kind, result, got.Findings, want)
+		}
+	}
+}
+
 // TestStateVersions: version 5 takes an artifact's kind from its path, version 6 from a string,
 // versions 1 to 4 and 8 are not read, and version 7 counts its prebuilts as dropped.
 func TestStateVersions(t *testing.T) {
@@ -776,6 +791,12 @@ func TestStateRefused(t *testing.T) {
 			parseResult{Malformed: true}},
 		"a remote artifact with no checksum": {stateV7(nil, []string{artifact("a", "T",
 			`{"type":"remote","url":"https://h/T.zip"}`, "/x/T.xcframework", `{"xcframework":{}}`)}),
+			parseResult{Malformed: true}},
+		"an artifact kind string SwiftPM 6.1 does not name": {stateV7(nil, []string{artifact("a", "T",
+			`{"type":"local"}`, "/x/T.artifactbundle", `"typedArtifactsArchive"`)}), parseResult{Malformed: true}},
+		"an artifact kind as a string and one as an object": {stateV7(nil, []string{
+			artifact("a", "T", `{"type":"local"}`, "/x/T.xcframework", `"xcframework"`),
+			artifact("b", "U", `{"type":"local"}`, "/y/U.xcframework", `{"xcframework":{}}`)}),
 			parseResult{Malformed: true}},
 		"a relative artifact path": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
 			"T.xcframework", `{"xcframework":{}}`)}), parseResult{Malformed: true}},
