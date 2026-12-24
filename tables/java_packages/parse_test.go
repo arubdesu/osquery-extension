@@ -98,6 +98,18 @@ func TestParseLockfileRefusesWhatGradleRefuses(t *testing.T) {
 	}
 }
 
+// TestParseLockfileKeepsDokkaLockIDs: the names of the Dokka plugin's internal configurations,
+// which end with ~internal, are reported, as Gradle writes them for a build that locks every
+// configuration.
+func TestParseLockfileKeepsDokkaLockIDs(t *testing.T) {
+	line := "org.freemarker:freemarker:2.3.32=dokkaHtmlGeneratorRuntimeResolver~internal," +
+		"dokkaJavadocGeneratorRuntimeResolver~internal"
+	result := parseLockfile([]byte(header + line + "\nempty=\n"))
+	if got := summary(result); !slices.Equal(got, []string{line}) || result.DroppedValues != 0 {
+		t.Errorf("entries = %q with %d values dropped, want %q", got, result.DroppedValues, line)
+	}
+}
+
 // TestParseLockfileDropsValuesOutsideTheGrammar: an entry with a group, module or version outside
 // the grammar, or a known credential format, is dropped and counted, and lock IDs outside theirs,
 // or past the cap, leave the entry listed without them.

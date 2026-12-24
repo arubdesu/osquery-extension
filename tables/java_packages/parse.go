@@ -39,8 +39,10 @@ var (
 	coordinateRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	// A version or file name: printable ASCII without a space, `/`, `\` or `:`.
 	versionRe = regexp.MustCompile(`^[!-.0-9;-\[\]-~]+$`)
-	// A lock ID, which is a configuration's name, such as compileClasspath.
-	lockIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// A lock ID, which is a configuration's name, such as compileClasspath. The Dokka plugin ends
+	// the names of its internal ones with ~internal, such as
+	// dokkaHtmlGeneratorRuntimeResolver~internal (INTERNAL_CONF_NAME_TAG at v2.3.1).
+	lockIDRe = regexp.MustCompile(`^[A-Za-z0-9_.~-]+$`)
 	// The SHA-1 a cache row reports, with its leading zeros restored.
 	sha1Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// The name of a SHA-1 folder in the cache: the digest's lowercase hexadecimal digits with the
