@@ -48,11 +48,16 @@ import (
 //   - Gentoo's packaged Ruby: `/usr/local/<libdir>/ruby/gems/<ABI version>`, where root's
 //     `gem install` installs (gentoo-defaults-5.rb of dev-ruby/rubygems), <libdir> being lib64 on a
 //     64-bit platform and lib on a 32-bit one
+//   - where root's `bundle install` installs when it is not where root's `gem install` does, as
+//     the Ruby's operating_system.rb changes only the gem command: `/usr/share/gems` for Ruby 2.5 to
+//     3.1 on RHEL 8 and 9 and their rebuilds, `/usr/share/ruby3.2-gems` for Amazon Linux's ruby3.2,
+//     `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections from rh-ruby25 on, and
+//     `/usr/<libdir>/ruby/gems/<ABI version>` on Gentoo. Packages put gems there too
 //   - the official Docker image: `/usr/local/bundle`, its GEM_HOME and a gem directory itself
 //   - the packaged Ruby of a distribution that sets no directory for root's gems, such as Alpine,
 //     Arch, openSUSE, Slackware, Solus and Void: `/usr/<libdir>/ruby/gems/<ABI version>`, where its
 //     packages put gems too. Both are listed, as nothing in the directory tells them apart. It is
-//     not read where root's gems have a directory of their own (packagedGemsOnly)
+//     not read on Debian, where root's gems have a directory of their own (packagedGemsOnly)
 //
 // Any other directory a Linux distribution puts packaged gems in is not read, as the OS package
 // tables list the packages. A system directory is read with its own owner as the owner its files
@@ -111,6 +116,9 @@ func systemRootsOn(platform string) []systemRoot {
 				{branches: [][]step{{fixed("gems"), list(versionedRubyRe.MatchString)},
 					{fixed("share/gems")}}}}},
 			systemRoot{amazonRuby40Gems, nil},
+			systemRoot{"/usr/share/ruby3.2-gems", nil},
+			systemRoot{usrShareGems, nil},
+			systemRoot{"/opt/rh", []step{list(bundlerCollectionRe.MatchString), fixed("root/usr/share/gems")}},
 			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString),
 				fixed("root/usr/local/share/gems")}},
 			systemRoot{"/usr/local/lib64/ruby/gems", []step{list(anyName)}},
@@ -123,9 +131,10 @@ func systemRootsOn(platform string) []systemRoot {
 
 // The system directories a rule of their own applies to.
 const (
-	rvmRubies  = "/usr/local/rvm/rubies"
-	rvmGems    = "/usr/local/rvm/gems"
-	usrLibGems = "/usr/lib/ruby/gems"
+	rvmRubies    = "/usr/local/rvm/rubies"
+	rvmGems      = "/usr/local/rvm/gems"
+	usrLibGems   = "/usr/lib/ruby/gems"
+	usrShareGems = "/usr/share/gems"
 	// localGems is where root's gems go with the operating_system.rb of Fedora and others.
 	localGems = "/usr/local/share/gems"
 	// amazonRuby40Gems is where root's gems went with Amazon Linux's first two ruby4.0 builds.
@@ -140,6 +149,9 @@ var (
 	versionedRubyRe = regexp.MustCompile(`^ruby[0-9]+\.[0-9]+$`)
 	// collectionRubyRe is a Ruby software collection in /opt/rh, `rh-ruby30`.
 	collectionRubyRe = regexp.MustCompile(`^rh-ruby[0-9]+$`)
+	// bundlerCollectionRe is one whose Gem.default_dir, where root's `bundle install` installs, is
+	// the directory its packages put gems in, as on RHEL 8 (packagedGemsOnly).
+	bundlerCollectionRe = regexp.MustCompile(`^rh-ruby(?:2[567]|30)$`)
 	// localGemsRe is a gem directory of a Ruby that builds extensions outside it: the folder with
 	// share in it, and the versioned Ruby's name in one of the two forms, or neither.
 	localGemsRe = regexp.MustCompile(
@@ -169,22 +181,36 @@ var readOSRelease = func() string {
 	return string(data)
 }
 
-// packagedGemsOnly reports whether the distribution os-release names, or one it is derived from,
-// installs root's gems outside /usr, so /usr/<libdir>/ruby/gems has only packaged gems: Debian,
-// whose rubygems-integration names /var/lib/gems, and Gentoo, which names /usr/local/<libdir>.
-func packagedGemsOnly(osRelease string) bool {
+// sharedGemDirs are the directories packages put gems in that root's gems go to as well on some
+// distributions and not on others, so packagedGemsOnly decides whether each is read.
+var sharedGemDirs = []string{usrLibGems, usrLib64Gems, usrShareGems}
+
+// packagedGemsOnly reports whether base, one of sharedGemDirs, has only packaged gems on the
+// distribution os-release names. /usr/<libdir>/ruby/gems has only those on Debian and what is
+// derived from it, whose rubygems-integration names /var/lib/gems for root's. /usr/share/gems has
+// root's too on RHEL 8 and 9 and their rebuilds: the operating_system.rb of their Ruby 2.5 to 3.1
+// gives `gem install` another directory and leaves Gem.default_dir, where root's `bundle install`
+// installs (Bundler::Settings::Path#base_path), at /usr/share/gems.
+func packagedGemsOnly(base, osRelease string) bool {
+	var names []string
+	var major string
 	for _, line := range strings.Split(osRelease, "\n") {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-		if key != "ID" && key != "ID_LIKE" {
-			continue
-		}
-		for _, name := range strings.Fields(strings.Trim(value, `"'`)) {
-			if name == "debian" || name == "ubuntu" || name == "gentoo" {
-				return true
-			}
+		value = strings.Trim(value, `"'`)
+		switch key {
+		case "ID", "ID_LIKE":
+			names = append(names, strings.Fields(value)...)
+		case "VERSION_ID":
+			major, _, _ = strings.Cut(value, ".")
 		}
 	}
-	return false
+	named := func(wanted ...string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(wanted, name) })
+	}
+	if base == usrShareGems {
+		return !named("rhel", "centos", "ol") || major != "8" && major != "9"
+	}
+	return named("debian", "ubuntu")
 }
 
 // aliasedLibDir reports whether base, a `<prefix>/lib/ruby/gems` or `<prefix>/lib64/ruby/gems`,
@@ -255,7 +281,8 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 	var rows []row
 	listed, size := 0, 0
 	roots := systemRoots()
-	var packagedOnly, releaseRead bool
+	var osRelease string
+	var releaseRead bool
 	// reported are the findings about the directories listed, as two roots can list the same one.
 	reported := map[dirFinding]bool{}
 	for _, root := range roots {
@@ -263,11 +290,11 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 				Warning: projectscan.Warning{Code: warnSystemScanStopped}})
 		}
-		if root.base == usrLibGems || root.base == usrLib64Gems {
+		if slices.Contains(sharedGemDirs, root.base) {
 			if !releaseRead {
-				packagedOnly, releaseRead = packagedGemsOnly(readOSRelease()), true
+				osRelease, releaseRead = readOSRelease(), true
 			}
-			if packagedOnly {
+			if packagedGemsOnly(root.base, osRelease) {
 				continue
 			}
 		}

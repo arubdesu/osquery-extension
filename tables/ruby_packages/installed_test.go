@@ -313,6 +313,10 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 		{"/usr/local/share", "ruby3.4/share/gems"},
 		{"/usr/share/gems/ruby4.0", ""},
 		{"/opt/rh", "rh-ruby30/root/usr/local/share/gems"},
+		// Gem.default_dir where the same file names another directory for the gem command alone.
+		{"/usr/share/gems", ""},
+		{"/usr/share/ruby3.2-gems", ""},
+		{"/opt/rh", "rh-ruby30/root/usr/share/gems"},
 		// gentoo-defaults-5.rb in dev-ruby/rubygems, on a 64-bit platform and a 32-bit one.
 		{"/usr/local/lib64/ruby/gems", "3.4.0"},
 		{"/usr/local/lib/ruby/gems", "3.4.0"},
@@ -355,24 +359,37 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 	}
 }
 
-// TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory: /usr/lib/ruby/gems has the gems of
-// `sudo gem install` on Alpine and others, and only packaged gems on Debian, Gentoo and what is
-// derived from them, where it is not read.
+// TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory: /usr/lib/ruby/gems has root's gems
+// on Alpine, Gentoo and others, and only packaged gems on Debian and what is derived from it.
+// /usr/share/gems has those of root's `bundle install` on RHEL 8 and 9 and their rebuilds, and
+// only packaged gems on Fedora, RHEL 10 and others. Neither is read where it has only packaged gems.
 func TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory(t *testing.T) {
-	for osRelease, want := range map[string]bool{
-		"": false, "NAME=\"Alpine Linux\"\nID=alpine\n": false,
-		"ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n": false,
-		"PRETTY_NAME=\"Not debian\"\nID=arch\n":                   false,
-		"ID=debian\n":                                             true, "ID=ubuntu\nID_LIKE=debian\n": true, "ID='gentoo'\n": true,
-		"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n": true,
+	for osRelease, want := range map[string]struct{ lib, share bool }{
+		"": {false, true},
+		"NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.23.0\n":              {false, true},
+		"ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n":            {false, true},
+		"PRETTY_NAME=\"Not debian\"\nID=arch\n":                              {false, true},
+		"ID='gentoo'\n":                                                      {false, true},
+		"ID=debian\nVERSION_ID=\"9\"\n":                                      {true, true},
+		"ID=ubuntu\nID_LIKE=debian\n":                                        {true, true},
+		"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n":                          {true, true},
+		"ID=fedora\nVERSION_ID=44\n":                                         {false, true},
+		"ID=\"amzn\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"2023\"\n":             {false, true},
+		"ID=\"rhel\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"10.1\"\n":             {false, true},
+		"ID=\"rhel\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"9.7\"\n":              {false, false},
+		"ID=\"ol\"\nID_LIKE=\"fedora\"\nVERSION_ID=\"8.10\"\n":               {false, false},
+		"ID=\"centos\"\nID_LIKE=\"rhel fedora\"\nVERSION_ID=\"9\"\n":         {false, false},
+		"ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.7\"\n": {false, false},
 	} {
-		if got := packagedGemsOnly(osRelease); got != want {
-			t.Errorf("packagedGemsOnly(%q) = %v, want %v", osRelease, got, want)
+		for base, only := range map[string]bool{usrLibGems: want.lib, usrLib64Gems: want.lib, usrShareGems: want.share} {
+			if got := packagedGemsOnly(base, osRelease); got != only {
+				t.Errorf("packagedGemsOnly(%s, %q) = %v, want %v", base, osRelease, got, only)
+			}
 		}
 	}
 	saved := readOSRelease
 	t.Cleanup(func() { systemRoots, readOSRelease = func() []systemRoot { return nil }, saved })
-	systemRoots = func() []systemRoot { return []systemRoot{{usrLibGems, nil}, {usrLib64Gems, nil}} }
+	systemRoots = func() []systemRoot { return []systemRoot{{usrLibGems, nil}, {usrLib64Gems, nil}, {usrShareGems, nil}} }
 	reads := 0
 	readOSRelease = func() string { reads++; return "ID=debian\n" }
 	if rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps); len(rows) != 0 || reads != 1 {
