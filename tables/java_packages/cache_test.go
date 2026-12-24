@@ -123,6 +123,23 @@ func TestCacheRowsMarkShortFoldersIncomplete(t *testing.T) {
 	}
 }
 
+// TestCacheRowsListEachSnapshotContent: a -SNAPSHOT version whose JAR, POM and module file changed
+// each day for the 30 days Gradle keeps the older folders is listed in full.
+func TestCacheRowsListEachSnapshotContent(t *testing.T) {
+	home := t.TempDir()
+	const days = 30
+	for day := range days {
+		for kind, name := range []string{"lib-1.0-SNAPSHOT.jar", "lib-1.0-SNAPSHOT.pom", "lib-1.0-SNAPSHOT.module"} {
+			cacheFile(t, home, "g", "lib", "1.0-SNAPSHOT", strconv.Itoa(100+3*day+kind)+jarSHA1Dir[3:], name)
+		}
+	}
+	rows := cacheRows(homeScope(home), nil, nil)
+	listed, findings := cacheSummary(rows)
+	if len(listed) != 3*days || findings != nil || !rows[0].ScanComplete {
+		t.Errorf("%d rows with findings %q, want %d complete rows", len(listed), findings, 3*days)
+	}
+}
+
 // TestCacheRowsCountAFolderInASHA1Folder: a folder inside a SHA-1 folder, where Gradle stores a
 // file, is counted in gradle_cache_links and not read, and the rows of its version folder are
 // incomplete.

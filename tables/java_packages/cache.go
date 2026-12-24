@@ -78,12 +78,18 @@ func mayBeMarker(name string) bool {
 
 // The caps on what one listing reads: groups in the store, modules in a group, versions in a
 // module, SHA-1 folders in a version and files in a SHA-1 folder. Gradle stores one file per
-// SHA-1 folder, and a version has one folder per artifact file.
+// SHA-1 folder, and a version has one folder per artifact file and per content the file has had: a
+// -SNAPSHOT version keeps its base version as the folder name (MavenUniqueSnapshotComponentIdentifier),
+// Gradle looks for a changed one once a day by default (DefaultCachePolicy), and the folder of an
+// older content stays until it was last used 30 days ago
+// (CacheConfigurationsInternal.DEFAULT_MAX_AGE_IN_DAYS_FOR_DOWNLOADED_CACHE_ENTRIES), all at v9.9.4.
+// A JAR, POM, module, sources and Javadoc file changed on each of 30 days make 150 folders, and a
+// build that checks for changes more often makes more.
 const (
 	maxGroups   = 10000
 	maxModules  = 1000
 	maxVersions = 1000
-	maxHashDirs = 16
+	maxHashDirs = 1000
 	maxFiles    = 64
 )
 
