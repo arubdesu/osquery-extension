@@ -717,8 +717,9 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 
 // TestAnotherRubysExtensionDirectoryIsNotLookedIn: Amazon Linux's ruby4.0 builds the extensions of
 // the gems in /usr/local/share/gems in /usr/local/lib64/gems/ruby4.0, and RHEL 10's builds there
-// those of its own gem directory, so with that one there the build says nothing about a gem in
-// /usr/local/share/gems. When it cannot be looked for, extension_built is NULL and counted.
+// those of its own gem directory, so with that one or the packaged one there the build says nothing
+// about a gem in /usr/local/share/gems. When neither is there and one cannot be looked for,
+// extension_built is NULL and counted.
 func TestAnotherRubysExtensionDirectoryIsNotLookedIn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no system gem directory")
@@ -726,29 +727,32 @@ func TestAnotherRubysExtensionDirectoryIsNotLookedIn(t *testing.T) {
 	const shared, own, packaged = "usr/local/share/gems", "usr/local/share/ruby4.0/gems/ruby4.0",
 		"usr/share/ruby4.0/gems/ruby4.0"
 	for name, testCase := range map[string]struct {
-		gemDir, other string
-		link          bool
-		built         string
-		complete      bool
+		gemDir, other, link string
+		built               string
+		complete            bool
 	}{
 		"Amazon Linux":                    {gemDir: shared, built: checksumYes, complete: true},
 		"RHEL 10, both Rubies":            {gemDir: shared, other: own, built: checksumNo, complete: true},
 		"RHEL 10, no gem of ruby4.0's":    {gemDir: shared, other: packaged, built: checksumNo, complete: true},
 		"RHEL 10, ruby4.0's own gem":      {gemDir: own, built: checksumYes, complete: true},
 		"RHEL 10, ruby4.0's packaged gem": {gemDir: own, other: packaged, built: checksumYes, complete: true},
-		"a link":                          {gemDir: shared, other: own, link: true},
+		"a link":                          {gemDir: shared, link: own},
+		"a link to the packaged folder":   {gemDir: shared, link: packaged},
+		"a link and the packaged folder":  {gemDir: shared, link: own, other: packaged, built: checksumNo, complete: true},
+		"a link beside its own folder":    {gemDir: shared, link: packaged, other: own, built: checksumNo, complete: true},
 	} {
 		base := systemTempDir(t)
 		installGem(t, filepath.Join(base, testCase.gemDir), "ffi", "1.17.0", "ruby", true, false)
 		testutil.WriteFile(t, filepath.Join(base, "usr/local/lib64/gems/ruby4.0/ffi-1.17.0", buildComplete), "")
-		if testCase.link {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(base, testCase.other)), 0o755); err != nil {
+		if testCase.link != "" {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(base, testCase.link)), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(base, filepath.Join(base, testCase.other)); err != nil {
+			if err := os.Symlink(base, filepath.Join(base, testCase.link)); err != nil {
 				t.Fatal(err)
 			}
-		} else if testCase.other != "" {
+		}
+		if testCase.other != "" {
 			if err := os.MkdirAll(filepath.Join(base, testCase.other), 0o755); err != nil {
 				t.Fatal(err)
 			}

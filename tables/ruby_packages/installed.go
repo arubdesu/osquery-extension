@@ -711,8 +711,8 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 
 // builtForAnother reports whether an extension directory outside the gem directory rel has the
 // extensions of another gem directory: one of extensionDirOwners is there and rel is none of them.
-// finding is set when one could not be looked for, so which gems dir is for is not known, and
-// stopped reports that the budget ran out.
+// finding is the first failure to look for one, set when no other is there, so which gems dir is
+// for is not known, and stopped reports that the budget ran out.
 func builtForAnother(reader gemReader, rel, dir string) (another bool, finding *projectscan.Warning,
 	stopped bool) {
 	owners := extensionDirOwners[filepath.ToSlash(dir)]
@@ -729,11 +729,13 @@ func builtForAnother(reader gemReader, rel, dir string) (another bool, finding *
 			return true, nil, false
 		case err == nil, fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
 		default:
-			failure := dirFailure(err)
-			return false, &failure, false
+			if finding == nil {
+				failure := dirFailure(err)
+				finding = &failure
+			}
 		}
 	}
-	return false, nil, false
+	return false, finding, false
 }
 
 // extensionBuilt looks for a gem's build marker in each extension directory, with the budget
