@@ -84,12 +84,14 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 | module versions listed from one lock file | 10,000 | `entries_truncated` |
 | registry file hashes read from one lock file | 40,000 | `entries_truncated`, and `selected` NULL on each row with no `source.json` read |
 | `selectedYankedVersions` keys read from one lock file | 10,000 | `bazel_yanked_versions_truncated`, and none of its modules are listed, as two keys that name one version past the cap are not checked |
-| rows per query | 50,000 | `row_limit_reached_during_home` |
-| bytes per query | 64 MiB | `output_size_reached_during_home` |
+| rows per scan | 50,000 | `row_limit_reached_during_home` |
+| bytes per scan | 64 MiB | `output_size_reached_during_home` |
+
+The row and byte caps apply to each scan, and one query can run several, as [Narrowing by project and user](#narrowing-by-project-and-user) says, so a query can return more than one scan's cap.
 
 ## Narrowing by project and user
 
-A `project_path` constraint reads only the named directories, and a `user` constraint only the named accounts, as in [go_modules](../go_modules/README.md#narrowing-by-project). `project_path IN (...)` and `user IN (...)` run one scan per value, and each scan reads only what its value names. A constraint on any other column does not narrow the scan: the table reads every recorded project, and SQLite filters the rows.
+A `project_path` constraint reads only the named directories, and a `user` constraint only the named accounts, as in [go_modules](../go_modules/README.md#narrowing-by-project). Only equality narrows, `=` or `IN`, and `LIKE` does not. `project_path IN (...)` and `user IN (...)` run one scan per value, and a join on either column can run one per joined value. Each scan reads only what its value names, with its own row and byte caps. A constraint on any other column, `IN` included, neither narrows a scan nor adds one: with only such constraints, the table reads every recorded project in one scan, and SQLite filters the rows.
 
 ## Example queries
 
