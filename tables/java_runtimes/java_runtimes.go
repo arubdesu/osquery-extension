@@ -37,12 +37,12 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
-// maxRows bounds the runtime rows one query returns across every account and the system
+// maxRows bounds the runtime rows one scan returns across every account and the system
 // locations, far more than any computer has, so a host where users create many directories
 // cannot grow the extension's memory without limit.
 const maxRows = 10000
 
-// maxOutputBytes bounds the bytes of runtime rows one query returns, as maxRows bounds their
+// maxOutputBytes bounds the bytes of runtime rows one scan returns, as maxRows bounds their
 // number. A row takes about a kilobyte.
 const maxOutputBytes = 16 << 20
 

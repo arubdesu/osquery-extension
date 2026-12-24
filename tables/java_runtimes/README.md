@@ -164,8 +164,8 @@ On Windows, Program Files is the folder the shell reports for `FOLDERID_ProgramF
 | Lines in a `release` file | 1000 |
 | Entries listed in one folder | 1000 |
 | Entries listed one level below a runtime directory, or in a directory listed for its bundles | 64 |
-| Runtime rows per query | 10000 |
-| Bytes of runtime rows per query | 16 MiB |
+| Runtime rows per scan | 10000 |
+| Bytes of runtime rows per scan | 16 MiB |
 
 ## Query budget
 
