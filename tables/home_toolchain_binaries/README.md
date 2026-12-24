@@ -145,7 +145,7 @@ The columns run in the order the other inventory tables use: the binary, what it
 
 ### What `scan_complete` means
 
-`scan_complete` describes a row's own file. It is 1 when the file was read and every value this table reports about it was reported, and 0 on a binary row with a warning, such as a file too large to hash or a value dropped by its grammar, and on every diagnostic row. A diagnostic row about a directory, such as one that could not be listed or had more entries than the table reads, has the directory and no name, and it does not change the rows listed from that directory.
+`scan_complete` describes a row's own file. It is 1 when the file was read and every value this table reports about it was reported, and 0 on a binary row with a warning, such as a file too large to hash or a value dropped by its grammar, and on every diagnostic row. It is also 0 on the rows kept from a directory an output cap cut (see [Size caps](#size-caps)). A diagnostic row about a directory, such as one that could not be listed or had more entries than the table reads, has the directory and no name, and it does not change the rows listed from that directory.
 
 ### Warning codes
 
@@ -207,7 +207,7 @@ The credential check is the same for `name`, `directory`, an nvm version's name,
 | the signing identifier and Team ID read | 256 bytes | the value is dropped and counted in `values_dropped` |
 | bytes read from one binary for its Go build information | 32 MiB | the version columns are empty, and the row is `version_not_read` |
 | bytes of each string read from a binary's Go build information blob, the toolchain version and the module information | 256 KiB | the version columns are empty, and the row is `version_not_read` |
-| binary rows in one query | 50,000 | the account being read keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
+| binary rows in one query | 50,000 | the account being read keeps the rows that fit, with those of the directory the cap cut marked incomplete and those of each directory listed whole before it unchanged, a `row_limit_reached_during_home` row reports it, and each later account gets `row_limit_reached_before_home` |
 | bytes of binary rows in one query | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home` |
 
 ## Query budget and cost

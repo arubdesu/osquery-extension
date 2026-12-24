@@ -369,6 +369,37 @@ func TestTheBudgetIsReportedOncePerHome(t *testing.T) {
 	}
 }
 
+// TestACapLeavesTheDirectoriesBeforeItComplete: a row cap that cuts one directory marks the rows
+// kept from it incomplete, and leaves the rows of a directory listed whole before it complete. The
+// directory each row was read in is not reported as a project_path.
+func TestACapLeavesTheDirectoriesBeforeItComplete(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, path := range []string{".local/bin/whole", "go/bin/cut", "go/bin/left"} {
+		testutil.WriteFile(t, filepath.Join(home, filepath.FromSlash(path)), "#!/bin/sh\n")
+		makeExecutable(t, filepath.Join(home, filepath.FromSlash(path)))
+	}
+	account := fsscan.UserHome{Name: "alice", Path: home}
+	account.UID, account.ID = testutil.Account()
+	if account.ID == "" {
+		account.ID = account.UID
+	}
+	state := newQueryState(nil, testSeams(), runtime.GOOS)
+	state.maxRows = 2
+	var got []string
+	for _, r := range scanHome(t.Context(), state, account, farDeadline()) {
+		published := publish(r)
+		if path, reported := published["project_path"]; reported {
+			t.Errorf("project_path %q reported, want no such column", path)
+		}
+		got = append(got, published["directory"]+"/"+published["name"]+":"+
+			published["scan_complete"]+":"+string(r.Warning.Code))
+	}
+	want := ".local/bin/whole:1:,go/bin/cut:0:,/:0:" + string(projectscan.WarnRowLimitInHome)
+	if strings.Join(got, ",") != want {
+		t.Errorf("rows %v, want %s", got, want)
+	}
+}
+
 // TestBothTooLongSigningValuesAreCounted: an identifier and a Team ID both longer than the
 // parser reads count as two dropped values.
 func TestBothTooLongSigningValuesAreCounted(t *testing.T) {

@@ -88,8 +88,11 @@ const maxDirectoryEntries = 1024
 // homeRows lists the binaries in one home's directories. It is projectscan.Scanner.HomeRows, so
 // the roster, the home probe and the output caps are the scan's. It calls scope.Continue before
 // each listing and file read and returns once that is false; projectscan then adds the one
-// budget_exhausted_in_home or cancelled_in_home row for the home. The rows leave ProjectPath
-// empty: the table passes the scan no project_path constraint, so scope.Wanted keeps every row.
+// budget_exhausted_in_home or cancelled_in_home row for the home. Each row's ProjectPath is the
+// directory it was read in, so an output cap that cuts one directory leaves the rows of the
+// directories before it complete. The table has no project_path column, so publish leaves it out,
+// and it passes the scan no project_path constraint, so scope.Wanted, which keeps every directory
+// then, is not called.
 func (query *queryState) homeRows(scope projectscan.HomeScope) []row {
 	// The reads check only the home's path and the owner the scan found for the account.
 	account := fsscan.UserHome{Path: scope.Home, ID: scope.Owner}
@@ -98,11 +101,17 @@ func (query *queryState) homeRows(scope projectscan.HomeScope) []row {
 		return nil
 	}
 	var out []row
+	add := func(dir string, rows ...row) {
+		for _, found := range rows {
+			found.ProjectPath = filepath.Join(account.Path, filepath.FromSlash(dir))
+			out = append(out, found)
+		}
+	}
 	dirs := homeBinDirs(runtime.GOOS)
 	if runtime.GOOS != "windows" {
 		versions, finding := nodeVersionDirs(account.Path)
 		if !finding.Empty() {
-			out = append(out, row{Entry: binaryEntry{Directory: nvmVersionsDir}, Warning: finding})
+			add(nvmVersionsDir, row{Entry: binaryEntry{Directory: nvmVersionsDir}, Warning: finding})
 		}
 		dirs = append(dirs, versions...)
 	}
@@ -111,7 +120,7 @@ func (query *queryState) homeRows(scope projectscan.HomeScope) []row {
 			return out
 		}
 		rows, stopped := query.directoryRows(account, scope.Storage, scope.Continue, dir)
-		out = append(out, rows...)
+		add(dir, rows...)
 		if stopped {
 			return out
 		}
