@@ -778,8 +778,10 @@ func pipArchive(path string) bool {
 // from an index package's requirement line, which joins the name, extras, version, markers and
 // hashes as written, so the name and each string of those fields is checked. pipenv cuts the
 // line at `--index` or ` -i `, reads it as a file when it ends in one of INSTALLABLE_EXTENSIONS,
-// and takes the text before `@ ` as the name (`expansive_install_req_from_line` in
-// pipenv/utils/dependencies.py). An `@` may also start a PEP 508 URL pip fetches, `${` starts an
+// five of pipArchiveExtensions, and takes the text before `@ ` as the name
+// (`expansive_install_req_from_line` in pipenv/utils/dependencies.py). pip reads the line, up to
+// its marker and hashes, as a local file when it ends in one of pipArchiveExtensions in any case
+// (`_get_url_from_path` in pip/_internal/req/constructors.py). An `@` may also start a PEP 508 URL pip fetches, `${` starts an
 // environment variable pip expands in a requirements file (`expand_env_variables` in
 // pip/_internal/req/req_file.py), and an extra outside the extra name characters may close the
 // brackets. An extra that is not a PEP 508 name, such as `.ssl`, which pip's requirement parser
@@ -798,11 +800,17 @@ func pipenvLineRenamed(entry pipenvEntry) bool {
 	found, ok := pipenvLineTexts(entry, func(text string) bool {
 		return strings.Contains(text, "--index") || strings.Contains(text, " -i ") ||
 			strings.Contains(text, "@") || strings.Contains(text, "${") ||
-			slices.ContainsFunc(pipenvInstallableExtensions, func(extension string) bool {
-				return strings.HasSuffix(text, extension)
-			})
+			pipArchiveEnd(text)
 	})
 	return !ok || found
+}
+
+// pipArchiveEnd reports whether a text ends in one of pipArchiveExtensions in any case.
+func pipArchiveEnd(text string) bool {
+	return slices.ContainsFunc(pipArchiveExtensions, func(extension string) bool {
+		return len(text) >= len(extension) &&
+			strings.EqualFold(text[len(text)-len(extension):], extension)
+	})
 }
 
 // pipenvKeyToken reads an object key and returns it decoded and as the key Python compares. Go's
@@ -970,9 +978,6 @@ func pipenvLineSplits(entry pipenvEntry) (splits, hashed bool) {
 	}
 	return false, hashed
 }
-
-// pipenvInstallableExtensions is pipenv's INSTALLABLE_EXTENSIONS (pipenv/utils/constants.py).
-var pipenvInstallableExtensions = []string{".whl", ".zip", ".tar", ".tar.gz", ".tgz"}
 
 // pipenvListing is the `install_search_all_sources` setting a Pipfile.lock is listed for.
 type pipenvListing int

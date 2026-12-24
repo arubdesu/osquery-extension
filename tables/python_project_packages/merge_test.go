@@ -4722,7 +4722,8 @@ func TestPipenvCategoryLineSplit(t *testing.T) {
 }
 
 // TestPipenvLineArchiveTail: pipenv reads an index package's requirement line as a file when the
-// line ends in one of INSTALLABLE_EXTENSIONS, and `Lockfile.get_requirements` also parses the line
+// line ends in one of INSTALLABLE_EXTENSIONS, pip reads one that ends in any of its
+// ARCHIVE_EXTENSIONS, in any case, as a local file, and `Lockfile.get_requirements` also parses the line
 // with no hashes or markers, so any text the line may end with withholds the host: a version
 // ending in an extension beside markers or hashes (Sol, Gemini), a name or a hash.
 func TestPipenvLineArchiveTail(t *testing.T) {
@@ -4732,6 +4733,20 @@ func TestPipenvLineArchiveTail(t *testing.T) {
 		`"demo": {"version": "==1.0+a.tgz", "hashes": []}`:                          "",
 		`"demo": {"version": "==1.0+a.tgz", "os_markers": "os_name == 'posix'"}`:    "",
 		`"demo": {"version": "==1.0+a.tgz"}`:                                        "",
+		`"demo": {"version": "===1.0+a.TGZ"}`:                                       "",
+		`"demo": {"version": "==1.0+a.Zip"}`:                                        "",
+		`"demo": {"version": "==1.0+a.tbz"}`:                                        "",
+		`"demo": {"version": "===1.0+a.tbz", "markers": "os_name == 'posix'"}`:      "",
+		`"demo": {"version": "==1.0+a.tar.bz2"}`:                                    "",
+		`"demo": {"version": "==1.0+a.TAR.xz"}`:                                     "",
+		`"demo": {"version": "==1.0+a.txz"}`:                                        "",
+		`"demo": {"version": "==1.0+a.tlz"}`:                                        "",
+		`"demo": {"version": "==1.0+a.tar.lz"}`:                                     "",
+		`"demo": {"version": "==1.0+a.tar.lzma"}`:                                   "",
+		`"demo": {"version": "==1.0+a.tbz2"}`:                                       "pypi.org",
+		`"demo": {"version": "==1.0+a.bz2"}`:                                        "pypi.org",
+		`"demo": {"version": "==1.0+atgz"}`:                                         "pypi.org",
+		`"demo": {"version": "==1.0+a.tgz.1"}`:                                      "pypi.org",
 		`"demo.whl": {"version": "==1.0"}`:                                          "",
 		`"demo": {"version": "==1.0", "hashes": ["x.tgz", "y"]}`:                    "",
 		`"demo": {"version": "==1.0", "hashes": {"x.tgz": 1}}`:                      "",
@@ -4741,8 +4756,10 @@ func TestPipenvLineArchiveTail(t *testing.T) {
 			`"sources": [{"name": "pypi", "url": "https://pypi.org/simple", "verify_ssl": true}]}, ` +
 			`"default": {` + fields + `}}`))
 		for _, entry := range result.Entries {
-			if entry.Host != host {
-				t.Errorf("%s: %+v, want host %q", fields, entry, host)
+			if entry.Host != host || (entry.Kind == kindRemote) != (host != "") ||
+				(host == "" && result.DroppedValues == 0) {
+				t.Errorf("%s: %+v, %d values dropped, want host %q", fields, entry,
+					result.DroppedValues, host)
 			}
 		}
 		if len(result.Entries) != 1 {
