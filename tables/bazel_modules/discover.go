@@ -18,7 +18,7 @@ const lockFile = "MODULE.bazel.lock"
 // project's lock file a few MiB, so 16 MiB is several times that.
 const maxLockFileSize = 16 << 20
 
-// maxRows bounds the module rows one query returns across every account, and maxOutputBytes
+// maxRows bounds the module rows one scan returns across every account, and maxOutputBytes
 // their bytes. A row takes about 600 bytes with a project path.
 const (
 	maxRows        = 50000
