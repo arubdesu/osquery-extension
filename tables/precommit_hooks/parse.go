@@ -171,6 +171,7 @@ func parseConfig(data []byte) configResult {
 	if count, line := strayMarks(data); count > 0 {
 		return configResult{ByteOrderMarks: count, ByteOrderMarkLine: line}
 	}
+	data = versionAsComment(data)
 	// Directives, tags, tabs and escapes the loaders read differently list nothing (disagree.go).
 	if count, line := directiveLines(data); count > 0 {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}

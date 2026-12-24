@@ -967,7 +967,10 @@ func TestUnreadableYAML(t *testing.T) {
 		"bang in an indented block":     {strings.Replace(local, "name: n", "name: |2\n        ! b", 1), want{1, 6}},
 		"tag after an empty block":      {strings.Replace(local, "name: n", "name: |\n    x: ! b", 1), want{1, 6}},
 		"bang in a multi-line plain":    {strings.Replace(local, "name: n", "name: a\n      ! b", 1), want{1, 6}},
-		"%YAML 1.1":                     {"%YAML 1.1\n---\n" + hook("a"), want{1, 1}},
+		"%YAML 1.3":                     {"%YAML 1.3\n---\n" + hook("a"), want{1, 1}},
+		"%YAML with no document marker": {"%YAML 1.2\n" + hook("a"), want{1, 1}},
+		"%YAML and a %TAG":              {"%YAML 1.2\n%TAG ! !!\n---\n" + hook("a"), want{2, 1}},
+		"%YAML after the document":      {hook("a") + "...\n%YAML 1.2\n---\n", want{1, 7}},
 		"%YAML 1.2 with a comment":      {"%YAML 1.2\t# c\n---\n" + hook("a"), want{1, 1}},
 		"%YAML with a tab":              {"%YAML\t1.2\n---\n" + local, want{1, 1}},
 		"%YAML twice":                   {"%YAML 1.2\n%YAML 1.2\n---\n" + hook("a"), want{2, 1}},
@@ -1063,6 +1066,9 @@ func TestUnreadableYAML(t *testing.T) {
 		"percent after a space":         {strings.Replace(local, "name: n", "name: '\n      %n'", 1), listed},
 		"gemini's comment of bangs":     {"# " + strings.Repeat("! ", 50) + "x\n" + local, listed},
 		"bang after a word in a block":  {strings.Replace(local, "entry: e", "entry: |\n      echo hi!", 1), listed},
+		// Both of PyYAML's loaders load a document that starts with either version.
+		"%YAML 1.1":                {"%YAML 1.1\n---\n" + hook("a"), listed},
+		"%YAML 1.2 after comments": {"# See https://pre-commit.com\n\n%YAML 1.2\n# c\n--- # d\n" + hook("a"), listed},
 		// Every loader reads a block scalar's lines as text, as in a shell script or a verbose
 		// regular expression.
 		"bang in a folded scalar":      {strings.Replace(local, "name: n", "name: >\n      ! b", 1), listed},

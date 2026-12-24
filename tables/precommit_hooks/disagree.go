@@ -17,7 +17,8 @@ import (
 // reported with precommit_config_unreadable_yaml, the number of places and the line of the first,
 // never as malformed:
 //   - a directive: a line that starts with `%`, counted before yaml.v3 reads the file
-//     (directiveLines).
+//     (directiveLines), but for a `%YAML 1.1` or `%YAML 1.2` that starts the document
+//     (versionAsComment).
 //   - a tag: a `!` at the start of the file or after white space, a line break, `[`, `{`, `,`, `:`
 //     or `?`, outside a comment and a quoted scalar (unreadableText). In a flow collection all
 //     three scanners read a `:` or `?` as an indicator with no white space after it, so a tag can
@@ -54,6 +55,37 @@ import (
 type span struct {
 	start, end   int
 	plain, block bool
+}
+
+// versionAsComment returns data with a `%YAML 1.1` or `%YAML 1.2` line that starts its document
+// made a comment, a copy of the same length, or data when it has none. PyYAML's pure-Python loader
+// takes any 1.x version and libyaml 0.2.5 takes these two (process_directives in parser.py,
+// yaml_parser_process_directives in parser.c), and the version changes nothing in what either
+// constructs, while yaml.v3 refuses 1.2. The line must be exact, with only blank lines and comments
+// before it and between it and a line that starts with `---`, and no NEL, LS or PS up to there. Any
+// other directive is left for directiveLines.
+func versionAsComment(data []byte) []byte {
+	directive := -1
+	for offset := 0; offset < len(data); {
+		line := data[offset : offset+bytesUntil(data[offset:], "\n")]
+		if bytes.ContainsAny(line, "\u0085\u2028\u2029") {
+			return data
+		}
+		text := bytes.TrimLeft(line, " ")
+		switch {
+		case len(text) == 0 || text[0] == '#':
+		case directive < 0 && (string(line) == "%YAML 1.1" || string(line) == "%YAML 1.2"):
+			directive = offset
+		case directive >= 0 && (string(line) == "---" || bytes.HasPrefix(line, []byte("--- "))):
+			data = bytes.Clone(data)
+			data[directive] = '#'
+			return data
+		default:
+			return data
+		}
+		offset += len(line) + 1
+	}
+	return data
 }
 
 // directiveLines returns the number of lines in data that start with `%`, and the line of the
