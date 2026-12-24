@@ -126,14 +126,14 @@ const firstRepoRuleIDVersion = 16
 // (RepoRuleId.java at 8.9.0 and 9.3.3). So from this version a rule ID with no % is not modeled.
 const firstLabeledRuleIDVersion = 26
 
-// recordedInputsVersions are the lock file versions whose LockFileModuleExtension has
-// recordedInputs, Bazel 8.8.0 and later and 9.0.0 and later, and inputMapsVersion the last whose
-// one has recordedFileInputs, recordedDirentsInputs and envVariables, Bazel 8.7 and earlier.
-// No release writes 25 or 27, so whose fields a record in those has is not known.
+// firstRecordedInputsVersion is the first lock file version whose LockFileModuleExtension has
+// recordedInputs, as Bazel 8.8.0 and later and 9.0.0 and later write, and inputMapsVersion the last
+// whose one has recordedFileInputs, recordedDirentsInputs and envVariables, Bazel 8.7 and earlier.
+// No release writes 25 or 27, unwrittenVersion, so whose fields a record in those has is not known.
 const (
 	inputMapsVersion           = 24
 	firstRecordedInputsVersion = 26
-	lastRecordedInputsVersion  = 28
+	unwrittenVersion           = 27
 )
 
 // recordFields are the members LockFileModuleExtension requires in a lock file version besides
@@ -147,7 +147,7 @@ func recordFields(version int) (required map[string]json.Delim, optional map[str
 	case version <= inputMapsVersion:
 		return map[string]json.Delim{"recordedFileInputs": '{', "recordedDirentsInputs": '{', "envVariables": '{'},
 			map[string]json.Delim{"recordedRepoMappingEntries": '['}, true
-	case version == firstRecordedInputsVersion || version == lastRecordedInputsVersion:
+	case version >= firstRecordedInputsVersion && version != unwrittenVersion:
 		return map[string]json.Delim{"recordedInputs": '['}, nil, true
 	}
 	return nil, nil, false
@@ -197,19 +197,20 @@ func extensionIDChecker(version int) func(id string) bool {
 	}
 }
 
-// factsVersionsVersion is the lock file version whose readers have factsVersions, Bazel 8.8.0 and
-// later, and factsVersionRe is an int as Gson writes one.
-const factsVersionsVersion = 28
+// firstFactsVersionsVersion is the first lock file version whose readers have factsVersions, Bazel
+// 8.8.0 and later, and factsVersionRe is an int as Gson writes one.
+const firstFactsVersionsVersion = 28
 
 var factsVersionRe = regexp.MustCompile(`^(?:0|-?[1-9][0-9]{0,9})$`)
 
-// modeledFactsVersions reports whether factsVersions, which Gson reads in lock file version 28
+// modeledFactsVersions reports whether factsVersions, which Gson reads from lock file version 28 on
 // as an ImmutableMap of extension ID to Integer (BazelLockFileValue.java at 9.3.3) and fails the
 // whole read on a key or value it refuses, is missing or an object of extension IDs in the
 // modeled form, each with an integer that fits an int. raw is valid JSON, or nil when the member
-// is missing or null, which Bazel reads as an empty map. Other versions' readers have no such field and skip it.
+// is missing or null, which Bazel reads as an empty map. Earlier versions' readers have no such
+// field and skip it.
 func modeledFactsVersions(raw json.RawMessage, version int) bool {
-	if raw == nil || version != factsVersionsVersion {
+	if raw == nil || version < firstFactsVersionsVersion {
 		return true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))

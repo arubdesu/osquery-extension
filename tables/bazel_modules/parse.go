@@ -15,17 +15,18 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
-// MODULE.bazel.lock is read as Bazel 7.2.0 to 10.0.0rc4 read it (BazelLockFileFunction.java,
+// MODULE.bazel.lock is read as Bazel 7.2.0 to 10.0.0rc5 read it (BazelLockFileFunction.java,
 // BazelLockFileValue.java and GsonTypeAdapterUtil.java in
 // src/main/java/com/google/devtools/build/lib/bazel/bzlmod at 9.3.3, checked against 7.2.0,
-// 8.9.0 and 10.0.0rc4):
+// 8.9.0, 10.0.0rc4, 10.0.0rc5 and 11.0.0-pre.20261206.2):
 //
 //   - Bazel finds the version with the regular expression "lockFileVersion":\s*(\d+) on the
 //     file's text and parses the digits with Integer.parseInt. A file with no match, or another
 //     version than the Bazel's own, is ignored. A version that does not fit an int, or JSON Gson
 //     cannot read into BazelLockFileValue, fails the build. Lock file version 11 is Bazel 7.2.0's,
-//     and 28 is 8.9.0's, 9.3.3's and 10.0.0rc4's. Bazel never compares that version with the
-//     top-level lockFileVersion, which Gson reads with JsonReader.nextInt.
+//     28 is 8.9.0's, 9.3.3's and 10.0.0rc4's, 31 is 10.0.0rc5's, and 30 is the one
+//     11.0.0-pre.20261028.2 to 11.0.0-pre.20261206.2 write. Bazel never compares that version with
+//     the top-level lockFileVersion, which Gson reads with JsonReader.nextInt.
 //   - registryFileHashes maps the URL of each registry file Bazel fetched to its SHA-256, 64 hex
 //     digits in either case, or to "not found" when the file did not exist. Any other value fails
 //     the build (OptionalChecksumTypeAdapter, DownloadCache.KeyType.SHA256), and so does a key
@@ -45,11 +46,23 @@ import (
 // Strict JSON is required, as encoding/json reads it. Gson's lenient reader also accepts forms
 // Bazel never writes, such as comments, which this table reports as malformed.
 
-// The lock file versions read: Bazel 7.2.0's to 10.0.0rc4's.
+// The lock file versions read: Bazel 7.2.0's to 10.0.0rc4's, 11 to 28, then 30, which the main
+// branch writes from 19e27739ad, with non-ASCII text in facts encoded another way, and 31, which
+// 10.0.0rc5 writes, with a map or an array for the repo names in moduleExtensionMetadata
+// (GsonTypeAdapterUtil.REPO_NAME_MAPPING_TYPE_ADAPTER). This table checks neither difference. No
+// Bazel writes 29, and 32, which the main branch writes from 9fa6df1b28, is in no release.
 const (
-	minLockfileVersion = 11
-	maxLockfileVersion = 28
+	minLockfileVersion      = 11
+	lastContiguousVersion   = 28
+	elevenPrereleaseVersion = 30
+	maxLockfileVersion      = 31
 )
+
+// readLockfileVersion reports whether this table reads lock files of version.
+func readLockfileVersion(version int) bool {
+	return (version >= minLockfileVersion && version <= lastContiguousVersion) ||
+		version == elevenPrereleaseVersion || version == maxLockfileVersion
+}
 
 // buildMetadataVersion is the lock file version Bazel 7.2, whose Version keeps the build part in
 // toString and equals, and 7.3 and 7.4, whose Version leaves it out, both write. A registry file
@@ -167,8 +180,8 @@ func parseLock(data []byte) lockResult {
 	if !ok {
 		return lockResult{Malformed: true}
 	}
-	if version < minLockfileVersion || version > maxLockfileVersion {
-		// Bazel 7.2.0 to 10.0.0rc4 ignore the file before Gson reads it, whatever the top-level
+	if !readLockfileVersion(version) {
+		// Bazel 7.2.0 to 10.0.0rc5 ignore the file before Gson reads it, whatever the top-level
 		// lockFileVersion is.
 		return lockResult{Unsupported: true, Version: version}
 	}

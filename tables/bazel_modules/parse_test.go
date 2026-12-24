@@ -111,8 +111,8 @@ func TestParseLockVersionFormsNotModeled(t *testing.T) {
 	}
 }
 
-// TestParseLockFirstMatchUnsupported: a first match of Bazel's pattern outside 11 to 28 is
-// unsupported whatever the top-level lockFileVersion, as Bazel 7.2.0 to 10.0.0rc4 ignore the file
+// TestParseLockFirstMatchUnsupported: a first match of Bazel's pattern this table does not read is
+// unsupported whatever the top-level lockFileVersion, as Bazel 7.2.0 to 10.0.0rc5 ignore the file
 // before Gson reads it.
 func TestParseLockFirstMatchUnsupported(t *testing.T) {
 	for name, text := range map[string]string{
@@ -175,10 +175,10 @@ func TestParseLockNullMaps(t *testing.T) {
 	}
 }
 
-// TestParseLockVersions: 11 to 28 are read, anything else is unsupported.
+// TestParseLockVersions: 11 to 28, 30 and 31 are read, anything else is unsupported.
 func TestParseLockVersions(t *testing.T) {
 	for version, unsupported := range map[string]bool{"6": true, "10": true, "11": false, "16": false,
-		"28": false, "29": true} {
+		"28": false, "29": true, "30": false, "31": false, "32": true} {
 		if result := parseLock([]byte(lockWith(version, "", ""))); result.Unsupported != unsupported ||
 			result.Malformed {
 			t.Errorf("%s: %+v", version, result)
@@ -631,7 +631,40 @@ func TestParseLockExtensions(t *testing.T) {
 	}
 }
 
-// TestParseLockFactsVersions: in lock file version 28, a factsVersions value Gson refuses or that
+// TestParseLockVersionsPast28: Bazel 11.0.0-pre.20261028.2, which writes version 30, and 10.0.0rc5,
+// which writes 31, read an extension record, facts and factsVersions as 28's readers do, and accept
+// a map of repo names in moduleExtensionMetadata.
+func TestParseLockVersionsPast28(t *testing.T) {
+	record := `{"@@rules_x+//:e.bzl%e": {"general": {` + fields("28") + `, "generatedRepoSpecs": {"r": ` +
+		`{"repoRuleId": "@@rules_x+//:r.bzl%r", "attributes": {}}}, "moduleExtensionMetadata": ` +
+		`{"explicitRootModuleDirectDeps": {"local": "exported"}, "useAllRepos": "NO", "reproducible": false}}}}`
+	for _, version := range []string{"30", "31"} {
+		lock := func(extensions, facts, factsVersions string) []byte {
+			return []byte(`{"lockFileVersion": ` + version + `, "registryFileHashes": ` +
+				`{"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"}, "moduleExtensions": ` +
+				extensions + `, "facts": ` + facts + `, "factsVersions": ` + factsVersions + `}`)
+		}
+		if result := parseLock(lock(record, `{"//:e.bzl%e": {}}`, `{"//:e.bzl%e": 1}`)); len(result.Entries) != 1 ||
+			strconv.Itoa(result.Entries[0].LockfileVersion) != version {
+			t.Errorf("%s: %+v", version, result)
+		} else if columns := publish(row{Entry: result.Entries[0]}); columns["lockfile_version"] != version {
+			t.Errorf("%s: lockfile_version = %q", version, columns["lockfile_version"])
+		}
+		for name, data := range map[string][]byte{
+			"version 24 inputs": lock(`{"//:e.bzl%e": {"general": {`+fields("24")+`, "generatedRepoSpecs": {}}}}`, "{}", "{}"),
+			"built-in rule": lock(`{"//:e.bzl%e": {"general": {`+fields("28")+
+				`, "generatedRepoSpecs": {"r": {"repoRuleId": "local_repository", "attributes": {}}}}}}`, "{}", "{}"),
+			"array fact":        lock("{}", `{"//:e.bzl%e": []}`, "{}"),
+			"text fact version": lock("{}", "{}", `{"//:e.bzl%e": "1"}`),
+		} {
+			if result := parseLock(data); !result.NotModeled || len(result.Entries) != 0 {
+				t.Errorf("%s, %s: %+v", version, name, result)
+			}
+		}
+	}
+}
+
+// TestParseLockFactsVersions: from lock file version 28, a factsVersions value Gson refuses or that
 // is outside the modeled form lists nothing, and other versions' readers skip the member.
 func TestParseLockFactsVersions(t *testing.T) {
 	hashes := `"https://bcr.bazel.build/modules/rules_go/0.50.1/source.json": "` + sumA + `"`

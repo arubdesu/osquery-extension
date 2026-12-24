@@ -33,7 +33,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"reads as an integer, or has a registry file hash or yanked version Bazel refuses, so " +
 		"none of its modules are listed",
 	warnLockVersionUnsupported: "this MODULE.bazel.lock has a lockFileVersion other than 11 " +
-		"to 28, the versions Bazel 7.2.0 to 10 write, so none of its modules are listed",
+		"to 28, 30 and 31, the versions Bazel 7.2.0 to 10.0.0 and prereleases of 11.0.0 write, so " +
+		"none of its modules are listed",
 	warnLockNotModeled: "this MODULE.bazel.lock has moduleExtensions, " +
 		"facts or factsVersions in a form this table does not check against Bazel's reader, which " +
 		"can ignore or refuse the file, or has a key Bazel can read as different text, or a number " +

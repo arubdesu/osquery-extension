@@ -121,7 +121,7 @@ func publish(r row) map[string]string {
 		columns["source_json_sha256"] = entry.SourceJSONSHA256
 	}
 	columns["source_file"] = lockFile
-	if entry.LockfileVersion >= minLockfileVersion && entry.LockfileVersion <= maxLockfileVersion {
+	if readLockfileVersion(entry.LockfileVersion) {
 		columns["lockfile_version"] = strconv.Itoa(entry.LockfileVersion)
 	}
 	return columns
