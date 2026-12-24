@@ -36,6 +36,8 @@ In each recorded project the table reads, relative to the project root:
 | `.mvn/wrapper/maven-wrapper.properties` | the `mvnw` and `mvnw.cmd` scripts and the Maven wrapper jar (maven-wrapper-3.3.4) |
 | `.mvn/wrapper/maven-wrapper.jar` | hashed with SHA-256, never opened as a jar |
 
+One of these files that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home, and a followed jar's SHA-256 is its target's, the file Java runs. A link in the home whose target does not exist counts as an absent file. Any other link, such as one out of the home, one to another link, a symbolic link in place of a directory on the way, or any link on Windows, is not followed and is a `source_link_refused` row, under the rules in [Containment and reads in the go_modules README](../go_modules/README.md#containment-and-reads).
+
 A project with neither properties file is silent. A jar without its properties file is not listed, because neither wrapper runs without one.
 
 ### How a properties file is read
@@ -179,7 +181,7 @@ A Gradle `.ok` marker counts only as a regular file, as Gradle checks `markerFil
 
 ### What `scan_complete` means
 
-On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped`, `maven_wrapper_readers_differ` or `distribution_hash_unavailable`, a jar that exists and was not read, such as one over the size cap or a symbolic link, or a stop partway through the project makes it `0`.
+On a project row, `scan_complete = 1` means the properties file was read in full, every value this table reports from it was reported, and the jar beside it, if any, was hashed. A value counted in `values_dropped`, `maven_wrapper_readers_differ` or `distribution_hash_unavailable`, a jar that exists and was not read, such as one over the size cap or a symbolic link that is not followed, or a stop partway through the project makes it `0`.
 
 On a home row, `scan_complete = 1` means its directory was listed in full and its name, hash and installed state were reported, every version its files state was reported, and its files did not state different versions. A distribution whose files state no version stays complete with `distribution_version` empty. A Gradle custom name with no `version` is complete. A folder listing that was cut short or refused a link makes every row of the folder `0`. A distribution directory stored with a cloud storage provider or on a network or userspace filesystem unlike the home is out of scope, as such a project is: it is counted in `wrapper_dists_stored_elsewhere`, a descriptive warning, and the rows that were read stay complete. A Maven distribution name outside the official naming rule is not reported, so its row is `0`, as is a Maven row whose directory listing refused a link or was cut short.
 

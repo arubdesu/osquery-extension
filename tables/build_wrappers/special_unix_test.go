@@ -5,11 +5,50 @@ package build_wrappers
 import (
 	"maps"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
+
+// TestAWrapperJarBehindALink: a wrapper jar that is a symbolic link to a file in the same home is
+// followed one hop and its target hashed, so the row is complete. One to a file outside the home, or
+// to another link, is not followed, so the row has no hash and is incomplete. One whose target
+// does not exist is an absent jar.
+func TestAWrapperJarBehindALink(t *testing.T) {
+	skipWithoutMD5(t)
+	for name, testCase := range map[string]struct{ link, hash, complete string }{
+		"inside the home":  {"shared.jar", sha256Hex(syntheticJar), "1"},
+		"outside the home": {"../outside.jar", "", "0"},
+		"another link":     {"link.jar", "", "0"},
+		"missing target":   {"missing.jar", "", "1"},
+	} {
+		home, project := projectWith(t, map[string]string{gradlePropertiesFile: gradleProperties})
+		testutil.WriteFile(t, filepath.Join(home, "shared.jar"), syntheticJar)
+		testutil.WriteFile(t, filepath.Join(home, "..", "outside.jar"), syntheticJar)
+		if err := os.Symlink(filepath.Join(home, "shared.jar"), filepath.Join(home, "link.jar")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, testCase.link), filepath.Join(project, gradleJarFile)); err != nil {
+			t.Fatal(err)
+		}
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, found := listed(rows), warnings(rows)
+		if len(got) != 1 || got[0]["wrapper_file_sha256"] != testCase.hash || got[0]["scan_complete"] != testCase.complete {
+			t.Errorf("%s: rows = %v, want hash %q and scan_complete %s", name, rows, testCase.hash, testCase.complete)
+		}
+		refused := len(found) == 1 && strings.HasPrefix(found[0], gradleJarFile+": "+warnSentences[projectscan.WarnSourceLinkRefused])
+		if refused != (testCase.complete == "0") || !refused && len(found) != 0 {
+			t.Errorf("%s: warnings = %v", name, found)
+		}
+	}
+}
 
 // TestMavenArchiveOfAnyType: the jar checks only Files.notExists for its archive, so a FIFO at
 // the archive's name beside one directory is reused, installed 1, and a socket, which open

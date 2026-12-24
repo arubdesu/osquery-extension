@@ -19,7 +19,7 @@ import (
 // read, where both scripts are generated.
 
 // The files read in each project, in the order they are read, each a fixed path relative to the
-// project root, opened one component at a time with symbolic links refused.
+// project root, opened as projectscan.Scanner opens each of its Files.
 const (
 	gradlePropertiesFile = "gradle/wrapper/gradle-wrapper.properties"
 	gradleJarFile        = "gradle/wrapper/gradle-wrapper.jar"
@@ -76,7 +76,7 @@ var scanner = projectscan.Scanner[wrapperEntry, struct{}, parsed]{
 
 // buildRows lists one row for each wrapper properties file in the project, with the SHA-256 of
 // the jar beside it. A jar that exists and was not read, such as one over maxFileSize or a
-// symbolic link, leaves the row's jar column empty and the row incomplete.
+// symbolic link the scan did not follow, leaves the row's jar column empty and the row incomplete.
 func buildRows(_ devclients.Project, values []parsed) []row {
 	var rows []row
 	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
