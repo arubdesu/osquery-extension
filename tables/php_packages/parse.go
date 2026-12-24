@@ -803,22 +803,30 @@ func autoloadPathConfirmed(raw []byte, kind string) bool {
 // `||` with at most one space on each side, which it splits first, each one or more atoms joined
 // by one space or by a comma with at most one space after it, which it splits next. An atom is
 // `*`, a version with an optional `^`, `~` or comparison operator, or a version prefix followed by
-// `.*`, each with an optional `@` stability flag, which parseConstraint strips first, or the flag
-// alone, which it reads as `*`. A version is up to four numbers, the first with at most five
+// `.*`, `.x` or `.X`, which takes no operator (VersionParser.php:444), each with an optional `@`
+// stability flag, which parseConstraint strips first, or the flag alone, which it reads as `*`. A
+// comparison operator may have spaces after it, which the atom split does not split at and the
+// comparator pattern skips (VersionParser.php:285,506), and `^` and `~` may not. A flag after such
+// a space is stripped by normalize instead. A version is an optional lowercase `v`, which the
+// version, X range and normalize patterns take (VersionParser.php:158,353,444), and up to four
+// numbers, the first with at most five
 // digits as normalize's classical pattern takes it, an optional `-alpha`, `-beta` or `-RC`
 // modifier with an optional number, and an optional `-dev`, which the caret, tilde and comparison
 // patterns and normalize all take. A `dev-` branch, with an optional `#` reference
 // parseConstraint strips, or a numbered `.x-dev` branch, each with an optional flag, is confirmed
 // only as a whole alternative, so a branch name ending in `as`, after which the atom split does
-// not split, is never joined to another atom.
+// not split, is never joined to another atom. A hyphen range, two versions with ` - ` between them,
+// which the split leaves whole and which takes no flag (VersionParser.php:285,472), is confirmed
+// only as a whole alternative too.
 const (
-	linkVersion = `[0-9]{1,5}(\.[0-9]{1,9}){0,3}(-(alpha|beta|RC|rc)[0-9]{0,9})?(-dev)?`
+	linkVersion = `v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}(-(alpha|beta|RC|rc)[0-9]{0,9})?(-dev)?`
 	linkFlag    = `@(stable|RC|beta|alpha|dev)`
-	linkAtom    = `((\*|(>=|<=|>|<|!=|=|\^|~)?` + linkVersion + `|[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.\*)(` +
+	linkAtom    = `((\*|((>=|<=|>|<|!=|=) *|\^|~)?` + linkVersion + `|v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.[xX*])(` +
 		linkFlag + `)?|` + linkFlag + `)`
 	linkBranch = `(dev-[A-Za-z0-9][A-Za-z0-9._/-]*(#[0-9A-Za-z]{1,64})?|` +
-		`[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-dev)(` + linkFlag + `)?`
-	linkGroup = `(` + linkAtom + `(( |, ?)` + linkAtom + `)*|` + linkBranch + `)`
+		`v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-dev)(` + linkFlag + `)?`
+	linkRange = linkVersion + ` - ` + linkVersion
+	linkGroup = `(` + linkAtom + `(( |, ?)` + linkAtom + `)*|` + linkBranch + `|` + linkRange + `)`
 )
 
 // linkConstraintRe is a whole link constraint in the forms linksConfirmed confirms.

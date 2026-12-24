@@ -1318,19 +1318,39 @@ func TestLinkConstraintForms(t *testing.T) {
 		"1.0.0-RC1": true, "^2.0-beta1": true, "^1.0-dev": true, "dev-main": true,
 		"dev-master#e9e2b905821ba0a5b59dab1a8eaf40634ce9cd49": true, "1.0.x-dev": true,
 		"dev-feature/a.b@dev": true, "^1.0 || dev-main": true, "self.version": true,
-		"": false, "not a constraint": false, "~>1.0": false, "^": false, "1.0 - 2.0": false,
-		"dev-master as 1.x-dev": false, "^3.0|^4.x-dev": false, ">= 1.0": false, " ^1.0": false,
-		"^1.0 ": false, "123456": false, "v1.0": false, "^1.0,,^2.0": false, "dev-atlas ^1.0": false,
+		"": false, "not a constraint": false, "~>1.0": false, "^": false,
+		"dev-master as 1.x-dev": false, "^3.0|^4.x-dev": false, " ^1.0": false,
+		"^1.0 ": false, "123456": false, "^1.0,,^2.0": false, "dev-atlas ^1.0": false,
 		"^1.0 || ": false, "@foo": false,
+		// A `v` prefix, an `x` wildcard and spaces after a comparison operator.
+		"v1.0": true, "^v9.0": true, "~v1.2": true, ">=v1.0,<v2.0": true, "v2.*": true,
+		"v1.0.x-dev": true, "4.x": true, "4.X": true, "1.2.3.x": true, "4.x@dev": true,
+		"4.x|5.x": true, ">= 1.0": true, ">=  1.0": true, "< 2.0": true, "!= 1.0": true, "= 1.0": true,
+		">= 1.0 < 2.0": true, ">= 1.0, < 2.0": true, ">= 5.3 || < 4.0": true, ">= 1.0@dev": true,
+		">= v1.0":   true,
+		"8.0 - 8.4": true, "v1.0 - v2.0": true, "^4.8.35 || ^5.7 || 6.5 - 8": true,
+		"1.0-beta1 - 2.0-dev": true,
+		// The near forms parseConstraints refuses, and hyphen ranges it reads that are not checked.
+		"8.0 -8.4": false, "8.0- 8.4": false, "8.0 - ": false, " - 8.4": false, "8.0 - 8.*": false,
+		"8.x - 9.0": false, "^8.0 - 8.4": false, ">=8.0 - 8.4": false, "8.0 - 8.4@dev": false,
+		"8.0 - 8.4 - 8.5": false, "8.0 - dev-main": false, "123456 - 200000": false,
+		"8.0  -  8.4": false, "8.0 - 8.4 !=8.2": false,
+		"vv1.0": false, "v": false, "v 1.0": false, "V4.x": false, "x4": false, "4.xx": false,
+		"4x": false, "4.x.1": false, ">=4.x": false, ">= 4.x": false, "^4.x": false, "~4.x": false,
+		"1.2.3.4.x": false, ">= *": false, ">=": false, ">= ": false, "^ 1.0": false, "~ 1.0": false,
+		"> = 1.0": false, ">= ^1.0": false, ">= >= 1.0": false, ">= , 1.0": false,
 	} {
 		raw := []byte(strconv.Quote(constraint))
 		if got := linkConstraintOK(raw, []byte(`"3.9.0"`)); got != want {
 			t.Errorf("%q: confirmed %v, want %v", constraint, got, want)
 		}
 	}
-	if linkConstraintOK([]byte(`"self.version"`), []byte(`"1.0 - 2.0"`)) ||
+	if linkConstraintOK([]byte(`"self.version"`), []byte(`"~>1.0"`)) ||
 		linkConstraintOK([]byte(`"self.version"`), []byte(`1`)) {
 		t.Error("self.version confirmed for a version outside the forms")
+	}
+	if !linkConstraintOK([]byte(`"self.version"`), []byte(`"v9.45.0"`)) {
+		t.Error("self.version not confirmed for a version with a v prefix")
 	}
 	if !linkConstraintOK([]byte(`"dev-a\/b"`), nil) {
 		t.Error("an escaped slash is not decoded")
