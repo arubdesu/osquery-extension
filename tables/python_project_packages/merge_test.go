@@ -3686,8 +3686,23 @@ func TestPipenvOrdinaryMarker(t *testing.T) {
 		`"markers": "'a' == 'b'"`:                    {true, true},
 		`"markers": "os_name ~= 'posix'"`:            {true, true},
 		`"markers": "python_version === '3.8'"`:      {true, true},
-		`"markers": "extra == 'dev'"`:                {true, false},
-		`"markers": "'linux' in sys_platform"`:       {true, false},
+		// `Specifier` reads `~=` before a release of two or more numbers, and `_eval_op` raises for
+		// what it does not read.
+		`"markers": "python_version ~= '3.7'"`:                                  {true, false},
+		`"os_markers": "python_full_version ~= '3.7.1' and os_name == 'posix'"`: {true, false},
+		`"markers": "'dev' in dependency_groups and python_version ~= '3.7'"`:   {true, false},
+		`"markers": "python_version ~= '3'"`:                                    {true, true},
+		`"markers": "python_version ~= '3.*'"`:                                  {true, true},
+		`"markers": "python_version ~= '3.7.*'"`:                                {true, true},
+		`"markers": "python_version ~= '3.7+local'"`:                            {true, true},
+		`"markers": "python_version ~= ''"`:                                     {true, true},
+		`"markers": "python_version ~= os_name"`:                                {true, true},
+		`"markers": "'3.7' ~= python_version"`:                                  {true, true},
+		`"markers": "platform_release ~= '3.7'"`:                                {true, true},
+		`"markers": "sys_platform ~= '3.7'"`:                                    {true, true},
+		`"markers": "python_version ~= '3.` + strings.Repeat("7", 641) + `'"`:   {true, true},
+		`"markers": "extra == 'dev'"`:                                           {true, false},
+		`"markers": "'linux' in sys_platform"`:                                  {true, false},
 		// packaging's `Version` converts each number with `int`, which refuses more digits than
 		// Python's limit from 3.11 on, 4,300 by default and as low as 640, so a quoted string with
 		// a run of more than 640 digits is unchecked (Gemini, Sol, CodeRabbit).

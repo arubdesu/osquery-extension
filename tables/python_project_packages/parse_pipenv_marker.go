@@ -29,6 +29,9 @@ var (
 	pipMarkerSpace = regexp.MustCompile(`^[ \t]+`)
 )
 
+// pipMarkerRelease is a quoted release of two or more numbers, which `Specifier` reads after `~=`.
+var pipMarkerRelease = regexp.MustCompile(`^['"][0-9]+(?:\.[0-9]+)+['"]$`)
+
 // pipMarkerDepth is the parenthesis depth past which this table does not decide a marker:
 // packaging and `_pip_marker` recurse once or twice per level, and Python stops at its recursion
 // limit, which depends on how deep pipenv already is.
@@ -130,9 +133,11 @@ func (parser *pipMarkerParser) atom() (dropped, ok bool) {
 // `extras` or a second quoted string, which it looks up as an environment name, and `_eval_op`
 // raises for `~=` or `===` unless the variable takes a version and the right side is a valid
 // specifier. `_eval_op` also reads a version variable's comparison with `Specifier` and
-// `Version`, which convert each number with `int`, refused past Python's digit limit. Rather than
-// follow those rules, such a condition other than a group one, which `_pip_marker` drops, sets
-// unevaluated, and so does one with a quoted string that has a run of more than
+// `Version`, which convert each number with `int`, refused past Python's digit limit. This table
+// reads one form of `~=`, `python_version` or `python_full_version` on the left of a release of
+// two or more numbers (pipMarkerRelease), such as `python_version ~= '3.7'`, which `Specifier`
+// always reads, while `~= '3'` is not a specifier and raises. Every other such condition other than
+// a group one, which `_pip_marker` drops, sets unevaluated, and so does one with a quoted string that has a run of more than
 // maxPythonIntDigits ASCII digits, whatever its variable and operator.
 func (parser *pipMarkerParser) item() (group, ok bool) {
 	start := parser.position
@@ -154,10 +159,13 @@ func (parser *pipMarkerParser) item() (group, ok bool) {
 		}
 	}
 	parser.match(pipMarkerSpace)
+	rightStart := parser.position
 	right, ok := parser.variable()
+	compatible := operator == "~=" && (left == "python_version" || left == "python_full_version") &&
+		pipMarkerRelease.MatchString(parser.source[rightStart:parser.position])
 	group = left == "dependency_groups" || right == "dependency_groups"
 	if ok && !group && (left == "extras" || right == "extras" || (left == "" && right == "") ||
-		operator == "~=" || operator == "===" ||
+		(operator == "~=" && !compatible) || operator == "===" ||
 		longDigitRun(parser.source[start:parser.position], maxPythonIntDigits)) {
 		parser.unevaluated = true
 	}
