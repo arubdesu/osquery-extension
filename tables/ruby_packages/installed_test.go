@@ -300,6 +300,8 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 	for _, testCase := range []struct{ base, below string }{
 		// rubygems-integration's operating_system.rb, on Debian and Ubuntu.
 		{"/var/lib/gems", "3.3.0"},
+		// operating_system.rb in Fedora's ruby package, for gem install run as root.
+		{"/usr/local/share/gems", ""},
 	} {
 		var found []systemRoot
 		for _, root := range systemRootsOn("linux") {
@@ -324,6 +326,71 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " 1"}
 		if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
 			t.Errorf("%s: installed = %v, warnings %q, want %v", testCase.base, got, warnings(rows), want)
+		}
+	}
+}
+
+// TestExtensionsBuiltOutsideASystemGemDirectoryAreFound: Fedora builds the extensions of the gems
+// in /usr/local/share/gems in /usr/local/lib64/gems/ruby, so extension_built comes from there: 1
+// with the build marker, 0 without it, and NULL with a finding when that directory is a link.
+func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	saved := systemExtensionDirs
+	t.Cleanup(func() {
+		systemRoots, systemExtensionDirs = func() []systemRoot { return nil }, saved
+	})
+	if got := saved["/usr/local/share/gems"]; !reflect.DeepEqual(got,
+		[]string{"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"}) {
+		t.Errorf("extension directories = %q", got)
+	}
+	for name, testCase := range map[string]struct {
+		lib     string
+		built   string
+		warning warnCode
+	}{
+		"built on a 64-bit platform": {lib: "lib64", built: checksumYes},
+		"built on a 32-bit platform": {lib: "lib", built: checksumYes},
+		"not built":                  {built: checksumNo},
+		"a link":                     {lib: "link", warning: warnGemDirLinkRefused},
+	} {
+		local := systemTempDir(t)
+		gemDir := filepath.Join(local, "share", "gems")
+		installGem(t, gemDir, "nokogiri", "1.16.0", "ruby", true, false)
+		lib64, lib := filepath.Join(local, "lib64", "gems", "ruby"), filepath.Join(local, "lib", "gems", "ruby")
+		switch testCase.lib {
+		case "lib", "lib64":
+			testutil.WriteFile(t, filepath.Join(local, testCase.lib, "gems", "ruby", "nokogiri-1.16.0",
+				buildComplete), "")
+		case "link":
+			testutil.WriteFile(t, filepath.Join(local, "other", "nokogiri-1.16.0", buildComplete), "")
+			if err := os.MkdirAll(filepath.Dir(lib64), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(local, "other"), lib64); err != nil {
+				t.Fatal(err)
+			}
+		}
+		systemRoots = func() []systemRoot { return []systemRoot{{gemDir, nil}} }
+		systemExtensionDirs = map[string][]string{gemDir: {lib64, lib}}
+		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " " + testCase.built}
+		if got := installedRows(rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: installed = %v, want %v", name, got, want)
+		}
+		wantComplete, wantWarnings := "1", 0
+		if testCase.warning != "" {
+			wantComplete, wantWarnings = "0", 1
+		}
+		if got := warnings(rows); len(got) != wantWarnings || (wantWarnings == 1 &&
+			!strings.Contains(got[0], warnSentences[testCase.warning])) {
+			t.Errorf("%s: warnings %q, want %d", name, got, wantWarnings)
+		}
+		for _, r := range rows {
+			if r["package_name"] != "" && r["scan_complete"] != wantComplete {
+				t.Errorf("%s: scan_complete %s, want %s", name, r["scan_complete"], wantComplete)
+			}
 		}
 	}
 }

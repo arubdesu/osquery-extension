@@ -32,6 +32,10 @@ import (
 //     installs for it (Gem.default_dir in lib/rubygems/defaults/operating_system.rb of
 //     rubygems-integration, the same from 1.5 to 1.20.1). Packaged gems are not in it: gem2deb
 //     puts them in rubygems-integration directories in /usr/share and /usr/lib
+//   - Fedora's and CentOS Stream's packaged Ruby: `/usr/local/share/gems`, a gem directory itself,
+//     where `gem install` run as root installs for it (Gem.default_dirs in operating_system.rb of
+//     Fedora's ruby package), with the extensions built for its gems in the directories
+//     systemExtensionDirs names. Packaged gems are in /usr/share/gems
 //
 // The gems a Linux distribution packages are not read: the OS package tables list the
 // packages, and their gem directories are the distribution's own layout. A system directory is
@@ -83,9 +87,20 @@ func systemRootsOn(platform string) []systemRoot {
 		return append(roots, shared...)
 	case "linux":
 		roots := append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
-		return append(roots, systemRoot{"/var/lib/gems", []step{list(anyName)}})
+		return append(roots, systemRoot{"/var/lib/gems", []step{list(anyName)}},
+			systemRoot{"/usr/local/share/gems", nil})
 	}
 	return nil
+}
+
+// systemExtensionDirs are the directories, by the base of a system root, that have a `<full name>`
+// directory for each gem built there, as an `extensions/<platform>/<API version>` directory of a
+// gem directory has. Fedora's operating_system.rb builds the extensions of the gems in
+// /usr/local/share/gems in `/usr/local/<libdir>/gems/ruby` instead (Gem.default_ext_dir_for),
+// where <libdir> is lib64 on a 64-bit platform and lib on a 32-bit one. A variable so tests can
+// substitute directories of their own.
+var systemExtensionDirs = map[string][]string{
+	"/usr/local/share/gems": {"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"},
 }
 
 // maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
@@ -124,6 +139,9 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 			read: func(rel string) ([]byte, error) {
 				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
 			}}
+		for _, dir := range systemExtensionDirs[root.base] {
+			reader.extensionDirs = append(reader.extensionDirs, strings.TrimPrefix(dir, systemBase))
+		}
 		dirs, findings, stopped := gemDirs(reader, start, root.steps)
 		for _, finding := range findings {
 			rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(base, finding.rel),

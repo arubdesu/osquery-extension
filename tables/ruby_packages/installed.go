@@ -147,6 +147,11 @@ type gemReader struct {
 	// reportLinks makes a symbolic link in a listed directory a finding. A system directory's,
 	// such as Ruby.framework's Current, is the layout its vendor ships.
 	reportLinks bool
+	// extensionDirs are directories below base, outside the gem directory, that have a
+	// `<full name>` directory for each gem with extensions built there, looked in as the gem
+	// directory's own `extensions/<platform>/<API version>` directories are. Only a system
+	// directory's reader has any.
+	extensionDirs []string
 	// storage, when set, is checked before each directory is listed or read as a gem directory:
 	// read is false for one that is absent, or stored where this scan does not read, which
 	// finding then reports.
@@ -539,8 +544,8 @@ func incomplete(items []gemItem) []gemItem {
 }
 
 // builtExtensionDirs lists a gem directory's `extensions/<platform>/<API version>` directories,
-// relative to the base, at most maxExtensionDirs in all, with the budget checked before each
-// listing. finding is set when a listing failed, held a symbolic link, which is not followed, or
+// relative to the base, at most maxExtensionDirs in all, and then those of the reader's
+// extensionDirs that are there, with the budget checked before each listing or open. finding is set when a listing failed, held a symbolic link, which is not followed, or
 // was past a cap, so a gem's build marker cannot be looked for in every one, with refused the
 // directory when finding is its storage result. stopped reports that the budget ran out. The
 // caller drops finding when no gem needs a build marker, so it marks refused reported only when it
@@ -629,6 +634,20 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			if read {
 				dirs = append(dirs, dir)
 			}
+		}
+	}
+	for _, dir := range reader.extensionDirs {
+		if !reader.cont() {
+			return nil, nil, "", true
+		}
+		info, err := dirIdentity(reader.base, dir)
+		switch {
+		case err == nil && info.IsDir():
+			dirs = append(dirs, dir)
+		case err == nil, fsscan.ClassifyError(err) == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
+		default:
+			failure := dirFailure(err)
+			return nil, &failure, "", false
 		}
 	}
 	return dirs, nil, "", false
