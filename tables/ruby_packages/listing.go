@@ -21,36 +21,9 @@ import (
 // with a regular file partway down its path, returns nothing and no error, a directory that is
 // not one is fsscan.ErrNotRegular, and a refusal is an error, as in fsscan.ListSubdirNames.
 func listEntries(base, rel string, limit int) (dirs, links []string, truncated bool, err error) {
-	dir, err := fsscan.OpenBeneath(base, rel)
-	if err != nil {
-		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
-			return nil, nil, false, nil
-		}
-		return nil, nil, false, err
-	}
-	defer func() { _ = dir.Close() }()
-	info, err := dir.Stat()
+	entries, err := readEntries(base, rel, limit)
 	if err != nil {
 		return nil, nil, false, err
-	}
-	if !info.IsDir() {
-		return nil, nil, false, fmt.Errorf("%w: not a directory", fsscan.ErrNotRegular)
-	}
-	// A read can return fewer entries than it asked for before the end of the directory: on
-	// Linux, Go counts an entry of unknown type that vanishes before its lstat against the
-	// count and leaves it out (File.readdir in os/dir_unix.go). So the directory is read until
-	// io.EOF or past the cap. Each read after the first goes on from where the last stopped, so
-	// the reads together never list more of the directory than one read of it would.
-	var entries []os.DirEntry
-	for len(entries) <= limit {
-		batch, err := readDirEntries(dir, limit+1-len(entries))
-		entries = append(entries, batch...)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, nil, false, err
-		}
 	}
 	if len(entries) > limit {
 		entries, truncated = entries[:limit], true
@@ -66,6 +39,62 @@ func listEntries(base, rel string, limit int) (dirs, links []string, truncated b
 	slices.Sort(dirs)
 	slices.Sort(links)
 	return dirs, links, truncated, nil
+}
+
+// listNames lists the names of at most limit entries of any kind directly inside rel, sorted, read
+// as listEntries reads them, with the same results for a directory that is absent, is not one or
+// is refused.
+func listNames(base, rel string, limit int) (names []string, truncated bool, err error) {
+	entries, err := readEntries(base, rel, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+	if len(names) > limit {
+		names, truncated = names[:limit], true
+	}
+	return names, truncated, nil
+}
+
+// readEntries reads the entries directly inside rel for listEntries and listNames: all of them, or
+// limit and one more when the directory has more than limit. An absent directory, or one with a
+// regular file partway down its path, has none.
+func readEntries(base, rel string, limit int) ([]os.DirEntry, error) {
+	dir, err := fsscan.OpenBeneath(base, rel)
+	if err != nil {
+		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: not a directory", fsscan.ErrNotRegular)
+	}
+	// A read can return fewer entries than it asked for before the end of the directory: on
+	// Linux, Go counts an entry of unknown type that vanishes before its lstat against the
+	// count and leaves it out (File.readdir in os/dir_unix.go). So the directory is read until
+	// io.EOF or past the cap. Each read after the first goes on from where the last stopped, so
+	// the reads together never list more of the directory than one read of it would.
+	var entries []os.DirEntry
+	for len(entries) <= limit {
+		batch, err := readDirEntries(dir, limit+1-len(entries))
+		entries = append(entries, batch...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
 }
 
 // readDirEntries is File.ReadDir, a variable so tests can return a short read.

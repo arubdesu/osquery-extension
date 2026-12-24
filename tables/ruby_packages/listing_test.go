@@ -4,8 +4,73 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
+
+// TestAShortReadIsNotTheWholeGemDirectory: when a read of a directory past its cap leaves out an
+// entry that vanished, so it returns no more entries than the cap, the entries it did not reach are
+// still known to be there. extensions past its cap leaves extension_built empty with a finding,
+// rather than 0, and specifications past its cap is a finding too.
+func TestAShortReadIsNotTheWholeGemDirectory(t *testing.T) {
+	saved := readDirEntries
+	t.Cleanup(func() { readDirEntries = saved })
+	for _, short := range []string{extensionsDir, specDir} {
+		base := systemTempDir(t)
+		rel := "gems"
+		installGem(t, filepath.Join(base, rel), "nokogiri", "1.16.0", "ruby", true, false)
+		filler := maxExtensionDirs + 2
+		if short == specDir {
+			filler = maxGemspecs + 2
+		}
+		for index := range filler {
+			name := filepath.Join(base, rel, short, "x"+strconv.Itoa(index))
+			var err error
+			if short == extensionsDir {
+				err = os.MkdirAll(name, 0o755)
+			} else {
+				err = os.WriteFile(name, nil, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		reads := 0
+		readDirEntries = func(dir *os.File, n int) ([]os.DirEntry, error) {
+			entries, err := saved(dir, n)
+			if filepath.Base(dir.Name()) != short {
+				return entries, err
+			}
+			if reads++; reads > 1 {
+				return entries, err
+			}
+			for index, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "x") {
+					return slices.Delete(entries, index, index+1), err
+				}
+			}
+			return entries, err
+		}
+		items, stopped := readGemDir(homeReader(base, ownerID(), func() bool { return true }), rel)
+		found := false
+		for _, item := range items {
+			found = found || item.warning.Code == warnEntriesTruncated
+			if item.entry.Name != "" && (item.complete || (short == extensionsDir &&
+				item.entry.ExtensionBuilt != "")) {
+				t.Errorf("%s: gem complete %v, extension_built %q", short, item.complete,
+					item.entry.ExtensionBuilt)
+			}
+		}
+		if reads < 2 {
+			t.Errorf("%s: %d reads through readDirEntries, want one past the short read", short, reads)
+		}
+		if stopped || !found {
+			t.Errorf("%s: stopped %v, no entries_truncated finding in %d items", short, stopped, len(items))
+		}
+	}
+}
 
 // TestListedKindSkipsAProviderFile: Go gives a Windows reparse point that is not a symbolic link
 // os.ModeIrregular, including a regular file WOF compressed or a storage provider holds, such as a

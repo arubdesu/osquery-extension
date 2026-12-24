@@ -418,7 +418,7 @@ func readGemDir(reader gemReader, rel string) (items []gemItem, stopped bool) {
 		var truncated bool
 		var err error
 		if listed {
-			names, truncated, err = fsscan.ListDirNamesCapped(reader.base, dir, maxGemspecs)
+			names, truncated, err = listNames(reader.base, dir, maxGemspecs)
 			if fsscan.ClassifyError(err) == fsscan.ClassNotRegular {
 				// A regular file where the directory is looked for holds no gem specification,
 				// as Dir.glob finds none below it. A home's or project's probe already skips one,
@@ -599,7 +599,7 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 			// An absent directory holds no build marker.
 			return nil, true
 		}
-		names, links, truncated, err := fsscan.ListSubdirNames(reader.base, dir, maxExtensionDirs)
+		names, links, truncated, err := listEntries(reader.base, dir, maxExtensionDirs)
 		switch {
 		case fsscan.ClassifyError(err) == fsscan.ClassNotRegular:
 			// A regular file where the directory is looked for holds no build marker, as
@@ -609,8 +609,8 @@ func builtExtensionDirs(reader gemReader, rel string) (dirs []string, finding *p
 		case err != nil:
 			failure := dirFailure(err)
 			finding = &failure
-		case links > 0:
-			finding = &projectscan.Warning{Code: warnGemDirLinkRefused, Count: links}
+		case len(links) > 0:
+			finding = &projectscan.Warning{Code: warnGemDirLinkRefused, Count: len(links)}
 		case truncated:
 			finding = &projectscan.Warning{Code: warnEntriesTruncated, Limit: maxExtensionDirs}
 		}
