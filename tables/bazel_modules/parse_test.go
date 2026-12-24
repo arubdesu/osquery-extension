@@ -664,6 +664,34 @@ func TestParseLockVersionsPast28(t *testing.T) {
 	}
 }
 
+// TestParseLockLabelSegments: a package or target path segment can start with a dot, + or -, as
+// LabelValidator allows, in an extension ID, a facts key and a rule ID, and one of only dots, which it
+// refuses in a package, lists nothing.
+func TestParseLockLabelSegments(t *testing.T) {
+	lock := func(id, rule, fact string) []byte {
+		return []byte(`{"lockFileVersion": 28, "registryFileHashes": ` +
+			`{"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"}, "moduleExtensions": {"` + id +
+			`%e": {"general": {` + fields("28") + `, "generatedRepoSpecs": {"r": {"repoRuleId": "` + rule +
+			`%r", "attributes": {}}}}}}, "facts": {"` + fact + `%e": {}}}`)
+	}
+	const plain = "//ci:e.bzl"
+	for label, modeled := range map[string]bool{
+		"//.ci:e.bzl": true, "@@rules_x+//tools/.ci:e.bzl": true, "//..ci/x:e.bzl": true, "//-ci/+x:e.bzl": true,
+		"//:.ci/e.bzl": true, "//ci:.e.bzl": true, "//:e.bzl": true,
+		"//.:e.bzl": false, "//..:e.bzl": false, "//...:e.bzl": false, "//ci/..:e.bzl": false, "//ci/./x:e.bzl": false,
+		"//:..": false, "//:../e.bzl": false, "//:./e.bzl": false, "//:ci/../e.bzl": false, "//.ci/:e.bzl": false,
+		"///.ci:e.bzl": false, "//ci//x:e.bzl": false,
+	} {
+		for place, data := range map[string][]byte{"extension ID": lock(label, plain, plain),
+			"rule ID": lock(plain, label, plain), "facts key": lock(plain, plain, label)} {
+			result := parseLock(data)
+			if result.NotModeled == modeled || result.Malformed || (len(result.Entries) == 1) != modeled {
+				t.Errorf("%s %s: %+v", place, label, result)
+			}
+		}
+	}
+}
+
 // TestParseLockFactsVersions: from lock file version 28, a factsVersions value Gson refuses or that
 // is outside the modeled form lists nothing, and other versions' readers skip the member.
 func TestParseLockFactsVersions(t *testing.T) {

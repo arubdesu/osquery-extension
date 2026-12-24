@@ -22,7 +22,7 @@ import (
 //     content when an extension's generatedRepoSpecs is null or a repo spec has no repoRuleId.
 //
 // The table models a narrow form of each and lists nothing from a file outside it: a canonical
-// label of letters, digits and _.+- path segments, whose repo name RepositoryName.validate
+// label of letters, digits and _.+- path segments, none of only dots, whose repo name RepositoryName.validate
 // accepts in every Bazel that writes the version, with no isolation key and no main repo ID
 // written both with and without @@, factors written as
 // ModuleExtensionEvalFactors.toString writes them, each with an object that has every member the
@@ -32,11 +32,18 @@ import (
 // form and % for a rule a .bzl file defines, which from version 26 it always is, and the recorded inputs as the containers Gson reads.
 // The contents of the recorded inputs, attributes and moduleExtensionMetadata are not checked.
 
-// canonicalLabelPattern is a canonical label of letters, digits and _.+- path segments, with the
-// repo name, which can be empty, as its group when there is one.
-const canonicalLabelPattern = `(?:@@([A-Za-z0-9_.+~-]*))?//` +
-	`(?:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*)?` +
-	`:[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*`
+// labelPathPattern is a package path, or a target name, of letters, digits and _.+- segments, each
+// with a character other than a dot, as in .github or ..x. LabelValidator.validatePackageName
+// (LabelValidator.java, the same rule at 7.2.0 and 10.0.0rc5) refuses a package segment of only dots,
+// and validateTargetName a target segment that is . or .., apart from a last one that is ., which is
+// left out here with the other target segments of only dots.
+const labelPathPattern = labelSegmentPattern + `(?:/` + labelSegmentPattern + `)*`
+
+const labelSegmentPattern = `[.]*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*`
+
+// canonicalLabelPattern is a canonical label whose package, which can be empty, and target are in
+// labelPathPattern, with the repo name, which can be empty, as its group when there is one.
+const canonicalLabelPattern = `(?:@@([A-Za-z0-9_.+~-]*))?//(?:` + labelPathPattern + `)?:` + labelPathPattern
 
 var (
 	// extensionIDRe is a canonical label, @@<repo>//<package>:<target> or //<package>:<target>,
