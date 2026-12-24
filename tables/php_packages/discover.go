@@ -37,8 +37,8 @@ var sourceFiles = []string{manifestFile, lockFile, pharFile}
 // project's lock file is under 1 MiB and composer.phar about 3 MiB.
 const maxLockfileSize = 16 << 20
 
-// maxRows and maxOutputBytes bound the package rows, and their bytes, one query returns across
-// every account.
+// maxRows and maxOutputBytes bound the package rows, and their bytes, one scan returns across
+// every account. A query with an IN list on user or project_path, or a join, can make several.
 const (
 	maxRows        = 100000
 	maxOutputBytes = 64 << 20

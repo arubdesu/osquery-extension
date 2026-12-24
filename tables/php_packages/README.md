@@ -145,7 +145,9 @@ Every file is read through `pkg/fsscan` as a project's source file is: each comp
 | `config.json` | 1 MiB |
 | Package entries per file | 20,000 |
 | `allow-plugins` patterns per file | 64, each up to 256 bytes |
-| Package rows per query | 100,000 and 64 MiB |
+| Package rows per scan | 100,000 and 64 MiB |
+
+A query that scans the table more than once, as an `IN` list on `user` or `project_path`, which is one scan for each value, or a join can, has the row and byte caps and the time budget for each scan, so it can return more rows than one scan's cap.
 
 The Composer home settings and install record reads are kept for one account at a time: reading the next account's Composer homes drops the previous account's, so the memory they take does not grow with the number of accounts.
 
