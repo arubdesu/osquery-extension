@@ -30,13 +30,13 @@ const (
 // the bytes read, and maxEntriesPerFile bounds the rows a file can produce from them.
 const maxGoFileSize = 2 << 20
 
-// maxRows bounds the module rows one query returns across every account, so a host where users
+// maxRows bounds the module rows one scan returns across every account, so a host where users
 // control many large manifests cannot grow the extension's memory without limit. A project the
 // size of Fleet produces about 1,000 rows, so the cap holds about fifty of them. Reaching it is
 // reported, and the module rows kept from the project it stops in are marked incomplete.
 const maxRows = 50000
 
-// maxOutputBytes bounds the bytes of module rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of module rows one scan returns across every account, as
 // maxRows bounds their number. A row's size is bounded by Scanner.RowBytes. 32 MiB is above the
 // realistic output at the row cap, about 22 MiB, so it binds only when rows are unusually long,
 // as a crafted manifest can make them: three 512-byte module paths and a long project path on

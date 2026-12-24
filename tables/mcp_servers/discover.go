@@ -29,7 +29,7 @@ import (
 // MCP configs proper are tiny. The one file that can outgrow this is ~/.claude.json, which is
 // not only configuration: Claude Code keeps per-project state in it, and on a long-lived
 // workstation that accumulates. Raising the cap trades a bounded read for a larger one on a
-// path that runs per account per query, so the bound stays and the warning is the contract.
+// path that runs per account per scan, so the bound stays and the warning is the contract.
 const MaxFileSize = 1 << 20 // 1 MiB
 
 // Server is the normalized record emitted by the discovery pipeline.
@@ -378,7 +378,7 @@ var handWrittenHomeProbes = []probe{
 // MCP server record found. userFilter, if non-empty, restricts the scan to those usernames.
 //
 // The walk budget is shared across every home rather than granted per home. fsscan.WalkTimeout
-// is sized against osquery's watchdog on the assumption that one query costs one budget; giving
+// is sized against osquery's watchdog on the assumption that one query is one scan; giving
 // each home its own turns that into homes x budget, and a shared Mac with a handful of accounts
 // then walks for minutes and gets the whole extension killed, dropping every other table's rows
 // along with ours.
@@ -412,7 +412,7 @@ func DiscoverAll(ctx context.Context, clienter utils.OsqueryClienter, userFilter
 	deadline := time.Now().Add(fsscan.WalkTimeout())
 	// The filter goes to the roster rather than being applied to its answer. Narrowing after
 	// the fact still Lstat'd every home on the host, so one dead automount belonging to an
-	// account nobody asked about could consume the budget of a query scoped to a single
+	// account nobody asked about could consume the budget of a scan narrowed to a single
 	// local user.
 	enumerated, err := fsscan.ListUserHomes(ctx, client, userFilter)
 	if err != nil {
@@ -841,7 +841,7 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// The bytes of the two files that are also project lists are kept, so pass 4 does not
 	// read them a second time. That matters for ~/.claude.json in particular: it is the one
 	// source with a raised cap, and decoding it twice would double the largest allocation
-	// this table makes per account per query.
+	// this table makes per account per scan.
 	rows, lists, stoppedEarly := probeHome(ctx, home, owner, homeStorage, user, appData, deadline,
 		seen, homeProbes)
 	out = append(out, rows...)

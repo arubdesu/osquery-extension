@@ -75,7 +75,7 @@ The columns run in the order `go_modules` uses: the provider a hunt filters on, 
 
 - the lock file could not be read, is over the size cap, is a symbolic link this scan did not follow, or was refused by a safety check (a hard link, another account's ownership, or on Linux a FUSE filesystem);
 - a provider block or a value was dropped, or a provider was past the per-file cap (see "How a value is checked");
-- the query's row cap, byte cap or time budget, or its cancellation, stopped partway through that project.
+- the scan's row cap, byte cap or time budget, or the query's cancellation, stopped partway through that project.
 
 A file that does not parse is `terraform_lock_malformed`: it lists no provider, so the project has only that warning row. A project with no lock file is not a reason: it has no rows at all.
 
@@ -205,8 +205,8 @@ The lock file is read the way every file in this family of tables is: from the a
 | tokens in one file other than names, quoted strings, `=`, commas, comments, braces and brackets | 32 | the file is not parsed, because the parser can recurse on each one and running out of stack ends the extension; a `terraform_lock_malformed` row |
 | providers from one file | 500 | the rest of the file is not listed; an `entries_truncated` row, and the file's rows are incomplete |
 | hashes per provider | 256 | the rest are not listed; counted in `values_dropped` |
-| provider rows in one query, one per provider per project | 20,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
-| bytes of provider rows in one query, each row measured as the table reports it, its column names and its values after redaction, at the most they take as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home`; when both caps are spent at once, both are reported |
+| provider rows in one scan, one per provider per project | 20,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
+| bytes of provider rows in one scan, each row measured as the table reports it, its column names and its values after redaction, at the most they take as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home`; when both caps are spent at once, both are reported |
 | `~/.claude.json` | 4 MiB | the list is not read; a `project_list_unreadable` row |
 | `~/.codex/config.toml`, each `workspace.json`, each `recentProjects.xml`, each `.code-workspace` | 1 MiB | the file is not read; a `project_list_unreadable` row for `config.toml` or a `recentProjects.xml`, or a `workspace_record_unreadable` count for a `workspace.json` or a `.code-workspace` |
 | a recorded project's absolute path | 1,024 bytes | the project is counted in `project_path_malformed` and not read |
@@ -217,7 +217,7 @@ The caps bound the extension's work; they are not set to fit a log pipeline. `ha
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
+One time budget covers every account in a scan, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
 
 A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Joining with `users`](#joining-with-users)), has the budget and the row and byte caps for each scan.
 

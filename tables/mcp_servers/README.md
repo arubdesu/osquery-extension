@@ -453,7 +453,7 @@ Positional, not hashed. A server name is short and drawn from a small vocabulary
 
 ## Query budget
 
-`MACADMINS_EXTENSION_WALK_TIMEOUT` accepts a Go duration and bounds the whole query, shared across every account rather than granted per account — sized against osquery's watchdog on the assumption that one query costs one budget. Giving each home its own turns that into homes × budget, and a shared Mac with a handful of accounts then gets the whole extension killed, dropping every other table's rows.
+`MACADMINS_EXTENSION_WALK_TIMEOUT` accepts a Go duration and bounds one scan, shared across every account rather than granted per account — sized against osquery's watchdog on the assumption that one query is one scan. Giving each home its own turns that into homes × budget, and a shared Mac with a handful of accounts then gets the whole extension killed, dropping every other table's rows.
 
 A query that scans the table more than once, as `user IN (...)` or a join can (see [Joining with `users`](#joining-with-users)), has the budget for each scan.
 
@@ -467,7 +467,7 @@ The name is now a misnomer: nothing walks. It is kept because it is a documented
 
 Sources are read with a 1 MiB cap, except `~/.claude.json`, which gets 4 MiB. The same 1 MiB cap applies to each `workspace.json` and `.code-workspace` file, and the folders taken from `.code-workspace` files stop at 100 per file and 1,000 per account's scan.
 
-That one exception matters because the file is both a source of servers and the project list, so an oversized one costs the account every project-local configuration and the whole approval state, not just its `claude_code` rows — and the size is driven by something no operator can reason about. Measured on the development machine: 94,827 bytes, of which 43% is `cachedGrowthBookFeatures`, the client's own feature-flag cache. 4 MiB is roughly forty times the real file. The cost is real: `json.Unmarshal` of a 4 MiB document allocates several times that, per account, per query. Exceeding either cap is reported with the limit, in a `source_too_large` row for the file, and an oversized project list also gets a `project_list_unreadable` row for the user.
+That one exception matters because the file is both a source of servers and the project list, so an oversized one costs the account every project-local configuration and the whole approval state, not just its `claude_code` rows — and the size is driven by something no operator can reason about. Measured on the development machine: 94,827 bytes, of which 43% is `cachedGrowthBookFeatures`, the client's own feature-flag cache. 4 MiB is roughly forty times the real file. The cost is real: `json.Unmarshal` of a 4 MiB document allocates several times that, per account, per scan. Exceeding either cap is reported with the limit, in a `source_too_large` row for the file, and an oversized project list also gets a `project_list_unreadable` row for the user.
 
 ## Scan time and output size
 
@@ -511,7 +511,7 @@ A `user` constraint reaches the generator and narrows the scan whatever `--exten
 
 `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account. A constraint on any other column, such as `package_name IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account only when no `user` constraint narrows it.
 
-The filter is applied to the roster *before* any filesystem call. Narrowing afterwards still stat'd every home on the host, so one dead automount belonging to an account nobody asked about could consume the budget of a query scoped to a single local user.
+The filter is applied to the roster *before* any filesystem call. Narrowing afterwards still stat'd every home on the host, so one dead automount belonging to an account nobody asked about could consume the budget of a scan narrowed to a single local user.
 
 Diagnostics are attributed to the narrowest account they apply to, so a constrained query still receives the ones that concern it. A roster-level failure is repeated under every name the query asked about, rather than emitted once with an empty `user` that the constraint would discard.
 

@@ -578,7 +578,7 @@ func TestAReplaceConflictReachesTheTable(t *testing.T) {
 	}
 }
 
-// TestRowLimitIsReported: rows past the query's limit are not returned, the project cut short
+// TestRowLimitIsReported: rows past the scan's limit are not returned, the project cut short
 // keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user the
 // limit never reached gets a row saying why.
 func TestRowLimitIsReported(t *testing.T) {
@@ -1083,7 +1083,7 @@ func TestDescriptiveSentencesShareAPrefix(t *testing.T) {
 	}
 }
 
-// TestOutputSizeIsBounded: rows past the query's byte limit are not returned. The project cut
+// TestOutputSizeIsBounded: rows past the scan's byte limit are not returned. The project cut
 // short keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user
 // the limit never reached gets a row saying why.
 func TestOutputSizeIsBounded(t *testing.T) {

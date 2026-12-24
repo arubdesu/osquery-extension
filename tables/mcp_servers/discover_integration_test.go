@@ -409,7 +409,7 @@ func TestDiscoverAll_UserFilter(t *testing.T) {
 }
 
 // fsscan.WalkTimeout is sized against osquery's watchdog on the assumption that one query
-// costs one budget. Granting it per home instead makes the cost homes x budget, so a shared
+// is one scan. Granting it per home instead makes the cost homes x budget, so a shared
 // Mac with several accounts walks for minutes and gets the extension killed, taking every
 // other table's rows with it.
 //
