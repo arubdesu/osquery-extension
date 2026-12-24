@@ -1735,6 +1735,36 @@ func TestOneDependencyInSeveralTablesComparesNormalizedPaths(t *testing.T) {
 	}
 }
 
+// TestOneDependencyInSeveralTablesComparesCanonicalGitURLs: Cargo compares a name's git sources by
+// their canonical URL and reference, so `serde` and `serde.git` are one source and the
+// relationships are set, and another repository, branch or kind of reference is another source.
+func TestOneDependencyInSeveralTablesComparesCanonicalGitURLs(t *testing.T) {
+	const first = "git = \"https://github.com/org/serde.git\", branch = \"dev\""
+	source := "git+https://github.com/org/serde.git?branch=dev#" + strings.Repeat("a", 40)
+	lockData := cargoLock(lockPackage("app", "0.1.0", "", "serde"), lockPackage("serde", "1.0.200", source))
+	for second, want := range map[string]bool{
+		first: true,
+		"git = \"https://github.com/org/serde\", branch = \"dev\"":      true,
+		"git = \"https://github.com/Org/Serde/\", branch = \"dev\"":     true,
+		"git = \"https://github.com/org/serde\"":                        false,
+		"git = \"https://github.com/org/serde\", branch = \"main\"":     false,
+		"git = \"https://github.com/org/serde\", tag = \"dev\"":         false,
+		"git = \"https://github.com/other/serde\", branch = \"dev\"":    false,
+		"git = \"https://example.com/org/serde.git\", branch = \"dev\"": false,
+		"version = \"1\"": false,
+	} {
+		manifest := "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nserde = { " + first +
+			" }\n[build-dependencies]\nserde = { " + second + " }\n"
+		if _, verdict := parseManifest([]byte(manifest)); (verdict == manifestRead) != want {
+			t.Errorf("%s: verdict %v, want read %v", second, verdict, want)
+		}
+		lock, got := related(t, lockData, memoryReader(map[string]string{cargoManifestFile: manifest}, nil, 100))
+		if lock.related != want || want && got["serde@1.0.200"] != "direct_root/prod" {
+			t.Errorf("%s: rows = %v, related %v, want %v", second, got, lock.related, want)
+		}
+	}
+}
+
 // TestAFeatureNamedForItsDependency: `serde = ["dep:serde", "serde/std"]` enables the optional
 // dependency and one of its features, which Cargo reads, so it is no feature on itself.
 func TestAFeatureNamedForItsDependency(t *testing.T) {

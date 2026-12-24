@@ -244,7 +244,8 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 		verdict = manifestUnresolved
 	}
 	// Cargo compares the SourceIds after workspace inheritance, and a path dependency's has its
-	// path normalized (paths::normalize_path), so `tmp/../foo` and `foo` are one source. An
+	// path normalized (paths::normalize_path), so `tmp/../foo` and `foo` are one source, and a git
+	// dependency's its URL made canonical, so `foo` and `foo.git` are too. An
 	// inherited declaration is compared with the others by memberFinder.add, which resolves it.
 	sources := map[string]string{}
 	for _, dep := range manifest.deps {
@@ -286,10 +287,16 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 }
 
 // directSource is the source a declaration that is not inherited names, as checkSections compares
-// it.
+// it: a path after normalize_path, a git source by its canonical URL and reference, as SourceId
+// compares them (declaredSource), or as written when sourceKey does not decide it.
 func directSource(dep manifestDep) string {
 	if dep.hasPath && relativePath(dep.path, true) {
 		return "path " + path.Clean(dep.path)
+	}
+	if dep.git != "" {
+		if key, decided := declaredSource(dep); decided {
+			return key
+		}
 	}
 	return dep.source
 }
