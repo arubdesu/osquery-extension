@@ -63,9 +63,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"which this table does not read, so none of its hooks are listed",
 	warnUnreadableYAML: "this configuration uses YAML that this table's parser reads " +
 		"differently from pre-commit's, that pre-commit reads differently depending on " +
-		"whether PyYAML has libyaml, or a YAML tag, a directive or a tab outside a comment, " +
-		"quoted text or block text, which a pre-commit configuration does not need, so none of its " +
-		"hooks are listed",
+		"whether PyYAML has libyaml, or a YAML tag, a directive other than one leading " +
+		"%YAML 1.1 or 1.2 line, or a tab outside a comment, quoted text or block text, which a " +
+		"pre-commit configuration does not need, so none of its hooks are listed",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",
