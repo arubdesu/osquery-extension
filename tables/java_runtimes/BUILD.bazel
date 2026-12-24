@@ -31,6 +31,7 @@ go_library(
 go_test(
     name = "java_runtimes_test",
     srcs = [
+        "fuzz_test.go",
         "java_runtimes_test.go",
         "norace_test.go",
         "parse_test.go",
