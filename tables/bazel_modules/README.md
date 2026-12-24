@@ -93,6 +93,8 @@ A `project_path` constraint reads only the named directories, and a `user` const
 
 ## Example queries
 
+To confirm a row, read the project's `MODULE.bazel.lock` and `MODULE.bazel` in a text viewer. Don't run `bazel` or `bazelisk` in the project to check it, `bazel mod graph` included: resolving the modules evaluates the project's `MODULE.bazel` and can run module extensions, and Bazelisk runs the project's `tools/bazel` script in place of Bazel when there is one.
+
 Selected versions of modules an advisory names:
 
 ```sql
