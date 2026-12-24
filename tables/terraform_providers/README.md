@@ -231,7 +231,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 
 `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
 
-Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `version IN (...)`, is one scan of every account that SQLite filters.
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `version IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account only when no `user` or `project_path` constraint narrows it.
 
 ## Narrowing by project
 

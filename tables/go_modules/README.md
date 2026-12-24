@@ -355,7 +355,7 @@ A query that reaches a cap or the budget is one to narrow, for example to one ac
 
 `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
 
-Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `module_path IN (...)`, is one scan of every account that SQLite filters.
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `module_path IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account only when no `user` or `project_path` constraint narrows it.
 
 ## Narrowing by project
 
