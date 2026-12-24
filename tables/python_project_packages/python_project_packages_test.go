@@ -598,6 +598,29 @@ func TestEachLockFileHasItsOwnRows(t *testing.T) {
 		}
 	}
 
+	// With two sources, the listing for the Pipfile's setting takes the place of the first one, and
+	// the row and the incomplete rows stay, whatever the Pipfile says and with none.
+	for _, pipfile := range []string{"", "[pipenv]\n", "[pipenv]\ninstall_search_all_sources = true\n", "[["} {
+		files := map[string]string{pipenvLockFile: `{"_meta": {"hash": {}, "requires": {}, ` +
+			`"pipfile-spec": 6, "sources": [{"name": "pypi", "url": "https://pypi.org/simple"}, ` +
+			`{"name": "corp", "url": "https://corp.example/simple"}]}, "default": null, "develop": ` +
+			`{"requests": {"version": "==2.32.3", "index": "corp"}}}`}
+		if pipfile != "" {
+			files[pipfileFile] = pipfile
+		}
+		home, _ = projectWith(t, files)
+		rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		noted := slices.ContainsFunc(warnings(rows), func(warning string) bool {
+			return strings.HasPrefix(warning, pipenvLockFile+": "+warnSentences[warnLockfileSyncRefused])
+		})
+		if !noted || len(packages(rows)) != 1 || slices.ContainsFunc(rows, func(r map[string]string) bool {
+			return r["package_name"] != "" && r["scan_complete"] != "0"
+		}) {
+			t.Errorf("Pipfile %q: %v, want requests incomplete and python_lockfile_sync_refused",
+				pipfile, rows)
+		}
+	}
+
 	home, _ = projectWith(t, map[string]string{uvLockFile: uvLock(uvRegistry("idna", "3.10")),
 		poetryLockFile: "[[package]\n"})
 	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
