@@ -49,10 +49,6 @@ func BazelModulesColumns() []table.ColumnDefinition {
 		table.IntegerColumn("yanked", table.OptimizedColumn()),
 		// The host of the registry, empty for a file: registry or a URL this table does not read.
 		table.TextColumn("registry_host", table.OptimizedColumn()),
-		// The SHA-256 the lock file records for the version's MODULE.bazel and source.json, empty
-		// when it records the file as not found or has no hash for it.
-		table.TextColumn("module_file_sha256", table.OptimizedColumn()),
-		table.TextColumn("source_json_sha256", table.OptimizedColumn()),
 		// MODULE.bazel.lock, relative to the project.
 		table.TextColumn("source_file", table.OptimizedColumn()),
 		// The lock file's lockFileVersion.
@@ -65,6 +61,10 @@ func BazelModulesColumns() []table.ColumnDefinition {
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
 		table.TextColumn("user_id", table.OptimizedColumn()),
+		// The SHA-256 the lock file records for the version's MODULE.bazel and source.json, empty
+		// when it records the file as not found or has no hash for it.
+		table.TextColumn("module_file_sha256", table.OptimizedColumn()),
+		table.TextColumn("source_json_sha256", table.OptimizedColumn()),
 		// 1 when the project's lock file was read in full with nothing left out. 0 on every
 		// diagnostic row.
 		table.IntegerColumn("scan_complete", table.OptimizedColumn()),

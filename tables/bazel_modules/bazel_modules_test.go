@@ -166,3 +166,16 @@ func TestColumnOptions(t *testing.T) {
 		t.Errorf("columns not in the schema: %v", narrowed)
 	}
 }
+
+// TestColumnOrder: the hashes come right after the account's columns, before scan_complete.
+func TestColumnOrder(t *testing.T) {
+	var names []string
+	for _, column := range BazelModulesColumns() {
+		names = append(names, column.Name)
+	}
+	want := "module_name version selected yanked registry_host source_file lockfile_version project_path " +
+		"user uid user_id module_file_sha256 source_json_sha256 scan_complete warning"
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("columns = %s\nwant      %s", got, want)
+	}
+}

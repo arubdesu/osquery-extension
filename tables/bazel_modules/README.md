@@ -47,14 +47,14 @@ These files Bazel refuses list nothing, with `bazel_lockfile_malformed`: a hash 
 | `selected` | `1` when the lock file records this version's `source.json`, with a hash or as `not found`, `0` when it records only its `MODULE.bazel`, NULL in place of `0` when the registry file hashes were cut at 40,000, as its `source.json` can be past the cut |
 | `yanked` | `1` when `selectedYankedVersions` lists this version and it is selected, `0` when it does not and the version is selected, NULL for a version that is not selected or whose selection is not known, as the map lists only selected versions, and NULL when a key there has a second `@`, or a build part in a version 11 file |
 | `registry_host` | the registry's host, with its port when it has one and it is no larger than 65535, for an `https://` or `http://` registry. Empty for a `file:` registry and a URL this table does not read. A `file:` registry with no authority, such as `file:///srv/registry`, or the authority `localhost` is local, and the row can be complete, unless its path starts with two separators once `/modules/` is added: the path `/` itself, or `/` followed by `/`, `\` or a `%` escape, such as `file:////server/share` or `file:///%2Fserver/share`. On Windows the JDK's file handler opens such a path as a UNC path to the network share `\\server\share`, so on every operating system, as a lock file can be copied between them, its host is withheld and counted in `values_dropped`. A `file://` registry with any other authority, such as `file://example.com/registry`, is fetched from that host (`HttpConnector.connect` opens it with the JDK's file handler, which connects to the host over FTP or, on Windows, a UNC path), so its host, and any user information, is withheld and counted in `values_dropped` |
-| `module_file_sha256` | the SHA-256 the lock file records for the version's `MODULE.bazel`, empty when it records `not found` |
-| `source_json_sha256` | the SHA-256 the lock file records for the version's `source.json`, empty when it records `not found` or none |
 | `source_file` | `MODULE.bazel.lock` |
 | `lockfile_version` | the lock file's `lockFileVersion` |
 | `project_path` | the project directory. Empty on a warning row about the user |
 | `user` | the account name, as osquery's `users` table reports it |
 | `uid` | matches the `uid` of core osquery's per-user tables, for `JOIN users USING (uid)`. On Windows it is only the last part of the SID |
 | `user_id` | the whole SID on Windows, and the uid on macOS and Linux |
+| `module_file_sha256` | the SHA-256 the lock file records for the version's `MODULE.bazel`, empty when it records `not found` |
+| `source_json_sha256` | the SHA-256 the lock file records for the version's `source.json`, empty when it records `not found` or none |
 | `scan_complete` | `1` when the lock file was read in full with nothing left out, `0` otherwise and on every warning row |
 | `warning` | empty on a listed row. On a warning row, a fixed sentence followed in brackets by the details that apply, prefixed with the file and a colon when the problem is in one |
 
