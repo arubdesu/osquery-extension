@@ -289,6 +289,45 @@ func TestSystemGemDirectories(t *testing.T) {
 	}
 }
 
+// TestTheGemInstallDirectoriesOfLinuxPackagesAreRead: the directories a distribution's packaged
+// Ruby installs into with `sudo gem install`, which no package lists, are system directories on
+// Linux, and one below another base with the same steps gives the gems in it.
+func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	for _, testCase := range []struct{ base, below string }{
+		// rubygems-integration's operating_system.rb, on Debian and Ubuntu.
+		{"/var/lib/gems", "3.3.0"},
+	} {
+		var found []systemRoot
+		for _, root := range systemRootsOn("linux") {
+			if root.base == testCase.base {
+				found = append(found, root)
+			}
+		}
+		if len(found) != 1 {
+			t.Errorf("%s: %d system directories on Linux, want 1", testCase.base, len(found))
+			continue
+		}
+		for _, root := range systemRootsOn("darwin") {
+			if root.base == testCase.base {
+				t.Errorf("%s is read on macOS", testCase.base)
+			}
+		}
+		base := filepath.Join(systemTempDir(t), "gems")
+		gemDir := filepath.Join(base, testCase.below)
+		installGem(t, gemDir, "nokogiri", "1.16.0", "ruby", true, true)
+		systemRoots = func() []systemRoot { return []systemRoot{{base, found[0].steps}} }
+		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " 1"}
+		if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+			t.Errorf("%s: installed = %v, warnings %q, want %v", testCase.base, got, warnings(rows), want)
+		}
+	}
+}
+
 // budgetOf is a budget that allows calls reads and then stops.
 func budgetOf(calls int) func() bool {
 	return func() bool {

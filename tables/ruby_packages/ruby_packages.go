@@ -1,7 +1,7 @@
 // Package ruby_packages implements the ruby_packages table: one row per gem a Bundler lockfile at
 // the root of a project on this host pins, Gemfile.lock or gems.locked, and one per gem installed
 // in a gem directory this table reads: in each home, a version manager's Rubies in it, each
-// recorded project, and the system directories of macOS's, Homebrew's and other shared Rubies.
+// recorded project, and the system directories of macOS's, Homebrew's, Debian's and other shared Rubies.
 //
 // A lockfile row, source = 'lockfile', establishes what a lockfile states, not what is installed:
 // a lockfile can lag the Gemfile, a project can be installed from another lockfile, and a

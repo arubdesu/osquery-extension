@@ -28,8 +28,12 @@ import (
 //   - ruby-install run as root, `/opt/rubies/<ruby>-<version>` (ruby-install.sh at v0.10.2), which
 //     chruby reads too, and rvm's multi-user installation in /usr/local/rvm (scripts/initialize
 //     at 1.29.12), with TruffleRuby's `<prefix>/lib/gems` below each Ruby there as well
+//   - Debian's and Ubuntu's packaged Ruby: `/var/lib/gems/<ABI version>`, where `sudo gem install`
+//     installs for it (Gem.default_dir in lib/rubygems/defaults/operating_system.rb of
+//     rubygems-integration, the same from 1.5 to 1.20.1). Packaged gems are not in it: gem2deb
+//     puts them in rubygems-integration directories in /usr/share and /usr/lib
 //
-// A Linux distribution's packaged Ruby and gems are not read: the OS package tables list the
+// The gems a Linux distribution packages are not read: the OS package tables list the
 // packages, and their gem directories are the distribution's own layout. A system directory is
 // read with its own owner as the owner its files must have, or root, as a home's are read with
 // the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
@@ -49,10 +53,10 @@ var homebrewRubyName = func(name string) bool { return name == "ruby" || strings
 
 // systemRoots returns the system directories read on this platform, a variable so tests can
 // substitute directories of their own.
-var systemRoots = defaultSystemRoots
+var systemRoots = func() []systemRoot { return systemRootsOn(runtime.GOOS) }
 
-// defaultSystemRoots are the system directories read on this platform.
-func defaultSystemRoots() []systemRoot {
+// systemRootsOn are the system directories read on a platform.
+func systemRootsOn(platform string) []systemRoot {
 	homebrew := func(prefix string) []systemRoot {
 		return []systemRoot{
 			{prefix + "/lib/ruby/gems", []step{list(anyName)}},
@@ -65,7 +69,7 @@ func defaultSystemRoots() []systemRoot {
 		{"/usr/local/rvm/rubies", []step{list(anyName), managedPrefix}},
 		{"/usr/local/rvm/gems", []step{list(anyName)}},
 	}
-	switch runtime.GOOS {
+	switch platform {
 	case "darwin":
 		roots := []systemRoot{
 			{"/Library/Ruby/Gems", []step{list(anyName)}},
@@ -78,7 +82,8 @@ func defaultSystemRoots() []systemRoot {
 			append([]step{list(homebrewRubyName), list(anyName)}, rubyPrefix...)})
 		return append(roots, shared...)
 	case "linux":
-		return append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
+		roots := append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
+		return append(roots, systemRoot{"/var/lib/gems", []step{list(anyName)}})
 	}
 	return nil
 }
