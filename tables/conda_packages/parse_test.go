@@ -403,6 +403,8 @@ func TestParseRecordDropsValues(t *testing.T) {
 			func(entry condaEntry) bool { return entry.SHA256 == "" }, 1},
 		"null digests": {map[string]string{"md5": `null`, "sha256": `null`},
 			func(entry condaEntry) bool { return entry.MD5 == "" && entry.SHA256 == "" }, 0},
+		"empty digests": {map[string]string{"md5": `""`, "sha256": `""`},
+			func(entry condaEntry) bool { return entry.MD5 == "" && entry.SHA256 == "" }, 0},
 		"a boolean build number": {map[string]string{"build_number": `false`},
 			func(entry condaEntry) bool { return entry.BuildNumber == "" }, 1},
 		"a negative build number": {map[string]string{"build_number": `-3`},

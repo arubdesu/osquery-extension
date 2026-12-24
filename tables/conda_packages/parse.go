@@ -438,9 +438,13 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		if jsonFits(raw, digest.length) {
 			value, isString = jsonString(raw)
 		}
-		if isString && len(value) == digest.length && hexRe.MatchString(value) {
+		switch {
+		case isString && value == "":
+			// conda writes an empty digest for a package whose channel states none, and the column
+			// is as empty as the record's value, so nothing is left out.
+		case isString && len(value) == digest.length && hexRe.MatchString(value):
 			*digest.field = value
-		} else {
+		default:
 			drop()
 		}
 	}

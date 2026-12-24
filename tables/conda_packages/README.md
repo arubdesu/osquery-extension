@@ -155,7 +155,7 @@ Both names are lowercased, so a name either table spells with capitals, such as 
 | `source_file` | TEXT | `conda-meta/<name>-<version>-<build>.json`, relative to `environment_path` |
 | `project_path` | TEXT | The recorded project for a `project` row, or the environment when a `project_path` constraint names it, and the environment for the others |
 | `user`, `uid`, `user_id` | TEXT, BIGINT, TEXT | The account, as osquery's `users` table reports it, empty for a system location |
-| `md5`, `sha256` | TEXT | The digests the record states, lowercase hexadecimal |
+| `md5`, `sha256` | TEXT | The digests the record states, lowercase hexadecimal. Empty, and not counted, when the record states none, a null one or an empty string, which conda records for a package whose channel states an empty digest |
 | `scan_complete` | INTEGER | 1 when the row's environment was read in full with nothing left out and the scan was not stopped |
 | `warning` | TEXT | A finding, on a row that lists no package |
 
