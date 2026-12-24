@@ -89,7 +89,7 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 
 ## Narrowing by project and user
 
-A `project_path` constraint reads only the named directories, and a `user` constraint only the named accounts, as in [go_modules](../go_modules/README.md#narrowing-by-project).
+A `project_path` constraint reads only the named directories, and a `user` constraint only the named accounts, as in [go_modules](../go_modules/README.md#narrowing-by-project). `project_path IN (...)` and `user IN (...)` run one scan per value, and each scan reads only what its value names. A constraint on any other column does not narrow the scan: the table reads every recorded project, and SQLite filters the rows.
 
 ## Example queries
 

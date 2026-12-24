@@ -31,40 +31,44 @@ import (
 
 // BazelModulesColumns returns the table schema.
 func BazelModulesColumns() []table.ColumnDefinition {
+	// OptimizedColumn alone keeps osquery from indexing a column, as --extensions_default_index does
+	// one with no options. The scan does not narrow by these columns, so an index would cost one
+	// full scan per value in an IN list.
 	return []table.ColumnDefinition{
 		// The module's name and the version, as the registry file URLs name them.
-		table.TextColumn("module_name"),
-		table.TextColumn("version"),
+		table.TextColumn("module_name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// 1 when the lock file records this version's source.json, with a hash or as not found,
 		// which Bazel fetches only for the version resolution selected, and 0 when it records
 		// only the MODULE.bazel.
 		// NULL when the registry file hashes were cut short before a source.json was read.
-		table.IntegerColumn("selected"),
+		table.IntegerColumn("selected", table.OptimizedColumn()),
 		// 1 when selectedYankedVersions lists this version and it is selected, which the project
 		// allows although the registry yanked it, NULL when it is not selected or a key there
 		// could not be read.
-		table.IntegerColumn("yanked"),
+		table.IntegerColumn("yanked", table.OptimizedColumn()),
 		// The host of the registry, empty for a file: registry or a URL this table does not read.
-		table.TextColumn("registry_host"),
+		table.TextColumn("registry_host", table.OptimizedColumn()),
 		// The SHA-256 the lock file records for the version's MODULE.bazel and source.json, empty
 		// when it records the file as not found or has no hash for it.
-		table.TextColumn("module_file_sha256"),
-		table.TextColumn("source_json_sha256"),
+		table.TextColumn("module_file_sha256", table.OptimizedColumn()),
+		table.TextColumn("source_json_sha256", table.OptimizedColumn()),
 		// MODULE.bazel.lock, relative to the project.
-		table.TextColumn("source_file"),
+		table.TextColumn("source_file", table.OptimizedColumn()),
 		// The lock file's lockFileVersion.
-		table.IntegerColumn("lockfile_version"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.IntegerColumn("lockfile_version", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it rescans
+		// the table (osquery#9230), and the rows for a named value would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
-		// OptimizedColumn alone keeps osquery from indexing it, as the other project tables do.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the project's lock file was read in full with nothing left out. 0 on every
 		// diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

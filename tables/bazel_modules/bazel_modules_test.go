@@ -146,3 +146,23 @@ func TestYankedCapReachesTheTable(t *testing.T) {
 		t.Errorf("rows = %v", rows)
 	}
 }
+
+// TestColumnOptions: every column is either indexed or optimized, never both and never neither. The
+// columns the scan narrows by are indexed, so osquery passes each named value, and are not
+// optimized, as osquery 5.14 through 5.24.0 drops an optimized IN list on a rescan. Every other
+// column is optimized, which keeps osquery from indexing it.
+func TestColumnOptions(t *testing.T) {
+	narrowed := map[string]bool{"project_path": true, "user": true}
+	for _, column := range BazelModulesColumns() {
+		if column.Index == column.Optimized {
+			t.Errorf("%s: index %v, optimized %v, want one of them", column.Name, column.Index, column.Optimized)
+		}
+		if column.Index != narrowed[column.Name] {
+			t.Errorf("%s: index %v, want %v", column.Name, column.Index, narrowed[column.Name])
+		}
+		delete(narrowed, column.Name)
+	}
+	if len(narrowed) != 0 {
+		t.Errorf("columns not in the schema: %v", narrowed)
+	}
+}
