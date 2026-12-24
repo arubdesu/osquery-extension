@@ -265,6 +265,8 @@ func TestParseLockInputTypes(t *testing.T) {
 			typeGit, "git.corp.example.com:2222", ""},
 		"git file": {`{"locked":{"type":"git","url":"file:///srv/repo","rev":"` + revA +
 			`"},"original":{"type":"git","url":"file:///srv/repo"}}`, typeGit, "", ""},
+		"git relative file": {`{"locked":{"type":"git","url":"file:./sub","ref":"refs/heads/main","rev":"` + revA +
+			`","narHash":"` + narHashA + `"},"original":{"type":"git","url":"file:./sub"}}`, typeGit, "", ""},
 		"hg": {`{"locked":{"type":"hg","url":"https://hg.corp.example.com/repo","rev":"` + revA +
 			`"},"original":{"type":"hg","url":"https://hg.corp.example.com/repo","ref":"default"}}`, typeHg, "hg.corp.example.com", ""},
 		"file": {`{"locked":{"type":"file","url":"https://corp.example.com/x.nix","narHash":"` + narHashA +
@@ -366,6 +368,8 @@ func TestParseLockUncheckedInputs(t *testing.T) {
 		"final attribute":      githubNode("o", "r", `,"__final":true`, ""),
 		"indirect locked":      `{"locked":{"type":"indirect","id":"nixpkgs","narHash":"` + narHashA + `"},"original":{"type":"indirect","id":"nixpkgs"}}`,
 		"scp git url":          `{"locked":{"type":"git","url":"git@corp.example.com:r","rev":"` + revA + `"},"original":{"type":"git","url":"git@corp.example.com:r"}}`,
+		"git file with space":  `{"locked":{"type":"git","url":"file:./a b","rev":"` + revA + `"},"original":{"type":"git","url":"file:./a b"}}`,
+		"hg relative file":     `{"locked":{"type":"hg","url":"file:./r","rev":"` + revA + `"},"original":{"type":"hg","url":"file:./r"}}`,
 		"null rev":             `{"locked":{"type":"git","url":"https://corp.example.com/r","rev":"` + strings.Repeat("0", 40) + `"},"original":{"type":"git","url":"https://corp.example.com/r"}}`,
 		"float lastModified":   githubNode("o", "r", "", "") + "",
 		"ref with two dots":    githubNode("o", "r", "", `,"ref":"a..b"`),

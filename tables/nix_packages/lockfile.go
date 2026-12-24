@@ -874,7 +874,7 @@ type location struct {
 }
 
 // locationSchemes are the URL schemes modeled for each fetcher type. A git URL is modeled only in
-// the `scheme://` form, not the scp-like or bare path forms fixGitURL in src/libutil/url.cc also
+// the `scheme://` form or as `file:<path>`, not the scp-like or bare path forms fixGitURL in src/libutil/url.cc also
 // accepts. Each value reports whether the scheme names a remote host, and whether that host is
 // read by a WHATWG-style URL parser.
 var locationSchemes = map[string]map[string][2]bool{
@@ -893,7 +893,13 @@ var locationSchemes = map[string]map[string][2]bool{
 // ParsedURL::Authority::parse refuses port 0 and one too large. A port written with a leading
 // zero is outside the form too, since Nix reads it as a number and writes it without the zero, so
 // the host as written is not the one Nix uses.
+//
+// A git input may also name a local repository as `file:<path>` with no `//`, such as the
+// `file:./sub` Nix writes for `git+file:./sub`, which fixGitURL reads as a URL with no host.
 func parseLocation(raw, kind string) (location, bool) {
+	if local, isFile := strings.CutPrefix(raw, "file:"); isFile && kind == typeGit && !strings.HasPrefix(local, "//") {
+		return location{}, local != "" && local[0] != '?' && urlChars(raw)
+	}
 	scheme, rest, found := strings.Cut(raw, "://")
 	kinds, known := locationSchemes[kind][scheme]
 	if !found || !known || rest == "" || !urlChars(raw) {
