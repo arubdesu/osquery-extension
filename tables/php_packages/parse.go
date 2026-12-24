@@ -111,6 +111,7 @@ const (
 	maxVersionLen = 128
 	maxTypeLen    = 64
 	maxURLLen     = 2048
+	maxTagLen     = 64
 )
 
 // The kinds of location resolved_kind reports.
@@ -130,6 +131,14 @@ const (
 // times, followed by optional build metadata.
 const versionModifier = `[._-]?((stable|beta|b|rc|alpha|a|patch|pl|p)([.-]?[0-9]{1,9}){0,4})?([.-]?dev)?(\+[0-9a-z._-]{1,64})?`
 
+// The parts of tagRe: a number, a number or `x`, and a stability with an optional number, in any
+// ASCII letter case.
+const (
+	tagNumber   = `[0-9]{1,8}`
+	tagPart     = `([0-9]{1,8}|x)`
+	tagModifier = `([._-]?(?i:stable|beta|b|rc|alpha|a|patch|pl|p|dev)([.-]?[0-9]{1,4})?)`
+)
+
 var (
 	// nameRe is a package name as Composer writes one, vendor and project, each starting and
 	// ending with a letter or digit, as ValidatingArrayLoader's name rule allows in either case.
@@ -148,10 +157,19 @@ var (
 	branchVersionRe    = regexp.MustCompile(`(?i)^v?[0-9]{1,9}(\.([0-9]{1,9}|x|\*)){0,3}[.-]?dev$`)
 	devVersionRe       = regexp.MustCompile(`^((?i:dev)-[A-Za-z0-9][A-Za-z0-9._/-]*|master|trunk|default)$`)
 	typeRe             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	referenceRe        = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	shasumRe           = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	pluginAPIRe        = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
-	sha256Re           = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	commitRe           = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	// tagRe is a tag or Subversion path a reference can be instead of a commit ID, as
+	// packages.drupal.org writes `8.x-1.5` and wpackagist.org `tags/1.16.1` and `trunk`: `trunk`,
+	// or an optional `tags/` or `branches/` and a version of up to five numbers or `x`, or
+	// Drupal's core and module versions, with at most two of versionModifier's stabilities. A
+	// name with no path has a `.` or a leading `v`, so a number or an abbreviated commit ID is
+	// not one, and every run of letters is one of a closed set.
+	tagRe = regexp.MustCompile(`^(trunk|((tags|branches)/v?` + tagNumber + `(\.` + tagPart + `){0,4}|v` +
+		tagNumber + `(\.` + tagPart + `){0,4}|` + tagNumber + `(\.` + tagPart + `){1,4}|` +
+		tagNumber + `\.x-` + tagNumber + `(\.` + tagPart + `){1,2})` + tagModifier + `{0,2})$`)
+	shasumRe    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	pluginAPIRe = regexp.MustCompile(`^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
+	sha256Re    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// scpRe is a git address in scp form, `user@host:path`, which git reads as ssh, with a path
 	// relative to the user's home or an absolute one starting with one `/`.
 	// driveRe is a Windows drive-absolute path with forward slashes, as an artifact repository
@@ -190,8 +208,13 @@ func validType(packageType string) bool {
 		valuecheck.CredentialFree(packageType)
 }
 
-// validReference reports whether a reference can be reported: a git commit ID, SHA-1 or SHA-256.
-func validReference(reference string) bool { return referenceRe.MatchString(reference) }
+// validReference reports whether a reference can be reported: a git commit ID, SHA-1 or SHA-256, or
+// a tag or Subversion path in tagRe's forms, which never has the form of a commit ID. It is
+// printable ASCII, as Go's case-insensitive matching folds `ſ` into `s`.
+func validReference(reference string) bool {
+	return commitRe.MatchString(reference) || len(reference) <= maxTagLen &&
+		printableASCII(reference) && tagRe.MatchString(reference) && valuecheck.CredentialFree(reference)
+}
 
 // validChecksum reports whether a dist shasum can be reported. Composer compares it with PHP's
 // lowercase hash_file('sha1') output, so only that form is a checksum it verifies.
@@ -412,7 +435,8 @@ func readEntry(raw []byte, installed bool, result *parseResult) (entry phpEntry,
 		}
 	}
 	// The source reference is the commit Composer checks out, and the dist reference the one its
-	// archive is built from. Packagist writes the same commit in both.
+	// archive is built from. Packagist writes the same commit in both. A repository such as
+	// packages.drupal.org or wpackagist.org writes a tag or a Subversion path instead.
 	referenceRaw := source[2]
 	if members.source == nil || jsonscan.Null(members.source) {
 		referenceRaw = dist[2]

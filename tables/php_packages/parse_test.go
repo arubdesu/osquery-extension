@@ -1305,6 +1305,48 @@ func TestARepositoryOutsideTheCheckedFormsMayStopComposer(t *testing.T) {
 	}
 }
 
+// TestReferenceForms: a commit ID, and a tag or Subversion path in the form packages.drupal.org and
+// wpackagist.org write, are references. A branch name, a number, an abbreviated or longer commit
+// ID, a path outside the forms and a value with a secret's form are not.
+func TestReferenceForms(t *testing.T) {
+	for reference, want := range map[string]bool{
+		refA: true, strings.Repeat("a", 64): true, "5.1.1": true, "v3.7.1": true, "8.x-1.5": true,
+		"7.x-3.0-beta1": true, "8.x-1.x-dev": true, "tags/1.16.1": true, "tags/2": true, "trunk": true,
+		"branches/1.2": true, "branches/4.x": true, "1.0.0-RC.1": true, "v2": true, "1.0.0-alpha1-dev": true,
+		"2024.01.15": true,
+		"":           false, "main": false, "master": false, "HEAD": false, "1234567": false, "12": false,
+		refA[:12]: false, refA + "0": false, strings.ToUpper(refA): false, "1a2345": false,
+		"trunk/@1234": false, "/trunk/": false, "trunk/x": false, "tags/": false, "tags/../1.0": false,
+		"tags/1.0/x": false, "tags/main": false, "TAGS/1.0": false, "1.0.0\n": false, "1.0.0 ": false,
+		"1.0.0-\u017ftable": false, "1.0.0+build": false, "1.0.0-secret": false, "123456789.0": false,
+		"ghp_" + strings.Repeat("a", 36): false, "v1.0.0-ghp_" + strings.Repeat("a", 36): false,
+		"tags/" + strings.Repeat("0123abcd", 5): false, "1.2.3.4.5.6": false,
+	} {
+		var result parseResult
+		entry, listed, refused := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":{"type":"zip",`+
+			`"url":"https://h.example.com/x.zip","reference":`+strconv.Quote(reference)+`}}`), false, &result)
+		wantDropped := 1
+		if want || reference == "" {
+			wantDropped = 0
+		}
+		if !listed || refused || (entry.Reference == reference) != (want || reference == "") ||
+			result.DroppedValues != wantDropped {
+			t.Errorf("%q: reference %q, %d dropped", reference, entry.Reference, result.DroppedValues)
+		}
+	}
+}
+
+// TestATagReferenceStillWithholdsARewrittenHost: a dist on a host Url::updateDistReference rewrites
+// keeps its host withheld when its reference is a tag, as FileDownloader passes any reference.
+func TestATagReferenceStillWithholdsARewrittenHost(t *testing.T) {
+	var result parseResult
+	entry, _, _ := readEntry([]byte(`{"name":"a/b","version":"1.0.0","dist":{"type":"zip",`+
+		`"url":"https://github.com/a/b/archive/v3.7.1.zip","reference":"v3.7.1"}}`), false, &result)
+	if entry.Reference != "v3.7.1" || entry.Kind != kindRemote || entry.Host != "" || result.DroppedValues != 1 {
+		t.Errorf("entry %+v, %d dropped", entry, result.DroppedValues)
+	}
+}
+
 // TestLinkConstraintForms: an install record's entry is confirmed only when every string link
 // constraint has a form VersionParser::parseConstraints accepts, as the real fixtures write them,
 // and any other form, refused or not modeled, leaves it unconfirmed.

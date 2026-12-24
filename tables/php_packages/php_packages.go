@@ -63,8 +63,9 @@ func PHPPackagesColumns() []table.ColumnDefinition {
 		// settings file sets allow-plugins, or when it depends on a file that could not be read
 		// or modeled. NULL on every other row.
 		table.IntegerColumn("plugin_allowed"),
-		// The commit ID the entry pins: the source reference, or the dist reference when there is
-		// no source.
+		// The source reference, or the dist reference when there is no source: a commit ID of 40 or
+		// 64 hexadecimal digits, or a tag or Subversion path such as 8.x-1.5 or tags/1.16.1, which
+		// can be moved to other content.
 		table.TextColumn("reference"),
 		// lockfile, installed or phar.
 		table.TextColumn("source"),
