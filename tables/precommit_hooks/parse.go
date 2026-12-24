@@ -88,9 +88,10 @@ var (
 		`|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]` +
 		`:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$`)
 
-	// A hook id as hook repositories name them. pre-commit accepts any string, so an id outside
-	// this grammar is dropped and counted rather than reported.
-	hookIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	// A hook id as hook repositories and local hooks name them, words with single spaces between
+	// them included, such as `go fmt`. pre-commit accepts any string, so an id outside this grammar
+	// is dropped and counted rather than reported.
+	hookIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(?: [A-Za-z0-9._+-]+)*$`)
 	// A git revision as a configuration pins one: a tag, a branch or a commit. Git refuses a ref
 	// name with a space, `~`, `^`, `:`, `?`, `*`, `[`, a backslash or a control character
 	// (git-check-ref-format), and this grammar is narrower still.

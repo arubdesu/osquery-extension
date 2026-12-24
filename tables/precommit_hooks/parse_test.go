@@ -334,7 +334,7 @@ func TestParseConfigMalformed(t *testing.T) {
 func TestParseConfigDrops(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a1", 18)
 	data := "repos:\n" +
-		"- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: 'has space'}, {id: " + token + "}, {id: ok}]\n" +
+		"- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: 'has/slash'}, {id: " + token + "}, {id: ok}]\n" +
 		"- repo: https://example.com/b\n  rev: 'v1 2'\n  hooks: [{id: b}]\n" +
 		"- repo: https://user:pass@example.com/c\n  rev: v1\n  hooks: [{id: c}]\n" +
 		"- repo: https://Example.com/d\n  rev: v1\n  hooks: [{id: d, language_version: /usr/bin/python3}]\n" +
@@ -499,8 +499,8 @@ func TestOnlyListedHooksReachTheCap(t *testing.T) {
 		dropped   int
 		truncated bool
 	}{
-		"invalid after the cap":  {valid + ",{id: 'bad id'}", 1, false},
-		"invalid before the cap": {"{id: 'bad id'}," + valid, 1, false},
+		"invalid after the cap":  {valid + ",{id: 'bad/id'}", 1, false},
+		"invalid before the cap": {"{id: 'bad/id'}," + valid, 1, false},
 		"listed after the cap":   {valid + ",{id: extra}", 0, true},
 	} {
 		data := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [" + testCase.list + "]\n"
@@ -800,6 +800,11 @@ func TestValueGrammars(t *testing.T) {
 	}{
 		{validHookID, "end-of-file-fixer", true},
 		{validHookID, "ruff_check.v2+x", true},
+		{validHookID, "Commit via PR only", true},
+		{validHookID, "two  spaces", false},
+		{validHookID, " leading", false},
+		{validHookID, "trailing ", false},
+		{validHookID, "line\nfeed", false},
 		{validHookID, "-leading", false},
 		{validHookID, strings.Repeat("a", maxHookIDLen+1), false},
 		{validRev, "v6.0.0", true},
