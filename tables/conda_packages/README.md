@@ -168,7 +168,7 @@ Both names are lowercased, so a name either table spells with capitals, such as 
 
 ## Constraints and joins
 
-Only `user` and `project_path` narrow the scan, each through `=` or `IN`. A constraint on any other column, such as `package_name IN (...)` with any number of names, is one scan of every environment that SQLite filters.
+Only `user` and `project_path` narrow the scan, each through `=` or `IN`. A constraint on any other column, such as `package_name IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every environment only when no `user` or `project_path` constraint narrows it.
 
 - `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
 - `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in either list adds a scan that reads everything, as `= ''` does.
