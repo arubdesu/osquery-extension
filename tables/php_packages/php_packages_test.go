@@ -560,6 +560,19 @@ func TestAComposerJSONComposerMayStopOnIsReported(t *testing.T) {
 	}
 }
 
+// TestAComposerJSONWithAnUnlistedConfigKeyIsUsed: a `config` key the schema does not list, such as
+// one a plugin reads or a misspelled one, is one Composer stores and goes on, so the project's
+// allow-plugins decides and the lock file's rows are complete.
+func TestAComposerJSONWithAnUnlistedConfigKeyIsUsed(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{manifestFile: `{"config":{"fxp-asset":{"enabled":false},` +
+		`"cache-dir:":"x","allow-plugins":{"composer/installers":true}}}`, lockFile: lockWith(installersEntry)})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 ||
+		got[0] != "composer/installers@v2.3.0 composer.lock plugin=1/1 complete=1" || len(warnings(rows)) != 0 {
+		t.Errorf("packages = %v, warnings = %v", got, warnings(rows))
+	}
+}
+
 // TestARepositoryComposerMayStopOnIsReported: a composer.json repository outside the forms the
 // table checked, such as one of type pear, whose constructor always throws, artifact, whose
 // constructor throws without PHP's zip extension, forgejo, which RepositoryFactory::manager does

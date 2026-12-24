@@ -404,28 +404,29 @@ var credentialMaps = map[string]bool{"bitbucket-oauth": true, "github-oauth": tr
 
 // manifestConfigMayStop reports whether Composer may stop on a composer.json `config` object it
 // does not refuse for its schema, before it loads any plugin or composer.lock, in a form the
-// schema check does not cover: a member whose key the schema does not list, such as an integer
-// key, which Config::merge passes to setSourceOfConfigValue(string), a TypeError under
-// strict_types (Config.php:300,598 at 2.11.4), other than `home`, which Factory::createComposer
-// removes before the merge unless it is null (Factory.php:330-334), a `home` of null, a negative
+// schema check does not cover: a member whose key PHP stores as an integer, which Config::merge
+// passes to setSourceOfConfigValue(string), a TypeError under strict_types (Config.php:300,598 at
+// 2.11.4), a `home` of null, as Factory::createComposer removes any other `home` before the merge
+// (Factory.php:330-334), a negative
 // or float `cache-files-maxsize`, a string configStringMayStop finds, with `cache-files-maxsize` not
 // checked when the file's `cache-files-ttl` gives no file cache, a `preferred-install`
 // preferredInstallMayStop finds, such as one with an integer key, or an object a member
 // credentialMaps names with an integer key. The last of a repeated key is checked, as json_decode
-// keeps it.
+// keeps it. Another key the schema does not list, such as a plugin's or a misspelled one, stops
+// nothing, whatever its value: the schema allows it, Config::merge stores it, and Composer reads
+// no such key back (Config.php:299).
 func manifestConfigMayStop(config []byte) bool {
 	stops := false
 	last := map[string][]byte{}
 	jsonscan.Members(config, func(key string, value []byte) bool {
 		_, typed := configMemberTypes[key]
 		_, enumerated := configMemberEnums[key]
-		if key != "home" && !typed && !enumerated {
-			stops = true
-			return false
+		if key == "home" || typed || enumerated {
+			// A fixed set of keys, so the map is bounded.
+			last[key] = value
 		}
-		// The keys are the schema's, a fixed set, so the map is bounded.
-		last[key] = value
-		return true
+		stops = phpIntegerKey(key)
+		return !stops
 	})
 	if stops {
 		return true
