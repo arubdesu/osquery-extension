@@ -173,7 +173,7 @@ The homes are read first within the query budget `pkg/fsscan` sets, then the sys
 
 ## Narrowing by user
 
-`WHERE user = 'alice'` reads only that account's home and skips the system locations, whose rows have no account. `user IN ('alice', 'bob')` runs one scan per name, each with its own budget and row and byte caps. A constraint on any other column, such as `vendor IN (...)`, is one scan of every location that SQLite filters.
+`WHERE user = 'alice'` reads only that account's home and skips the system locations, whose rows have no account. `user IN ('alice', 'bob')` runs one scan per name, each with its own budget and row and byte caps. A constraint on any other column, such as `vendor IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every location only when no `user` constraint narrows it.
 
 ## Example queries
 
