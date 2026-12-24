@@ -378,6 +378,7 @@ func TestParseMaven(t *testing.T) {
 		"colon separator":            "distributionUrl:https://h.example.com/apache-maven-3.9.6-bin.zip\n",
 		"unterminated after another": "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip",
 		"unterminated with a space":  "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip ",
+		"ended by a carriage return": "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\r",
 		"unterminated and escaped":   "distributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip",
 		"set twice":                  "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n",
 		"value ends with =":          "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=\n",

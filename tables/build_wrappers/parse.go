@@ -366,7 +366,7 @@ func droppedFinding(dropped int) []projectscan.Warning {
 // jar's reading and the scripts' agree and the line that sets it is one PowerShell reads the same
 // way: the key once, followed by = and no backslash. Any other key the table reads is counted in
 // maven_wrapper_readers_differ and not reported, and a recorded column for it is NULL. A
-// distributionUrl set only on a last line with no line feed is reported: only-mvnw's loop does not
+// distributionUrl set only on a last line with no line end is reported: only-mvnw's loop does not
 // see it and stops with an error, so every reader that runs a distribution reads the same URL. A
 // file in
 // which no reader finds a distributionUrl that is not empty is refused, as the scripts stop and
@@ -418,10 +418,12 @@ func parseMaven(data []byte) projectscan.Parsed[parsed] {
 		javaValue, javaSet := values[key]
 		// mvnw stops at the first wrapperSha256Sum, and only-mvnw takes the last of its keys.
 		lines := data
-		if key == keyDistributionURL && len(data) > 0 && data[len(data)-1] != '\n' {
+		if key == keyDistributionURL && len(data) > 0 && data[len(data)-1] != '\n' &&
+			data[len(data)-1] != '\r' {
 			// only-mvnw stops when it finds no URL, so a URL it misses only for the line feed at the
 			// end of the file is compared as it would read it with one. It runs with no checksum
-			// when it misses that, so no other key is read so.
+			// when it misses that, so no other key is read so. A file that ends in a carriage
+			// return, which no wrapper writes, is left as one the readers disagree on.
 			lines = append(slices.Clip(data), '\n')
 		}
 		shellValue, shellSet, decided := shellReading(lines, key, key == keyWrapperSHA256)
