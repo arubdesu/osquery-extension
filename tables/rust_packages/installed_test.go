@@ -9,6 +9,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
@@ -595,6 +596,85 @@ func TestInstalledRowsReachTheTable(t *testing.T) {
 	claudeList(t, empty)
 	if rows := run(t, roster(map[string]string{"bob": empty}), table.QueryContext{}); len(rows) != 0 {
 		t.Errorf("rows = %v, want nothing for a home with no .cargo", rows)
+	}
+}
+
+// TestTheCargoFolderIsNotAProject: a home's .cargo that a client records, or a project_path
+// constraint names, gives its install record's rows alone, though it has a lock file and a manifest
+// at its root, and a project inside it is still listed.
+func TestTheCargoFolderIsNotAProject(t *testing.T) {
+	home := cargoHome(t, "[v1]\n\""+ripgrepKey+"\" = [\"rg\"]\n", "")
+	cargo := filepath.Join(home, cargoHomeDir)
+	inside := filepath.Join(cargo, "registry", "src", "svc")
+	testutil.WriteFile(t, filepath.Join(cargo, cargoLockFile), cargoLock(registryPackage("stray", "1.0.0")))
+	testutil.WriteFile(t, filepath.Join(cargo, cargoManifestFile), "not TOML")
+	testutil.WriteFile(t, filepath.Join(inside, cargoLockFile), cargoLock(registryPackage("idna", "1.0.3")))
+	claudeList(t, home, cargo, inside)
+	for name, testCase := range map[string]struct {
+		constraint table.QueryContext
+		inside     int
+	}{"recorded": {table.QueryContext{}, 1}, "named": {onPath(cargo), 0}} {
+		installed, listedInside := 0, 0
+		for _, r := range run(t, roster(map[string]string{"alice": home}), testCase.constraint) {
+			switch {
+			case r["project_path"] == inside && r["package_name"] == "idna":
+				listedInside++
+			case r["project_path"] == inside:
+				// The project has no Cargo.toml, which is a row about it.
+			case r["project_path"] == cargo && r["package_name"] == "ripgrep" &&
+				r["source_file"] == installRecordFile && r["scan_complete"] == "1":
+				installed++
+			default:
+				t.Errorf("%s: row %v, want the install record's rows alone", name, r)
+			}
+		}
+		if installed != 1 || listedInside != testCase.inside {
+			t.Errorf("%s: %d installed rows and %d inside, want 1 and %d", name, installed, listedInside, testCase.inside)
+		}
+	}
+}
+
+// TestALongCargoFolderCanBeNamed: a project_path constraint that names a home's .cargo whose path is
+// longer than devclients.MaxProjectPathLen gives the rows an unconstrained query lists there.
+func TestALongCargoFolderCanBeNamed(t *testing.T) {
+	// The home is just short of the limit, as macOS opens no longer path, with /var's link followed,
+	// and its files are written through os.Root, by names relative to it.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := devclients.MaxProjectPathLen - len(cargoHomeDir); len(home) < want; {
+		segment := min(200, want-len(home)-1)
+		// One byte left over would be room for a separator alone.
+		if want-len(home)-1-segment == 1 {
+			segment--
+		}
+		home += string(filepath.Separator) + strings.Repeat("a", segment)
+	}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Skipf("a home of %d bytes cannot be created: %v", len(home), err)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir(cargoHomeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(filepath.Join(cargoHomeDir, installRecordFile),
+		[]byte("[v1]\n\""+ripgrepKey+"\" = [\"rg\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cargo := home + string(filepath.Separator) + cargoHomeDir
+	if len(cargo) <= devclients.MaxProjectPathLen {
+		t.Fatalf("%d bytes, want more than %d", len(cargo), devclients.MaxProjectPathLen)
+	}
+	for name, constraint := range map[string]table.QueryContext{"unconstrained": {}, "named": onPath(cargo)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if len(rows) != 1 || rows[0]["package_name"] != "ripgrep" || rows[0]["project_path"] != cargo {
+			t.Errorf("%s: rows = %v, want ripgrep alone", name, rows)
+		}
 	}
 }
 

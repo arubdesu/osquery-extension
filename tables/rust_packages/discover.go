@@ -63,7 +63,8 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	// The member manifests the root Cargo.toml names are read beside a lock file.
 	Expand: expandProject,
 	// Each home's `cargo install` record lists the packages installed for the account.
-	HomeRows: installedRows,
+	HomeRows:    installedRows,
+	HomeFolders: []string{cargoHomeDir},
 }
 
 // parseFile parses one lock file read in full. Each reason the file's listing is short is one
