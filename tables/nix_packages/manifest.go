@@ -225,7 +225,7 @@ func readElement(element manifestElement, urlKey, originalKey, storeDir string, 
 	if !element.keyed {
 		switch nameFragmentForm(fields, urlKey) {
 		case nameRefused:
-			return elementRead{}, formUnmodeled
+			return elementRead{}, formMalformed
 		case nameUnsure:
 			nameUnchecked = true
 		}

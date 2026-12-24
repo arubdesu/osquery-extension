@@ -522,7 +522,7 @@ func TestParseFlakeURLPlus(t *testing.T) {
 // TestParseManifestArrayElementName: an element of an `elements` array is named by parsing
 // `<original>#<attrPath>^<outputs>` as a URL. A name with a character boost::urls refuses in a
 // fragment and the lenient parse does not encode, such as a control character or a byte outside
-// ASCII, makes the manifest unmodeled wherever a `?` is. A name with a character the table has not established
+// ASCII, makes the manifest malformed wherever a `?` is. A name with a character the table has not established
 // either way, such as a `?` in an output, lists the element and counts it in NameUnchecked. A
 // keyed element is not named that way.
 func TestParseManifestArrayElementName(t *testing.T) {
@@ -542,8 +542,8 @@ func TestParseManifestArrayElementName(t *testing.T) {
 		"brace after question mark":     withOutputs("legacyPackages.rip?{x}", `["out"]`),
 	} {
 		data := `{"version":2,"elements":[` + element([]string{ripgrepPath}, extra) + `]}`
-		if result := parseManifest([]byte(data), testStore); !result.Unmodeled || len(result.Entries) != 0 {
-			t.Errorf("%s: %+v, want unmodeled", name, result)
+		if result := parseManifest([]byte(data), testStore); !result.Malformed || len(result.Entries) != 0 {
+			t.Errorf("%s: %+v, want malformed", name, result)
 		}
 		keyed := `{"version":3,"elements":{"ripgrep":` + element([]string{ripgrepPath}, extra) + `}}`
 		if result := parseManifest([]byte(keyed), testStore); result.Unmodeled || len(result.Entries) != 1 ||
