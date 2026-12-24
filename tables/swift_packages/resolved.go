@@ -16,7 +16,10 @@ import (
 // revision), and version 3 adds an optional originHash. Two pins with one identity, compared
 // without regard to case, are refused. A version 1 pin's identity comes from its location after
 // mirrors are applied (ResolvedPackage's V1.Pin initializer), so two version 1 pins with one
-// identity derived from the recorded locations are not read.
+// identity derived from the recorded locations are not read. A localSourceControl pin's location is
+// an absolute path, or, when a dependency mirror gave the path, the location the mirror replaces,
+// such as an https URL: V2.Pin's initializer writes mirrors.original(for:) with the mirrored
+// package's kind, and ResolvedPackage's applies mirrors.effective(for:) before AbsolutePath reads it.
 
 // The kinds a version 2 or 3 pin and a workspace state's package reference record, as SwiftPM
 // writes them.
@@ -220,8 +223,13 @@ func readPinV2(raw []byte, result *parseResult) (pin entry, identityKey string, 
 	}
 	switch kind {
 	case refLocalSourceControl:
-		if err := checkAbsolutePath(location); err != nil {
+		switch err := checkAbsolutePath(location); {
+		case errors.Is(err, errUnsupported):
 			return entry{}, "", err
+		case err != nil:
+			// SwiftPM reads the pin only where a dependency mirror gives a path for this location,
+			// as on the host that wrote it.
+			result.UncheckedValues++
 		}
 		pin.Kind = kindLocal
 	case refRemoteSourceControl:

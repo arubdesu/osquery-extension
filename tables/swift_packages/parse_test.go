@@ -209,9 +209,6 @@ func TestResolvedRefused(t *testing.T) {
 			parseResult{Malformed: true}},
 		"an unknown kind": {resolvedV2("2", strings.Replace(good, "remoteSourceControl", "git", 1)),
 			parseResult{Malformed: true}},
-		"a relative local location": {resolvedV2("2", pinV2(`"identity":"b",`+
-			`"kind":"localSourceControl","location":"lib","state":{"revision":"`+revisionA+`"}`)),
-			parseResult{Malformed: true}},
 		"a state with nothing": {resolvedV2("2", pinV2(`"identity":"b",`+remote+`,"state":{}`)),
 			parseResult{Malformed: true}},
 		"a branch with no revision": {resolvedV2("2", pinV2(`"identity":"b",`+remote+
@@ -320,6 +317,12 @@ func TestResolvedValuesDropped(t *testing.T) {
 			0, 1, 0, []string{"resolved b    0123456  remote "}},
 		"an uppercase host": {resolvedV2("2", pin("b", "https://GitHub.com/a/b.git", revision)),
 			0, 0, 1, []string{"resolved b    0123456  remote "}},
+		// SwiftPM writes the original URL with the kind of the path a dependency mirror gives.
+		"a local pin with a mirrored URL": {resolvedV2("3", pin("a", "https://github.com/a/a", revision),
+			strings.Replace(pin("b", "https://github.com/a/b", revision), "remoteSource", "localSource", 1)),
+			0, 0, 1, []string{"resolved a    0123456  remote github.com", "resolved b    0123456  local "}},
+		"a local pin with a relative location": {resolvedV2("2", strings.Replace(pin("b", "lib", revision),
+			"remoteSource", "localSource", 1)), 0, 0, 1, []string{"resolved b    0123456  local "}},
 		"a file URL": {resolvedV2("2", pin("b", "file:///opt/b", revision)),
 			0, 0, 1, []string{"resolved b    0123456  remote "}},
 		"a short revision": {resolvedV2("2", pin("b", "https://github.com/a/b", `{"revision":"abc"}`)),

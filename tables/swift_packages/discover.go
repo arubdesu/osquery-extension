@@ -81,7 +81,7 @@ type parseResult struct {
 	Truncated bool
 	// Dropped counts the entries not listed, DroppedValues the values not reported for a grammar
 	// or the credential check, and UncheckedValues the locations in a form this table does not
-	// read a host from.
+	// read a host from, or of a local pin that are not an absolute path.
 	Dropped, DroppedValues, UncheckedValues int
 }
 
