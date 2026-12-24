@@ -125,7 +125,7 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 // project_path, has its install record listed with the global install's rules: by homeRows alone
 // when homeListed says homeRows lists that home, so it is not listed twice with two plugin_allowed
 // values, and here otherwise, as when a project_path constraint names the home in another letter
-// case. The scan does not call this for a directory homeFolders names: homeRows does, for each
+// case, whether or not it names the home's own spelling too, as each path named gets its rows. The scan does not call this for a directory homeFolders names: homeRows does, for each
 // Composer home whose files no project's scan listed, which state.listed tells it. everyPath is
 // set when the query has no project_path constraint, so a home's files listed under another
 // spelling of its path are not listed again under its own.
@@ -299,7 +299,7 @@ func projectRows(states *homeStates, homeListed func(dir string) bool,
 				}
 				recordsSure = recordsComplete(projectRecord, globalRecord)
 			}
-		case homeListed(path):
+		case homeListed(path) && (everyPath || filepath.Clean(scope.Project.Abs) == path):
 			// homeRows runs after every project of the account, so it lists the install record
 			// with the composer.json the lock file's rows were decided from.
 			state.useManifest(dir.rel, manifest, projectAuth, authBeside)

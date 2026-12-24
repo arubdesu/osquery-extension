@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -326,6 +327,61 @@ func TestAnUnlistedComposerHomeIsReportedUnderTheNamedSpelling(t *testing.T) {
 		}
 		if count != 1 {
 			t.Errorf("%s: the finding is reported %d times, want once", test.name, count)
+		}
+	}
+}
+
+// TestEachNamedSpellingOfAComposerHomeListsItsInstallRecord: a project_path constraint that names the
+// Composer home in its own spelling and in another letter case lists the lock file and the install
+// record under both, as it does when it names one, and an unconstrained query lists them once.
+func TestEachNamedSpellingOfAComposerHomeListsItsInstallRecord(t *testing.T) {
+	for _, lock := range []bool{true, false} {
+		home := filepath.Join(t.TempDir(), "alice")
+		own := filepath.Join(home, composerHomeRel())
+		other := filepath.Join(home, strings.ToUpper(composerHomeRel()))
+		composerHomeFiles(t, own)
+		want := []string{installedDefaultFile, pharFile}
+		if lock {
+			want = []string{lockFile, installedDefaultFile, pharFile}
+		} else if err := os.Remove(filepath.Join(own, lockFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(other); err != nil {
+			t.Skip("this filesystem tells letter case apart")
+		}
+		claudeList(t, home, other)
+		for _, test := range []struct {
+			name       string
+			constraint table.QueryContext
+			paths      []string
+		}{{"both named", onPath(own, other), []string{own, other}}, {"one named", onPath(other), []string{other}}} {
+			rows := run(t, roster(map[string]string{"alice": home}), test.constraint)
+			listed := map[string][]string{}
+			for _, r := range rows {
+				if r["scan_complete"] != "1" {
+					t.Errorf("%s, lock file %v: row %v", test.name, lock, r)
+				}
+				listed[r["project_path"]] = append(listed[r["project_path"]], r["source_file"])
+			}
+			for _, path := range test.paths {
+				slices.Sort(listed[path])
+				if !slices.Equal(listed[path], slices.Sorted(slices.Values(want))) {
+					t.Errorf("%s, lock file %v: %s has rows for %q, want %q", test.name, lock, path,
+						listed[path], want)
+				}
+			}
+			if len(listed) != len(test.paths) {
+				t.Errorf("%s, lock file %v: rows under %d paths", test.name, lock, len(listed))
+			}
+		}
+		records := 0
+		for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+			if r["source_file"] == installedDefaultFile {
+				records++
+			}
+		}
+		if records != 1 {
+			t.Errorf("no constraint, lock file %v: the install record is listed %d times", lock, records)
 		}
 	}
 }
