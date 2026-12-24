@@ -459,7 +459,7 @@ As in [go_modules](../go_modules/README.md#accounts-that-share-a-home): a home i
 
 `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
 
-Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `package_name IN (...)` with any number of values, is one scan of every account and system gem directory that SQLite filters.
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `package_name IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account and system gem directory only when no `user` or `project_path` constraint narrows it.
 
 ## Narrowing by project
 
