@@ -1263,9 +1263,11 @@ func parseHistory(data []byte) historyResult {
 			// the set's order (conda/history.py at 26.11.0), so a second line about the same dist in
 			// one revision, such as the `-` and `+` conda writes when it spells a libmamba line's
 			// channel URL as its canonical name, leaves which line wins unknown, and the revision does
-			// not establish a link.
+			// not establish a link. linked is set when any of the revision's lines about the dist is
+			// not a `-` line, so versionUnknown below does not depend on their order either.
 			duplicate := seen && previous.revision == current
-			mentions[dist] = mention{revision: current, linked: text[0] != '-', state: !diff,
+			linked := text[0] != '-' || (duplicate && previous.linked)
+			mentions[dist] = mention{revision: current, linked: linked, state: !diff,
 				channel: channel, hasChannel: hasChannel, ambiguous: ambiguous, duplicate: duplicate,
 				lines: previous.lines + 1}
 		}

@@ -498,6 +498,14 @@ func TestParseHistory(t *testing.T) {
 			t.Errorf("%s: %+v, want openssl and zlib withheld and counted", cmd, later)
 		}
 	}
+	// conda reads a revision's lines as a set, so the order of a `+` and a `-` line does not matter.
+	for _, lines := range []string{"-c::demo-1.0-0\n+c::demo-1.0-0\n", "+c::demo-1.0-0\n-c::demo-1.0-0\n"} {
+		both := parseHistory([]byte("==> 2026-12-01 16:40:02 <==\n# cmd: conda install demo\n" +
+			"# conda version: 1!!2\n" + lines))
+		if both.linkedBy["demo-1.0-0"] != "" || !both.versionUnknown["demo-1.0-0"] {
+			t.Errorf("%q: %+v, want demo withheld and counted", lines, both)
+		}
+	}
 	if got := parseHistory([]byte("// not relevant for pixi but for `conda run -p`")); got.revisions != 0 ||
 		len(got.linkedBy) != 0 {
 		t.Errorf("pixi's history: %+v, want no revision", got)
