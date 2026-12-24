@@ -2,6 +2,7 @@ package ruby_packages
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -303,6 +304,19 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 		{"/var/lib/gems", "3.3.0"},
 		// operating_system.rb in Fedora's ruby package, for gem install run as root.
 		{"/usr/local/share/gems", ""},
+		// The same file in RHEL 10's ruby4.0, Amazon Linux's ruby3.4-rubygems and RHEL 7's
+		// rh-ruby30-rubygems.
+		{"/usr/local/share", "ruby4.0/gems/ruby4.0"},
+		{"/usr/local/share", "ruby3.4-gems"},
+		{"/opt/rh", "rh-ruby30/root/usr/local/share/gems"},
+		// gentoo-defaults-5.rb in dev-ruby/rubygems, on a 64-bit platform and a 32-bit one.
+		{"/usr/local/lib64/ruby/gems", "3.4.0"},
+		{"/usr/local/lib/ruby/gems", "3.4.0"},
+		// GEM_HOME in docker-library/ruby's Dockerfile.template.
+		{"/usr/local/bundle", ""},
+		// Ruby's own Gem.default_dir on Alpine, Arch and Void, and on openSUSE, Slackware and Solus.
+		{"/usr/lib/ruby/gems", "4.0.0"},
+		{"/usr/lib64/ruby/gems", "3.4.0"},
 	} {
 		var found []systemRoot
 		for _, root := range systemRootsOn("linux") {
@@ -310,24 +324,145 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 				found = append(found, root)
 			}
 		}
-		if len(found) != 1 {
-			t.Errorf("%s: %d system directories on Linux, want 1", testCase.base, len(found))
+		if len(found) == 0 {
+			t.Errorf("%s: not a system directory on Linux", testCase.base)
 			continue
 		}
 		for _, root := range systemRootsOn("darwin") {
-			if root.base == testCase.base {
+			if root.base == testCase.base && root.base != "/usr/local/lib/ruby/gems" {
 				t.Errorf("%s is read on macOS", testCase.base)
 			}
 		}
 		base := filepath.Join(systemTempDir(t), "gems")
-		gemDir := filepath.Join(base, testCase.below)
+		gemDir := filepath.Join(base, filepath.FromSlash(testCase.below))
 		installGem(t, gemDir, "nokogiri", "1.16.0", "ruby", true, true)
-		systemRoots = func() []systemRoot { return []systemRoot{{base, found[0].steps}} }
+		systemRoots = func() []systemRoot {
+			roots := slices.Clone(found)
+			for index := range roots {
+				roots[index].base = base
+			}
+			return roots
+		}
 		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
 		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " 1"}
 		if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
 			t.Errorf("%s: installed = %v, warnings %q, want %v", testCase.base, got, warnings(rows), want)
 		}
+	}
+}
+
+// TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory: /usr/lib/ruby/gems has the gems of
+// `sudo gem install` on Alpine and others, and only packaged gems on Debian, Gentoo and what is
+// derived from them, where it is not read.
+func TestPackagedGemsAreReadOnlyWhereRootsGemsShareTheirDirectory(t *testing.T) {
+	for osRelease, want := range map[string]bool{
+		"": false, "NAME=\"Alpine Linux\"\nID=alpine\n": false,
+		"ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n": false,
+		"PRETTY_NAME=\"Not debian\"\nID=arch\n":                   false,
+		"ID=debian\n":                                             true, "ID=ubuntu\nID_LIKE=debian\n": true, "ID='gentoo'\n": true,
+		"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n": true,
+	} {
+		if got := packagedGemsOnly(osRelease); got != want {
+			t.Errorf("packagedGemsOnly(%q) = %v, want %v", osRelease, got, want)
+		}
+	}
+	saved := readOSRelease
+	t.Cleanup(func() { systemRoots, readOSRelease = func() []systemRoot { return nil }, saved })
+	systemRoots = func() []systemRoot { return []systemRoot{{usrLibGems, nil}, {usrLib64Gems, nil}} }
+	reads := 0
+	readOSRelease = func() string { reads++; return "ID=debian\n" }
+	if rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps); len(rows) != 0 || reads != 1 {
+		t.Errorf("rows = %+v after %d reads of os-release, want none after 1", rows, reads)
+	}
+	if rows := systemRows(context.Background(), time.Now().Add(-time.Minute), collectCaps); len(rows) != 1 || reads != 1 {
+		t.Errorf("rows = %+v after %d reads of os-release, want a stop and no other read", rows, reads)
+	}
+}
+
+// TestALinkedLibDirectoryIsReadOnce: Arch and Void link /usr/lib64 to lib, and Solus /usr/lib to
+// lib64, so the gems are listed under the directory itself, with no row about the link. A link to
+// anything else is reported.
+func TestALinkedLibDirectoryIsReadOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	for _, testCase := range []struct {
+		real, link, target string
+		refused            int
+	}{
+		{"lib", "lib64", "lib", 0}, {"lib64", "lib", "lib64", 0}, {"lib", "lib64", "/lib", 0},
+		{"lib", "lib64", "other", 1},
+	} {
+		prefix := systemTempDir(t)
+		gemDir := filepath.Join(prefix, testCase.real, "ruby", "gems", "3.4.0")
+		installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+		target := testCase.target
+		if filepath.IsAbs(target) {
+			target = filepath.Join(prefix, target)
+		}
+		if err := os.Symlink(target, filepath.Join(prefix, testCase.link)); err != nil {
+			t.Fatal(err)
+		}
+		systemRoots = func() []systemRoot {
+			return []systemRoot{{filepath.Join(prefix, "lib", "ruby", "gems"), []step{list(anyName)}},
+				{filepath.Join(prefix, "lib64", "ruby", "gems"), []step{list(anyName)}}}
+		}
+		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+		want := []string{"rack@3.0.0 specifications " + gemDir + " "}
+		if got := installedRows(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != testCase.refused {
+			t.Errorf("%+v: installed = %v, warnings %q, want %v", testCase, got, warnings(rows), want)
+		}
+	}
+}
+
+// TestAFindingAboutADirectoryTwoRootsListIsOneRow: /usr/local/share is listed for the two layouts
+// of a versioned Ruby, so a listing past its cap is reported once.
+func TestAFindingAboutADirectoryTwoRootsListIsOneRow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	base := systemTempDir(t)
+	for index := range maxGemDirEntries + 1 {
+		if err := os.Mkdir(filepath.Join(base, fmt.Sprintf("folder%d", index)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemRoots = func() []systemRoot {
+		var roots []systemRoot
+		for _, root := range systemRootsOn("linux") {
+			if root.base == "/usr/local/share" {
+				roots = append(roots, systemRoot{base, root.steps})
+			}
+		}
+		return roots
+	}
+	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
+	if len(rows) != 1 || rows[0].Entry.GemDir != base || rows[0].Warning.Code != warnEntriesTruncated {
+		t.Errorf("rows = %+v, want one entries_truncated row about %s", rows, base)
+	}
+}
+
+// TestGemsInTheUserFoldersOfPackagedRubiesAreRead: the ruby snap's GEM_HOME is ~/.gem itself, and
+// RHEL 10's ruby4.0 has its name where others have the ABI version, in a home and in a project.
+func TestGemsInTheUserFoldersOfPackagedRubiesAreRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "web")
+	snap := filepath.Join(home, ".gem")
+	named := filepath.Join(home, ".local", "share", "gem", "ruby", "ruby4.0")
+	vendored := filepath.Join(project, "vendor", "bundle", "ruby", "ruby4.0")
+	installGem(t, snap, "rack", "3.0.0", "ruby", false, false)
+	installGem(t, named, "rake", "13.2.1", "ruby", false, false)
+	installGem(t, vendored, "sinatra", "4.0.0", "ruby", false, false)
+	claudeList(t, home, project)
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"rack@3.0.0 specifications " + snap + " ", "rake@13.2.1 specifications " + named + " ",
+		"sinatra@4.0.0 specifications " + vendored + " "}
+	got := installedRows(rows)
+	slices.Sort(got)
+	if !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("installed = %v, warnings %q, want %v", got, warnings(rows), want)
 	}
 }
 
@@ -372,13 +507,19 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("dirOwner reports no system directory on Windows")
 	}
-	saved := systemExtensionDirs
-	t.Cleanup(func() {
-		systemRoots, systemExtensionDirs = func() []systemRoot { return nil }, saved
-	})
-	if got := saved["/usr/local/share/gems"]; !reflect.DeepEqual(got,
-		[]string{"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"}) {
-		t.Errorf("extension directories = %q", got)
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	for gemDir, want := range map[string][]string{
+		"/usr/local/share/gems":                 {"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"},
+		"/usr/local/share/ruby3.4-gems":         {"/usr/local/lib64/gems/ruby3.4", "/usr/local/lib/gems/ruby3.4"},
+		"/usr/local/share/ruby4.0/gems/ruby4.0": {"/usr/local/lib64/gems/ruby4.0", "/usr/local/lib/gems/ruby4.0"},
+		"/opt/rh/rh-ruby30/root/usr/local/share/gems": {"/opt/rh/rh-ruby30/root/usr/local/lib64/gems/ruby",
+			"/opt/rh/rh-ruby30/root/usr/local/lib/gems/ruby"},
+		"/usr/local/bundle":   nil,
+		"/var/lib/gems/3.3.0": nil,
+	} {
+		if got := systemExtensionDirs(gemDir); !reflect.DeepEqual(got, want) {
+			t.Errorf("extension directories of %s = %q, want %q", gemDir, got, want)
+		}
 	}
 	for name, testCase := range map[string]struct {
 		lib     string
@@ -393,7 +534,7 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 		local := systemTempDir(t)
 		gemDir := filepath.Join(local, "share", "gems")
 		installGem(t, gemDir, "nokogiri", "1.16.0", "ruby", true, false)
-		lib64, lib := filepath.Join(local, "lib64", "gems", "ruby"), filepath.Join(local, "lib", "gems", "ruby")
+		lib64 := filepath.Join(local, "lib64", "gems", "ruby")
 		switch testCase.lib {
 		case "lib", "lib64":
 			testutil.WriteFile(t, filepath.Join(local, testCase.lib, "gems", "ruby", "nokogiri-1.16.0",
@@ -408,7 +549,6 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 			}
 		}
 		systemRoots = func() []systemRoot { return []systemRoot{{gemDir, nil}} }
-		systemExtensionDirs = map[string][]string{gemDir: {lib64, lib}}
 		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
 		want := []string{"nokogiri@1.16.0 specifications " + gemDir + " " + testCase.built}
 		if got := installedRows(rows); !reflect.DeepEqual(got, want) {

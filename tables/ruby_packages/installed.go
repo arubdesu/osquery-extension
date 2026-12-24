@@ -90,8 +90,9 @@ var (
 	// engineNames are the Ruby engines a gem directory is kept under, and engineName accepts one.
 	engineNames = []string{"jruby", "ruby", "truffleruby"}
 	engineName  = func(name string) bool { return slices.Contains(engineNames, name) }
-	// abiVersionRe is a Ruby ABI or full version as a directory name, `3.4.0` or `3.4.5`.
-	abiVersionRe   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+_-]*$`)
+	// abiVersionRe is a Ruby ABI or full version as a directory name, `3.4.0` or `3.4.5`, or the
+	// name RHEL's versioned Ruby has in its place, `ruby4.0` (--with-ruby-version in ruby4.0.spec).
+	abiVersionRe   = regexp.MustCompile(`^(?:[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+_-]*|ruby[0-9]+\.[0-9]+)$`)
 	abiVersionName = abiVersionRe.MatchString
 	list           = func(keep func(string) bool) step { return step{keep: keep} }
 	fixed          = func(path string) step { return step{fixed: filepath.FromSlash(path)} }
@@ -148,6 +149,9 @@ func homeRoots() [][]step {
 	for _, folder := range userGemFolders {
 		roots = append(roots, under([]step{fixed(folder)}, userScope))
 	}
+	// The ruby snap sets GEM_HOME to ~/.gem, a gem directory itself (snapcraft.yaml in
+	// ruby/snap.ruby).
+	roots = append(roots, []step{fixed(".gem")})
 	roots = append(roots, [][]step{
 		{fixed(".rbenv/versions"), list(anyName), managedPrefix},
 		{fixed(".asdf/installs/ruby"), list(anyName), managedPrefix},

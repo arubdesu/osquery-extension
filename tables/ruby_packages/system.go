@@ -2,9 +2,11 @@ package ruby_packages
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,15 +34,25 @@ import (
 //     installs for it (Gem.default_dir in lib/rubygems/defaults/operating_system.rb of
 //     rubygems-integration, the same from 1.5 to 1.20.1). Packaged gems are not in it: gem2deb
 //     puts them in rubygems-integration directories in /usr/share and /usr/lib
-//   - Fedora's and CentOS Stream's packaged Ruby: `/usr/local/share/gems`, a gem directory itself,
-//     where `gem install` run as root installs for it (Gem.default_dirs in operating_system.rb of
-//     Fedora's ruby package), with the extensions built for its gems in the directories
-//     systemExtensionDirs names. Packaged gems are in /usr/share/gems
+//   - the packaged Ruby of Fedora, Mageia, CentOS Stream, RHEL and its rebuilds:
+//     `/usr/local/share/gems`, a gem directory itself, where `gem install` run as root installs for
+//     it (Gem.default_dirs in operating_system.rb of Fedora's ruby package), with the extensions
+//     built for its gems in the directories systemExtensionDirs names. Packaged gems are in
+//     /usr/share/gems. RHEL 10's ruby4.0 has `/usr/local/share/ruby4.0/gems/ruby4.0` instead, Amazon
+//     Linux 2023's ruby3.2 and ruby3.4 `/usr/local/share/ruby3.4-gems`, and RHEL 7's software
+//     collections `/opt/rh/rh-ruby30/root/usr/local/share/gems`
+//   - Gentoo's packaged Ruby: `/usr/local/<libdir>/ruby/gems/<ABI version>`, where root's
+//     `gem install` installs (gentoo-defaults-5.rb of dev-ruby/rubygems), <libdir> being lib64 on a
+//     64-bit platform and lib on a 32-bit one
+//   - the official Docker image: `/usr/local/bundle`, its GEM_HOME and a gem directory itself
+//   - the packaged Ruby of a distribution that sets no directory for root's gems, such as Alpine,
+//     Arch, openSUSE, Slackware, Solus and Void: `/usr/<libdir>/ruby/gems/<ABI version>`, where its
+//     packages put gems too. Both are listed, as nothing in the directory tells them apart. It is
+//     not read where root's gems have a directory of their own (packagedGemsOnly)
 //
-// The gems a Linux distribution packages are not read: the OS package tables list the
-// packages, and their gem directories are the distribution's own layout. A system directory is
-// read with its own owner as the owner its files must have, or root, as a home's are read with
-// the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
+// Any other directory a Linux distribution puts packaged gems in is not read, as the OS package
+// tables list the packages. A system directory is read with its own owner as the owner its files
+// must have, or root, as a home's are read with the account's, and its symbolic links, such as Ruby.framework's Current, are not followed and
 // not reported. Its fixed path is opened from the filesystem root one component at a time, so a
 // symbolic link in any folder on that path, such as /home/linuxbrew, is refused and is a
 // ruby_gem_dir_link_refused row about the fixed path. Its rows belong to no account, so `user` and `project_path` are empty, and a
@@ -88,19 +100,112 @@ func systemRootsOn(platform string) []systemRoot {
 	case "linux":
 		roots := append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
 		return append(roots, systemRoot{"/var/lib/gems", []step{list(anyName)}},
-			systemRoot{"/usr/local/share/gems", nil})
+			systemRoot{"/usr/local/share/gems", nil},
+			systemRoot{"/usr/local/share", []step{list(versionedGemsRe.MatchString)}},
+			systemRoot{"/usr/local/share", []step{list(versionedRubyRe.MatchString), fixed("gems"),
+				list(versionedRubyRe.MatchString)}},
+			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString),
+				fixed("root/usr/local/share/gems")}},
+			systemRoot{"/usr/local/lib64/ruby/gems", []step{list(anyName)}},
+			systemRoot{"/usr/local/bundle", nil},
+			systemRoot{usrLibGems, []step{list(anyName)}},
+			systemRoot{usrLib64Gems, []step{list(anyName)}})
 	}
 	return nil
 }
 
-// systemExtensionDirs are the directories, by the base of a system root, that have a `<full name>`
+// The system directories a rule of their own applies to.
+const (
+	usrLibGems   = "/usr/lib/ruby/gems"
+	usrLib64Gems = "/usr/lib64/ruby/gems"
+)
+
+var (
+	// versionedGemsRe is a gem directory of Amazon Linux's versioned Ruby, `ruby3.4-gems`.
+	versionedGemsRe = regexp.MustCompile(`^ruby[0-9]+\.[0-9]+-gems$`)
+	// versionedRubyRe is the directory name of a versioned Ruby, `ruby4.0`.
+	versionedRubyRe = regexp.MustCompile(`^ruby[0-9]+\.[0-9]+$`)
+	// collectionRubyRe is a Ruby software collection in /opt/rh, `rh-ruby30`.
+	collectionRubyRe = regexp.MustCompile(`^rh-ruby[0-9]+$`)
+	// localGemsRe is a gem directory of a Ruby that builds extensions outside it: the folder with
+	// share in it, and the versioned Ruby's name in one of the two forms, or neither.
+	localGemsRe = regexp.MustCompile(
+		`^(.*)/share/(?:gems|(ruby[0-9]+\.[0-9]+)-gems|ruby[0-9]+\.[0-9]+/gems/(ruby[0-9]+\.[0-9]+))$`)
+)
+
+// osReleaseFile is where a distribution names itself, relative to systemBase. /etc/os-release is
+// a symbolic link to it.
+const osReleaseFile = "usr/lib/os-release"
+
+// readOSRelease reads osReleaseFile, a variable so tests can substitute one. It is empty when the
+// file cannot be read.
+var readOSRelease = func() string {
+	data, err := fsscan.ReadBoundedUnder(systemBase, osReleaseFile, seams.ReadOpts(1<<16, "0"))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// packagedGemsOnly reports whether the distribution os-release names, or one it is derived from,
+// installs root's gems outside /usr, so /usr/<libdir>/ruby/gems has only packaged gems: Debian,
+// whose rubygems-integration names /var/lib/gems, and Gentoo, which names /usr/local/<libdir>.
+func packagedGemsOnly(osRelease string) bool {
+	for _, line := range strings.Split(osRelease, "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		if key != "ID" && key != "ID_LIKE" {
+			continue
+		}
+		for _, name := range strings.Fields(strings.Trim(value, `"'`)) {
+			if name == "debian" || name == "ubuntu" || name == "gentoo" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// aliasedLibDir reports whether base, a `<prefix>/lib/ruby/gems` or `<prefix>/lib64/ruby/gems`,
+// is below a lib or lib64 that is a symbolic link to the other, whose directory is among roots, so
+// what it names is read there: Arch and Void link /usr/lib64 to lib, and Solus /usr/lib to lib64.
+func aliasedLibDir(base string, roots []systemRoot) bool {
+	const below = "/ruby/gems"
+	libDir, isGems := strings.CutSuffix(base, below)
+	other := map[string]string{"lib": "lib64", "lib64": "lib"}[filepath.Base(libDir)]
+	if !isGems || other == "" {
+		return false
+	}
+	sibling := filepath.Join(filepath.Dir(libDir), other)
+	if !slices.ContainsFunc(roots, func(root systemRoot) bool { return root.base == sibling+below }) {
+		return false
+	}
+	target, err := os.Readlink(libDir)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(libDir), target)
+	}
+	return filepath.Clean(target) == sibling
+}
+
+// systemExtensionDirs are the directories outside a system gem directory that have a `<full name>`
 // directory for each gem built there, as an `extensions/<platform>/<API version>` directory of a
-// gem directory has. Fedora's operating_system.rb builds the extensions of the gems in
-// /usr/local/share/gems in `/usr/local/<libdir>/gems/ruby` instead (Gem.default_ext_dir_for),
-// where <libdir> is lib64 on a 64-bit platform and lib on a 32-bit one. A variable so tests can
-// substitute directories of their own.
-var systemExtensionDirs = map[string][]string{
-	"/usr/local/share/gems": {"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"},
+// gem directory has. The operating_system.rb of Fedora, and the ones of Amazon Linux, RHEL's
+// versioned Ruby and its software collections, build the extensions of the gems in
+// `<prefix>/share` in `<prefix>/<libdir>/gems/<Ruby's name>` instead (Gem.default_ext_dir_for),
+// where <libdir> is lib64 on a 64-bit platform and lib on a 32-bit one, and the name is ruby, or
+// the versioned Ruby's, such as ruby3.4.
+func systemExtensionDirs(gemDir string) []string {
+	match := localGemsRe.FindStringSubmatch(gemDir)
+	if match == nil {
+		return nil
+	}
+	name := match[2] + match[3]
+	if name == "" {
+		name = "ruby"
+	}
+	return []string{match[1] + "/lib64/gems/" + name, match[1] + "/lib/gems/" + name}
 }
 
 // maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
@@ -119,37 +224,61 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 	cont := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
 	var rows []row
 	listed, size := 0, 0
-	for _, root := range systemRoots() {
+	roots := systemRoots()
+	var packagedOnly, releaseRead bool
+	// reported are the findings about the directories listed, as two roots can list the same one.
+	reported := map[dirFinding]bool{}
+	for _, root := range roots {
 		if !cont() {
 			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 				Warning: projectscan.Warning{Code: warnSystemScanStopped}})
 		}
-		owner, ok, err := dirOwner(root.base)
-		if err != nil {
-			rows = append(rows, row{Entry: lockEntry{GemDir: root.base, Installed: true, SystemDir: true},
-				Warning: dirFailure(err)})
-		}
-		if !ok {
-			continue
+		if root.base == usrLibGems || root.base == usrLib64Gems {
+			if !releaseRead {
+				packagedOnly, releaseRead = packagedGemsOnly(readOSRelease()), true
+			}
+			if packagedOnly {
+				continue
+			}
 		}
 		// The reads start at systemBase, as OpenBeneath refuses a symbolic link only in the
 		// components below its base, so one in a folder above the fixed path is refused too.
 		base, start := systemBase, strings.TrimPrefix(root.base, systemBase)
+		owner, ok, err := dirOwner(root.base)
+		if err != nil && aliasedLibDir(root.base, roots) {
+			continue
+		}
+		if err != nil {
+			finding := dirFinding{start, dirFailure(err)}
+			if !reported[finding] {
+				reported[finding] = true
+				rows = append(rows, row{Entry: lockEntry{GemDir: root.base, Installed: true, SystemDir: true},
+					Warning: finding.warning})
+			}
+		}
+		if !ok {
+			continue
+		}
 		reader := gemReader{base: base, owner: owner, cont: cont,
 			read: func(rel string) ([]byte, error) {
 				return fsscan.ReadBoundedUnder(base, rel, seams.ReadOpts(maxGemspecSize, owner))
 			}}
-		for _, dir := range systemExtensionDirs[root.base] {
-			reader.extensionDirs = append(reader.extensionDirs, strings.TrimPrefix(dir, systemBase))
-		}
 		dirs, findings, stopped := gemDirs(reader, start, root.steps)
 		for _, finding := range findings {
+			if reported[finding] {
+				continue
+			}
+			reported[finding] = true
 			rows = append(rows, row{Entry: lockEntry{GemDir: filepath.Join(base, finding.rel),
 				Installed: true, SystemDir: true}, Warning: finding.warning})
 		}
 		for _, dir := range dirs {
-			items, halted := readGemDir(reader, dir)
 			abs := filepath.Join(base, dir)
+			reader.extensionDirs = nil
+			for _, outside := range systemExtensionDirs(filepath.ToSlash(abs)) {
+				reader.extensionDirs = append(reader.extensionDirs, strings.TrimPrefix(outside, systemBase))
+			}
+			items, halted := readGemDir(reader, dir)
 			unreported := publishedSystemDir(abs) == ""
 			start := len(rows)
 			gems := gemRows(items, "", abs)
