@@ -1,6 +1,8 @@
 package build_wrappers
 
 import (
+	"path/filepath"
+
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -68,6 +70,8 @@ var scanner = projectscan.Scanner[wrapperEntry, struct{}, parsed]{
 	Noted:             func(value parsed) parsed { value.noted = true; return value },
 	Publish:           publish,
 	HomeRows:          distributionRows,
+	// A distribution folder is listed by distributionRows alone, never as a project too.
+	HomeFolders: []string{filepath.FromSlash(gradleDistsFolder), filepath.FromSlash(mavenDistsFolder)},
 }
 
 // buildRows lists one row for each wrapper properties file in the project, with the SHA-256 of

@@ -20,6 +20,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -476,6 +477,84 @@ func TestASymbolicLinkMarkerIsUndecided(t *testing.T) {
 	if len(got) != 1 || got[0]["installed"] != "" || got[0]["scan_complete"] != "0" ||
 		!strings.Contains(strings.Join(warnings(rows), ""), warnSentences[warnInstallUndecided]) {
 		t.Errorf("rows = %v", rows)
+	}
+}
+
+// TestADistributionFolderIsNotAProject: a dists folder that a client records or a project_path
+// constraint names gives its home rows alone, even with a wrapper properties file at its root.
+func TestADistributionFolderIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, folder := range []struct{ rel, distribution, file, content string }{
+		{gradleDistsFolder, "gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh", gradlePropertiesFile, gradleProperties},
+		{mavenDistsFolder, "apache-maven-3.9.6-bin/86516310", mavenPropertiesFile, mavenProperties},
+	} {
+		path := filepath.Join(home, filepath.FromSlash(folder.rel))
+		if err := os.MkdirAll(filepath.Join(path, filepath.FromSlash(folder.distribution)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Join(path, filepath.FromSlash(folder.file)), folder.content)
+		claudeList(t, home, path)
+		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
+			version := strings.Split(folder.distribution, "-")
+			found := 0
+			for _, r := range run(t, roster(map[string]string{"alice": home}), constraint) {
+				if r["source"] == sourceProject || r["warning"] != "" && !strings.HasPrefix(r["warning"], folder.rel+": ") {
+					t.Errorf("%s %s: row %v, want the folder's home rows alone", name, folder.rel, r)
+				}
+				if r["project_path"] == path && r["source"] == sourceHome && r["version"] == version[len(version)-2] {
+					found++
+				}
+			}
+			if found != 1 {
+				t.Errorf("%s %s: %d rows for the distribution, want 1", name, folder.rel, found)
+			}
+		}
+	}
+}
+
+// TestALongDistributionFolderCanBeNamed: a project_path constraint that names a dists folder
+// longer than devclients.MaxProjectPathLen, as project_path reports it, gives the rows an
+// unconstrained query gives.
+func TestALongDistributionFolderCanBeNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a home this long is past what Windows opens by path")
+	}
+	// The home is short enough to open by its absolute path on macOS, whose limit is 1,024 bytes
+	// with the terminating NUL, and each dists folder in it is longer.
+	const homeLen = devclients.MaxProjectPathLen - 10
+	home := t.TempDir()
+	for homeLen-len(home) > 202 {
+		home = filepath.Join(home, strings.Repeat("a", 200))
+	}
+	home = filepath.Join(home, strings.Repeat("a", homeLen-len(home)-1))
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for folder, distribution := range map[string]string{
+		gradleDistsFolder: "gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh",
+		mavenDistsFolder:  "apache-maven-3.9.6-bin/86516310",
+	} {
+		if err := root.MkdirAll(filepath.Join(folder, distribution), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folder := range []string{gradleDistsFolder, mavenDistsFolder} {
+		path := filepath.Join(home, folder)
+		var want []map[string]string
+		for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+			if r["project_path"] == path {
+				want = append(want, r)
+			}
+		}
+		got := run(t, roster(map[string]string{"alice": home}), onPath(path))
+		if len(listed(want)) != 1 || !slices.EqualFunc(got, want, maps.Equal[map[string]string, map[string]string]) {
+			t.Errorf("%s, %d bytes: named rows %v, want the unconstrained %v", folder, len(path), got, want)
+		}
 	}
 }
 

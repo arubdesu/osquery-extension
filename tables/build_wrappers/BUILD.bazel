@@ -44,6 +44,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":build_wrappers"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",
