@@ -782,7 +782,7 @@ func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file s
 func homeRows(states *homeStates, list func(projectscan.ProjectScope, []parseResult) []row,
 	pathFilter map[string]struct{}) func(scope projectscan.HomeScope) []row {
 	return func(scope projectscan.HomeScope) []row {
-		spellings := namedSpellings(scope.Home, pathFilter)
+		spellings := namedSpellings(scope, pathFilter)
 		if !composerHomeWanted(scope) && len(spellings) == 0 {
 			// No directory a row could be listed under is asked about, so nothing is read and
 			// the budget is not checked, and a read a project's scan kept is dropped.
@@ -947,12 +947,16 @@ func homeProjectRows(scope projectscan.HomeScope, project devclients.Project,
 
 // namedSpellings are the paths of pathFilter that name the Windows Composer home in another letter
 // case, which the scan leaves to homeRows as it folds case there. Elsewhere such a path is a
-// project the scan reads, so there are none.
-func namedSpellings(home string, pathFilter map[string]struct{}) []devclients.Project {
+// project the scan reads, so there are none. One the scan lists no row under, such as one longer than
+// a project path can be, is left out, so it is not read.
+func namedSpellings(scope projectscan.HomeScope, pathFilter map[string]struct{}) []devclients.Project {
 	var spellings []devclients.Project
 	for path := range pathFilter {
-		rel, err := fsscan.ContainProjectPath(home, path, false)
-		if err != nil || filepath.Join(home, rel) != path || rel == windowsComposerDir ||
+		if !scope.Wanted(path) {
+			continue
+		}
+		rel, err := fsscan.ContainProjectPath(scope.Home, path, false)
+		if err != nil || filepath.Join(scope.Home, rel) != path || rel == windowsComposerDir ||
 			samePathKey(rel) != samePathKey(windowsComposerDir) {
 			continue
 		}

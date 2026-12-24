@@ -436,3 +436,26 @@ func TestAnUnreadUndecidedHomeIsReportedAsBoth(t *testing.T) {
 		t.Errorf("project rows %+v", rows)
 	}
 }
+
+// TestAnUnwantedSpellingIsNotRead: a spelling of the Windows Composer home the scan lists no row
+// under, such as one past the project path length, is neither read nor checked against the budget.
+func TestAnUnwantedSpellingIsNotRead(t *testing.T) {
+	saved := samePathKey
+	samePathKey = strings.ToLower
+	t.Cleanup(func() { samePathKey = saved })
+	withSystemXDG(t, false)
+	home := filepath.Join(t.TempDir(), "alice")
+	named := filepath.Join(home, "appdata", "roaming", "composer")
+	composerHomeFiles(t, named)
+	filter := map[string]struct{}{named: {}}
+	for _, wanted := range []bool{false, true} {
+		states, checks := &homeStates{}, 0
+		rows := homeRows(states, projectRows(states, func(string) bool { return false }, false), filter)(
+			projectscan.HomeScope{Home: home, Owner: ownerID(),
+				Wanted:   func(path string) bool { return wanted && path == named },
+				Continue: func() bool { checks++; return true }})
+		if (checks > 0) != wanted || (len(rows) > 0) != wanted {
+			t.Errorf("wanted %v: %d checks, %d rows", wanted, checks, len(rows))
+		}
+	}
+}
