@@ -1479,6 +1479,9 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	case !metaIdentity.info.IsDir():
 		return gone()
 	}
+	if !cont() {
+		return nil, true
+	}
 	// ListDirNamesUnder returns ErrNotRegular only for a path it opened that is not a directory,
 	// such as a conda-meta replaced by a regular file since it was opened for its identity.
 	names, truncated, err := fsscan.ListDirNamesCapped(root, metaRel, maxMetaEntries)

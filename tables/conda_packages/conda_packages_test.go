@@ -337,7 +337,7 @@ func TestAStopLeavesTheEnvironmentIncomplete(t *testing.T) {
 	calls := 0
 	rows, stopped = environmentRows(home, "", fsscan.ClassNone,
 		environment{rel: filepath.Join(".conda", "envs", "many"), abs: env, source: sourceHomeLocation},
-		func() bool { calls++; return calls <= 7 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+		func() bool { calls++; return calls <= 8 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 	if !stopped || len(rows) != 1 || rows[0].ScanComplete {
 		t.Errorf("stopped after one record: rows = %+v, stopped %v, want one incomplete row", rows, stopped)
 	}
@@ -354,7 +354,7 @@ func TestAStopKeepsTheFindingsCollected(t *testing.T) {
 	calls := 0
 	rows, stopped := environmentRows(home, "", fsscan.ClassNone,
 		environment{rel: filepath.Join(".conda", "envs", "e"), abs: env, source: sourceHomeLocation},
-		func() bool { calls++; return calls <= 5 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
+		func() bool { calls++; return calls <= 6 }, &identities{}, &budget{rows: maxRows, bytes: maxOutputBytes})
 	if !stopped || len(rows) != 1 || rows[0].Warning.Code != warnHistoryUndecided {
 		t.Errorf("rows = %+v, stopped %v, want the history finding and the stop", rows, stopped)
 	}

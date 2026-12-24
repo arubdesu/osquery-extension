@@ -2739,6 +2739,34 @@ func TestAStopWithholdsEveryLinkedBy(t *testing.T) {
 	}
 }
 
+// TestAStopBeforeCondaMetaIsListedListsNothing: the budget is checked between the open of
+// conda-meta for its identity, after the fourth check, and its listing, so a stop there gives no
+// finding from a listing, such as the cap on records, which the next stop does.
+func TestAStopBeforeCondaMetaIsListedListsNothing(t *testing.T) {
+	home := t.TempDir()
+	rel := filepath.Join("envs", "e")
+	meta := filepath.Join(home, rel, condaMetaDir)
+	if err := os.MkdirAll(meta, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxRecordsPerEnvironment + 1 {
+		if err := os.WriteFile(filepath.Join(meta, fmt.Sprintf("p%d-1.0-0.json", index)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for stopAt, findings := range map[int]int{5: 0, 6: 1} {
+		calls := 0
+		rows, stopped := environmentRows(home, "", fsscan.ClassNone,
+			environment{rel: rel, abs: filepath.Join(home, rel), source: sourceHomeLocation},
+			func() bool { calls++; return calls < stopAt }, &identities{},
+			&budget{rows: maxRows, bytes: maxOutputBytes})
+		if !stopped || calls != stopAt || len(rows) != findings {
+			t.Errorf("stop at check %d: rows %+v, stopped %v after %d checks, want %d rows and a stop",
+				stopAt, rows, stopped, calls, findings)
+		}
+	}
+}
+
 // TestAStopAfterAProbeIsAStop: the budget is checked again after a directory passed its storage
 // probe and before it is listed, and a stop there lists nothing and is reported as a stop, not as
 // an empty directory.
