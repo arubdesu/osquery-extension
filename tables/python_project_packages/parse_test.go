@@ -2259,6 +2259,52 @@ func TestPoetryConstraintModes(t *testing.T) {
 	}
 }
 
+// TestPoetryEmptyWildcard: `parse_constraint` reads a `.*` on a version with a development release
+// and a pre-release or post-release as an empty range, and fails an assertion when it intersects
+// it with a constraint that covers it, so a dependency or extra with one is unchecked, never
+// malformed. The same wildcard in `python-versions`, one with another operator, and one on a
+// version with only one of those parts are read.
+func TestPoetryEmptyWildcard(t *testing.T) {
+	for constraint, want := range map[string]bool{
+		"==1.0a1.dev0.*": true, "1.0a1.dev0.*": true, "=1.0a1.dev0.*": true, "<>1.0a1.dev0.*": true,
+		"==1.0.post1.dev0.*": true, "==1.0-1.dev1.*": true, "==1.0a1.post1.dev3.*": true,
+		"==1!1.0RC1.DEV2.*": true, "== v1.0_beta2-dev1.*": true, "==1.0a1.dev0+cpu.*": true,
+		"==1.0.r1.dev0.*": true, "==1.0c1.dev0.*": true, "==1.0.preview1.dev0.*": true,
+		"==1.0a1.dev0.*, >=0": true, "==1.0.post1.dev0.*, <2.0": true, "==1.0a1.dev0.*, *": true,
+		">=0,==1.0a1.dev0.*": true, "==1.0a1.dev0.*, >=0 || 3.0": true, "3.0 || ==1.0a1.dev0.*": true,
+		"!=1.0a1.dev0.*": false, ">=1.0a1.dev0.*": false, "<1.0a1.dev0.*": false,
+		"==1.0.dev0.*": false, "==1.0-dev3.*": false, "==v1.0.dev0.*": false, "==1.0a1.*": false,
+		"==1.0.post1.*": false, "==1.0a1.dev0": false, "==1.0.dev0+cpu.*": false,
+		"==1.0+a1.dev0.*": false, "==1.0.*": false, "==1.0a1.dev0 || ==1.0.*": false,
+	} {
+		if ok, unchecked := poetryDependencyVersion(constraint); !ok || unchecked != want {
+			t.Errorf("version %q: %v, %v, want read, unchecked %v", constraint, ok, unchecked, want)
+		}
+		if strings.Contains(constraint, ",") || strings.Contains(constraint, "||") {
+			continue
+		}
+		for _, marker := range []bool{true, false} {
+			budget := int64(poetryEmptinessBudget)
+			ok, unchecked := poetryPythonConstraint(constraint, &budget, marker)
+			if !ok || unchecked != (want && !marker) {
+				t.Errorf("python %q (marker %v): %v, %v, want read, unchecked %v", constraint,
+					marker, ok, unchecked, want && !marker)
+			}
+		}
+	}
+	for name, fields := range map[string]string{
+		"dependency": "[package.dependencies]\nother = \"==1.0a1.dev0.*, >=0\"",
+		"python":     "[package.dependencies]\nother = { version = \">=1.0\", python = \"==1.0a1.dev0.*\" }",
+		"extra":      "[package.extras]\ne = ['other (==1.0a1.dev0.*); python_version >= \"bogus\"']",
+		"legacy":     "[package.extras]\ne = ['other! (==1.0a1.dev0.*, >=0)']",
+	} {
+		result := parsePoetry([]byte(poetryLock("2.0", poetryPackage("demo", "1.0", "files = []", fields))))
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked == 0 {
+			t.Errorf("%s: %+v, want demo listed and unchecked", name, result)
+		}
+	}
+}
+
 // TestPoetryGitSourceURL: a git source's URL in the allowlist is reported, and another, which
 // `PackageSpecification` may refuse or read with another host, is counted as unchecked.
 func TestPoetryGitSourceURL(t *testing.T) {

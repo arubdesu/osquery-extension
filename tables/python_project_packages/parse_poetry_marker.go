@@ -1084,8 +1084,8 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 // poetryPythonConstraint reports whether `Package.python_versions` reads a package's
 // `python-versions`: `parse_marker_version_constraint` reads it (poetryVersionConstraint) and the
 // constraint is not empty, and whether that is unchecked. A branch of one constraint is never
-// empty, as `parse_single_constraint` returns a version or a range and only `intersect` returns an
-// empty constraint. For a branch of several, the bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` on
+// empty, except one poetryEmptyWildcard finds, which `parse_constraint` reads as an empty range, so
+// a constraint with one is unchecked when marker is unset. For a branch of several, the bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` on
 // releases of numbers are compared, and the branch is not empty when they leave a version no `!=`
 // excludes. An ordered bound with a pre, post, dev or local part, such as `<2.0a0`, is compared by
 // its release, which can show only that the branch is not empty. A branch with another kind of
@@ -1100,7 +1100,8 @@ func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, 
 	ok, unchecked = poetryVersionConstraint(constraint, true)
 	// A number of more than maxPythonIntDigits digits is read on Python 3.10 and may be refused
 	// from 3.11 on.
-	unchecked = unchecked || poetryLongNumber(constraint)
+	unchecked = unchecked || poetryLongNumber(constraint) ||
+		(!marker && ok && poetryEmptyWildcard(constraint))
 	if !ok || strings.TrimFunc(constraint, pyIsSpace) == "*" {
 		return ok, unchecked
 	}
@@ -1118,6 +1119,36 @@ func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, 
 	}
 	return undecided, undecided
 }
+
+// poetryEmptyWildcard reports whether a constraint poetryVersionConstraint reads has a part that
+// is a `.*` wildcard, with `==`, `=`, `<>` or no operator, on a version with a development release
+// and a pre-release or post-release, such as `==1.0a1.dev0.*`. `parse_constraint` reads it as an
+// empty range, as `_make_x_constraint_range` gives both its bounds as the version's first
+// development release, and `VersionRange.intersect` fails an assertion when it meets another
+// constraint that covers it, such as `>=0`. `parse_marker_version_constraint` reads it as a range
+// that is not empty.
+func poetryEmptyWildcard(constraint string) bool {
+	if !strings.Contains(constraint, ".*") {
+		return false
+	}
+	for rest, more := strings.TrimFunc(constraint, pyIsSpace), true; more; {
+		var or string
+		or, rest, more = poetryCutOr(rest)
+		or = strings.TrimRightFunc(strings.TrimRight(or, ","), pyIsSpace)
+		for part := range poetryAndParts(or) {
+			if poetryEmptyWildcardRe.MatchString(part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// poetryEmptyWildcardRe is a part poetryEmptyWildcard finds, one poetrySingleVersion has read: after
+// the release, a letter or a `-` and a digit, as a pre-release or post-release starts with, then
+// `dev`, a local label or none, and `.*`.
+var poetryEmptyWildcardRe = regexp.MustCompile(`(?i)^(?:<>|==?)?[` + pySpace + `]*v?[0-9!.]+` +
+	`(?:-[0-9]|[._-]?[abcpr])[^+]*dev[^+]*(?:\+.*)?\.\*\n?$`)
 
 // The answers poetryBranchEmpty gives.
 const (

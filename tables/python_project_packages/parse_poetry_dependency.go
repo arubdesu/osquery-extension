@@ -103,11 +103,12 @@ func poetryDependency(value any, forms map[string]uint8, budget *int64) (ok, unc
 }
 
 // poetryDependencyVersion reports whether `parse_constraint` reads a dependency's version
-// constraint, as poetryVersionConstraint describes, and whether that depends on the Python that
-// runs Poetry, which may refuse a number of more than maxPythonIntDigits digits from Python 3.11 on.
+// constraint, as poetryVersionConstraint describes, and whether that is unchecked: it depends on the
+// Python that runs Poetry, which may refuse a number of more than maxPythonIntDigits digits from
+// Python 3.11 on, or it has a wildcard Poetry may fail on (poetryEmptyWildcard).
 func poetryDependencyVersion(constraint string) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
-	return ok, unchecked || poetryLongNumber(constraint)
+	return ok, unchecked || poetryLongNumber(constraint) || (ok && poetryEmptyWildcard(constraint))
 }
 
 // poetryDependencyTable is poetryDependency for a table. `extras` is iterated and each item
