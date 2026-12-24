@@ -68,9 +68,9 @@ func stableShortHash(kind byte, canonicalURL string) string {
 }
 
 // TestAPackageOfTwoSourcesHasNoVerdict: a crates.io record that is, or may be, one package with
-// another record leaves which directory Cargo extracts it into undecided, whatever the records'
-// order, and one beside a record of another package keeps its verdict. With no .cargo nothing is
-// counted.
+// another record has its verdict withheld, whatever the records' order, though Cargo extracts both
+// into one directory, and one beside a record of another package keeps its verdict. With no .cargo
+// nothing is counted.
 func TestAPackageOfTwoSourcesHasNoVerdict(t *testing.T) {
 	home := t.TempDir()
 	extracted(t, home, 0, "demo", "1.0.0", cargoOKContent, map[string]string{

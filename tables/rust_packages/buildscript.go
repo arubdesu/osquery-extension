@@ -127,8 +127,10 @@ func readBuildManifests(scope projectscan.ProjectScope, lock *parseResult) {
 			withhold(entry)
 			continue
 		}
-		// Which of the package's sources Cargo extracts it from is not established, and one other
-		// than crates.io's as Cargo writes it has a directory of its own.
+		// Cargo extracts records that are one package into one directory, as short_name (through
+		// `impl Hash for SourceId`) and SourceConfigMap::load both use the source's kind and
+		// canonical URL. The value is withheld anyway: Cargo writes one record for each package,
+		// so only an edited file has several, and a record that was not read may be another.
 		if entry.sourceUndecided {
 			withhold(entry)
 			continue
