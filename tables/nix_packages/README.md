@@ -8,7 +8,7 @@ Core osquery has no Nix reader. The table is registered on macOS and Linux only,
 
 - A `profile` row records what the manifest of the profile's current generation lists. A package `nix-env` installed is not listed, because that profile's manifest is a Nix expression (see [Sources](#sources)).
 - A `generation` row records which store path a profile's current generation link names. It does not say what that store path contains. The store database does, through osquery's automatic table construction (see [What the store database adds](#what-the-store-database-adds)).
-- A `lockfile` row records what a `flake.lock` pins. `nix develop`, `nix run` and `nix build` fetch and evaluate these inputs on the developer's computer, and a dev shell's `shellHook` runs in the user's shell. A row is a candidate to confirm with Nix in that project, not proof that a build used the input.
+- A `lockfile` row records what a `flake.lock` pins. `nix develop`, `nix run` and `nix build` fetch and evaluate these inputs on the developer's computer, and a dev shell's `shellHook` runs in the user's shell. A row is not proof that a build used the input. To confirm a match, read the input's entry in that `flake.lock`, and do not run a Nix command in the project, which evaluates the project's `flake.nix`.
 
 ## Sources
 
