@@ -36,61 +36,67 @@ import (
 // package or input, the profile and element it is in, what the manifest or lock records for it
 // and where it is fetched from, the kind of record and the file it comes from, the project and
 // user it was found for, the NAR hash the lock records, and whether the listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func NixPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The package name and version from a store path's name, as `nix profile list` derives
 		// them, on profile rows. A generation row's name is the profile's. A lockfile row's name
 		// is the input's, and its version is empty.
-		table.TextColumn("name"),
-		table.TextColumn("version"),
+		table.TextColumn("name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// The profile a profile or generation row belongs to, as its link in the profiles
 		// directory is named.
-		table.TextColumn("profile"),
+		table.TextColumn("profile", table.OptimizedColumn()),
 		// The element's key in a version 3 manifest.
-		table.TextColumn("element_name"),
+		table.TextColumn("element_name", table.OptimizedColumn()),
 		// The element's attrPath on a profile row, and the input's path from the root, its names
 		// joined by `/`, on a lockfile row.
-		table.TextColumn("attr_path"),
-		table.TextColumn("store_path"),
+		table.TextColumn("attr_path", table.OptimizedColumn()),
+		table.TextColumn("store_path", table.OptimizedColumn()),
 		// Whether the element's files are linked into the profile, and its priority, on profile
 		// rows.
-		table.IntegerColumn("active"),
-		table.IntegerColumn("priority"),
+		table.IntegerColumn("active", table.OptimizedColumn()),
+		table.IntegerColumn("priority", table.OptimizedColumn()),
 		// The current generation's number, and 1 for the profile the account's user profile link
 		// names, on generation rows.
-		table.BigIntColumn("generation"),
-		table.IntegerColumn("default_profile"),
+		table.BigIntColumn("generation", table.OptimizedColumn()),
+		table.IntegerColumn("default_profile", table.OptimizedColumn()),
 		// The fetcher type of the flake an element or input comes from, the host it is fetched
 		// from (never the URL), owner/repo on a forge, and what the lock records.
-		table.TextColumn("input_type"),
-		table.TextColumn("source_host"),
-		table.TextColumn("repo"),
-		table.TextColumn("rev"),
-		table.TextColumn("ref"),
-		table.BigIntColumn("last_modified"),
+		table.TextColumn("input_type", table.OptimizedColumn()),
+		table.TextColumn("source_host", table.OptimizedColumn()),
+		table.TextColumn("repo", table.OptimizedColumn()),
+		table.TextColumn("rev", table.OptimizedColumn()),
+		table.TextColumn("ref", table.OptimizedColumn()),
+		table.BigIntColumn("last_modified", table.OptimizedColumn()),
 		// direct for an input the root names, indirect otherwise, and 0 for an input with
 		// `flake = false`, on lockfile rows.
-		table.TextColumn("relationship"),
-		table.IntegerColumn("is_flake"),
+		table.TextColumn("relationship", table.OptimizedColumn()),
+		table.IntegerColumn("is_flake", table.OptimizedColumn()),
 		// profile, generation or lockfile.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// flake.lock or manifest.json, and the version it declares.
-		table.TextColumn("source_file"),
-		table.IntegerColumn("format_version"),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		table.IntegerColumn("format_version", table.OptimizedColumn()),
 		// The project on a lockfile row and the profiles directory on a profile or generation
 		// row.
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works,
-		// and is not indexed, as in js_packages.
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
+		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// The narHash the lock records for the flake an element or input comes from.
-		table.TextColumn("nar_hash"),
+		table.TextColumn("nar_hash", table.OptimizedColumn()),
 		// 1 when the row's own file, or its own links, were read in full with nothing left out.
 		// 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
