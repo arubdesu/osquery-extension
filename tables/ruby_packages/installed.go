@@ -68,9 +68,12 @@ const (
 	// maxGemspecSize bounds the read of one gem specification. RubyGems writes the cached form,
 	// without the file lists, a few kilobytes.
 	maxGemspecSize = 1 << 20
-	// maxGemDirEntries bounds the entries read in a directory listed to find gem directories,
-	// such as a version manager's versions.
+	// maxGemDirEntries bounds the directories followed from one listing made to find gem
+	// directories, such as a version manager's versions.
 	maxGemDirEntries = 256
+	// maxListedEntries bounds the entries read in such a listing, before their names are checked:
+	// Homebrew's Cellar has a directory for every installed formula, and Ruby's are a few of them.
+	maxListedEntries = 4096
 	// maxExtensionDirs bounds the platform directories listed in extensions, the API version
 	// directories listed in each, and the API version directories of a gem directory in all, so
 	// a gem's build marker is looked for in at most that many places.
@@ -331,7 +334,7 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 	if halted || !read {
 		return nil, findings, halted
 	}
-	names, linkNames, truncated, err := listEntries(reader.base, rel, maxGemDirEntries)
+	names, linkNames, truncated, err := listEntries(reader.base, rel, maxListedEntries)
 	if err != nil {
 		if fsscan.ClassifyError(err) == fsscan.ClassNotRegular {
 			// A regular file where a directory is looked for holds no gem directory.
@@ -351,14 +354,16 @@ func gemDirs(reader gemReader, rel string, steps []step) (dirs []string, finding
 		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnGemDirLinkRefused,
 			Count: links}})
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return !steps[0].keep(name) })
+	limit := int64(maxListedEntries)
+	if len(names) > maxGemDirEntries {
+		names, truncated, limit = names[:maxGemDirEntries], true, maxGemDirEntries
+	}
 	if truncated {
 		findings = append(findings, dirFinding{rel, projectscan.Warning{Code: warnEntriesTruncated,
-			Limit: maxGemDirEntries}})
+			Limit: limit}})
 	}
 	for _, name := range names {
-		if !steps[0].keep(name) {
-			continue
-		}
 		found, more, halted := gemDirs(reader, filepath.Join(rel, name), steps[1:])
 		dirs, findings = append(dirs, found...), append(findings, more...)
 		if halted {

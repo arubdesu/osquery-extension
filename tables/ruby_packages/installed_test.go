@@ -409,7 +409,7 @@ func TestAFindingAboutADirectoryTwoRootsListIsOneRow(t *testing.T) {
 	}
 	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
 	base := systemTempDir(t)
-	for index := range maxGemDirEntries + 1 {
+	for index := range maxListedEntries + 1 {
 		if err := os.Mkdir(filepath.Join(base, fmt.Sprintf("folder%d", index)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -426,6 +426,68 @@ func TestAFindingAboutADirectoryTwoRootsListIsOneRow(t *testing.T) {
 	rows := systemRows(context.Background(), time.Now().Add(time.Minute), collectCaps)
 	if len(rows) != 1 || rows[0].Entry.GemDir != base || rows[0].Warning.Code != warnEntriesTruncated {
 		t.Errorf("rows = %+v, want one entries_truncated row about %s", rows, base)
+	}
+}
+
+// TestManyOtherFoldersDoNotHideRubys: Homebrew's Cellar has a folder for every formula, and other
+// listed folders have more than Ruby's too, so more than 256 of others' neither hide Ruby's nor give
+// a warning.
+func TestManyOtherFoldersDoNotHideRubys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	for _, testCase := range []struct {
+		platform, base string
+		below          []string
+	}{
+		{"darwin", "/opt/homebrew/Cellar", []string{"ruby/3.4.1/lib/ruby/gems/3.4.0", "ruby@3.3/3.3.6/lib/ruby/gems/3.3.0"}},
+		{"darwin", "/usr/local/Cellar", []string{"ruby/3.4.1/lib/ruby/gems/3.4.0"}},
+		{"linux", "/home/linuxbrew/.linuxbrew/Cellar", []string{"ruby/3.4.1/lib/ruby/gems/3.4.0"}},
+		{"linux", "/usr/local/share", []string{"ruby3.4-gems", "ruby4.0/gems/ruby4.0"}},
+		{"linux", "/opt/rh", []string{"rh-ruby30/root/usr/share/gems"}},
+	} {
+		base := systemTempDir(t)
+		for index := range 300 {
+			if err := os.Mkdir(filepath.Join(base, fmt.Sprintf("aaa%03d", index)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var want []string
+		for _, below := range testCase.below {
+			gemDir := filepath.Join(base, filepath.FromSlash(below))
+			installGem(t, gemDir, "rack", "3.0.0", "ruby", false, false)
+			want = append(want, "rack@3.0.0 specifications "+gemDir+" ")
+		}
+		var roots []systemRoot
+		for _, root := range systemRootsOn(testCase.platform) {
+			if root.base == testCase.base {
+				roots = append(roots, systemRoot{base, root.steps})
+			}
+		}
+		systemRoots = func() []systemRoot { return roots }
+		rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+		got := installedRows(rows)
+		slices.Sort(got)
+		if !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+			t.Errorf("%s: installed = %v, warnings %q, want %v", testCase.base, got, warnings(rows), want)
+		}
+	}
+}
+
+// TestTheFoldersFollowedFromOneListingAreCapped: past 256 folders a listing keeps, the later ones
+// are not followed, and one row says so.
+func TestTheFoldersFollowedFromOneListingAreCapped(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	versions := filepath.Join(home, ".rbenv", "versions")
+	for index := range maxGemDirEntries + 1 {
+		installGem(t, filepath.Join(versions, fmt.Sprintf("3.4.%03d", index), "lib", "ruby", "gems", "3.4.0"),
+			"rack", "3.0.0", "ruby", false, false)
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := warnings(rows); len(installedRows(rows)) != maxGemDirEntries || len(got) != 1 ||
+		!strings.Contains(got[0], "limit=256") {
+		t.Errorf("%d gems, warnings %q, want %d and one with limit=256", len(installedRows(rows)), got, maxGemDirEntries)
 	}
 }
 
