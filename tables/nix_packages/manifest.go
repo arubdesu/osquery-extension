@@ -507,7 +507,8 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 		queryKind = typePath
 	case hasScheme && (scheme == typeGit || strings.HasPrefix(scheme, "git+")):
 		put("type", typeGit)
-		put("url", strings.TrimPrefix(body, "git+"))
+		// parseLocation drops the one `git+` Nix drops, so a second one stays and is not modeled.
+		put("url", body)
 		queryKind = typeGit
 	case !locked && (!hasScheme || scheme == "flake"):
 		if !hasScheme {
