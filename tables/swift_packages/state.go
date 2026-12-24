@@ -39,6 +39,11 @@ const (
 var artifactTypes = map[string]bool{"executable": true, "staticLibrary": true, "swiftSDK": true,
 	"experimentalWindowsDLL": true, "crossCompilationDestination": true}
 
+// artifactKindCases are the cases of a version 7 artifact's kind (V7.Artifact.Kind in
+// Workspace+State.swift), the keys its object form can have.
+var artifactKindCases = map[string]bool{"xcframework": true, "artifactsArchive": true,
+	"typedArtifactsArchive": true, "unknown": true}
+
 // parseState reads a workspace-state.json.
 func parseState(data []byte) parseResult {
 	if err := checkDocument(data); err != nil {
@@ -631,8 +636,11 @@ func readKindName(members object, target *entry) error {
 // form, so 6.2 and later discard a file 6.1 wrote at the next resolve, and no SwiftPM reads a file
 // with both, which parseState refuses. The object has one key naming the case: {"xcframework":{}},
 // {"artifactsArchive":{}}, {"unknown":{}}, or {"typedArtifactsArchive":{"_0":[types]}}. The decoder
-// refuses an object with no key naming a case, or more than one, and ignores a key naming none. This
-// table reads the object with exactly one key, which names a case. Types are not reported, and are
+// counts only the keys that name a case (KeyedContainer.allKeys in
+// Sources/FoundationEssentials/JSON/JSONDecoder.swift in swift-foundation at swift-6.4.4-RELEASE) and
+// refuses an object with none or more than one (lib/Sema/DerivedConformance/DerivedConformanceCodable.cpp
+// in swift at the same tag), so such a file is malformed. It reads a case beside a key that names
+// none, a form SwiftPM does not write, and this table does not. Types are not reported, and are
 // counted, when there are more than maxArtifactTypes or one is not ASCII.
 func readKindV7(members object, target *entry, result *parseResult) error {
 	if raw := members["kind"]; len(raw) > 0 && raw[0] == '"' {
@@ -644,7 +652,16 @@ func readKindV7(members object, target *entry, result *parseResult) error {
 		return err
 	}
 	result.objectKinds = true
-	if len(kind) != 1 {
+	cases := 0
+	for name := range kind {
+		if artifactKindCases[name] {
+			cases++
+		}
+	}
+	switch {
+	case cases != 1:
+		return errMalformed
+	case len(kind) != 1:
 		return errUnsupported
 	}
 	for name, raw := range kind {
@@ -686,8 +703,6 @@ func readKindV7(members object, target *entry, result *parseResult) error {
 				break
 			}
 			target.ArtifactTypes = strings.Join(types, ",")
-		default:
-			return errUnsupported
 		}
 	}
 	return nil

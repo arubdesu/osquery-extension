@@ -479,7 +479,7 @@ func TestStateVersions(t *testing.T) {
 			strings.Replace(art, "%s", `,"kind":"zip"`, 1) + `],"dependencies":[]},"version":6}`, "",
 			parseResult{Malformed: true}},
 		"version 7 with two kinds": {stateV7(nil, []string{strings.Replace(art, "%s",
-			`,"kind":{"xcframework":{},"unknown":{}}`, 1)}), "", parseResult{FormUnsupported: true}},
+			`,"kind":{"xcframework":{},"unknown":{}}`, 1)}), "", parseResult{Malformed: true}},
 		"version 7 with prebuilts": {`{"object":{"artifacts":[],"dependencies":[],` +
 			`"prebuilts":[` + prebuilt + `,` + strings.Replace(prebuilt, `"SwiftSyntax"`, `"SwiftParser"`, 1) +
 			`]},"version":7}`, "", parseResult{Dropped: 2}},
@@ -822,6 +822,19 @@ func TestStateRefused(t *testing.T) {
 			artifact("a", "T", `{"type":"local"}`, "/x/T.xcframework", `"xcframework"`),
 			artifact("b", "U", `{"type":"local"}`, "/y/U.xcframework", `{"xcframework":{}}`)}),
 			parseResult{Malformed: true}},
+		"an artifact kind with two cases": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
+			"/x/T.xcframework", `{"xcframework":{},"unknown":{}}`)}), parseResult{Malformed: true}},
+		"an artifact kind with no case": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
+			"/x/T.xcframework", `{}`)}), parseResult{Malformed: true}},
+		"an artifact kind with an unknown case": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
+			"/x/T.xcframework", `{"macro":{}}`)}), parseResult{Malformed: true}},
+		"an artifact kind with a case and an unknown key": {stateV7(nil, []string{artifact("a", "T",
+			`{"type":"local"}`, "/x/T.xcframework", `{"xcframework":{},"macro":{}}`)}),
+			parseResult{FormUnsupported: true}},
+		// Foundation keeps the first of a repeated key, so SwiftPM reads this one.
+		"an artifact kind with one case twice": {stateV7(nil, []string{artifact("a", "T",
+			`{"type":"local"}`, "/x/T.xcframework", `{"xcframework":{},"xcframework":{}}`)}),
+			parseResult{FormUnsupported: true}},
 		"a relative artifact path": {stateV7(nil, []string{artifact("a", "T", `{"type":"local"}`,
 			"T.xcframework", `{"xcframework":{}}`)}), parseResult{Malformed: true}},
 	} {
