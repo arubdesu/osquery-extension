@@ -303,6 +303,32 @@ func TestParseGradle(t *testing.T) {
 	}
 }
 
+// TestGradleDeprecatedURLSettings: wrappers from Gradle 1.0 to 2.14.1 build the URL from four
+// settings when distributionUrl is not set, and later ones throw, so a file with all four is
+// undecided, and one that misses any, or that every wrapper refuses for its base, is refused.
+func TestGradleDeprecatedURLSettings(t *testing.T) {
+	parts := "urlRoot=http\\://corp.example.com/gradle\ndistributionName=gradle\n" +
+		"distributionVersion=0.9\ndistributionClassifier=bin\n"
+	for name, testCase := range map[string]struct {
+		data string
+		want warnCode
+	}{
+		"all four":      {parts, warnPropertiesUndecided},
+		"three":         {strings.Replace(parts, "distributionClassifier=bin\n", "", 1), warnPropertiesRefused},
+		"unknown base":  {parts + "distributionBase=HOME\n", warnPropertiesRefused},
+		"NUL in a path": {parts + "zipStorePath=a\\u0000\n", warnPropertiesRefused},
+	} {
+		parsedFile := parseGradle([]byte(testCase.data))
+		if !parsedFile.Unusable || len(parsedFile.Findings) != 1 || parsedFile.Findings[0].Code != testCase.want {
+			t.Errorf("%s: got %+v, want %s", name, parsedFile, testCase.want)
+		}
+	}
+	parsedFile := parseGradle([]byte(parts + "distributionUrl=https://corp.example.com/gradle-8.5-bin.zip\n"))
+	if parsedFile.Unusable || parsedFile.Value.entry.Version != "8.5" {
+		t.Errorf("beside distributionUrl: got %+v, want version 8.5", parsedFile)
+	}
+}
+
 // TestGradleNumberSettings: Gradle 7.6 and later read networkTimeout, and 9.5 and later retries
 // and retryBackOffMs, with Integer.parseInt and refuse the file when it throws, and earlier
 // wrappers ignore them, so a value parseInt may refuse makes the file undecided.

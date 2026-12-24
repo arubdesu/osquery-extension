@@ -41,7 +41,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"distributionUrl, with distribution_url_credential read from the scripts' URLs",
 	warnPropertiesUndecided: "the Java releases a wrapper can run on read this properties file " +
 		"differently, or it sets a Gradle networkTimeout, retries or retryBackOffMs that is not a " +
-		"number, which later Gradle wrappers refuse and earlier ones ignore, or a " +
+		"number, which later Gradle wrappers refuse and earlier ones ignore, or it is a Gradle file " +
+		"with no distributionUrl that sets the urlRoot, distributionName, distributionVersion and " +
+		"distributionClassifier only wrappers before Gradle 3.0 read, or it sets a " +
 		"distributionPath or zipStorePath with a character other than the ASCII letters, digits, " +
 		"spaces, dots, underscores, hyphens and slashes that every system accepts, so its URL and " +
 		"checksum values are not reported, and it is listed only when it is a Maven file in which " +

@@ -28,6 +28,10 @@ const (
 	keyZipStorePath       = "zipStorePath"
 	keyDistributionBase   = "distributionBase"
 	keyZipStoreBase       = "zipStoreBase"
+	keyURLRoot            = "urlRoot"
+	keyDistributionName   = "distributionName"
+	keyDistributionVer    = "distributionVersion"
+	keyDistributionClass  = "distributionClassifier"
 )
 
 // The distributionBase and zipStoreBase values PathAssembler.getBaseDir accepts, compared as
@@ -45,10 +49,16 @@ const (
 // ignore them.
 var gradleNumberKeys = []string{keyNetworkTimeout, keyRetries, keyRetryBackOff}
 
+// gradleURLParts are the settings Gradle wrappers up to 2.14.1 build the URL from when
+// distributionUrl is not set (readDistroUrlDeprecatedWay in WrapperExecutor at v1.0 to v2.14.1).
+// From v3.0.0 the wrapper throws instead.
+var gradleURLParts = []string{keyURLRoot, keyDistributionName, keyDistributionVer, keyDistributionClass}
+
 var (
 	gradleKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyValidateURL: {}, keyNetworkTimeout: {}, keyRetries: {}, keyRetryBackOff: {},
-		keyDistributionBase: {}, keyZipStoreBase: {}, keyDistributionPath: {}, keyZipStorePath: {}}
+		keyDistributionBase: {}, keyZipStoreBase: {}, keyDistributionPath: {}, keyZipStorePath: {},
+		keyURLRoot: {}, keyDistributionName: {}, keyDistributionVer: {}, keyDistributionClass: {}}
 	mavenKeys = map[string]struct{}{keyDistributionURL: {}, keyDistributionSHA256: {},
 		keyWrapperSHA256: {}, keyWrapperVersion: {}, keyDistributionPath: {}, keyZipStorePath: {},
 		keyDistributionBase: {}, keyZipStoreBase: {}}
@@ -228,8 +238,9 @@ func refusedOrUndecided(status propertiesStatus) projectscan.Parsed[parsed] {
 }
 
 // parseGradle reads gradle-wrapper.properties as WrapperExecutor does at Gradle v9.9.4. A file
-// without distributionUrl is refused, as readDistroUrl throws, and so is one with a base that
-// baseRefused reports, which every wrapper release throws on. distributionPath and zipStorePath
+// without distributionUrl is refused, as readDistroUrl throws, unless it sets all of
+// gradleURLParts, which is undecided, as earlier wrappers read the URL from those. One with a base
+// that baseRefused reports is refused, as every wrapper release throws on it. distributionPath and zipStorePath
 // are read as pathsStatus reads them. A file with a number setting that
 // Integer.parseInt may refuse is undecided, as the wrapper releases that read the setting throw
 // and the earlier ones ignore it. The number accepted is an optional sign and ASCII digits within
@@ -241,11 +252,15 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 		return refusedOrUndecided(status)
 	}
 	rawURL, hasURL := values[keyDistributionURL]
-	if !hasURL || baseRefused(values, baseGradleHome) {
+	deprecated := !hasURL && setsAll(values, gradleURLParts)
+	if !hasURL && !deprecated || baseRefused(values, baseGradleHome) {
 		return refusedOrUndecided(propertiesRefused)
 	}
-	// A path every wrapper refuses refuses the file whatever the number settings are.
+	// A path every wrapper refuses refuses the file whatever the other settings are.
 	status = pathsStatus(values)
+	if deprecated && status == propertiesRead {
+		status = propertiesUndecided
+	}
 	for _, key := range gradleNumberKeys {
 		if setting, set := values[key]; set && status == propertiesRead {
 			if _, err := strconv.ParseInt(setting, 10, 32); err != nil {
@@ -292,6 +307,16 @@ func parseGradle(data []byte) projectscan.Parsed[parsed] {
 	}
 	return projectscan.Parsed[parsed]{Value: parsed{entry: entry, present: true},
 		Findings: append(droppedFinding(dropped), findings...)}
+}
+
+// setsAll reports whether values has every one of keys, with any value.
+func setsAll(values map[string]string, keys []string) bool {
+	for _, key := range keys {
+		if _, set := values[key]; !set {
+			return false
+		}
+	}
+	return true
 }
 
 // readDistributionName sets the entry's distribution name when the URL was read and the name can
