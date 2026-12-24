@@ -44,7 +44,8 @@ import (
 // the file it comes from, whether it runs at build, what identifies the downloaded file, the
 // project and user it was found for, and whether the listing is complete.
 //
-// The scan narrows by project_path, user, group_id and artifact_id, so they have IndexColumn.
+// The scan narrows by project_path, user, group_id and artifact_id, so they have IndexColumn, and
+// group_id and artifact_id have OptimizedColumn too, so a list of packages is one scan.
 // OptimizedColumn alone keeps osquery from indexing every other column, as
 // --extensions_default_index does one with no options: an index on a column the scan does not
 // narrow by costs one full scan per value in an IN list.
@@ -52,12 +53,15 @@ func JavaPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The module's group and name, as the lock file or the cache folders write them. A
 		// group_id or artifact_id constraint narrows the cache listing to the folders it names
-		// and labels the diagnostic rows with a value it names (see generate). Not
-		// OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it rescans
-		// the table (osquery#9230), so the diagnostic rows would have no label and SQLite would
-		// drop them.
-		table.TextColumn("group_id", table.IndexColumn()),
-		table.TextColumn("artifact_id", table.IndexColumn()),
+		// and labels the diagnostic rows with a value it names (see generate).
+		// These two alone have both options, since a query for a long list of packages is the
+		// likely one: OptimizedColumn passes a whole IN list to one scan, where IndexColumn alone
+		// is one scan and one copy of the diagnostic rows for each value. The cost is on osquery
+		// 5.14 through 5.24.0, which drops the list when it rescans the table (osquery#9230). The
+		// diagnostic rows then have no label and SQLite drops them, and the README gives the form
+		// of the query that keeps them.
+		table.TextColumn("group_id", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("artifact_id", table.IndexColumn(), table.OptimizedColumn()),
 		// The exact version the lock file pins or the cache folder names.
 		table.TextColumn("version", table.OptimizedColumn()),
 		// On a lock file row: the lock IDs the entry is locked for, which are configuration
@@ -80,8 +84,8 @@ func JavaPackagesColumns() []table.ColumnDefinition {
 		// leading zeros Gradle removes restored. Empty on a lock file row.
 		table.TextColumn("file_name", table.OptimizedColumn()),
 		table.TextColumn("file_sha1", table.OptimizedColumn()),
-		// Not OptimizedColumn, for the same reason: rows about an account or a path the query names
-		// would be missing.
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
 		table.TextColumn("project_path", table.IndexColumn()),
 		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
@@ -113,9 +117,9 @@ func JavaPackagesGenerate(ctx context.Context, queryContext table.QueryContext,
 // and artifact_id are empty, is returned once with the group and module that namedCoordinates
 // chooses, which every term osquery passes keeps, and the query still shows why its answer may be
 // short. When no value is certain to pass every term, the column stays empty, and it is empty
-// on every diagnostic row of a query without either constraint. One copy in each scan, not one
-// for each named pair, keeps the rows returned within the scan's caps. osquery runs one scan for
-// each value of an IN list, so a query with a list gets a copy for each value.
+// on every diagnostic row of a query without either constraint. One copy, not one
+// for each named pair, keeps the rows returned within the scan's caps whatever the number of
+// values the query names.
 func generate(ctx context.Context, queryContext table.QueryContext,
 	clienter utils.OsqueryClienter) ([]map[string]string, error) {
 	userFilter, pathFilter := projectscan.Filters(queryContext)
@@ -206,12 +210,10 @@ func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 // gives an empty list, and the cache is not listed. A value that only the credential check
 // refuses is in the list, as NOCASE can match it to a folder whose name passes.
 //
-// osquery passes each = term on the column, and a value of an IN list, to the table as one
+// osquery passes each = term on the column, and each value of an IN list, to the table as one
 // equality constraint, without the term it came from or the collation that compares it
-// (xBestIndex and xFilter in osquery/sql/virtual_table.cpp at 5.24.1). It passes one value of
-// each list in each scan, as the columns are not OptimizedColumn, and the rules below hold for a
-// whole list too. The label is a value that every term keeps whenever a row can pass them all,
-// under BINARY, NOCASE or RTRIM:
+// (xBestIndex and xFilter in osquery/sql/virtual_table.cpp at 5.24.1). The label is a value that
+// every term keeps whenever a row can pass them all, under BINARY, NOCASE or RTRIM:
 //
 //   - A term keeps a row only when it names a value of the row's group, the values foldName makes
 //     equal to the row's, so there are at most as many terms as values named in that group.
