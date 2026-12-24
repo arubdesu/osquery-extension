@@ -1293,3 +1293,52 @@ func TestBazeliskrcProbeWithoutVersion(t *testing.T) {
 		t.Errorf("version %q, result = %+v", entry.Version, result)
 	}
 }
+
+// TestBazeliskBinariesStoredElsewhere: a downloads/sha256 folder on a network filesystem the home
+// is not on is probed once and no binary in it is opened, so installed is NULL on each row. One that
+// cannot be probed gives the same rows, with its own finding.
+func TestBazeliskBinariesStoredElsewhere(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	content := filepath.Join(filepath.Dir(filepath.FromSlash(folder)), "sha256")
+	binary := "bazel"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	first, second := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	for name, test := range map[string]struct {
+		failure error
+		code    warnCode
+	}{
+		"network":  {fsscan.ErrNetworkFilesystem, warnDistsElsewhere},
+		"unprobed": {fs.ErrPermission, projectscan.WarnSourceUnreadable},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		homeLayout(t, home, map[string]string{
+			folder + "/bazelbuild/bazel-7.4.1-" + runtime.GOOS + "-arm64": first,
+			folder + "/bazelbuild/bazel-8.0.0-" + runtime.GOOS + "-arm64": second,
+			filepath.ToSlash(content) + "/" + first + "/bin/" + binary:    "binary",
+			filepath.ToSlash(content) + "/" + second + "/bin/" + binary:   "binary",
+		})
+		probes := 0
+		saved := seams
+		seams = projectscan.DefaultSeams()
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == content {
+				probes++
+				return test.failure
+			}
+			return saved.ProbeProject(base, rel)
+		}
+		rows, warned := bazelRows(t, home)
+		seams = saved
+		if len(rows) != 2 || probes != 1 || !strings.Contains(warned, warnSentences[test.code]) ||
+			!strings.Contains(warned, warnSentences[warnInstallUndecided]+" [count=2]") {
+			t.Errorf("%s: %d probes, rows = %v, warnings = %s", name, probes, rows, warned)
+		}
+		for _, r := range rows {
+			if r["installed"] != "" || r["scan_complete"] != "0" || r["distribution_hash"] == "" {
+				t.Errorf("%s: row = %v", name, r)
+			}
+		}
+	}
+}

@@ -165,6 +165,9 @@ type folderScan struct {
 	unsure      int
 	differ      int
 	stopped     bool
+	// contentProbed is set once Bazelisk's folder of binaries was probed, and contentElsewhere when
+	// that found it stored elsewhere or failed, so that no binary in it is opened.
+	contentProbed, contentElsewhere bool
 }
 
 // folderRowsFor reads one folder and reports whether a stop ended it.

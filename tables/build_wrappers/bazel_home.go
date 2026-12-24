@@ -185,9 +185,10 @@ func bazeliskTempFile(name string) bool {
 // mapping file contains a SHA-256 in the form Bazelisk writes and the binary it names is a regular
 // file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
 // the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
-// file, or the content is in another form, and for a Windows mapping outside Windows or the
-// other way, whose binary has another name. distribution_type is nojdk when the mapping file's name
-// says so, except for a commit under bazelbuild, counted in values_dropped.
+// file, or the content is in another form, when the folder of binaries is stored elsewhere or
+// cannot be probed, and for a Windows mapping outside Windows or the other way, whose binary has
+// another name. distribution_type is nojdk when the mapping file's name says so, except for a commit
+// under bazelbuild, counted in values_dropped.
 func (scan *folderScan) inspectMapping(cacheRoot, originRel, origin, name string) {
 	match := bazeliskMappingRe.FindStringSubmatch(name)
 	if match == nil {
@@ -251,12 +252,26 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, origin, name string
 		partial = true
 	default:
 		entry.Hash = string(data)
+		// The folder of binaries is probed once, before the first is opened, as each origin directory
+		// is before it is listed.
+		content := filepath.Join(cacheRoot, "downloads", "sha256")
 		binary := "bazel"
 		if bazelGOOS == "windows" {
 			binary += ".exe"
 		}
-		mode, found, undecided := scan.probeEntry(
-			filepath.Join(cacheRoot, "downloads", "sha256", entry.Hash, "bin", binary))
+		if !scan.contentProbed {
+			if scan.stopped = !scan.scope.Continue(); scan.stopped {
+				return
+			}
+			scan.contentElsewhere = scan.elsewhere(content)
+			scan.contentProbed = true
+		}
+		if scan.contentElsewhere {
+			scan.unsure++
+			partial = true
+			break
+		}
+		mode, found, undecided := scan.probeEntry(filepath.Join(content, entry.Hash, "bin", binary))
 		if scan.stopped {
 			return
 		}
