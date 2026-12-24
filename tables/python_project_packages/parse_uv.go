@@ -1190,30 +1190,53 @@ func uvExcludeNewerOverrides(options map[string]any) bool {
 }
 
 // uvOptionsUnchecked reports whether `[options]` has a field this table does not check:
-// `minimum-libc-version` and `exclude-newer-span`, an `exclude-newer` that is not a string in the
-// timestamp form uv writes (uvArtifactMetadata), and an `exclude-newer-package` value that is
-// neither `false` nor such a string, as `ExcludeNewerValue` also reads dates, spans and tables.
+// `minimum-libc-version`, an `exclude-newer` that is not a string in the timestamp form uv writes
+// (uvTimestamp), an `exclude-newer-span` that is not one in the duration form uv writes
+// (uvWrittenSpan), and an `exclude-newer-package` value that is not `false`, such a timestamp or
+// the table uv writes for a duration, `{ timestamp = "...", span = "..." }` with both in those
+// forms, as `ExcludeNewerValue` also reads dates, other durations and a table with no span. The
+// options say which releases a new resolution may pick and change nothing in the packages the file
+// lists, so one uv reads needs no further check (`ExcludeNewerWire`).
 func uvOptionsUnchecked(options map[string]any) bool {
 	_, libc := options["minimum-libc-version"]
-	_, span := options["exclude-newer-span"]
 	overrides, _ := options["exclude-newer-package"].(map[string]any)
 	for _, override := range overrides {
-		text, isString := override.(string)
-		fields := map[string]any{"upload-time": text}
-		ok, unchecked := uvArtifactMetadata(fields)
-		if override != false && (!isString || !ok || unchecked) {
+		table, isTable := override.(map[string]any)
+		written := isTable && len(table) == 2 && uvTimestamp(table["timestamp"]) &&
+			uvWrittenSpan(table["span"])
+		if override != false && !written && !uvTimestamp(override) {
 			return true
 		}
 	}
 	excluded, present := options["exclude-newer"]
-	text, isString := excluded.(string)
-	if present {
-		fields := map[string]any{"upload-time": text}
-		ok, unchecked := uvArtifactMetadata(fields)
-		present = !isString || !ok || unchecked
-	}
-	return libc || span || present
+	span, hasSpan := options["exclude-newer-span"]
+	return libc || (present && !uvTimestamp(excluded)) || (hasSpan && !uvWrittenSpan(span))
 }
+
+// uvTimestamp reports whether a value is a string in the timestamp form uv writes that jiff reads
+// (uvArtifactMetadata).
+func uvTimestamp(value any) bool {
+	text, isString := value.(string)
+	ok, unchecked := uvArtifactMetadata(map[string]any{"upload-time": text})
+	return isString && ok && !unchecked
+}
+
+// uvWrittenSpan reports whether a value is a string in the form uv 0.13.14 writes a duration in
+// (`ExcludeNewerSpan`'s `Display` in crates/uv-distribution-types/src/exclude_newer.rs, which is
+// jiff 0.2.38's `print_span_impl` in crates/jiff/src/fmt/temporal/printer.rs): an optional `-`, as
+// for `7 days ago`, `P`, weeks and days, then `T` and hours, minutes and seconds, in that order,
+// at least one of them and none twice. Each number has at most six digits, below jiff's limit for
+// every unit. uv refuses years and months in a setting, so it writes neither, and jiff refuses a
+// `P` or `T` with nothing after it.
+func uvWrittenSpan(value any) bool {
+	text, isString := value.(string)
+	return isString && uvSpanRe.MatchString(text) && !strings.HasSuffix(text, "P") &&
+		!strings.HasSuffix(text, "T")
+}
+
+// uvSpanRe is the duration form uvWrittenSpan describes, and also `P` and a final `T`.
+var uvSpanRe = regexp.MustCompile(`^-?P(?:[0-9]{1,6}W)?(?:[0-9]{1,6}D)?` +
+	`(?:T(?:[0-9]{1,6}H)?(?:[0-9]{1,6}M)?(?:[0-9]{1,6}(?:\.[0-9]{1,9})?S)?)?$`)
 
 // uvTimestampMax is the second of jiff's `Timestamp::MAX`, 9999-12-30T22:00:00.999999999Z, past
 // which jiff refuses a timestamp.
