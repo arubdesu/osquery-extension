@@ -1294,6 +1294,50 @@ func TestBazeliskrcProbeWithoutVersion(t *testing.T) {
 	}
 }
 
+// TestWrapperCreatedAfterRead: a tools/bazel the scan's read did not find and Observe does, as it
+// was created in between, leaves the wrapper undecided when Bazelisk runs it. One that is absent, a
+// directory or, except on Windows, without an execute bit is no wrapper, and the row is complete.
+func TestWrapperCreatedAfterRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		create    func(t *testing.T, project string)
+		undecided bool
+	}{
+		"executable": {func(t *testing.T, project string) {
+			testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(bazelWrapperFile)), wrapperScript)
+			executableWrapper(t, project)
+		}, true},
+		"absent": {func(*testing.T, string) {}, false},
+		"directory": {func(t *testing.T, project string) {
+			testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(bazelWrapperFile), "BUILD"), "")
+		}, false},
+		"no execute bit": {func(t *testing.T, project string) {
+			testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(bazelWrapperFile)), wrapperScript)
+		}, bazelGOOS == "windows"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			project := filepath.Join(home, "app")
+			testutil.WriteFile(t, filepath.Join(project, "MODULE.bazel"), "")
+			testutil.WriteFile(t, filepath.Join(project, bazelVersionFile), "7.4.1\n")
+			test.create(t, project)
+			values := make([]parsed, bazeliskrcIndex+1)
+			values[bazelVersionIndex] = parsed{present: true, bazelVersion: bazelVersionLine{text: "7.4.1"}}
+			scanner := newScanner(map[string]*bazelHome{}, func() bool { return true })
+			scanner.Observe(home, fsscan.ClassNone, "app")
+			rows := scanner.Build(devclients.Project{Rel: "app"}, values)
+			if len(rows) != 1 || rows[0].Entry.Bazel == nil {
+				t.Fatalf("rows = %+v", rows)
+			}
+			entry, result := resolveBazel(rows[0].Entry, &bazelHome{settings: bazeliskrc{}})
+			if rows[0].Entry.Bazel.wrapperUndecided != test.undecided || result.complete == test.undecided ||
+				entry.JarSHA256 != "" {
+				t.Errorf("undecided %v, wrapper %q, result = %+v", rows[0].Entry.Bazel.wrapperUndecided,
+					entry.JarSHA256, result)
+			}
+		})
+	}
+}
+
 // TestBazeliskBinariesStoredElsewhere: a downloads/sha256 folder on a network filesystem the home
 // is not on is probed once and no binary in it is opened, so installed is NULL on each row. One that
 // cannot be probed gives the same rows, with its own finding.

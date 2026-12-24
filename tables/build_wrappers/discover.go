@@ -142,8 +142,9 @@ func buildRows(values []parsed, stats *wrapperStats) []row {
 // bazelRow is the Bazelisk project row of a project with .bazelversion, to be settled once
 // ~/.bazeliskrc is known. Its wrapper is decided only when the project root is a workspace root,
 // so that Bazelisk looks for it there, and no wrapper it tries first can be there: then it is
-// tools/bazel when that was read, and none when it is absent or a directory. stats is nil when
-// the names were not looked at, so which .bazeliskrc Bazelisk reads is not known either.
+// tools/bazel when that was read, and none when the probe finds it absent, a directory or, except
+// on Windows, without an execute bit. stats is nil when the names were not looked at, so which
+// .bazeliskrc Bazelisk reads is not known either.
 func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	// Bazel's launcher reads this .bazelversion only at a root with one of its markers, and
 	// another file or none elsewhere, so the first lines are compared only where it reads this one.
@@ -157,6 +158,10 @@ func bazelRow(version, wrapper, rc parsed, stats *wrapperStats) row {
 	case wrapper.present && bazelGOOS == "windows":
 		// On Windows Bazelisk picks tools/bazel without an extension last, then refuses to run
 		// it: makeBazelCmd runs only a .ps1 or .bat wrapper there.
+		project.wrapperUndecided = true
+	case !wrapper.present && !stats.noWrapper:
+		// The scan read no tools/bazel, and the probe after it found one Bazelisk runs, or could
+		// not tell, as when the file is created in between, so there is no hash of it.
 		project.wrapperUndecided = true
 	case wrapper.present && !stats.noWrapper:
 		project.wrapperSHA256 = wrapper.jarSHA256
