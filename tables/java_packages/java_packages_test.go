@@ -249,10 +249,10 @@ func TestCoordinateConstraintInACredentialFormatMatchesWithoutCase(t *testing.T)
 	}
 }
 
-// TestCoordinateConstraintLabelsWithTheValueEveryTermNames: osquery passes an IN term's values
-// and an = term's value on the same column as one list, so group_id IN ('A', 'Org.Example') AND
-// group_id = 'Org.Example' names Org.Example twice, and a diagnostic row reports it, which both
-// terms keep, not A.
+// TestCoordinateConstraintLabelsWithTheValueEveryTermNames: a scan that gets an IN term's whole
+// list and an = term's value on the same column gets one list, so group_id IN ('A',
+// 'Org.Example') AND group_id = 'Org.Example' names Org.Example twice, and a diagnostic row
+// reports it, which both terms keep, not A.
 func TestCoordinateConstraintLabelsWithTheValueEveryTermNames(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	cacheFile(t, home, "Org.Example", "lib", "1.0", jarSHA1Dir, "lib-1.0.jar")
@@ -442,8 +442,8 @@ func TestCoordinateConstraintWithAnEmptyValueListsEveryFolder(t *testing.T) {
 	}
 }
 
-// TestCoordinateConstraintDoesNotMultiplyWarnings: a query naming hundreds of groups and modules
-// gets each diagnostic row once, not once for each named pair.
+// TestCoordinateConstraintDoesNotMultiplyWarnings: a scan given hundreds of groups and modules
+// returns each diagnostic row once, not once for each named pair.
 func TestCoordinateConstraintDoesNotMultiplyWarnings(t *testing.T) {
 	var groups, modules []string
 	for index := range 320 {
@@ -672,4 +672,25 @@ func TestExampleOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(string(out))
+}
+
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user, project_path, group_id and artifact_id, the
+// constraints the scan narrows by, are indexed only, and every other column is optimized only (see
+// JavaPackagesColumns), so a column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true, "group_id": true, "artifact_id": true}
+	found := 0
+	for _, column := range JavaPackagesColumns() {
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
+		}
+	}
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user, project_path, group_id and artifact_id columns, want %d", found, len(narrowing))
+	}
 }
