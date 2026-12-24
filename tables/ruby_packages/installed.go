@@ -21,7 +21,9 @@ import (
 //
 //   - in each home, the user installation directory, `~/.gem/<engine>/<Ruby ABI version>`
 //     (Gem.user_dir), or `~/.local/share/gem/...` when `~/.gem` is absent, which is also where
-//     chruby points GEM_HOME, with the full Ruby version (chruby.sh at v0.3.9)
+//     chruby points GEM_HOME, with the full Ruby version (chruby.sh at v0.3.9), and the engine
+//     folder itself, which is Gem.user_dir for the packaged Ruby of Fedora and CentOS Stream, as
+//     they patch it to leave out the ABI version (ruby-2.3.0-ruby_version.patch)
 //   - in each home, the Rubies a version manager installs, each the prefix of its own default
 //     gem directory (Gem.default_dir), `<prefix>/lib/ruby/gems/<ABI version>` for MRI,
 //     `<prefix>/lib/ruby/gems/shared` for JRuby and `<prefix>/lib/gems` for TruffleRuby: rbenv's
@@ -95,6 +97,8 @@ var (
 	fixed          = func(path string) step { return step{fixed: filepath.FromSlash(path)} }
 	// engineScope is `<engine>/<ABI version>`, Bundler.ruby_scope and Gem.user_dir's last two.
 	engineScope = []step{list(engineName), list(abiVersionName)}
+	// userScope is `<engine>` itself and `<engine>/<ABI version>`, the forms of Gem.user_dir.
+	userScope = []step{list(engineName), {branches: [][]step{nil, {list(abiVersionName)}}}}
 	// rubyPrefix is a Ruby's default gem directories below its prefix: MRI's `<ABI version>` and
 	// JRuby's `shared` (Gem.default_dir in JRuby's rubygems/defaults/jruby.rb).
 	rubyPrefix = []step{fixed("lib/ruby/gems"), list(anyName)}
@@ -115,9 +119,9 @@ var userGemFolders = []string{filepath.FromSlash(".gem"), filepath.FromSlash(".l
 
 // homeFolders are the fixed folders of a home that homeRoots list to find gem directories, relative
 // to it: each root's first folder, and each engine's folder in userGemFolders. installedHomeRows
-// alone reports a finding about one, so none of them is read as a project. A gem directory, and a
-// folder below a version directory, has a version in its path, so it is not fixed and not among
-// them.
+// alone reports the gems in an engine's folder and a finding about any of them, so none of them is
+// read as a project. Any other gem directory, and a folder below a version directory, has a version
+// in its path, so it is not fixed and not among them.
 func homeFolders() []string {
 	var folders []string
 	for _, root := range homeRoots() {
@@ -142,7 +146,7 @@ func homeRoots() [][]step {
 	}
 	var roots [][]step
 	for _, folder := range userGemFolders {
-		roots = append(roots, under([]step{fixed(folder)}, engineScope))
+		roots = append(roots, under([]step{fixed(folder)}, userScope))
 	}
 	roots = append(roots, [][]step{
 		{fixed(".rbenv/versions"), list(anyName), managedPrefix},

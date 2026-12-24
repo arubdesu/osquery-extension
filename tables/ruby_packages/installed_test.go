@@ -396,6 +396,40 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 	}
 }
 
+// TestAnEngineFolderInAHomeIsAGemDirectory: the packaged Ruby of Fedora and CentOS Stream leaves the
+// ABI version out of Gem.user_dir, so an engine's folder in a user gem folder is a gem directory
+// itself, with the extensions of its gems in it, beside those with an ABI version below it. Each
+// is read once, whether a client records it, a project_path constraint names it or neither.
+func TestAnEngineFolderInAHomeIsAGemDirectory(t *testing.T) {
+	for _, folder := range userGemFolders {
+		home := filepath.Join(t.TempDir(), "alice")
+		engine := filepath.Join(home, folder, "ruby")
+		installGem(t, engine, "nokogiri", "1.16.0", "ruby", true, true)
+		installGem(t, engine, "bcrypt", "3.1.20", "ruby", true, false)
+		installGem(t, filepath.Join(engine, "3.4.0"), "rake", "13.2.1", "ruby", false, false)
+		own := []string{"bcrypt@3.1.20 specifications " + engine + " 0",
+			"nokogiri@1.16.0 specifications " + engine + " 1"}
+		all := append(slices.Clone(own),
+			"rake@13.2.1 specifications "+filepath.Join(engine, "3.4.0")+" ")
+		check := func(name string, constraint table.QueryContext, want []string) {
+			t.Helper()
+			rows := run(t, roster(map[string]string{"alice": home}), constraint)
+			if got := installedRows(rows); len(rows) != len(want) || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s %s: rows %v, want %v", folder, name, rows, want)
+			}
+			for _, r := range rows {
+				if r["scan_complete"] != "1" || r["project_path"] != r["gem_dir"] {
+					t.Errorf("%s %s: row %v", folder, name, r)
+				}
+			}
+		}
+		check("unconstrained", table.QueryContext{}, all)
+		check("named", onPath(engine), own)
+		claudeList(t, home, engine)
+		check("recorded", table.QueryContext{}, all)
+	}
+}
+
 // TestAHomeFolderIsNotAProject: a folder of a home that is listed to find gem directories gives the
 // rows of the gem directories below it, or its one finding, when a client records it or a
 // project_path constraint names it, and is not read as a project too, though it has a lockfile.
