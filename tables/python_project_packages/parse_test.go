@@ -1650,6 +1650,7 @@ func TestPoetryPythonVersionsRound14(t *testing.T) {
 		"^3.8, ^4.0":                      "unchecked",
 		"~3.8, ~3.10":                     "unchecked",
 		">=3.8.*, <=3.7.*":                "malformed",
+		">=3.4.x":                         "malformed",
 		"<>3.8, <>3.9":                    "malformed",
 		"<>3.8, >=3.8, <=3.8":             "read",
 		">=3." + strings.Repeat("0", 641): "unchecked",
