@@ -810,7 +810,9 @@ func TestInstallDetailsOfAnotherCommit(t *testing.T) {
 		"another commit":              {source + "#" + second + ")", source + "#" + first + ")", false},
 		"another commit of a branch": {source + "?branch=dev#" + second + ")",
 			source + "?branch=dev#" + first + ")", false},
-		"no commit in one": {source + "#" + first + ")", source + ")", false},
+		"an empty commit in one": {source + ")", source + "#)", false},
+		"no commit in either":    {source + ")", source + ")", true},
+		"no commit in one":       {source + "#" + first + ")", source + ")", false},
 	} {
 		installs, _ := parseInstallRecord([]byte("[v1]\n\"" + testCase.record + "\" = [\"tool\"]\n"))
 		details := parseInstallDetails([]byte(`{"installs":{"` + testCase.details + `":` +

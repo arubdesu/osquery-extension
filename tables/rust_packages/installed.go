@@ -790,11 +790,14 @@ func uncheckedDetails(records map[string]detailRecord) int {
 	return count
 }
 
-// gitCommit is the commit an install key's git source names, the text after its URL's `#`, or ""
-// when it has none.
+// gitCommit is the commit an install key's git source names, the text from its URL's `#`, or ""
+// when it has none. The `#` is kept, as Cargo reads an empty fragment as a commit and no fragment
+// as none (SourceId::from_url).
 func gitCommit(key string) string {
-	_, commit, _ := strings.Cut(key, "#")
-	return strings.TrimSuffix(commit, ")")
+	if at := strings.IndexByte(key, '#'); at >= 0 {
+		return strings.TrimSuffix(key[at:], ")")
+	}
+	return ""
 }
 
 // matchDetails sets each installed package's build details from the .crates2.json record Cargo
