@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,9 +37,9 @@ import (
 //   - the packaged Ruby of Fedora, Mageia, CentOS Stream, RHEL and its rebuilds:
 //     `/usr/local/share/gems`, a gem directory itself, where `gem install` run as root installs for
 //     it (Gem.default_dirs in operating_system.rb of Fedora's ruby package), with the extensions
-//     built for its gems in the directories systemExtensionDirs names. Packaged gems are in
-//     /usr/share/gems. RHEL 10's ruby4.0 has `/usr/local/share/ruby4.0/gems/ruby4.0` instead, and
-//     RHEL 7's software collections `/opt/rh/rh-ruby30/root/usr/local/share/gems`
+//     built for its gems in the directories systemExtensionDirs names. RHEL 10's ruby4.0 has
+//     `/usr/local/share/ruby4.0/gems/ruby4.0` instead, and RHEL 7's software collections
+//     `/opt/rh/rh-ruby30/root/usr/local/share/gems`
 //   - Amazon Linux 2023's versioned Rubies, whose operating_system.rb gives another directory in
 //     some builds: `/usr/local/share/ruby3.2-gems` and `/usr/local/share/ruby3.4-gems`, or
 //     `/usr/local/share/ruby3.4/share/gems` in the first ruby3.4 build, and for ruby4.0
@@ -51,9 +50,8 @@ import (
 //     64-bit platform and lib on a 32-bit one
 //   - where root's `bundle install` installs when it is not where root's `gem install` does, as
 //     the Ruby's operating_system.rb changes only the gem command: `/usr/share/gems` for Ruby 2.5 to
-//     3.1 on RHEL 8 and 9 and their rebuilds, and on the other distributions packagedGemsOnly
-//     names, `/usr/share/ruby3.2-gems` for Amazon Linux's ruby3.2,
-//     `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections, and
+//     3.1 on RHEL 8 and 9, Fedora 28 to 39 and others, `/usr/share/ruby3.2-gems` for Amazon Linux's
+//     ruby3.2, `/opt/rh/rh-ruby30/root/usr/share/gems` for the software collections, and
 //     `/usr/<libdir>/ruby/gems/<ABI version>` on Gentoo. Packages put gems there too
 //   - where root's `gem update --system` puts Bundler when it is in neither: the directory of the
 //     packaged default gems (install_default_bundler_gem in RubyGems' setup_command.rb), which is
@@ -61,10 +59,14 @@ import (
 //   - the official Docker image: `/usr/local/bundle`, its GEM_HOME and a gem directory itself
 //   - the packaged Ruby of a distribution that sets no directory for root's gems, such as Alpine,
 //     Arch, openSUSE, Slackware, Solus and Void: `/usr/<libdir>/ruby/gems/<ABI version>`, where its
-//     packages put gems too. Both are listed, as nothing in the directory tells them apart. It is
-//     not read on Debian, where root's gems have a directory of their own (packagedGemsOnly)
+//     packages put gems too
 //
-// Any other directory a Linux distribution puts packaged gems in is not read, as the OS package
+// A directory packages put gems in is read when root's gems can be in it as well, on every
+// distribution: a gem root installed stays there, and loads, after an upgrade to a release whose
+// Ruby installs elsewhere, so neither the distribution nor its version says that a directory has
+// only packaged gems. /usr/lib/ruby/gems is read on Debian too, where setup.rb of a newer RubyGems
+// puts Bundler and where DEBIAN_DISABLE_RUBYGEMS_INTEGRATION has root's gems go. A directory only
+// packages write to, such as /usr/share/rubygems-integration, is not read, as the OS package
 // tables list the packages. A system directory is read with its own owner as the owner its files
 // must have, or root, as a home's are read with the account's, except where a group installs
 // (groupInstallRoots), and its symbolic links, such as Ruby.framework's Current, are not followed and
@@ -123,29 +125,26 @@ func systemRootsOn(platform string) []systemRoot {
 			systemRoot{amazonRuby40Gems, nil},
 			systemRoot{"/usr/share/ruby3.2-gems", nil},
 			systemRoot{"/usr/share/ruby4.0/gems/ruby4.0", nil},
-			systemRoot{usrShareGems, nil},
+			systemRoot{"/usr/share/gems", nil},
 			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString), fixed("root/usr/share/gems")}},
 			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString),
 				fixed("root/usr/local/share/gems")}},
 			systemRoot{"/usr/local/lib64/ruby/gems", []step{list(anyName)}},
 			systemRoot{"/usr/local/bundle", nil},
-			systemRoot{usrLibGems, []step{list(anyName)}},
-			systemRoot{usrLib64Gems, []step{list(anyName)}})
+			systemRoot{"/usr/lib/ruby/gems", []step{list(anyName)}},
+			systemRoot{"/usr/lib64/ruby/gems", []step{list(anyName)}})
 	}
 	return nil
 }
 
 // The system directories a rule of their own applies to.
 const (
-	rvmRubies    = "/usr/local/rvm/rubies"
-	rvmGems      = "/usr/local/rvm/gems"
-	usrLibGems   = "/usr/lib/ruby/gems"
-	usrShareGems = "/usr/share/gems"
+	rvmRubies = "/usr/local/rvm/rubies"
+	rvmGems   = "/usr/local/rvm/gems"
 	// localGems is where root's gems go with the operating_system.rb of Fedora and others.
 	localGems = "/usr/local/share/gems"
 	// amazonRuby40Gems is where root's gems went with Amazon Linux's first two ruby4.0 builds.
 	amazonRuby40Gems = "/usr/share/gems/ruby4.0"
-	usrLib64Gems     = "/usr/lib64/ruby/gems"
 )
 
 var (
@@ -169,74 +168,6 @@ var (
 // have is its own when groupInstalls says that only the group can have put it there and
 // groupFileOwner that it is the group's. A variable so tests can substitute directories of their own.
 var groupInstallRoots = []string{rvmRubies, rvmGems}
-
-// osReleaseFile is where a distribution names itself, relative to systemBase. /etc/os-release is
-// a symbolic link to it.
-const osReleaseFile = "usr/lib/os-release"
-
-// readOSRelease reads osReleaseFile, a variable so tests can substitute one. It is empty when the
-// file cannot be read.
-var readOSRelease = func() string {
-	data, err := fsscan.ReadBoundedUnder(systemBase, osReleaseFile, seams.ReadOpts(1<<16, "0"))
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
-// sharedGemDirs are the directories packages put gems in that root's gems go to as well on some
-// distributions and not on others. Each is read unless packagedGemsOnly knows the distribution.
-var sharedGemDirs = []string{usrLibGems, usrLib64Gems, usrShareGems}
-
-// debianFamily are the names os-release gives Debian and Ubuntu in ID or ID_LIKE, and the IDs of
-// distributions derived from them whose os-release has no ID_LIKE.
-var debianFamily = []string{"debian", "ubuntu", "deepin", "devuan", "pureos", "vyos"}
-
-// packagedGemsOnly reports whether base, one of sharedGemDirs, has only packaged gems on the
-// distribution os-release names. A distribution it does not know has base read, as its packaged
-// gems listed with root's are true rows, and root's gems left out would be missing with no warning.
-// /usr/<libdir>/ruby/gems has only packaged gems on Debian and what is derived from it, whose
-// rubygems-integration names /var/lib/gems for root's. /usr/share/gems has root's too where
-// operating_system.rb gives `gem install` another directory and leaves Gem.default_dir, where root's
-// `bundle install` installs (Bundler::Settings::Path#base_path), at /usr/share/gems: Fedora 28 to
-// 39, RHEL 8 and 9 and their rebuilds, Amazon Linux 2, Azure Linux and openEuler. It has only
-// packaged gems where Gem.default_dir is /usr/local/share/gems: Fedora from 40 on, RHEL 7, RHEL 10
-// and Mageia 10, and Amazon Linux 2023, whose Rubies have directories of their own.
-func packagedGemsOnly(base, osRelease string) bool {
-	var id string
-	var names []string
-	var major int
-	for _, line := range strings.Split(osRelease, "\n") {
-		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
-		value = strings.ToLower(strings.Trim(value, `"'`))
-		switch key {
-		case "ID":
-			id = value
-			names = append(names, value)
-		case "ID_LIKE":
-			names = append(names, strings.Fields(value)...)
-		case "VERSION_ID":
-			number, _, _ := strings.Cut(value, ".")
-			// A version that is not a number, such as Kylin's V10, is none this function knows.
-			major, _ = strconv.Atoi(number)
-		}
-	}
-	named := func(wanted ...string) bool {
-		return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(wanted, name) })
-	}
-	if base != usrShareGems {
-		return named(debianFamily...)
-	}
-	switch id {
-	case "fedora":
-		return major >= 40
-	case "amzn":
-		return major == 2023
-	case "mageia":
-		return major >= 10
-	}
-	return named("rhel", "centos", "ol") && (major == 7 || major >= 10)
-}
 
 // aliasedLibDir reports whether base, a `<prefix>/lib/ruby/gems` or `<prefix>/lib64/ruby/gems`,
 // is below a lib or lib64 that is a symbolic link to the other, whose directory is among roots, so
@@ -306,22 +237,12 @@ func systemRows(ctx context.Context, deadline time.Time, room projectscan.Limits
 	var rows []row
 	listed, size := 0, 0
 	roots := systemRoots()
-	var osRelease string
-	var releaseRead bool
 	// reported are the findings about the directories listed, as two roots can list the same one.
 	reported := map[dirFinding]bool{}
 	for _, root := range roots {
 		if !cont() {
 			return append(rows, row{Entry: lockEntry{Installed: true, SystemDir: true},
 				Warning: projectscan.Warning{Code: warnSystemScanStopped}})
-		}
-		if slices.Contains(sharedGemDirs, root.base) {
-			if !releaseRead {
-				osRelease, releaseRead = readOSRelease(), true
-			}
-			if packagedGemsOnly(root.base, osRelease) {
-				continue
-			}
 		}
 		// The reads start at systemBase, as OpenBeneath refuses a symbolic link only in the
 		// components below its base, so one in a folder above the fixed path is refused too.

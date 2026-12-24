@@ -129,7 +129,7 @@ These are outside every home, at fixed paths, with a listing only where a compon
 | Linux | Homebrew's Ruby | the same paths in `/home/linuxbrew/.linuxbrew` |
 | macOS and Linux | a Ruby built with its default prefix | `/usr/local/lib/ruby/gems/<ABI version>` |
 | macOS and Linux | ruby-install run as root, and rvm's multi-user installation | `/opt/rubies/<ruby>/lib/ruby/gems/<ABI version>`, `/usr/local/rvm/rubies/<ruby>/lib/ruby/gems/<ABI version>` and `/usr/local/rvm/gems/<ruby>` |
-| Linux | the packaged Ruby of a distribution, where `sudo gem install` installs | see "Where a Linux distribution's Ruby installs gems" |
+| Linux | the packaged Ruby of a distribution, where `sudo gem install` and root's `bundle install` install, with the distribution's own gems where they share the folder | see "Where a Linux distribution's Ruby installs gems" and "Which rows are the distribution's own gems" |
 | Linux | the official Docker image, whose `GEM_HOME` it is for every account | `/usr/local/bundle`, a gem directory itself |
 
 Below `/opt/rubies/<ruby>` and `/usr/local/rvm/rubies/<ruby>`, `lib/gems`, TruffleRuby's default gem directory, is read as well, as it is below a version manager's Ruby in a home.
@@ -176,25 +176,48 @@ Root's `bundle install` with no `path` set installs into `Gem.dir` (`Bundler::Se
 
 | Distribution and version checked | Where root's `bundle install` installs |
 | --- | --- |
-| RHEL 8 and 9 and their rebuilds, Ruby 2.5 to 3.1, Fedora 28 to 39, Amazon Linux 2 with `ruby2.6` or `ruby3.0` from its extras, openEuler 20.03 to 25.09, Azure Linux 2.0 and 3.0, and OpenCloudOS Stream | `/usr/share/gems` |
+| RHEL 8 and 9 and their rebuilds with Ruby 2.5 to 3.1, Fedora 28 to 39, Amazon Linux 2 with `ruby2.6` or `ruby3.0`, openEuler 20.03 to 25.09, and Azure Linux 2.0 and 3.0 | `/usr/share/gems` |
 | Amazon Linux 2023, `ruby3.2` | `/usr/share/ruby3.2-gems` |
-| RHEL 7 software collections, `rh-ruby25` to `rh-ruby30`, and read for every `rh-ruby` collection | `/opt/rh/rh-ruby30/root/usr/share/gems` |
+| RHEL 7 software collections, `rh-ruby25` to `rh-ruby30` | `/opt/rh/rh-ruby30/root/usr/share/gems` |
 | Gentoo, dev-ruby/rubygems 4.0.4 | `/usr/lib64/ruby/gems/<ABI>`, or `/usr/lib/ruby/gems/<ABI>` on a 32-bit platform |
 
-Root's `gem update --system` and `update_rubygems` put the Bundler that comes with the new RubyGems in the folder of the packaged default gems (`install_default_bundler_gem` in `setup_command.rb` at v3.6.9 and v4.1.2), a version no package lists. RHEL 10's `ruby4.0` has those in `/usr/share/ruby4.0/gems/ruby4.0`, which is read for that reason.
+Root's `gem update --system` and `update_rubygems` put the Bundler that comes with the new RubyGems in the folder of the packaged default gems (`install_default_bundler_gem` in `setup_command.rb` at v3.6.9 and v4.1.2), a version no package lists. RHEL 10's `ruby4.0` has those in `/usr/share/ruby4.0/gems/ruby4.0`, and Debian and Ubuntu in `/usr/lib/ruby/gems/<ABI>`, which are read for that reason. On Debian and Ubuntu, root's `gem install` installs in `/usr/lib/ruby/gems/<ABI>` too when `DEBIAN_DISABLE_RUBYGEMS_INTEGRATION` is set.
 
-In these four, in `/usr/share/ruby4.0/gems/ruby4.0`, in `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems` on the distributions above, and in Amazon Linux's `/usr/share/gems/ruby4.0`, the distribution's packages put gems too: the ones Ruby ships with, and on openSUSE every `rubygem-` package. Nothing in the directory says which gem came from a package, so both are listed, because leaving the directory out would hide each gem root installed. A packaged gem there is also an RPM package on openSUSE, RHEL and Amazon Linux, under the package's name, and a distribution can fix a vulnerability in it without changing the gem version the row reports. To find out whether a row there is a package, ask the package manager who owns the gem specification, such as `rpm -qf`, `apk info --who-owns`, `pacman -Qo` or `xbps-query -o` and `<gem_dir>/specifications/<full name>.gemspec`. A file no package owns was installed by `gem install` or `bundle install`. When `/usr/lib64` is a symbolic link to `lib`, as on Arch and Void, or `/usr/lib` one to `lib64`, as on Solus, the gems are listed once, under the directory itself, with no row about the link.
+When `/usr/lib64` is a symbolic link to `lib`, as on Arch and Void, or `/usr/lib` one to `lib64`, as on Solus, the gems are listed once, under the directory itself, with no row about the link.
 
-Debian and Ubuntu, and the distributions derived from them, have only packaged gems in `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems`, as root's go elsewhere, so neither is read there. `/usr/share/gems` has only packaged gems on Fedora from 40 on, RHEL 7 and 10 and their rebuilds, Mageia from 10 on and Amazon Linux 2023, so it is not read there. The table tells by `/usr/lib/os-release`:
+### Which rows are the distribution's own gems
 
-| Folder | Not read when |
+These folders have the gems the distribution's packages installed as well as the ones root installed, and the table lists both:
+
+- `/usr/share/gems`, and Amazon Linux's `/usr/share/gems/ruby4.0`
+- `/usr/lib/ruby/gems/<ABI>` and `/usr/lib64/ruby/gems/<ABI>`
+- `/usr/share/ruby3.2-gems` and `/usr/share/ruby4.0/gems/ruby4.0`
+- `/opt/rh/<collection>/root/usr/share/gems`
+
+The packaged ones are at least the gems Ruby ships with, and on Fedora, RHEL and openSUSE every `rubygem-` package. Each folder is read on every distribution where it exists, whatever its version. A gem root's `bundle install` put in `/usr/share/gems` on Fedora 39 stays there after an upgrade to Fedora 40, whose Ruby installs in `/usr/local/share/gems` and still loads gems from both (`Gem.default_path` in its `operating_system.rb`), so the current version does not show that a folder has only packaged gems.
+
+Nothing in the folder says which gem came from a package. To tell them apart, ask the package manager who owns the gem specification, `<gem_dir>/specifications/<full name>.gemspec`, or the one in `specifications/default`:
+
+| Distribution | Command |
 | --- | --- |
-| `/usr/lib/ruby/gems` and `/usr/lib64/ruby/gems` | `ID` or `ID_LIKE` has `debian` or `ubuntu`, or, for the derived distributions that set no `ID_LIKE`, `deepin`, `devuan`, `pureos` or `vyos` |
-| `/usr/share/gems` | `ID` is `fedora` and `VERSION_ID` is 40 or later, `ID` is `amzn` and it is 2023, `ID` is `mageia` and it is 10 or later, or, with any other `ID`, `ID` or `ID_LIKE` has `rhel`, `centos` or `ol` and it is 7, or 10 or later |
+| Fedora, RHEL and its rebuilds, Amazon Linux, Mageia, openEuler, openSUSE | `rpm -qf <file>` |
+| Debian and Ubuntu | `dpkg -S <file>` |
+| Alpine | `apk info --who-owns <file>` |
+| Arch | `pacman -Qo <file>` |
+| Void | `xbps-query -o <file>` |
 
-On any other distribution, and when that file cannot be read, these folders are read. On a distribution not named here the rows can then include gems that came from packages, which are installed all the same, and no gem root installed is left out without a warning. RHEL 8 and 9 and their rebuilds, such as AlmaLinux, Circle Linux, CloudLinux, EuroLinux, MIRACLE LINUX, Navy Linux, Oracle Linux, Rocky Linux and VzLinux, need no rule for that reason, nor do the distributions built from the same Ruby packages under versions of their own, such as Alibaba Cloud Linux 3 and TencentOS 3.
+A file no package owns was installed by `gem install`, `bundle install` or `gem update --system`. A packaged gem is also in the OS package tables, under the package's name, and a distribution can fix a vulnerability in it without changing the gem version the row reports.
 
-The other directories packages put gems in are not read either, as each has packaged gems alone and the OS package tables list the packages: `/usr/share/rubygems-integration` and `/usr/lib/<architecture>/rubygems-integration` on Debian and Ubuntu (`lib/gem2deb/gem_installer.rb` in gem2deb), `/usr/share/ruby3.4-gems` on Amazon Linux, and `/nix/store` on NixOS.
+### Folders of packaged gems that are not read
+
+Only packages write to these, so the OS package tables list everything in them. An option that names a folder, such as `gem install --install-dir`, can still put a gem in one, as in any other folder.
+
+| Folder | Why no gem of root's or a user's is in it |
+| --- | --- |
+| `/usr/share/rubygems-integration`, `/usr/lib/<architecture>/rubygems-integration` and `/usr/lib/<architecture>/ruby/gems` on Debian and Ubuntu | gem2deb puts packaged gems in the first two (`lib/gem2deb/gem_installer.rb`). In rubygems-integration 1.5, 1.11, 1.18 and 1.20.1 they are only in `Gem.default_path`, which RubyGems loads from. `Gem.default_dir`, `Gem.user_dir` and `Gem.default_specifications_dir`, which it installs to, name others |
+| `/usr/share/ruby3.4-gems` on Amazon Linux 2023 | in every `ruby3.4-rubygems` build, `Gem.default_dir` is in `/usr/local/share` for root and in the home for any other account. No `ruby3.4-default-gems` build, 3.4.8-27.amzn2023.0.2 to 3.4.13-27.amzn2023.0.9, has Bundler as a default gem, so `gem update --system` puts its Bundler in `Gem.default_dir` as well |
+| `/usr/share/gems/ruby3.4` and `/usr/share/ruby3.4/share/gems` on Amazon Linux 2023 | the packages of the first `ruby3.4` build put gems in the first, which its Ruby does not load from, and its Ruby loads from the second, which is not its `Gem.default_dir` either |
+| `/nix/store` on NixOS | the store is mounted read-only, and only the Nix daemon writes to it |
 
 Not read are a gem installed in a Flatpak application's own data, `~/.var/app/<application>/data/gem`, whose path has the application's name, since no Ruby on Flathub was found that installs there, and the Rubies of Remi's repositories, which have no Ruby collection in `/opt/remi`. Clear Linux, discontinued in August 2025, put root's gems in `/usr/lib64/ruby/gems/<ABI>`, which is read.
 
@@ -224,7 +247,7 @@ A lockfile row's `has_extensions` is NULL, because a lockfile does not record wh
 
 - A project that the user never opened in one of the clients above. A Ruby project worked on only from a terminal is not listed, unless a query names it with `project_path` (see [Narrowing by project](#narrowing-by-project)).
 - A lockfile that is not at the project root, or that `BUNDLE_GEMFILE`, `BUNDLE_LOCKFILE` or the Gemfile's `lockfile` method names.
-- Installed gems in a gem directory other than those in "Installed gems", such as one a `GEM_HOME`, `GEM_PATH` or `BUNDLE_PATH` in the environment names, a version manager root moved with an environment variable, a directory that has only a distribution's packaged gems (see "Where a Linux distribution's Ruby installs gems"), or a `BUNDLE_PATH` outside its project. A lockfile row does not say whether the gem is installed.
+- Installed gems in a gem directory other than those in "Installed gems", such as one a `GEM_HOME`, `GEM_PATH` or `BUNDLE_PATH` in the environment names, a version manager root moved with an environment variable, a directory only a distribution's packages write to (see "Folders of packaged gems that are not read"), or a `BUNDLE_PATH` outside its project. A lockfile row does not say whether the gem is installed.
 - A gem installed by a RubyGems older than 2.1, or one whose specification someone edited, without stub lines.
 - A content-addressed gem, whose specification RubyGems 4.1.2 installs in `specifications/<Ruby ABI>`, such as `specifications/3.4`, and reads only for the Ruby of that ABI (`Gem::SpecificationRecord.specification_dir_for` and `.dirs_from`). Which Ruby reads a gem directory is not something the table can tell, so such a directory is not read, and a `ruby_gem_abi_specs_unread` row about `specifications` counts them and marks the gem directory's `specifications` rows `scan_complete = 0`. A regular file with such a name is not a directory and holds no gem specification, as `Dir.glob` finds none below it, so it is not counted. To tell them apart, `specifications` is listed a second time, only when it has such a name, with the time budget checked first, for each entry's name and type together, and each directory or symbolic link with such a name in that second listing is counted, as a link, which is not followed, may stand for a directory. One renamed between the two listings is still counted, a regular file named `3.4` is not, and a name removed between the two listings is not. On Windows, a junction with such a name is counted as a link is. When that listing fails or is past its cap, every such name is counted.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
