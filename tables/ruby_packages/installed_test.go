@@ -582,6 +582,66 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 	}
 }
 
+// TestAnotherRubysExtensionDirectoryIsNotLookedIn: Amazon Linux's ruby4.0 builds the extensions of
+// the gems in /usr/local/share/gems in /usr/local/lib64/gems/ruby4.0, and RHEL 10's builds there
+// those of its own gem directory, so with that one there the build says nothing about a gem in
+// /usr/local/share/gems. When it cannot be looked for, extension_built is NULL and counted.
+func TestAnotherRubysExtensionDirectoryIsNotLookedIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no system gem directory")
+	}
+	const shared, own, packaged = "usr/local/share/gems", "usr/local/share/ruby4.0/gems/ruby4.0",
+		"usr/share/ruby4.0/gems/ruby4.0"
+	for name, testCase := range map[string]struct {
+		gemDir, other string
+		link          bool
+		built         string
+		complete      bool
+	}{
+		"Amazon Linux":                    {gemDir: shared, built: checksumYes, complete: true},
+		"RHEL 10, both Rubies":            {gemDir: shared, other: own, built: checksumNo, complete: true},
+		"RHEL 10, no gem of ruby4.0's":    {gemDir: shared, other: packaged, built: checksumNo, complete: true},
+		"RHEL 10, ruby4.0's own gem":      {gemDir: own, built: checksumYes, complete: true},
+		"RHEL 10, ruby4.0's packaged gem": {gemDir: own, other: packaged, built: checksumYes, complete: true},
+		"a link":                          {gemDir: shared, other: own, link: true},
+	} {
+		base := systemTempDir(t)
+		installGem(t, filepath.Join(base, testCase.gemDir), "ffi", "1.17.0", "ruby", true, false)
+		testutil.WriteFile(t, filepath.Join(base, "usr/local/lib64/gems/ruby4.0/ffi-1.17.0", buildComplete), "")
+		if testCase.link {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(base, testCase.other)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(base, filepath.Join(base, testCase.other)); err != nil {
+				t.Fatal(err)
+			}
+		} else if testCase.other != "" {
+			if err := os.MkdirAll(filepath.Join(base, testCase.other), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader := gemReader{base: base, cont: func() bool { return true },
+			read: func(rel string) ([]byte, error) { return os.ReadFile(filepath.Join(base, rel)) }}
+		for _, dir := range systemExtensionDirs("/" + testCase.gemDir) {
+			reader.extensionDirs = append(reader.extensionDirs, strings.TrimPrefix(dir, "/"))
+		}
+		items, stopped := readGemDir(reader, testCase.gemDir)
+		wantItems := 1
+		if !testCase.complete {
+			wantItems = 2
+		}
+		if stopped || len(items) != wantItems {
+			t.Errorf("%s: items = %+v, stopped %v, want %d", name, items, stopped, wantItems)
+		}
+		for _, item := range items {
+			if item.entry.Name != "" && (item.entry.ExtensionBuilt != testCase.built || item.complete != testCase.complete) {
+				t.Errorf("%s: extension_built %q, complete %v, want %q, %v", name,
+					item.entry.ExtensionBuilt, item.complete, testCase.built, testCase.complete)
+			}
+		}
+	}
+}
+
 // TestAnEngineFolderInAHomeIsAGemDirectory: the packaged Ruby of Fedora and CentOS Stream leaves the
 // ABI version out of Gem.user_dir, so an engine's folder in a user gem folder is a gem directory
 // itself, with the extensions of its gems in it, beside those with an ABI version below it. Each

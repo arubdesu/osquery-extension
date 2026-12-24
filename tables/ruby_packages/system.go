@@ -200,7 +200,8 @@ func aliasedLibDir(base string, roots []systemRoot) bool {
 // `<prefix>/share` in `<prefix>/<libdir>/gems/<Ruby's name>` instead (Gem.default_ext_dir_for),
 // where <libdir> is lib64 on a 64-bit platform and lib on a 32-bit one, and the name is ruby, or
 // the versioned Ruby's, such as ruby3.4. Amazon Linux's ruby4.0 has no name of its own in the gem
-// directory, so its directories are named here.
+// directory, so its directories are named here, and extensionDirOwners says when the one for
+// /usr/local/share/gems is another Ruby's.
 func systemExtensionDirs(gemDir string) []string {
 	if gemDir == amazonRuby40Gems {
 		return []string{"/usr/lib64/gems/ruby4.0", "/usr/share/ruby4.0/lib64/gems/ruby/ruby"}
@@ -218,6 +219,17 @@ func systemExtensionDirs(gemDir string) []string {
 		dirs = append(dirs, "/usr/local/lib64/gems/ruby4.0")
 	}
 	return dirs
+}
+
+// extensionDirOwners are the gem directories whose extensions an extension directory of
+// systemExtensionDirs has when one of them is there, all relative to systemBase. RHEL 10's ruby4.0
+// and Amazon Linux's both build in /usr/local/lib64/gems/ruby4.0. RHEL's does for the gems in its
+// own directory, which `gem install` makes before it builds, and it does not load from
+// /usr/local/share/gems, which is its other Ruby's. Amazon Linux's does for the gems in
+// /usr/local/share/gems and has neither directory.
+var extensionDirOwners = map[string][]string{
+	"usr/local/lib64/gems/ruby4.0": {"usr/local/share/ruby4.0/gems/ruby4.0",
+		"usr/share/ruby4.0/gems/ruby4.0"},
 }
 
 // maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
