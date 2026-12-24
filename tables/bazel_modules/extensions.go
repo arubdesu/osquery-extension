@@ -23,8 +23,8 @@ import (
 //
 // The table models a narrow form of each and lists nothing from a file outside it: a canonical
 // label of letters, digits and _.+- path segments, none of only dots, whose repo name RepositoryName.validate
-// accepts in every Bazel that writes the version, with no isolation key and no main repo ID
-// written both with and without @@, factors written as
+// accepts in every Bazel that writes the version, with no isolation key or one in the form
+// modeledIsolationKey reads, and no main repo ID written both with and without @@, factors written as
 // ModuleExtensionEvalFactors.toString writes them, each with an object that has every member the
 // version's LockFileModuleExtension requires: bzlTransitiveDigest and usagesDigest in the Base64
 // form Bazel writes, a generatedRepoSpecs object whose every repo spec has the members its
@@ -47,7 +47,7 @@ const canonicalLabelPattern = `(?:@@([A-Za-z0-9_.+~-]*))?//(?:` + labelPathPatte
 
 var (
 	// extensionIDRe is a canonical label, @@<repo>//<package>:<target> or //<package>:<target>,
-	// then % and the extension's name, and repoRuleIDRe is a rule's name, after a canonical label
+	// then % and the extension's name, without an isolation key, and repoRuleIDRe is a rule's name, after a canonical label
 	// and % for a rule a .bzl file defines. The first group of each is the repo name, which
 	// validRepoName checks.
 	extensionIDRe = regexp.MustCompile(`^` + canonicalLabelPattern + `%[A-Za-z_][A-Za-z0-9_]*$`)
@@ -105,11 +105,47 @@ func labelRepo(pattern *regexp.Regexp, text string, version int) (string, bool) 
 	return repo, validRepoName(repo, version)
 }
 
+// isolationKeyRe is the isolation key Bazel writes for a use_extension with isolate = True: the
+// module that has it, <root> or, for a module with a non-registry override, <name>@_, then the
+// separator, its group, then the name the usage is exported as, a Starlark identifier. A module with
+// a version, which ModuleKey.fromString also reads, is not modeled.
+var isolationKeyRe = regexp.MustCompile(
+	`^(?:<root>|[a-z](?:[a-z0-9._-]*[a-z0-9])?@_)([~+])[A-Za-z_][A-Za-z0-9_]*$`)
+
+// modeledIsolationKey reports whether key is an isolation key in isolationKeyRe that
+// IsolationKey.fromString reads in each Bazel that writes the lock file version
+// (ModuleExtensionId.java at 7.2.0, 7.4.1, 7.5.0, 7.7.3, 8.0.0rc1 to rc3, 8.0.0, 8.1.1, 8.9.0, 9.0.0,
+// 9.4.0, 10.0.0rc5 and 11.0.0-pre.20261206.2). Bazel 7, which writes 11, 13 and 14, splits it at ~
+// whatever --incompatible_use_plus_in_repo_names says, and Bazel 8.0.0rc3 and later, which write 16
+// and later, at +. Version 12 has writers of both kinds, Bazel 7.4 with that flag and 8.0.0rc1 and
+// rc2, and 15 no writer, so a key in either is not modeled.
+func modeledIsolationKey(key string, version int) bool {
+	match := isolationKeyRe.FindStringSubmatch(key)
+	switch {
+	case match == nil || version == plusRepoNameRcVersion:
+		return false
+	case version <= plusRepoNameFlagVersion:
+		return match[1] == "~"
+	case version >= firstPlusRepoNameVersion:
+		return match[1] == "+"
+	}
+	return false
+}
+
 // modeledExtensionID reports whether id is an extension ID in the modeled form for the lock file
 // version, and returns the label's main repo form, the ID without a leading @@, when its repo is
-// the main repo, which Label.parseCanonical reads the same with or without @@.
+// the main repo, which Label.parseCanonical reads the same with or without @@. An isolation key is
+// part of the ID, so one extension with a key and without is two IDs.
 func modeledExtensionID(id string, version int) (mainID string, ok bool) {
-	repo, ok := labelRepo(extensionIDRe, id, version)
+	plain := id
+	_, name, _ := strings.Cut(id, "%")
+	if _, key, isolated := strings.Cut(name, "%"); isolated {
+		if !modeledIsolationKey(key, version) {
+			return "", false
+		}
+		plain = id[:len(id)-len(key)-1]
+	}
+	repo, ok := labelRepo(extensionIDRe, plain, version)
 	if !ok {
 		return "", false
 	}

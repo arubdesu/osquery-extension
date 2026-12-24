@@ -3,6 +3,7 @@ package bazel_modules
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -689,6 +690,90 @@ func TestParseLockLabelSegments(t *testing.T) {
 				t.Errorf("%s %s: %+v", place, label, result)
 			}
 		}
+	}
+}
+
+// TestParseLockIsolationKeys: an extension ID with the isolation key Bazel writes for the root module
+// or a module with a non-registry override is read in moduleExtensions, facts and factsVersions, with
+// the separator IsolationKey.fromString splits at in the Bazels that write the version, and any other
+// key lists nothing.
+func TestParseLockIsolationKeys(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/a/1.0/source.json": "` + sumA + `"`
+	lock := func(version, extensions, facts, factsVersions string) []byte {
+		return []byte(`{"lockFileVersion": ` + version + `, "registryFileHashes": {` + hashes +
+			`}, "moduleExtensions": ` + extensions + `, "facts": ` + facts + `, "factsVersions": ` + factsVersions + `}`)
+	}
+	record := func(version string) string {
+		return `{"general": {` + fields(version) + `, "generatedRepoSpecs": {}}}`
+	}
+	for _, test := range []struct {
+		version, key string
+		modeled      bool
+	}{
+		{"11", "<root>~crates", true}, {"11", "<root>+crates", false},
+		{"12", "<root>~crates", false}, {"12", "<root>+crates", false},
+		{"13", "<root>~crates", true}, {"13", "tool_x@_~crates", true}, {"13", "tool_x@_+crates", false},
+		{"14", "tool_x@_~crates", true}, {"14", "tool_x@_+crates", false},
+		{"15", "<root>~crates", false}, {"15", "<root>+crates", false},
+		{"16", "<root>+crates", true}, {"16", "<root>~crates", false},
+		{"18", "tool_x@_+crates", true}, {"24", "tool_x@_+crates", true}, {"26", "<root>+crates", true},
+		{"28", "<root>+crates", true}, {"28", "tool_x@_+crates", true}, {"28", "<root>~crates", false},
+		{"30", "<root>+crates", true}, {"31", "<root>+crates", true}, {"31", "<root>~crates", false},
+		{"28", "", false}, {"28", "<root>", false}, {"28", "<root>+", false}, {"28", "+crates", false},
+		{"28", "@_+crates", false}, {"28", "tool_x@1.0+crates", false}, {"28", "tool_x@+crates", false},
+		{"28", "tool_x+crates", false}, {"28", "Tool@_+crates", false}, {"28", "<root>+1x", false},
+		{"28", "<root>+crates+more", false}, {"28", "<root>+crates%more", false}, {"28", "<other>+crates", false},
+	} {
+		id := `{"//ext:e.bzl%e%` + test.key + `": `
+		places := map[string][]byte{"moduleExtensions": lock(test.version, id+record(test.version)+"}", "{}", "{}")}
+		if number, _ := strconv.Atoi(test.version); number >= firstFactsVersion {
+			places["facts"] = lock(test.version, "{}", id+"{}}", "{}")
+			if number >= firstFactsVersionsVersion {
+				places["factsVersions"] = lock(test.version, "{}", "{}", id+"1}")
+			}
+		}
+		for place, data := range places {
+			result := parseLock(data)
+			if result.NotModeled == test.modeled || result.Malformed || (len(result.Entries) == 1) != test.modeled {
+				t.Errorf("version %s %s %q: %+v", test.version, place, test.key, result)
+			}
+		}
+	}
+}
+
+// TestParseLockIsolatedBesidePlain: one extension with and without an isolation key is two IDs, so
+// the file is read and its rows are those of the same file with neither, and an ID with one key
+// written both with and without @@ is one ID twice, which lists nothing.
+func TestParseLockIsolatedBesidePlain(t *testing.T) {
+	hashes := `"https://bcr.bazel.build/modules/a/1.0/MODULE.bazel": "` + sumA + `", ` +
+		`"https://bcr.bazel.build/modules/a/1.1/MODULE.bazel": "` + sumB + `", ` +
+		`"https://bcr.bazel.build/modules/a/1.1/source.json": "` + sumA + `"`
+	lock := func(ids ...string) lockResult {
+		var records, facts, versions []string
+		for _, id := range ids {
+			records = append(records, `"`+id+`": {"general": {`+fields("28")+`, "generatedRepoSpecs": {}}}`)
+			facts = append(facts, `"`+id+`": {"k": "v"}`)
+			versions = append(versions, `"`+id+`": 1`)
+		}
+		return parseLock([]byte(`{"lockFileVersion": 28, "registryFileHashes": {` + hashes +
+			`}, "selectedYankedVersions": {"a@1.1": "bad"}, "moduleExtensions": {` + strings.Join(records, ", ") +
+			`}, "facts": {` + strings.Join(facts, ", ") + `}, "factsVersions": {` + strings.Join(versions, ", ") + `}}`))
+	}
+	want := summary(lock())
+	if len(want) != 2 {
+		t.Fatalf("no extensions: %v", want)
+	}
+	for _, ids := range [][]string{
+		{"//ext:e.bzl%e", "//ext:e.bzl%e%<root>+crates"},
+		{"@@rules_x+//:e.bzl%e", "@@rules_x+//:e.bzl%e%<root>+crates", "@@rules_x+//:e.bzl%e%<root>+more",
+			"@@rules_x+//:e.bzl%e%tool_x@_+crates"},
+	} {
+		if result := lock(ids...); result.NotModeled || result.Dropped != 0 || !slices.Equal(summary(result), want) {
+			t.Errorf("%v: %+v", ids, result)
+		}
+	}
+	if result := lock("//ext:e.bzl%e%<root>+crates", "@@//ext:e.bzl%e%<root>+crates"); !result.NotModeled {
+		t.Errorf("one ID twice: %+v", result)
 	}
 }
 
