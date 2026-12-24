@@ -224,6 +224,8 @@ The scan's own codes, for the roster, the project lists, storage, the caps and t
 
 A `project_path` constraint reads only the named directories, as in [go_modules](../go_modules/README.md#narrowing-by-project). Naming a home's `.gradle/wrapper/dists` or `.m2/wrapper/dists` folder by its absolute path, as `project_path` reports it, such as `WHERE project_path = '/Users/alice/.m2/wrapper/dists'`, reads that folder's home rows. A named path longer than 1,024 bytes gives no row and no warning, unless it ends as one of the two `dists` folders does, which is read at any length. A path starting with `~` matches no row. A `user` constraint reads only the named accounts.
 
+An `IN` list on `project_path` or `user` runs one scan per value, each reading only what it names, with the time budget and the row and byte caps for each scan. A constraint on any other column, such as `distribution_host IN (...)`, is one scan that SQLite filters. A join on `user` with this table on the inner side, as in the query for Gradle distributions on disk below, runs one scan per row of the outer side, each reading only that account.
+
 ## Example queries
 
 Projects whose `distributionUrl` names a host other than the official ones. This is the host the file declares: `only-mvnw` replaces the URL up to its repository path with `MVNW_REPOURL` when that variable is set (line 141 at maven-wrapper-3.3.4), so a project that declares `repo.maven.apache.org` can download from a mirror this query does not show. `archive.apache.org` is the host maven-wrapper 3.3.4 writes for mvnd (`WrapperMojo`):

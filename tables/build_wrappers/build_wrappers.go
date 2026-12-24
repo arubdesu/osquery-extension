@@ -74,60 +74,66 @@ func (entry wrapperEntry) Listed() bool { return entry.Tool != "" }
 // row is installed, the kind of record, the file and the project it comes from, the user it was
 // found for, the hashes (the Gradle directory name and the checksums of the distribution and the
 // jar), and whether the listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an IN
+// list.
 func BuildWrappersColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// gradle, maven or mvnd, empty on a Maven project row whose readers may choose different
 		// tools.
-		table.TextColumn("tool"),
+		table.TextColumn("tool", table.OptimizedColumn()),
 		// The version the distribution's file or directory name states, empty when the name does
 		// not follow the tool's naming rule.
-		table.TextColumn("version"),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// On a home row, the version the downloaded distribution's own files state, empty when
 		// they state none or disagree.
-		table.TextColumn("distribution_version"),
+		table.TextColumn("distribution_version", table.OptimizedColumn()),
 		// bin or all for Gradle, bin for a Maven or mvnd name with -bin, otherwise empty.
-		table.TextColumn("distribution_type"),
+		table.TextColumn("distribution_type", table.OptimizedColumn()),
 		// The distribution's file name without its extension, as the wrapper jar names its
 		// directory. The only-script mvnw also removes -bin from the name of its directory.
-		table.TextColumn("distribution_name"),
+		table.TextColumn("distribution_name", table.OptimizedColumn()),
 		// The host of distributionUrl, with its port when it has one. Empty on a home row.
-		table.TextColumn("distribution_host"),
+		table.TextColumn("distribution_host", table.OptimizedColumn()),
 		// 1 when distributionUrl has user information anywhere in it, a known credential format or
 		// a parameter named like a credential, 0 when it has none, NULL on a home row.
-		table.IntegerColumn("distribution_url_credential"),
+		table.IntegerColumn("distribution_url_credential", table.OptimizedColumn()),
 		// Gradle's validateDistributionUrl as Boolean.parseBoolean reads it, NULL when unset.
-		table.IntegerColumn("validate_distribution_url"),
+		table.IntegerColumn("validate_distribution_url", table.OptimizedColumn()),
 		// Maven's wrapperVersion, as the wrapper plugin wrote it.
-		table.TextColumn("wrapper_version"),
+		table.TextColumn("wrapper_version", table.OptimizedColumn()),
 		// On a home row, 1 when the wrapper finished installing the distribution and reuses it,
 		// and 0 when it does not. NULL on a project row.
-		table.IntegerColumn("installed"),
+		table.IntegerColumn("installed", table.OptimizedColumn()),
 		// project or home.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The properties file of a project row, or the dists folder of a home row, relative to
 		// the project or the home.
-		table.TextColumn("source_file"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
-		// OptimizedColumn alone keeps osquery from indexing it, as the other project tables do.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// The name of the directory the Gradle wrapper keeps the distribution in, which it
 		// derives from the URL, on a Gradle project row, and the directory's name on a home row.
-		table.TextColumn("distribution_hash"),
-		table.IntegerColumn("distribution_sha256_recorded"),
-		table.TextColumn("distribution_sha256"),
+		table.TextColumn("distribution_hash", table.OptimizedColumn()),
+		table.IntegerColumn("distribution_sha256_recorded", table.OptimizedColumn()),
+		table.TextColumn("distribution_sha256", table.OptimizedColumn()),
 		// The SHA-256 of the committed wrapper jar, empty when there is none.
-		table.TextColumn("wrapper_file_sha256"),
+		table.TextColumn("wrapper_file_sha256", table.OptimizedColumn()),
 		// Maven's wrapperSha256Sum, which the mvnw scripts check the jar they download against.
-		table.IntegerColumn("wrapper_sha256_recorded"),
-		table.TextColumn("wrapper_sha256"),
+		table.IntegerColumn("wrapper_sha256_recorded", table.OptimizedColumn()),
+		table.TextColumn("wrapper_sha256", table.OptimizedColumn()),
 		// 1 when the row's own file or folder was read in full with nothing left out, and the
 		// scan of its project was not stopped partway. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
