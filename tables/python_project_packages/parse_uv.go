@@ -1796,14 +1796,17 @@ func uvRequirementSpecifier(table map[string]any) (ok, unchecked, registry bool)
 
 // uvIndexURL reports whether this table decides whether rust-url parses a URL, and if so whether
 // it does: one with no scheme is refused, as there is no base URL, and an http or https URL in
-// the allowlist (plainURL) is read. Another is not decided.
+// the allowlist (plainURL) is read, as is a `file:///` one there, which uv writes for an index in a
+// folder and reads as a path (`IndexUrl::from`), which cannot fail. Another is not decided. The
+// value is only checked: a requirement's `index` is never reported, so a folder's path, which can
+// name a user, reaches no column.
 func uvIndexURL(location string) (decided, parsed bool) {
 	location = uvURLInput(location)
 	if !uvSchemeRe.MatchString(location) {
 		return true, false
 	}
 	scheme, _, ok := plainURL(location, true)
-	plain := ok && (scheme == "http" || scheme == "https")
+	plain := ok && (scheme == "http" || scheme == "https" || scheme == "file")
 	return plain, plain
 }
 

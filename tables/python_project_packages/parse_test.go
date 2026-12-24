@@ -2092,6 +2092,15 @@ func TestUVRequirementIndexURL(t *testing.T) {
 		"https://xn--a--/simple":     "unchecked",
 		"https://example.com#top":    "unchecked",
 		"https://example.com/s#top":  "read",
+		"file:///home/user/wheels":   "read",
+		"file:///srv/my%20index/":    "read",
+		"file://host/share":          "unchecked",
+		"file:/srv/index":            "unchecked",
+		"file:///srv//index":         "unchecked",
+		"file:///srv/../index":       "unchecked",
+		"file:///srv/my index":       "unchecked",
+		"file:///C:/index":           "unchecked",
+		"/srv/index":                 "malformed",
 	} {
 		manifest := "[manifest]\nrequirements = [{ name = \"idna\", index = \"" + index + "\" }]\n\n"
 		if got := uvVerdict(parseUV([]byte(uvLock(manifest, uvRegistry("idna", "3.10"))))); got != want {
@@ -2914,5 +2923,15 @@ func TestPipenvLocalFileURLs(t *testing.T) {
 					found, result.DroppedValues, want)
 			}
 		}
+	}
+}
+
+// TestUVRequirementIndexNotReported: a requirement's `file:///` index, whose path can name a user,
+// reaches no field of the file's result.
+func TestUVRequirementIndexNotReported(t *testing.T) {
+	result := parseUV([]byte(uvLock(uvRegistry("idna", "3.10"), "[package.metadata]\n"+
+		"requires-dist = [{ name = \"x\", index = \"file:///home/jdoe/wheels\" }]\n\n")))
+	if got := uvVerdict(result); got != "read" || strings.Contains(fmt.Sprintf("%+v", result), "jdoe") {
+		t.Errorf("%s: %+v, want read with no path", got, result)
 	}
 }
