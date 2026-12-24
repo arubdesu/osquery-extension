@@ -232,12 +232,12 @@ var extensionDirOwners = map[string][]string{
 		"usr/share/ruby4.0/gems/ruby4.0"},
 }
 
-// maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the
+// maxSystemRows bounds the gem rows the system directories give one scan, as maxRows bounds the
 // homes'. It is a variable so tests can lower it.
 var maxSystemRows = maxRows
 
-// systemRows lists the gems of the system gem directories, within the time budget the query
-// started with and room, what the accounts' rows left of the query's row and byte caps. A stop
+// systemRows lists the gems of the system gem directories, within the time budget the scan
+// started with and room, what the accounts' rows left of the scan's row and byte caps. A stop
 // for the budget or a cancellation is a ruby_system_scan_stopped row, and the rows of the
 // directory it stopped in are incomplete, as are the kept rows of the directory maxSystemRows or
 // room stopped in, which a ruby_system_rows_truncated row with the cap reached and that directory

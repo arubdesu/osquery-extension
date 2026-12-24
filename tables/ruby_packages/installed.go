@@ -980,7 +980,7 @@ func installedHomeRows(scope projectscan.HomeScope) []row {
 }
 
 // collectCaps are the listed rows, and their bytes, past which a home's or a project's gem
-// directories are no longer read: the query's caps, which the scan applies only after HomeRows or
+// directories are no longer read: the scan's caps, which the scan applies only after HomeRows or
 // ProjectRows returns. Rows past them are never reported, so reading no further bounds what the
 // read keeps, and the scan still finds the cap reached and reports it. A variable so tests can
 // lower it.

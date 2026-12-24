@@ -1113,7 +1113,7 @@ func TestSystemDirectoriesCutShortAreIncomplete(t *testing.T) {
 }
 
 // TestSystemRowsCountAgainstTheQueryCaps: the system gem directories get what the accounts' rows
-// leave of the query's row and byte caps, so with the account's one gem at either cap the system
+// leave of the scan's row and byte caps, so with the account's one gem at either cap the system
 // gem is not listed, and a ruby_system_rows_truncated row reports the cap.
 func TestSystemRowsCountAgainstTheQueryCaps(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -1261,7 +1261,7 @@ func TestAnInstalledRowKeepsOnlyItsValues(t *testing.T) {
 }
 
 // TestReadingStopsPastTheOutputCaps: a home's or a project's gem directories are not read once
-// the rows already read are past the query's row cap, which the scan then reports.
+// the rows already read are past the scan's row cap, which the scan then reports.
 func TestReadingStopsPastTheOutputCaps(t *testing.T) {
 	saved := collectCaps
 	t.Cleanup(func() { collectCaps = saved })
@@ -1294,7 +1294,7 @@ func TestReadingStopsPastTheOutputCaps(t *testing.T) {
 }
 
 // TestNothingIsProbedPastTheOutputCaps: once a gem directory's rows take a home or a project past
-// the query's row cap, no later root or base is probed or listed to find another gem directory.
+// the scan's row cap, no later root or base is probed or listed to find another gem directory.
 func TestNothingIsProbedPastTheOutputCaps(t *testing.T) {
 	saved, savedSeams := collectCaps, seams
 	t.Cleanup(func() { collectCaps, seams = saved, savedSeams })

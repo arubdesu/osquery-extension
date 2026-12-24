@@ -139,7 +139,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		}
 	}
 	// The system gem directories belong to no account and no project, so a query that names
-	// either does not read them. They get what the accounts' rows leave of the query's caps.
+	// either does not read them. They get what the accounts' rows leave of the scan's caps.
 	if userFilter == nil && pathFilter == nil {
 		room := projectscan.Limits{Rows: collectCaps.Rows - used.Rows, Bytes: collectCaps.Bytes - used.Bytes}
 		for _, r := range systemRows(ctx, deadline, room) {

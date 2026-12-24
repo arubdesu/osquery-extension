@@ -40,12 +40,12 @@ var projectFiles = []string{gemfileLockFile, gemsLockedFile}
 // checksums a parse keeps.
 const maxLockfileSize = 8 << 20
 
-// maxRows bounds the gem rows one query returns across every account, so a host where users
+// maxRows bounds the gem rows one scan returns across every account, so a host where users
 // control many large lockfiles cannot grow the extension's memory without limit. Reaching it is
 // reported, and the gem rows kept from the project it stops in are marked incomplete.
 const maxRows = 100000
 
-// maxOutputBytes bounds the bytes of gem rows one query returns across every account, as maxRows
+// maxOutputBytes bounds the bytes of gem rows one scan returns across every account, as maxRows
 // bounds their number.
 const maxOutputBytes = 64 << 20
 
