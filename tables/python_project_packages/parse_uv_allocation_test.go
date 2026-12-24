@@ -88,7 +88,8 @@ type uvOutcome struct {
 // outcome is result's uvOutcome.
 func outcome(result parseResult) uvOutcome {
 	return uvOutcome{result.Malformed,
-		result.Unsupported || result.TooManyValues || result.NumberUnreadable,
+		result.Unsupported || result.TooManyValues || result.NumberUnreadable ||
+			result.FormUnmodeled || result.Misread,
 		len(result.Entries), result.Dropped, result.DroppedValues}
 }
 
