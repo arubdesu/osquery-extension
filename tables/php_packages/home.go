@@ -826,13 +826,28 @@ func homeRows(states *homeStates, list func(projectscan.ProjectScope, []parseRes
 }
 
 // spellingRows lists the Windows Composer home under a spelling a project_path constraint names it
-// by.
+// by. A home that was not read, or that could not be determined, is reported under that spelling, as
+// it is under its own.
 func spellingRows(state *homeState, scope projectscan.HomeScope, spelling devclients.Project,
 	list func(projectscan.ProjectScope, []parseResult) []row) []row {
-	if state.listed[spelling.Abs] || !folderReadable(scope, spelling.Rel) {
+	if state.listed[spelling.Abs] {
 		return nil
 	}
-	rows, _ := homeProjectRows(scope, spelling, list)
+	for _, dir := range state.dirs {
+		if dir.unread && samePathKey(dir.rel) == samePathKey(spelling.Rel) {
+			return []row{{ProjectPath: spelling.Abs, Warning: dir.finding}}
+		}
+	}
+	var rows []row
+	if folderReadable(scope, spelling.Rel) {
+		rows, _ = homeProjectRows(scope, spelling, list)
+	}
+	// The lock file's or the install record's rows report an undetermined home beside them.
+	if state.undetermined && !slices.ContainsFunc(rows, func(listed row) bool {
+		return listed.Warning.Code == warnHomeUndetermined
+	}) {
+		rows = append(rows, row{ProjectPath: spelling.Abs, Warning: undeterminedFinding})
+	}
 	return rows
 }
 

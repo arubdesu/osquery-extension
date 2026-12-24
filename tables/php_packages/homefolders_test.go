@@ -279,3 +279,48 @@ func completeRows(rows []row) int {
 	}
 	return complete
 }
+
+// TestAnUnlistedComposerHomeIsReportedUnderTheNamedSpelling: a project_path constraint that names the
+// Windows Composer home in another letter case gets the finding the home's own spelling gets, once,
+// when the home was not read or could not be determined.
+func TestAnUnlistedComposerHomeIsReportedUnderTheNamedSpelling(t *testing.T) {
+	saved := samePathKey
+	samePathKey = strings.ToLower
+	t.Cleanup(func() { samePathKey = saved })
+	unread := projectscan.Warning{Code: warnHomeUnread}
+	for _, test := range []struct {
+		name  string
+		state homeState
+		files bool
+		want  projectscan.Warning
+	}{
+		{"unread", homeState{unsure: true, layer: opaqueLayer, dirs: []composerHome{{
+			rel: windowsComposerDir, exists: true, unread: true, finding: unread}}}, false, unread},
+		{"undetermined", homeState{unsure: true, layer: opaqueLayer, undetermined: true}, false,
+			undeterminedFinding},
+		{"undetermined with a lock file", homeState{unsure: true, layer: opaqueLayer, undetermined: true,
+			findings: []fileFinding{{homeConfigFile, undeterminedFinding}}}, true, undeterminedFinding},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		named := filepath.Join(home, "appdata", "roaming", "composer")
+		if test.files {
+			composerHomeFiles(t, named)
+		}
+		filter := map[string]struct{}{named: {}}
+		wanted := func(dir string) bool { return dir == named }
+		states := &homeStates{accounts: map[string]*homeState{home + "\x00" + ownerID(): &test.state}}
+		count := 0
+		for _, r := range homeRows(states, projectRows(states, wanted, false), filter)(projectscan.HomeScope{
+			Home: home, Owner: ownerID(), Wanted: wanted, Continue: reading}) {
+			if r.ProjectPath == named && r.Warning == test.want {
+				count++
+			}
+			if r.ScanComplete && r.SourceFile != pharFile {
+				t.Errorf("%s: complete row %+v", test.name, r)
+			}
+		}
+		if count != 1 {
+			t.Errorf("%s: the finding is reported %d times, want once", test.name, count)
+		}
+	}
+}
