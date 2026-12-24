@@ -157,9 +157,16 @@ func parseURL(raw string, gradle bool) distributionURL {
 		result.mavenSegment = decoded[strings.LastIndex(decoded, "/")+1:]
 	}
 	// safeUri keeps the scheme, host, port, path, query and fragment, and drops the user
-	// information. Without a host it writes no authority, which is not derived here.
-	if gradle && written != "" && !hasFragment && !strings.Contains(path+query, "%") {
-		rebuilt := scheme + "://" + written + path
+	// information. A URL with no authority, such as file:///tmp/a.zip, it writes back with none,
+	// as file:/tmp/a.zip (URI.appendAuthority at jdk-21-ga). A path that starts with // would then
+	// read as an authority, and a registry-based authority is dropped, and neither is derived here.
+	server := "//" + written
+	if authority == "" {
+		server = ""
+	}
+	if gradle && (written != "" || authority == "" && strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//")) &&
+		!hasFragment && !strings.Contains(path+query, "%") {
+		rebuilt := scheme + ":" + server + path
 		if hasQuery {
 			rebuilt += "?" + query
 		}
