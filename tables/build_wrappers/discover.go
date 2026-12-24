@@ -35,11 +35,11 @@ var sourceFiles = []string{gradlePropertiesFile, gradleJarFile, mavenPropertiesF
 // 60 KiB at 3.3.4), so 1 MiB is ten times the largest and keeps a crafted file from costing more.
 const maxFileSize = 1 << 20
 
-// maxRows bounds the rows one query returns across every account. A project has at most two
+// maxRows bounds the rows one scan returns across every account. A project has at most two
 // wrapper rows, and a home a few distribution rows per wrapper version it ran.
 const maxRows = 50000
 
-// maxOutputBytes bounds the bytes of rows one query returns across every account, as maxRows
+// maxOutputBytes bounds the bytes of rows one scan returns across every account, as maxRows
 // bounds their number. A row takes about 800 bytes with a project path, so this is above the
 // output at the row cap.
 const maxOutputBytes = 64 << 20
