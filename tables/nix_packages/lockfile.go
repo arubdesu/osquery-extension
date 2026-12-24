@@ -220,7 +220,7 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 			continue
 		}
 		name := item.name
-		if !flakeIDRe.MatchString(name) || !valuecheck.CredentialFree(name) {
+		if !inputNameRe.MatchString(name) || !valuecheck.CredentialFree(name) {
 			result.Dropped++
 			continue
 		}
@@ -247,14 +247,14 @@ func walkLock(rootKey string, nodes map[string]json.RawMessage) lockResult {
 	return result
 }
 
-// validInputPath reports whether an input's path from the root can be reported: each name a
-// flake input name, as parseInputAttrPath in src/libflake/lockfile.cc requires when it reads one.
+// validInputPath reports whether an input's path from the root can be reported: each name one
+// inputNameRe matches.
 func validInputPath(path []string, joined string) bool {
 	if len(joined) > maxAttrPathLen || !valuecheck.CredentialFree(joined) {
 		return false
 	}
 	for _, name := range path {
-		if !flakeIDRe.MatchString(name) {
+		if !inputNameRe.MatchString(name) {
 			return false
 		}
 	}

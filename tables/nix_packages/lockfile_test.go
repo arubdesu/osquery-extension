@@ -474,7 +474,7 @@ func TestParseLockHgNullRevision(t *testing.T) {
 // TestParseLockDroppedValues: a name outside the flake id form drops the input, and a host or
 // repository outside its form leaves the input listed without it.
 func TestParseLockDroppedValues(t *testing.T) {
-	result := parseLock([]byte(lockWith(`"1bad":"a","upper":"b","ok":"c"`,
+	result := parseLock([]byte(lockWith(`"a b":"a","upper":"b","ok":"c"`,
 		`"a":`+githubNode("o", "r", "", ""),
 		`"b":`+githubNode("o", "r", `,"host":"GIT.corp.example.com"`, `,"host":"GIT.corp.example.com"`),
 		`"c":`+githubNode("o", "r r", "", ""))))
@@ -954,7 +954,7 @@ func TestParseLockLoneSurrogate(t *testing.T) {
 
 // TestParseLockArrayInputs: Nix reads an `inputs` array as inputs named by index, so a node whose
 // `inputs` is an array of follows paths is listed, a member naming a node gives an input named
-// `0`, which is counted, and a member that is neither a string nor an array of strings is refused.
+// `0`, and a member that is neither a string nor an array of strings is refused.
 func TestParseLockArrayInputs(t *testing.T) {
 	node := githubNode("NixOS", "nixpkgs", "", "")
 	follows := lockWith(`"nixpkgs":"nixpkgs"`, `"nixpkgs":`+node[:len(node)-1]+`,"inputs":[["other"]]}`)
@@ -964,8 +964,8 @@ func TestParseLockArrayInputs(t *testing.T) {
 		t.Errorf("follows array: %+v", result)
 	}
 	indexed := `{"nodes":{"root":{"inputs":["nixpkgs"]},"nixpkgs":` + node + `},"root":"root","version":7}`
-	if result := parseLock([]byte(indexed)); result.Unmodeled || result.Malformed || len(result.Entries) != 0 ||
-		result.Dropped != 1 {
+	if result := parseLock([]byte(indexed)); result.Unmodeled || result.Malformed || result.Dropped != 0 ||
+		strings.Join(names(result.Entries), ",") != "0|0|direct" {
 		t.Errorf("node named by index: %+v", result)
 	}
 	for _, inputs := range []string{`[1]`, `[[1]]`, `["missing"]`} {
@@ -976,8 +976,28 @@ func TestParseLockArrayInputs(t *testing.T) {
 	}
 }
 
+// TestParseLockInputNames: Nix checks no input name it reads from flake.nix or flake.lock, so a
+// name with a dot or a leading digit, as haskell.nix's `hls-2.0` and arkenfox-nixos's `100.0`, is
+// listed, and so is the path of an input under it.
+func TestParseLockInputNames(t *testing.T) {
+	leaf := githubNode("o", "r", "", "")
+	result := parseLock([]byte(lockWith(`"hls-2.0":"a","100.0":"b","_x":"b"`,
+		`"a":`+strings.TrimSuffix(leaf, "}")+`,"inputs":{"nixpkgs-23.05":"b"}}`, `"b":`+leaf)))
+	want := "100.0|100.0|direct,_x|_x|direct,hls-2.0|hls-2.0|direct,nixpkgs-23.05|hls-2.0/nixpkgs-23.05|indirect"
+	if got := strings.Join(names(result.Entries), ","); got != want || result.Dropped+result.DroppedValues != 0 {
+		t.Errorf("entries = %s, dropped %d and %d values, want %s", got, result.Dropped, result.DroppedValues, want)
+	}
+	for _, entry := range result.Entries {
+		published := publish(row{Entry: entry})
+		if published["name"] != entry.Name || published["attr_path"] != entry.AttrPath {
+			t.Errorf("reported name %q and path %q, want %q and %q", published["name"], published["attr_path"],
+				entry.Name, entry.AttrPath)
+		}
+	}
+}
+
 // TestParseLockSharedNode: Node::inputs has an edge for each input, so a node two root inputs name
-// is listed under each name, with the node's locked values, and a name outside the flake input
+// is listed under each name, with the node's locked values, and a name outside the input
 // form drops only its own row. The node's own inputs are followed once, from the first edge.
 func TestParseLockSharedNode(t *testing.T) {
 	node := githubNode("NixOS", "nixpkgs", "", "")
@@ -992,8 +1012,8 @@ func TestParseLockSharedNode(t *testing.T) {
 	if len(result.Entries) == 3 && result.Entries[1].Rev != revA {
 		t.Errorf("second edge: %+v", result.Entries[1])
 	}
-	badFirst := parseLock([]byte(lockWith(`"1bad":"nodeB","zzz":"nodeB"`, shared, utils)))
-	// utils is followed from 1bad, the first edge, so its path is left out and counted.
+	badFirst := parseLock([]byte(lockWith(`"bad name":"nodeB","zzz":"nodeB"`, shared, utils)))
+	// utils is followed from bad name, the first edge, so its path is left out and counted.
 	if got := strings.Join(names(badFirst.Entries), ","); got != "zzz|zzz|direct,utils||indirect" ||
 		badFirst.Dropped != 1 || badFirst.DroppedValues != 1 {
 		t.Errorf("first name dropped: %s, %+v", got, badFirst)

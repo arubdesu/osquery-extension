@@ -90,8 +90,13 @@ const (
 
 var (
 	// flakeIDRe is flakeIdRegexS in src/libflake/flakeref.cc and flakeRegex in
-	// src/libfetchers/indirect.cc: the form of a flake input name and of an indirect input's id.
+	// src/libfetchers/indirect.cc: the form of an indirect input's id.
 	flakeIDRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,127}$`)
+	// inputNameRe is the form of a flake input name this table reports. An input name is an
+	// attribute name in flake.nix, which parseFlakeInputs in src/libflake/flake.cc and the
+	// flake.lock reader do not check, so names such as `hls-2.0` and `100.0` are read. Only a path
+	// written in a follows or on the command line has flakeIdRegex checked (parseInputAttrPath).
+	inputNameRe = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,127}$`)
 	// revRe is a git revision as Nix writes it: 40 lowercase hexadecimal digits.
 	revRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// anyCaseRevRe is revRegexS in src/libutil/include/nix/util/url-parts.hh: 40 hexadecimal
