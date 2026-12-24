@@ -13,6 +13,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -118,15 +119,20 @@ func countBy(rows []map[string]string, project string) map[string]int {
 }
 
 // withDerivedData makes the DerivedData listing run for one test on macOS and Linux. Xcode writes
-// POSIX paths, which a Windows home cannot contain.
+// POSIX paths, which a Windows home cannot contain. On macOS the scanner is left as it is, so a
+// test there runs with the folders it sets itself.
 func withDerivedData(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Xcode does not run on Windows")
 	}
-	enabled := derivedDataEnabled
+	if derivedDataEnabled {
+		return
+	}
+	folders := scanner.HomeFolders
 	derivedDataEnabled = true
-	t.Cleanup(func() { derivedDataEnabled = enabled })
+	scanner.HomeFolders = derivedDataFolders()
+	t.Cleanup(func() { derivedDataEnabled, scanner.HomeFolders = false, folders })
 }
 
 // TestProjectAndXcodeRows: a recorded project's Package.resolved and .build/workspace-state.json,
@@ -320,6 +326,68 @@ func TestDerivedDataListing(t *testing.T) {
 	want := warnSentences[warnDerivedDataLinks] + " [count=1]"
 	if len(rows) != 1 || rows[0]["warning"] != want || rows[0]["project_path"] != derived {
 		t.Errorf("rows %v, want one links row about DerivedData", rows)
+	}
+}
+
+// TestDerivedDataIsNotAProject: the DerivedData directory is listed as DerivedData alone, even when
+// a client records it or a project_path constraint names it, so a Package.resolved in it is not
+// read as a project's, and a directory in it that a client records is still a project.
+func TestDerivedDataIsNotAProject(t *testing.T) {
+	withDerivedData(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	derived := filepath.Join(home, filepath.FromSlash(derivedDataRel))
+	inside := filepath.Join(derived, "Pkg")
+	for _, project := range []string{derived, inside} {
+		copyFixture(t, filepath.Join(project, fileResolved), "real", "resolved-1",
+			"accessibilitysnapshot", fileResolved)
+	}
+	testutil.WriteFile(t, filepath.Join(derived, "App-"+hash, fileInfoPlist), "bplist00")
+	claudeList(t, home, derived, inside)
+	want := map[string]int{
+		"warning: " + warnSentences[warnDerivedDataRecordUnsupported] + " [count=1]": 1}
+	for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(derived)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if got := countBy(rows, derived); !equalCounts(got, want) {
+			t.Errorf("%s: rows %v, want %v", name, got, want)
+		}
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := countBy(rows, inside); !equalCounts(got, map[string]int{"Package.resolved resolved 1": 5}) {
+		t.Errorf("a project inside: rows %v, want its 5 pins", got)
+	}
+}
+
+// TestALongDerivedDataCanBeNamed: a project_path constraint that names a DerivedData directory whose
+// path is longer than devclients.MaxProjectPathLen gets the rows an unconstrained query lists there.
+func TestALongDerivedDataCanBeNamed(t *testing.T) {
+	withDerivedData(t)
+	home := t.TempDir()
+	for len(home)+1+len(derivedDataRel) <= devclients.MaxProjectPathLen {
+		missing := devclients.MaxProjectPathLen - len(home) - len(derivedDataRel)
+		home = filepath.Join(home, strings.Repeat("h", min(missing, 200)))
+	}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The directory's own path is longer than macOS opens, so it is made from the home down.
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll(derivedDataRel, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink("App", filepath.Join(derivedDataRel, "Linked-"+hash)); err != nil {
+		t.Fatal(err)
+	}
+	derived := filepath.Join(home, derivedDataRel)
+	want := warnSentences[warnDerivedDataLinks] + " [count=1]"
+	for name, constraint := range map[string]table.QueryContext{"unconstrained": {}, "named": onPath(derived)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if len(rows) != 1 || rows[0]["warning"] != want || rows[0]["project_path"] != derived {
+			t.Errorf("%s: rows %v, want one links row about DerivedData", name, rows)
+		}
 	}
 }
 

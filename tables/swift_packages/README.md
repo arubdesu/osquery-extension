@@ -29,6 +29,8 @@ The table reads the projects that clients record, then two files at each project
 
 No project list the other tables read records Xcode, so the table finds Xcode projects through DerivedData. Xcode makes one directory there per project or workspace it opens, named `<ProjectName>-<28 lowercase letters>`. The table lists DerivedData, keeps the directories with a name of that form, which leaves out Xcode's own entries such as `CompilationCache.noindex` and `SymbolCache.noindex`, and reads the 200 most recently modified. Each directory's `info.plist` is read only in the form Xcode writes: an XML 1.0 property list with exactly two keys, each written once, `LastAccessedDate`, a date, and `WorkspacePath`, a string. A key written twice is outside the form even with the same value both times. `WorkspacePath` must be an absolute, clean path ending in `.xcodeproj` or `.xcworkspace` whose directory is inside the home, spelled with the home exactly as osquery's `users.directory` spells it, letter case included, and at most 1,024 bytes, the bound a recorded project's path has. The `Package.resolved` read for it is `<name>.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` or `<name>.xcworkspace/xcshareddata/swiftpm/Package.resolved`, with every check a project's files get, and the directory containing `WorkspacePath` is the rows' `project_path`. An `info.plist` in any other form, or none, is counted in `swift_derived_data_record_unsupported`, that directory's Xcode project is not read, and its workspace state is still read, with the DerivedData directory's own path as `project_path`.
 
+On macOS, `~/Library/Developer/Xcode/DerivedData` itself is not read as a project, even when a client records it or a `project_path` constraint names it, so a `Package.resolved` directly in it is not read. A directory inside it that a client records is read as any project is.
+
 Xcode is closed source and links SwiftPM's library for its package support, so its files are read with the rules SwiftPM's own files are read with.
 
 ### What the sources do not cover
@@ -162,7 +164,7 @@ The project list caps, the time budget, accounts that share a home, narrowing by
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/App'` reads only that directory's files when a client records it or the query names it, as in `go_modules`. DerivedData is still listed and each project directory's `info.plist` read, because the project it names is only known from it, and only the directories whose project is the named one have their workspace state and Xcode `Package.resolved` read.
+`WHERE project_path = '/Users/alice/code/App'` reads only that directory's files when a client records it or the query names it, as in `go_modules`. DerivedData is still listed and each project directory's `info.plist` read, because the project it names is only known from it, and only the directories whose project is the named one have their workspace state and Xcode `Package.resolved` read. Naming `~/Library/Developer/Xcode/DerivedData` itself, by its absolute path, returns the rows about the listing, such as `swift_derived_data_links`, and does so when that path is longer than the 1,024 bytes a named project's path can have.
 
 ## Control flow
 

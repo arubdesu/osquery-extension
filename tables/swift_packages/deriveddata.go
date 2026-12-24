@@ -27,6 +27,16 @@ var derivedDataEnabled = runtime.GOOS == "darwin"
 // Xcode's settings is not read.
 const derivedDataRel = "Library/Developer/Xcode/DerivedData"
 
+// derivedDataFolders is the scan's HomeFolders: the DerivedData directory, which derivedDataRows
+// lists alone, where it is listed, and none on other systems, where a directory at that path is a
+// project like any other.
+func derivedDataFolders() []string {
+	if !derivedDataEnabled {
+		return nil
+	}
+	return []string{derivedDataRel}
+}
+
 const (
 	// maxDerivedDataDirs bounds the project directories read in one DerivedData, the most recently
 	// modified first, as devclients.MaxWorkspaceDirs bounds an editor's workspace records. Xcode

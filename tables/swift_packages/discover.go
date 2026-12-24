@@ -105,6 +105,7 @@ var scanner = projectscan.Scanner[entry, struct{}, parseResult]{
 	Build:             buildRows,
 	Publish:           publish,
 	HomeRows:          derivedDataRows,
+	HomeFolders:       derivedDataFolders(),
 }
 
 // parseFile parses one file read in full.
