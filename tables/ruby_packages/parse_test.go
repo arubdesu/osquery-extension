@@ -860,6 +860,8 @@ func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
 			strings.Repeat("/@a", (maxLockfileSize-64)/3) + "\n  specs:\n    g (1)\n"),
 		"one long git remote": []byte("GIT\n  remote: " + strings.Repeat(".", maxLockfileSize-64) +
 			"a:x\n  specs:\n    g (1)\n"),
+		"many sections with many remotes": []byte(strings.Repeat("GEM\n"+
+			strings.Repeat("  remote: https://gems.example/\n", 64)+"  specs:\n", 128)),
 	} {
 		start := time.Now()
 		result, allocated := allocatedBy(data)

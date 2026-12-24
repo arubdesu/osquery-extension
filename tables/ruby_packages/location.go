@@ -167,13 +167,17 @@ func gemRemoteShape(remote string) (shaped bool, query string) {
 		(!hasPort || (port != "" && strings.Trim(port, "0123456789") == "")), query
 }
 
+// queryDeleted deletes the bytes Gem::URI::Generic#query= does. It is one for the package, as a
+// replacer allocates its tables again for each one made, and a lockfile has many remotes.
+var queryDeleted = strings.NewReplacer("\t", "", "\r", "", "\n", "")
+
 // queryRefused reports whether Gem::URI::Generic#query= at RubyGems 4.1.2 raises
 // InvalidURIError for a query: it deletes each tab, carriage return and line feed, then raises
 // when `/(%\H\H)/n` matches, a `%` followed by two bytes that are not hexadecimal digits. A `%`
 // with one hexadecimal digit after it, as in `%2Z`, or with fewer than two bytes after it, is
 // accepted.
 func queryRefused(query string) bool {
-	query = strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(query)
+	query = queryDeleted.Replace(query)
 	for index := 0; index+2 < len(query); index++ {
 		if query[index] == '%' && !isHexDigit(query[index+1]) && !isHexDigit(query[index+2]) {
 			return true
