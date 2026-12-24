@@ -447,6 +447,8 @@ The project list caps are the ones in [js_packages](../js_packages/README.md#siz
 
 One time budget covers every account and the system gem directories in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative and does not interrupt a read already under way.
 
+A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Narrowing by user](#narrowing-by-user), [Narrowing by project](#narrowing-by-project) and [Joining with other tables](#joining-with-other-tables)), has the budget and the row and byte caps for each scan.
+
 ## Accounts that share a home
 
 As in [go_modules](../go_modules/README.md#accounts-that-share-a-home): a home is scanned once for each identity that has it, and that scan's rows are reported under every account with the same identity and home.
@@ -455,9 +457,15 @@ As in [go_modules](../go_modules/README.md#accounts-that-share-a-home): a home i
 
 `WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read, without the system gem directories. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row.
 
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
+
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `package_name IN (...)` with any number of values, is one scan of every account and system gem directory that SQLite filters.
+
 ## Narrowing by project
 
 `WHERE project_path = '/Users/alice/code/web'` reaches the table as an equality constraint, and only the named directory is read, as a project or, when it is a gem directory in a home, as that gem directory. To find a named gem directory, the directories in "Gem directories in a home" are listed as for any query, and only the named one is read. No client's list and no system gem directory is read, so a project opened only from a terminal is listed when it is named. The literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case. A named path no row matches gets a `project_path_without_rows` or `project_path_outside_scanned_homes` row, and one not in the reported form a `project_path_not_published_form` row, as in [js_packages](../js_packages/README.md#narrowing-by-project).
+
+`project_path IN (...)` runs one scan per path it names, and each scan reads only that path.
 
 ## Joining with `users`
 
@@ -474,6 +482,10 @@ On Windows, join on the whole SID:
 SELECT u.username, u.description, t.*
 FROM ruby_packages t LEFT JOIN users u ON u.uuid = t.user_id;
 ```
+
+## Joining with other tables
+
+SQLite scans the table on the inner side of a join once per row of the outer side. `LEFT JOIN` and `CROSS JOIN` let the query fix the order, because the table on their left is the outer side. A plain `JOIN` leaves the order to SQLite, and one with another table of this extension on a column other than `user` or `project_path` can rescan that table once per row of this one. To look for a list of gems, use `package_name IN (SELECT ...)`, which is one scan whatever the length of the list.
 
 ## Example queries
 
@@ -530,7 +542,7 @@ SELECT user, gem_dir, package_name, version, platform, extension_built FROM ruby
 WHERE source = 'installed' AND source_file = 'specifications' AND has_extensions = 1;
 ```
 
-Gems a lockfile pins as the source gem, `ruby`, with whether an installed copy of the source gem on this host declares native extensions, which RubyGems compiles at install unless the install skips the build. `has_extensions` is NULL where no installed `ruby` copy was found. Only `user` and `project_path` reach the table as constraints, and SQLite builds no automatic index on a virtual table, so a plain self-join would read every gem directory again for each lockfile row. The installed side is read once, in a `MATERIALIZED` common table expression:
+Gems a lockfile pins as the source gem, `ruby`, with whether an installed copy of the source gem on this host declares native extensions, which RubyGems compiles at install unless the install skips the build. `has_extensions` is NULL where no installed `ruby` copy was found. Only `user` and `project_path` narrow the scan, and SQLite builds no automatic index on a virtual table, so a plain self-join would read every gem directory again for each lockfile row. The installed side is read once, in a `MATERIALIZED` common table expression:
 
 ```sql
 WITH installed AS MATERIALIZED (

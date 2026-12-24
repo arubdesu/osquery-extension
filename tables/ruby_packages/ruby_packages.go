@@ -46,65 +46,71 @@ import (
 // gem directory it comes from and the Bundler version the lockfile records, the project and user
 // it was found for, what the lockfile records to verify it, and whether the file's listing is
 // complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func RubyPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		table.TextColumn("package_name"),
-		table.TextColumn("version"),
+		table.TextColumn("package_name", table.OptimizedColumn()),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// The platform of the spec, `ruby` for a gem with none, or a platform such as
 		// `arm64-darwin` or `x86_64-linux-gnu`, as Gem::Platform#to_s writes it. Each platform
 		// variant the lockfile pins is a row of its own.
-		table.TextColumn("platform"),
+		table.TextColumn("platform", table.OptimizedColumn()),
 		// direct_root when the lockfile's DEPENDENCIES lists the gem, direct_workspace when only
 		// a gem from a PATH section declares it, indirect when the file has DEPENDENCIES and it is
 		// neither, and empty when the file has none or a cap leaves it unknown.
-		table.TextColumn("relationship"),
+		table.TextColumn("relationship", table.OptimizedColumn()),
 		// remote for a GEM section with http or https servers, git, local for a PATH section or a
 		// file gem server, or plugin for a PLUGIN SOURCE section, and the host of a GEM section's
 		// one server or a GIT section's repository when it is in the URL allowlist.
-		table.TextColumn("resolved_kind"),
-		table.TextColumn("resolved_host"),
+		table.TextColumn("resolved_kind", table.OptimizedColumn()),
+		table.TextColumn("resolved_host", table.OptimizedColumn()),
 		// On an installed row, 1 when the gem lists native extensions and RubyGems' build marker,
 		// gem.build_complete, is in the gem directory's extensions for it, 0 when it lists some and
 		// none is, and NULL when it lists none, is a default gem, or the marker could not be looked
 		// for. NULL on a lockfile row.
-		table.IntegerColumn("extension_built"),
+		table.IntegerColumn("extension_built", table.OptimizedColumn()),
 		// On an installed row, 1 when the gem's stub line of extensions names at least one native
 		// extension, which RubyGems builds when it installs a gem that is not a default gem, and 0
 		// when it names none. NULL on a lockfile row, as a lockfile does not record extensions:
 		// platform there tells the source gem, ruby, from a precompiled platform gem.
-		table.IntegerColumn("has_extensions"),
+		table.IntegerColumn("has_extensions", table.OptimizedColumn()),
 		// lockfile for a gem a lockfile pins, installed for one a gem directory has, and empty on a
 		// diagnostic row.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The lockfile the row came from, or for an installed gem specifications or
 		// specifications/default, the directory of the gem directory its specification is in, and
 		// the gem directory, empty on a lockfile row.
-		table.TextColumn("source_file"),
-		table.TextColumn("gem_dir"),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		table.TextColumn("gem_dir", table.OptimizedColumn()),
 		// The Bundler version the lockfile's BUNDLED WITH section records.
-		table.TextColumn("bundler_version"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("bundler_version", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share,
-		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it: the
-		// scan does not narrow by uid.
+		// while user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the lockfile's CHECKSUMS section records a checksum for the gem, or for a
 		// content-addressed gem with none there each of its CONTENT ADDRESSES lines does, 0 when
 		// it has a CHECKSUMS section that records none, as for a gem from git or a path, and NULL
 		// when the file has no CHECKSUMS section, which Bundler before 2.5 never writes, or only
 		// some of a gem's content addresses have one. checksum is the sha256 checksum as
 		// `sha256=<hex>`.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
+		table.IntegerColumn("checksum_recorded", table.OptimizedColumn()),
+		table.TextColumn("checksum", table.OptimizedColumn()),
 		// 1 when the lockfile the row comes from was read in full with nothing left out, Bundler
 		// run at the project root reads it, and the scan of its project was not stopped partway.
 		// 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
