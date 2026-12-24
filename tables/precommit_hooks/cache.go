@@ -122,9 +122,13 @@ var anyVersion = map[string]bool{
 // pre-commit store, and one row for a clone with none. It is the scanner's HomeRows. Each row
 // about a clone, a finding included, has the clone's directory as its ProjectPath, so the scan's
 // row and output caps apply to each clone on its own, and a finding about the store has the
-// store's directory, or, under a project_path constraint that names a clone and not the store,
-// each named clone's directory, a link named as a clone included. The store is listed to learn the clones' names, which pre-commit chooses at
-// random, and a clone a project_path constraint does not name is not opened. The store, each
+// store's directory. Under a project_path constraint that names a clone and not the store, the
+// link and listing cap findings have each named clone's directory instead, a link named as a clone
+// included. A store that is refused or cannot be listed gives its one finding at the store's
+// directory alone, which such a constraint drops, because scope does not give the names the
+// constraint has and the listing that would find them failed. The store is listed to learn the
+// clones' names, which pre-commit chooses at random, and a clone a project_path constraint does
+// not name is not opened. The store, each
 // clone and each environment directory get the storage checks a project's directory gets before
 // anything in them is listed or read. It calls scope.Continue before each of those checks, and
 // again before the listing or read that follows, and once that returns false stops: the scan then
