@@ -20,16 +20,17 @@ var (
 	// digits, `-` and `_`, at most 64 characters.
 	cratesIONameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 	// publishedTables are the top-level tables of the writer's form this table takes. It also
-	// writes `cargo-features`, which can enable forms such as a list of build scripts, and
-	// `[hints]`, both withheld.
+	// writes `cargo-features`, which can enable forms such as a list of build scripts, and is
+	// withheld.
 	publishedTables = keySet("package", "dependencies", "dev-dependencies", "build-dependencies",
-		"target", "features", "lib", "bin", "example", "test", "bench", "badges", "lints", "profile")
-	// lintTools are the `[lints]` tools verify_lints knows that pass flags to the compiler, and
-	// lintLevels TomlLintLevel's values. lintNameRe is a lint name with no `::`, which
+		"target", "features", "lib", "bin", "example", "test", "bench", "badges", "lints", "hints", "profile")
+	// lintTools are the `[lints]` tools verify_lints knows, and lintLevels TomlLintLevel's values. lintNameRe is a lint name with no `::`, which
 	// verify_lints refuses.
-	lintTools  = keySet("rust", "clippy", "rustdoc")
+	lintTools  = keySet("cargo", "clippy", "rust", "rustdoc")
 	lintLevels = keySet("forbid", "deny", "warn", "allow")
 	lintNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	// hintKeys are the fields of Hints (crates/cargo-util-schemas/src/manifest/mod.rs).
+	hintKeys = keySet("mostly-unused")
 )
 
 // publishedForm reports whether a manifest's tables other than `[package]` and `[lib]`, which
@@ -37,7 +38,7 @@ var (
 // publishedTables, dependencies as readDependencyTables reads them, each a table with a
 // `version` and a crates.io source, `[target]` platforms checkPlatform reads with only dependency
 // tables, `[features]` checkFeatures reads, `[profile]` checkProfiles reads, `[badges]` as maps of
-// strings, `[lints]` lintsForm takes, and `[[bin]]`, `[[example]]`, `[[test]]` and `[[bench]]`
+// strings, `[lints]` lintsForm takes, `[hints]` hintsForm takes, and `[[bin]]`, `[[example]]`, `[[test]]` and `[[bench]]`
 // targets targetsForm takes.
 func publishedForm(document map[string]any) bool {
 	if !onlyKeys(document, publishedTables) {
@@ -74,6 +75,9 @@ func publishedForm(document map[string]any) bool {
 		return false
 	}
 	if lints, present := document["lints"]; present && !lintsForm(lints) {
+		return false
+	}
+	if hints, present := document["hints"]; present && !hintsForm(hints) {
 		return false
 	}
 	for _, kind := range []string{"bin", "example", "test", "bench"} {
@@ -137,8 +141,10 @@ func badgesForm(value any) bool {
 
 // lintsForm reports whether `[lints]` is a table of lintTools, each a table of lint names
 // lintNameRe matches, each a level, or a table of a `level` and an optional `priority` that fits
-// TomlLintConfig's i8. `workspace`, which the writer replaces with the lints, any other config
-// key, `check-cfg` included, and any other tool are withheld.
+// TomlLintConfig's i8. `[lints.rust] unexpected_cfgs` may also have `check-cfg`, the one config
+// key Cargo knows (EXPECTED_LINT_CONFIG), a list of strings, as lints_to_rustflags refuses any
+// other value of it. `workspace`, which the writer replaces with the lints, any other config key,
+// `check-cfg` on any other lint included, and any other tool are withheld.
 func lintsForm(value any) bool {
 	tools, isTable := value.(map[string]any)
 	if !isTable {
@@ -150,7 +156,7 @@ func lintsForm(value any) bool {
 			return false
 		}
 		for name, config := range table {
-			if !lintNameRe.MatchString(name) || !lintForm(config) {
+			if !lintNameRe.MatchString(name) || !lintForm(config, tool == "rust" && name == "unexpected_cfgs") {
 				return false
 			}
 		}
@@ -158,8 +164,9 @@ func lintsForm(value any) bool {
 	return true
 }
 
-// lintForm reports whether one lint's value is a TomlLint lintsForm takes.
-func lintForm(config any) bool {
+// lintForm reports whether one lint's value is a TomlLint lintsForm takes, with `check-cfg` when
+// checkCfg is set.
+func lintForm(config any, checkCfg bool) bool {
 	switch typed := config.(type) {
 	case string:
 		return lintLevels[typed]
@@ -173,6 +180,7 @@ func lintForm(config any) bool {
 			switch {
 			case key == "level":
 			case key == "priority" && isInt && priority >= -128 && priority <= 127:
+			case key == "check-cfg" && checkCfg && isStrings(setting):
 			default:
 				return false
 			}
@@ -180,6 +188,14 @@ func lintForm(config any) bool {
 		return true
 	}
 	return false
+}
+
+// hintsForm reports whether `[hints]` is a table with no key but `mostly-unused`. Cargo reads that
+// key as any TOML value and only warns about one that is not a boolean, and the writer leaves out
+// a key Hints does not have.
+func hintsForm(value any) bool {
+	hints, isTable := value.(map[string]any)
+	return isTable && onlyKeys(hints, hintKeys)
 }
 
 // targetsForm reports whether a `[[bin]]`, `[[example]]`, `[[test]]` or `[[bench]]` list is

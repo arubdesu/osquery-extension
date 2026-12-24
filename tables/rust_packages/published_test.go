@@ -44,6 +44,13 @@ func TestOnlyThePublishedFormGivesAVerdict(t *testing.T) {
 			"required-features = [\"std\"]\n[[test]]\nname = \"it\"\npath = \"tests/it.rs\"\n[[bench]]\nname = \"speed\"\n" +
 			"path = \"benches/speed.rs\"\nharness = false\n": "0",
 		off + "[lib]\nproc-macro = true\n": "1",
+		// Lint settings and hints, which say nothing about build scripts.
+		off + "[lints.rust.unexpected_cfgs]\nlevel = \"warn\"\npriority = 0\ncheck-cfg = [\"cfg(futures_sanitizer)\"]\n": "0",
+		off + "[lints.rust.unexpected_cfgs]\nlevel = \"warn\"\ncheck-cfg = []\n[lib]\nproc-macro = true\n":               "1",
+		off + "[lints.cargo]\nunknown_lints = \"allow\"\nsuspicious = { level = \"warn\", priority = -1 }\n":             "0",
+		off + "[hints]\nmostly-unused = true\n": "0",
+		off + "[hints]\nmostly-unused = 1\n":    "0",
+		off + "[hints]\n":                       "0",
 		// Tables and keys the writer never emits.
 		off + "workspace = \"..\"\n":                                                                  "withheld",
 		off + "[workspace]\n":                                                                         "withheld",
@@ -56,7 +63,6 @@ func TestOnlyThePublishedFormGivesAVerdict(t *testing.T) {
 		off + "[dependencies.foo]\nversion = \"1\"\ngit = \"https://example.com/foo\"\n":              "withheld",
 		off + "[dependencies.foo]\nversion = \"1\"\nregistry-index = \"https://example.com/index\"\n": "withheld",
 		off + "[dependencies]\nfoo = \"1\"\n":                                                         "withheld",
-		off + "[hints]\nmostly-unused = true\n":                                                       "withheld",
 		"cargo-features = [\"x\"]\n" + off:                                                            "withheld",
 		// Values of a type Cargo's deserializer refuses.
 		"dependencies = 123\n" + off:                                               "withheld",
@@ -74,6 +80,21 @@ func TestOnlyThePublishedFormGivesAVerdict(t *testing.T) {
 		off + "[[test]]\nname = \"a\"\n[[test]]\nname = \"a\"\n":                   "withheld",
 		off + "[target.'cfg(unix'.dependencies.libc]\nversion = \"0.2\"\n":         "withheld",
 		off + "[features]\nx = [\"missing\"]\n":                                    "withheld",
+		// Cargo refuses a `check-cfg` that is not a list of strings, a lint with no level, a
+		// `cargo` lint whose name has `::` and hints that are not a table.
+		off + "[lints.rust.unexpected_cfgs]\nlevel = \"warn\"\ncheck-cfg = \"cfg(a)\"\n":      "withheld",
+		off + "[lints.rust.unexpected_cfgs]\nlevel = \"warn\"\ncheck-cfg = [\"cfg(a)\", 1]\n": "withheld",
+		off + "[lints.rust.unexpected_cfgs]\ncheck-cfg = [\"cfg(a)\"]\n":                      "withheld",
+		off + "[lints.cargo]\n\"cargo::unknown_lints\" = \"warn\"\n":                          "withheld",
+		off + "[lints.cargo]\nunknown_lints = \"loud\"\n":                                     "withheld",
+		"hints = 1\n" + off: "withheld",
+		// Cargo reads these, most with a warning, and they are outside the form this table takes.
+		off + "[[hints]]\nmostly-unused = true\n":                                            "withheld",
+		off + "[lints.rust.unused]\nlevel = \"warn\"\ncheck-cfg = [\"cfg(a)\"]\n":            "withheld",
+		off + "[lints.clippy.unexpected_cfgs]\nlevel = \"warn\"\ncheck-cfg = [\"cfg(a)\"]\n": "withheld",
+		off + "[lints.rust.unexpected_cfgs]\nlevel = \"warn\"\ncheck_cfg = [\"cfg(a)\"]\n":   "withheld",
+		off + "[lints.other]\nx = \"warn\"\n":                                                "withheld",
+		off + "[hints]\nmostly_unused = true\n":                                              "withheld",
 	} {
 		known, runs, withheld := extractedEntry(t, "demo", generated(body), nil)
 		got := "withheld"
