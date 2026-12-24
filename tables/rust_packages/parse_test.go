@@ -367,6 +367,13 @@ func TestUndeclaredFormats(t *testing.T) {
 				strings.Repeat("a", 40)+"\"", 1) + sixWithEdge("idna 1.0.3") + "\n", "1"},
 		"a versioned edge to a path package": {plain + strings.Replace(six, "\n\n",
 			"\ndependencies = [\"app 0.1.0\"]\n\n", 1) + app() + "\n", "1"},
+		// Cargo 1.40 and earlier wrote this for a package both on this disk and from a registry.
+		// The edge, or the `replace` a `[replace]` with a path leaves, names the one on this disk, or
+		// the registry one once the workspace has no idna.
+		"a versioned edge to a path and a registry package of one version": {plain +
+			"[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\n\n" + app("idna 1.0.3") + "\n", ""},
+		"a replace of a registry package by a path one": {strings.Replace(plain, "\n\n", "\nreplace = \"idna 1.0.3\"\n\n", 1) +
+			"[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\n\n" + six + "\n", ""},
 		"a short edge to a path package only": {plain + strings.Replace(six, "\n\n",
 			"\ndependencies = [\"app\"]\n\n", 1) + app() + "\n", ""},
 		"one registry package and one newline":  {strings.TrimSuffix(plain, "\n"), "2"},
@@ -429,6 +436,14 @@ func TestMetadataChecksums(t *testing.T) {
 		"[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"idna\"]\n\n" + metadata)
 	if idna, _ = entryNamed(result, "idna"); !result.ChecksumsIgnored || !idna.ChecksumUnknown || idna.LockfileVersion != "" {
 		t.Errorf("a format that depends on the workspace: %+v, want checksums unknown", result)
+	}
+	// Cargo 1.40 and earlier wrote this for a package both on this disk and from a registry. Which
+	// one app's edge names, and so whether Cargo keeps the checksums, depends on the workspace.
+	result = parseText(plain("idna", "1.0.3") + "[[package]]\nname = \"idna\"\nversion = \"1.0.3\"\n\n" +
+		plain("six", "1.16.0") + "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\"idna 1.0.3\"]\n\n" + metadata)
+	if six, _ = entryNamed(result, "six"); !result.ChecksumsIgnored || !six.ChecksumUnknown || six.LockfileVersion != "" ||
+		len(result.Entries) != 4 {
+		t.Errorf("a package on this disk and in a registry: %+v, want four packages and checksums unknown", result)
 	}
 	// Cargo keeps ghost's checksum, which makes the file format 2 before the [metadata] keys are
 	// read, so it discards them, or skips ghost, keeps idna's [metadata] checksum and then applies
