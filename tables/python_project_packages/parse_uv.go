@@ -1226,7 +1226,8 @@ func uvTimestamp(value any) bool {
 // jiff 0.2.38's `print_span_impl` in crates/jiff/src/fmt/temporal/printer.rs): an optional `-`, as
 // for `7 days ago`, `P`, weeks and days, then `T` and hours, minutes and seconds, in that order,
 // at least one of them and none twice. Each number has at most six digits, below jiff's limit for
-// every unit. uv refuses years and months in a setting, so it writes neither, and jiff refuses a
+// every unit, the lowest of which is 1,043,497 weeks, and jiff checks each unit alone, not their
+// sum (`DurationUnits::to_span` in crates/jiff/src/fmt/util.rs). uv refuses years and months in a setting, so it writes neither, and jiff refuses a
 // `P` or `T` with nothing after it.
 func uvWrittenSpan(value any) bool {
 	text, isString := value.(string)

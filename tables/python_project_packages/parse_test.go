@@ -2558,6 +2558,8 @@ func TestUVOptions(t *testing.T) {
 		`exclude-newer-span = "P1D1W"`:                                           "unchecked",
 		`exclude-newer-span = "PT1.5H2M"`:                                        "unchecked",
 		`exclude-newer-span = "P9999999W"`:                                       "unchecked",
+		`exclude-newer-span = "P999999W"`:                                        "read",
+		`exclude-newer-span = "P999999W999999DT999999H999999M999999.999999999S"`: "read",
 		`exclude-newer-span = "P1M"`:                                             "unchecked",
 		`exclude-newer-span = "7 days"`:                                          "unchecked",
 		`exclude-newer-span = "seven days"`:                                      "unchecked",
