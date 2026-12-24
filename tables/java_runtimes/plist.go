@@ -285,7 +285,7 @@ func (ps *plistParser) tag() (plistTag, error) {
 		return plistTag{}, errPlistMalformed
 	case ps.data[at] != '>':
 		return plistTag{}, errPlistUnsupported
-	case !plistElements[found.name] && !(found.end && found.name == "plist"):
+	case !plistElements[found.name] && (!found.end || found.name != "plist"):
 		return plistTag{}, errPlistUnsupported
 	}
 	ps.at = at + 1

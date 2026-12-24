@@ -1084,16 +1084,17 @@ func TestEveryOutsideLinkInAGradleEntryIsCounted(t *testing.T) {
 			if err := os.MkdirAll(top, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if testCase.bundle == "" {
+			switch testCase.bundle {
+			case "":
 				top = filepath.Dir(top)
 				if err := os.Remove(filepath.Join(top, "zulu17")); err != nil {
 					t.Fatal(err)
 				}
-			} else if testCase.bundle == "empty.jdk" {
+			case "empty.jdk":
 				if err := os.Mkdir(filepath.Join(top, testCase.bundle), 0o755); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			default:
 				testutil.WriteFile(t, filepath.Join(top, testCase.bundle, bundleHome, releaseFile),
 					zuluRelease)
 			}
