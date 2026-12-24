@@ -33,7 +33,7 @@ import (
 // its signature on macOS, and without a sha256.
 const maxHashSize = 512 << 20
 
-// maxHashBytesPerQuery bounds the bytes one query reads for hashes and signatures that the cache
+// maxHashBytesPerQuery bounds the bytes one scan reads for hashes and signatures that the cache
 // did not already have, so a first query on a computer with many large binaries cannot take
 // minutes. A file past it is listed without a sha256. Where the files before it are cached, a
 // later query hashes it. Where nothing is cached, on Windows and on a network or userspace
@@ -86,7 +86,7 @@ const (
 	formatOther  = "other"
 )
 
-// queryState is what one query shares across homes: the names a `name =` constraint asks for,
+// queryState is what one scan shares across homes: the names a `name =` constraint asks for,
 // or nil, the seams, and the bytes hashed so far.
 type queryState struct {
 	names map[string]struct{}
@@ -123,7 +123,7 @@ type queryState struct {
 	readLink func(base, relDir, name string) (string, error)
 }
 
-// newQueryState returns the state for one query on goos.
+// newQueryState returns the state for one scan on goos.
 func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos string) *queryState {
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
@@ -376,7 +376,7 @@ func (found *inspection) note(finding projectscan.Warning) {
 	found.complete = false
 }
 
-// noteBudget records that the query's byte budget stopped the reads, leaving the row incomplete
+// noteBudget records that the scan's byte budget stopped the reads, leaving the row incomplete
 // and uncached. It replaces an earlier finding, such as signature_no_matching_slice, which does
 // not say why the hash is missing, while the budget's does and is the one a later query can
 // clear.
@@ -417,7 +417,7 @@ func (query *queryState) inspectOpen(file *os.File, info os.FileInfo) inspection
 	}
 	found.format = formatOf(prefix[:count])
 	if query.goos == "darwin" && found.format == formatMachO {
-		// The signature's reads count toward the query's byte budget, as the hash's do, and stop
+		// The signature's reads count toward the scan's byte budget, as the hash's do, and stop
 		// at what the budget has left.
 		var failure error
 		counted := &countingReader{file: file, limit: query.maxHashBytes - query.hashedBytes,
@@ -491,7 +491,7 @@ type goVersion struct {
 // none, or that debug/buildinfo cannot parse, gets no version and no finding. A read the file
 // fails, which a parser can report as a file with no build information, gives version_not_read
 // with its reason and leaves the inspection uncached, so the hash read after it is still
-// reported. The reads count toward the query's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
+// reported. The reads count toward the scan's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
 // from the file or from the headers pinned in memory, stop at maxVersionBytes too, since a
 // pinned header's bytes are not read from the file again, and many segments mapping them would
 // otherwise let its search copy gigabytes without reading the file. It returns false when the
@@ -588,7 +588,7 @@ func detached(value string) string {
 	return strings.Clone(value[:min(len(value), maxCachedValue)])
 }
 
-// errBudgetReached is a read the query's byte budget, or a per-file limit, does not cover.
+// errBudgetReached is a read the scan's byte budget, or a per-file limit, does not cover.
 var errBudgetReached = errors.New("the query's byte budget is spent")
 
 // countingReader counts the bytes read through it, and refuses a read past limit of them, which

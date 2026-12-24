@@ -156,7 +156,7 @@ func (query *queryState) scanner() projectscan.Scanner[binaryEntry, struct{}, st
 	return scanner
 }
 
-// maxRows bounds the binary rows one query returns across every account, and maxOutputBytes
+// maxRows bounds the binary rows one scan returns across every account, and maxOutputBytes
 // their bytes. A home with every directory full contains about 20,000 entries, and real homes a few
 // hundred, so the caps bind only on a host where users fill the directories on purpose.
 const (

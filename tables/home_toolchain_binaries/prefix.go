@@ -12,7 +12,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
-// The Homebrew prefix's bin directory is listed once per query, outside every home. Homebrew's
+// The Homebrew prefix's bin directory is listed once per scan, outside every home. Homebrew's
 // installer gives the prefix to the account that installs it, so each entry is attributed to the
 // account that owns it, by its lstat uid, when that account is on the roster. An entry root or
 // an account off the roster owns is skipped without a row: on an Intel Mac the prefix is

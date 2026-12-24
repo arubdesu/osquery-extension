@@ -209,7 +209,7 @@ func TestANameConstraintLimitsTheFilesRead(t *testing.T) {
 	}
 }
 
-// TestTheHashLimitsLeaveARowIncomplete: a file over the size cap and a file past the per-query
+// TestTheHashLimitsLeaveARowIncomplete: a file over the size cap and a file past the per-scan
 // budget are listed without a sha256, incomplete, each with its warning, and the budget is not
 // cached, so a later query hashes the file.
 func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {

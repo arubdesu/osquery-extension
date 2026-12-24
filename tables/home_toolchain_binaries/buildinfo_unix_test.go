@@ -116,7 +116,7 @@ func TestAGoBinaryReportsItsBuildInformation(t *testing.T) {
 }
 
 // TestTheVersionReadIsBounded: a read past maxVersionBytes reports version_not_read, and one past
-// the query's byte budget reports hash_budget_reached with nothing hashed after it. Both limits
+// the scan's byte budget reports hash_budget_reached with nothing hashed after it. Both limits
 // are set below the executable headers debug/buildinfo reads first, since a small binary's
 // build information can be found in 4 KiB.
 func TestTheVersionReadIsBounded(t *testing.T) {
