@@ -150,12 +150,13 @@ type keptRead struct {
 func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, dirRel string,
 	continueReads func() bool) func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
 	return func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
+		// The scan's stop is checked for a kept read too, so a stopped scan lists nothing from it.
+		if !continueReads() {
+			return nil, nil, false, true
+		}
 		key := filepath.Clean(dirRel) + "\x00" + rel
 		if kept, found := state.reads[key]; found {
 			return kept.data, kept.finding, kept.present, false
-		}
-		if !continueReads() {
-			return nil, nil, false, true
 		}
 		data, finding, present := readBelow(home, owner, storage, dirRel, rel, maxLockfileSize)
 		if state.reads == nil {

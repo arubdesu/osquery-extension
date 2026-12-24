@@ -184,6 +184,8 @@ func TestAStopAtEachCheckEndsTheComposerHomes(t *testing.T) {
 		{name: "no lock file", folders: []string{composerHomeRel()}, noLock: true},
 		{name: "no lock file, record kept", folders: []string{composerHomeRel()}, noLock: true, kept: true},
 		{name: "files listed by a project's scan", folders: []string{composerHomeRel()}, listed: true},
+		{name: "files listed by a project's scan, record kept", folders: []string{composerHomeRel()},
+			listed: true, kept: true},
 		{name: "undecided", folders: []string{xdgComposerDir, dotComposerDir}},
 		{name: "undecided, no lock file", folders: []string{xdgComposerDir, dotComposerDir}, noLock: true},
 		{name: "two spellings", folders: []string{upper, lower}, named: true},
@@ -234,6 +236,9 @@ func TestAStopAtEachCheckEndsTheComposerHomes(t *testing.T) {
 				return listed, calls
 			}
 			whole, needed := scan(1 << 20)
+			if needed == 0 {
+				t.Error("the budget is never checked")
+			}
 			for _, path := range paths {
 				if len(whole[path]) == 0 {
 					t.Fatalf("%s has no row in a scan that did not stop", path)
@@ -242,7 +247,7 @@ func TestAStopAtEachCheckEndsTheComposerHomes(t *testing.T) {
 					t.Fatalf("%s has no complete row in a scan that did not stop: %+v", path, whole[path])
 				}
 			}
-			for allowed := range needed {
+			for allowed := range max(needed, 1) {
 				listed, calls := scan(allowed)
 				if calls != allowed+1 {
 					t.Errorf("%d checks allowed: %d made", allowed, calls)
