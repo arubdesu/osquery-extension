@@ -162,7 +162,7 @@ func (scan *folderScan) readBazelisk(rel string) {
 				projectscan.Warning{Code: warnEntriesTruncated, Limit: maxBazeliskMappings})
 		}
 		for _, name := range names {
-			scan.inspectMapping(cacheRoot, originRel, name)
+			scan.inspectMapping(cacheRoot, originRel, origin, name)
 			if scan.stopped {
 				return
 			}
@@ -186,8 +186,9 @@ func bazeliskTempFile(name string) bool {
 // file, 0 when that binary is absent, and NULL, counted in distribution_install_undecided, when
 // the mapping file or the binary is a symbolic link, cannot be read or opened, is not a regular
 // file, or the content is in another form, and for a Windows mapping outside Windows or the
-// other way, whose binary has another name.
-func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
+// other way, whose binary has another name. distribution_type is nojdk when the mapping file's name
+// says so, except for a commit under bazelbuild, counted in values_dropped.
+func (scan *folderScan) inspectMapping(cacheRoot, originRel, origin, name string) {
 	match := bazeliskMappingRe.FindStringSubmatch(name)
 	if match == nil {
 		if !bazeliskInstallerRe.MatchString(name) && !bazeliskTempFile(name) {
@@ -202,11 +203,19 @@ func (scan *folderScan) inspectMapping(cacheRoot, originRel, name string) {
 		return
 	}
 	entry := wrapperEntry{Tool: toolBazel, Source: sourceHome, SourceFile: scan.folder.rel}
-	if match[1] == "bazel_nojdk" {
-		entry.DistributionType = typeNojdk
-	}
 	// A value counted in values_dropped leaves the row incomplete, as on a Gradle or Maven row.
 	partial := false
+	switch {
+	case match[1] != "bazel_nojdk":
+	case origin == bazelUpstream && bazelCommitRe.MatchString(match[2]):
+		// BAZELISK_NOJDK names the mapping file, but the default repository for commits has only
+		// the binary with a JDK, and BAZELISK_FORMAT_URL, whose downloads are recorded under
+		// bazelbuild too, names its own file, so which binary this is is not known.
+		scan.dropped++
+		partial = true
+	default:
+		entry.DistributionType = typeNojdk
+	}
 	if validBazelMappingName(name) {
 		entry.DistributionName = name
 	} else {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1181,5 +1182,77 @@ func TestBazelLatestNoForkComplete(t *testing.T) {
 	if len(rows) != 1 || rows[0]["distribution_url_credential"] != "0" || rows[0]["scan_complete"] != "1" ||
 		strings.Contains(warned, warnSentences[warnValuesDropped]) {
 		t.Errorf("rows = %v, warnings = %s", rows, warned)
+	}
+}
+
+// TestBazelNojdkDownloads: distribution_type is nojdk only where DetermineBazelFilename, which reads
+// BAZELISK_NOJDK, names the file Bazelisk downloads. The default repository for commits and
+// BAZELISK_FORMAT_URL do not use it, a refused version or pair of URL settings downloads nothing,
+// and a layer that was not read could hold a setting that decides it.
+func TestBazelNojdkDownloads(t *testing.T) {
+	commit := strings.Repeat("a1", 20)
+	base := bazeliskrc{keyBaseURL: {text: "https://mirror.example.com/bazel"}}
+	format := bazeliskrc{keyFormatURL: {text: "https://mirror.example.com/bazel-%v-%o-%m%e"}}
+	both := bazeliskrc{keyBaseURL: base[keyBaseURL], keyFormatURL: format[keyFormatURL]}
+	for name, test := range map[string]struct {
+		version  string
+		urls     bazeliskrc
+		unread   bool
+		want     string
+		complete bool
+	}{
+		"release":               {"7.4.1", nil, false, typeNojdk, true},
+		"candidate":             {"7.4.1rc2", nil, false, typeNojdk, true},
+		"rolling release":       {"9.0.0-pre.20250101.1", nil, false, typeNojdk, true},
+		"latest":                {"latest", nil, false, typeNojdk, true},
+		"rolling":               {"rolling", nil, false, typeNojdk, true},
+		"fork":                  {"corp/7.4.1", nil, false, typeNojdk, true},
+		"fork commit":           {"corp/" + commit, nil, false, typeNojdk, true},
+		"commit":                {commit, nil, false, "", true},
+		"bazelbuild commit":     {"bazelbuild/" + commit, nil, false, "", true},
+		"last_green":            {"last_green", nil, false, "", true},
+		"release, base URL":     {"7.4.1", base, false, typeNojdk, true},
+		"commit, base URL":      {commit, base, false, typeNojdk, true},
+		"last_green, base URL":  {"last_green", base, false, typeNojdk, true},
+		"release, format URL":   {"7.4.1", format, false, "", true},
+		"commit, format URL":    {commit, format, false, "", true},
+		"both URL settings":     {"7.4.1", both, false, "", false},
+		"local binary":          {"~/bin/bazel", nil, false, "", false},
+		"refused version":       {"7.4", nil, false, "", false},
+		"home file not read":    {"7.4.1", nil, true, "", false},
+		"base URL, home unread": {"7.4.1", base, true, "", false},
+	} {
+		nearest := bazeliskrc{keyNojdk: {text: "1"}}
+		maps.Copy(nearest, test.urls)
+		project := &bazelProject{version: bazelVersionLine{text: test.version}, nearest: nearest}
+		entry, result := resolveBazel(wrapperEntry{Tool: toolBazel, Source: sourceProject, Bazel: project},
+			&bazelHome{settings: bazeliskrc{}, unread: test.unread})
+		if got := publish(row{Entry: entry})["distribution_type"]; got != test.want || result.complete != test.complete {
+			t.Errorf("%s: distribution_type %q complete %v, want %q %v", name, got, result.complete,
+				test.want, test.complete)
+		}
+	}
+}
+
+// TestBazeliskCacheNojdkCommit: a bazel_nojdk mapping file for a commit under bazelbuild can name a
+// binary with a JDK, from the default repository, so its type is withheld and counted. Under a
+// fork's or base URL's directory, and for a release, the name's flavor is reported.
+func TestBazeliskCacheNojdkCommit(t *testing.T) {
+	folder := bazeliskFolderFor(runtime.GOOS)
+	commit := strings.Repeat("c", 40)
+	for _, test := range []struct{ origin, version, want, complete string }{
+		{"bazelbuild", commit, "", "0"},
+		{"corp", commit, typeNojdk, "1"},
+		{"https---mirror-example-com", commit, typeNojdk, "1"},
+		{"bazelbuild", "7.4.1", typeNojdk, "1"},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		homeLayout(t, home, map[string]string{folder + "/" + test.origin + "/bazel_nojdk-" + test.version + "-" +
+			runtime.GOOS + "-arm64": strings.Repeat("1", 64)})
+		rows, warned := bazelRows(t, home)
+		if len(rows) != 1 || rows[0]["distribution_type"] != test.want || rows[0]["scan_complete"] != test.complete ||
+			(test.want == "") != strings.Contains(warned, warnSentences[warnValuesDropped]+" [count=1]") {
+			t.Errorf("%s %s: rows = %v, warnings = %s", test.origin, test.version, rows, warned)
+		}
 	}
 }

@@ -57,6 +57,12 @@ const (
 // toolBazel is the tool column of a Bazelisk row.
 const toolBazel = "bazel"
 
+// bazelUpstream is the fork Bazelisk reads a version with no fork as, versions.BazelUpstream.
+const bazelUpstream = "bazelbuild"
+
+// bazelCommitHost is the host of Bazelisk's default repository for commits.
+const bazelCommitHost = "storage.googleapis.com"
+
 // typeNojdk is the distribution_type of the Bazel binary without a bundled JDK.
 const typeNojdk = "nojdk"
 
@@ -447,10 +453,14 @@ func resolveBazel(entry wrapperEntry, home *bazelHome) (wrapperEntry, bazelResol
 			&entry.DistributionSHA256Recorded, &entry.DistributionSHA256)
 	}
 
-	// The binary flavor.
+	// The binary flavor, where platforms.DetermineBazelFilename names the file Bazelisk downloads: from
+	// BAZELISK_BASE_URL, releases.bazel.build or a fork's GitHub release. The default repository for
+	// commits has only the binary with a JDK, and BAZELISK_FORMAT_URL names its own file. A version
+	// or URL setting that is not known, or that Bazelisk refuses, is counted above.
 	if nojdk, known := config.get(keyNojdk); !known {
 		unknown()
-	} else if nojdk.set() && nojdk.text != "0" {
+	} else if nojdk.set() && nojdk.text != "0" && specKnown && !versionFailed && baseKnown && formatKnown &&
+		!format.set() && (base.set() || defaultHost != bazelCommitHost) {
 		entry.DistributionType = typeNojdk
 	}
 
@@ -499,7 +509,7 @@ func versionURLCredential(spec rcValue, downloads, fromFork bool) (credential, u
 		fork, value = before, after
 	}
 	kind, relative, candidate, _ := parseBazelVersion(value)
-	isFork := fork != "" && fork != "bazelbuild"
+	isFork := fork != "" && fork != bazelUpstream
 	if kind == bazelVersionInvalid || (isFork && relative && (candidate || kind == bazelVersionCommit)) {
 		return false, false
 	}
@@ -569,7 +579,7 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 		return "", "", true
 	}
 	kind, relative, candidate, exact := parseBazelVersion(value)
-	isFork := fork != "" && fork != "bazelbuild"
+	isFork := fork != "" && fork != bazelUpstream
 	switch {
 	case kind == bazelVersionInvalid:
 		return "", "", true
@@ -585,7 +595,7 @@ func readBazelVersionSpec(spec rcValue) (version, host string, failed bool) {
 	case isFork:
 		host = "github.com"
 	case kind == bazelVersionCommit:
-		host = "storage.googleapis.com"
+		host = bazelCommitHost
 	default:
 		host = "releases.bazel.build"
 	}
@@ -761,7 +771,7 @@ func formatVersion(spec rcValue, specKnown bool) (string, bool) {
 		fork, value = before, after
 	}
 	kind, relative, candidate, _ := parseBazelVersion(value)
-	isFork := fork != "" && fork != "bazelbuild"
+	isFork := fork != "" && fork != bazelUpstream
 	switch {
 	case kind == bazelVersionInvalid || strings.HasPrefix(spec.text, "~") || filepath.IsAbs(spec.text):
 		return placeholderVersion, true
