@@ -1083,16 +1083,19 @@ var poetryCompleteVersionRe = regexp.MustCompile(`^` + poetryVersion + `$`)
 
 // poetryPythonConstraint reports whether `Package.python_versions` reads a package's
 // `python-versions`: `parse_marker_version_constraint` reads it (poetryVersionConstraint) and the
-// constraint is not empty, and whether that is unchecked. Emptiness is decided for releases of
-// numbers only: each `||` branch's bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` are compared,
-// and a branch is not empty when its bounds leave a version no `!=` excludes. A branch with
-// another kind of constraint, with a range from `^`, `~`, `~=` or `.*` beside another bound or
-// exclusion, or with more exclusions than the budget left lets it check, is undecided, and
-// unchecked when no other branch is known not to be empty. budget is shared by every branch and
-// package of a file, so the work for one file is bounded however often an expensive branch is
-// repeated. With marker unset the constraint is one `parse_constraint` reads, as a dependency's
-// `python` and an extra's requirement are, which also allows pre-releases, such as `2.dev0` for
-// `>=1,<=2,!=1.*,!=2`, so a branch an exclusion empties is undecided there.
+// constraint is not empty, and whether that is unchecked. A branch of one constraint is never
+// empty, as `parse_single_constraint` returns a version or a range and only `intersect` returns an
+// empty constraint. For a branch of several, the bounds from `>`, `>=`, `<`, `<=`, `==` and `<>` on
+// releases of numbers are compared, and the branch is not empty when they leave a version no `!=`
+// excludes. An ordered bound with a pre, post, dev or local part, such as `<2.0a0`, is compared by
+// its release, which can show only that the branch is not empty. A branch with another kind of
+// constraint, with a range from `^`, `~`, `~=` or `.*` beside another bound or exclusion, or with
+// more exclusions than the budget left lets it check, is undecided, and unchecked when no other
+// branch is known not to be empty. budget is shared by every branch and package of a file, so the
+// work for one file is bounded however often an expensive branch is repeated. With marker unset the
+// constraint is one `parse_constraint` reads, as a dependency's `python` and an extra's
+// requirement are, which also allows pre-releases, such as `2.dev0` for `>=1,<=2,!=1.*,!=2`, so a
+// branch an exclusion empties is undecided there.
 func poetryPythonConstraint(constraint string, budget *int64, marker bool) (ok, unchecked bool) {
 	ok, unchecked = poetryVersionConstraint(constraint, true)
 	// A number of more than maxPythonIntDigits digits is read on Python 3.10 and may be refused
@@ -1137,11 +1140,15 @@ func poetryBranchEmpty(parts iter.Seq[string], budget *int64, marker bool) int {
 	var excluded, excludedPrefixes [][]int
 	seen := map[string]bool{}
 	// other is a constraint this does not compare, and looseLower and looseUpper a lower or
-	// upper bound on a version that is not a release of numbers only.
-	other, looseLower, looseUpper := false, false, false
-	ranged := 0
+	// upper bound on a version that is not a release of numbers only, with the greatest and the
+	// least release of those poetryLooseRelease reads in looseLow and looseHigh, and unread set for
+	// one it does not.
+	other, looseLower, looseUpper, unread := false, false, false, false
+	var looseLow, looseHigh []int
+	ranged, count := 0, 0
 	var scratch []int
 	for part := range parts {
+		count++
 		operator, numbers, suffix, plain := poetryPlainConstraint(part)
 		if !plain {
 			// `parse_single_constraint` reads `(?i)^v?[xX*](\.[xX*])*$` as any version.
@@ -1154,8 +1161,20 @@ func poetryBranchEmpty(parts iter.Seq[string], budget *int64, marker bool) int {
 			switch {
 			case pyFullMatch(poetryAnyVersionRe, lowered):
 			case strings.HasPrefix(part, ">"):
+				release, read := poetryLooseRelease(scratch[:0], part)
+				if scratch = release; !read {
+					unread = true
+				} else if !looseLower || poetryCompare(release, looseLow) > 0 {
+					looseLow = slices.Clone(release)
+				}
 				looseLower = true
 			case strings.HasPrefix(part, "<") && !strings.HasPrefix(part, "<>"):
+				release, read := poetryLooseRelease(scratch[:0], part)
+				if scratch = release; !read {
+					unread = true
+				} else if !looseUpper || poetryCompare(release, looseHigh) < 0 {
+					looseHigh = slices.Clone(release)
+				}
 				looseUpper = true
 			default:
 				other = true
@@ -1211,12 +1230,29 @@ func poetryBranchEmpty(parts iter.Seq[string], budget *int64, marker bool) int {
 	exclusions := len(excluded) > 0 || len(excludedPrefixes) > 0
 	bounded := (lower.set || looseLower) && (upper.set || looseUpper)
 	switch {
+	case count == 1:
+		return poetryNotEmpty
 	case other:
 		return poetryUndecided
 	case ranged == 0 && !bounded:
 		// Bounded on at most one side, which no exclusion of a version or a prefix empties.
 		return poetryNotEmpty
 	case looseLower || looseUpper:
+		// Versions of one epoch order by their releases before any other part, so when every
+		// lower bound's release is below every upper bound's, the range between them has a version,
+		// and an exclusion of one version leaves the ranges on both sides of it. Equal releases
+		// depend on the other parts, such as `>=2.0a0,<2.0`, which `parse_constraint` reads as
+		// empty, and an excluded prefix may cover the range.
+		if lower.set && (!looseLower || poetryCompare(lower.release, looseLow) > 0) {
+			looseLow = lower.release
+		}
+		if upper.set && (!looseUpper || poetryCompare(upper.release, looseHigh) < 0) {
+			looseHigh = upper.release
+		}
+		if ranged == 0 && !unread && len(excludedPrefixes) == 0 &&
+			poetryCompare(looseLow, looseHigh) < 0 {
+			return poetryNotEmpty
+		}
 		return poetryUndecided
 	case ranged > 1 || (ranged == 1 && (lower.set || upper.set || exclusions)):
 		return poetryUndecided
@@ -1331,6 +1367,28 @@ func poetryPlainConstraint(part string) (operator, numbers, suffix string, ok bo
 		}
 	}
 	return operator, rest, suffix, true
+}
+
+// poetryLooseRelease appends the release of an ordered bound poetryPlainConstraint does not read,
+// such as `<2.0a0` or `>=1.8.0+cpu`, to release as poetryRelease does, and reports whether it reads
+// it: after the operator, white space and an optional `v`, numbers of one to nine digits joined by
+// dots, not followed by `!`, as another epoch orders before the release does. The caller has
+// checked the whole constraint.
+func poetryLooseRelease(release []int, part string) ([]int, bool) {
+	text := strings.TrimLeftFunc(strings.TrimLeft(part, "<>="), pyIsSpace)
+	if text != "" && (text[0] == 'v' || text[0] == 'V') {
+		text = text[1:]
+	}
+	end := 0
+	for end < len(text) && ((text[end] >= '0' && text[end] <= '9') ||
+		(text[end] == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9')) {
+		end++
+	}
+	if _, _, _, plain := poetryPlainConstraint(text[:end]); !plain ||
+		(end < len(text) && text[end] == '!') {
+		return release, false
+	}
+	return poetryRelease(release, text[:end]), true
 }
 
 // poetryNumbers appends a release's numbers as written to release, as `!=1.0.*` excludes less

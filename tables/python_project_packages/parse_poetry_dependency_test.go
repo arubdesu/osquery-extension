@@ -38,12 +38,9 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	}
 	want := map[string]int{"ok": poetryRequirementRead,
 		"InvalidRequirementError": poetryRequirementInvalid, "InvalidMarkerError": poetryRequirementError}
-	// The cases without a direct reference that are unchecked: a version with labels whose
-	// emptiness is not decided, an `in` or `not in` comparison on a version-like name (the merge
-	// cache), and a `~=` or `.*` python_version comparison that a dependency's marker rewrites.
+	// The cases without a direct reference that are unchecked: an `in` or `not in` comparison on a
+	// version-like name (the merge cache), and a `~=` or `.*` python_version comparison that a dependency's marker rewrites.
 	undecided := map[string]bool{
-		"name==1.0.post1":    true,
-		"name==1.2.0b1.dev0": true,
 		`foo (>=1.2.3) ; "tegra" not in platform_release and python_version >= "3.10"`:   true,
 		`requests (==2.18.0); python_version in '3.3 3.4 3.5'`:                           true,
 		`requests (==2.18.0); python_version in '3.3, 3.4, 3.5'`:                         true,
@@ -80,8 +77,8 @@ func TestPoetryCoreRequirementCases(t *testing.T) {
 	if urls != 14 {
 		t.Errorf("%d cases with a direct reference, want 14", urls)
 	}
-	if decided != 43 {
-		t.Errorf("%d of %d decided without a flag, want 43", decided,
+	if decided != 45 {
+		t.Errorf("%d of %d decided without a flag, want 45", decided,
 			len(cases.Requirement)+len(cases.PEP508))
 	}
 }
@@ -417,6 +414,42 @@ func TestPoetryPlainConstraintMatchesPattern(t *testing.T) {
 		match := pattern.FindStringSubmatch(text)
 		if ok != (match != nil) || (ok && (operator != match[1] || numbers != match[2] || suffix != match[3])) {
 			t.Fatalf("%q: %q %q %q %v, want %q", text, operator, numbers, suffix, ok, match)
+		}
+	}
+}
+
+// TestPoetryExtraPreReleaseBounds: an extra's requirement with one constraint, or with bounds whose
+// releases strictly order, is read whatever its pre-release, development release or local part, as
+// ordinary lock files have, and one whose emptiness depends on those parts, an epoch or an excluded
+// prefix is counted.
+func TestPoetryExtraPreReleaseBounds(t *testing.T) {
+	for requirement, want := range map[string]int{
+		"botocore[crt] (>=1.21.0,<2.0a0)":          0,
+		"botocore[crt] (>=1.37.4,<2.0a.0)":         0,
+		"black (==21.5b1)":                         0,
+		"torch (==1.8.0+cpu)":                      0,
+		"grpcio (>=1.33.2,<2.0dev)":                0,
+		"grpcio (>=1.33.2,<2.0.dev0)":              0,
+		"protobuf (>=3.19.5,<6.0.0.dev0,!=4.21.0)": 0,
+		"demo (>=1.0rc1,<1.1)":                     0,
+		"demo (==1.0a1.dev2 || ==2.0.0)":           0,
+		// `parse_constraint` reads each of these as empty, which Poetry refuses.
+		"demo (>=2.0a0,<2.0)":       1,
+		"demo (>=2.0,<2.0.0a0)":     1,
+		"demo (>=1!1.0,<2.0a0)":     1,
+		"demo (>=3.0,<2.0a0)":       1,
+		"demo (==1.0a1,==1.0a2)":    1,
+		"demo (>=1.0,<1.1a0,~=2.0)": 1,
+		// It reads these as not empty, by rules this table does not follow.
+		"demo (>=1.0,<2.0a0,!=1.*)": 1,
+		"demo (>=1!1.0,<1!2.0a0)":   1,
+	} {
+		table := poetryPackage("demo", "1.0", `groups = ["main"]`, poetryFilesOf("demo", "1.0"),
+			"[package.extras]", `e = ["`+requirement+`"]`)
+		result := parsePoetry([]byte(poetryLock("2.1", table)))
+		if result.Malformed || len(result.Entries) != 1 || result.Unchecked != want {
+			t.Errorf("%s: malformed %v, %d entries, %d unchecked, want 1 entry, %d unchecked",
+				requirement, result.Malformed, len(result.Entries), result.Unchecked, want)
 		}
 	}
 }
