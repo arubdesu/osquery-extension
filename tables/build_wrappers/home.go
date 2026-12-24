@@ -56,7 +56,7 @@ const (
 )
 
 // The hash grammars: Gradle's base-36 MD5, at most 25 characters with no leading zero, as
-// BigInteger.toString(36) writes it, and Maven's, the 32-bit hash in hexadecimal with no leading
+// BigInteger.toString(36) writes it (validGradleHash also bounds its value), and Maven's, the 32-bit hash in hexadecimal with no leading
 // zero, as the jar's Integer.toHexString and only-mvnw's printf %x write it, or mvnw.cmd's
 // SHA-256, two digits per byte.
 var (
@@ -85,10 +85,20 @@ func validVersion(tool, version string) bool {
 	return false
 }
 
+// maxGradleHash is the largest MD5, 2^128-1, in base 36.
+const maxGradleHash = "f5lxx1zz5pnorynqglhzmsp33"
+
+// validGradleHash reports whether hash is a name PathAssembler.getHash can give a directory: a
+// base-36 number no larger than an MD5. Numbers of one length sort as text, as the digits sort
+// before the letters.
+func validGradleHash(hash string) bool {
+	return gradleHashRe.MatchString(hash) && (len(hash) < len(maxGradleHash) || hash <= maxGradleHash)
+}
+
 // validHash reports whether hash is in the grammar of tool's distribution directory names.
 func validHash(tool, hash string) bool {
 	if tool == toolGradle {
-		return gradleHashRe.MatchString(hash)
+		return validGradleHash(hash)
 	}
 	return mavenHashRe.MatchString(hash)
 }
@@ -334,7 +344,7 @@ func (scan *folderScan) inspect(name, hash, hashRel string) {
 		// Gradle from 2.2 names the directory with the URL's MD5 in base 36 (PathAssembler.getHash),
 		// and earlier wrappers in base 32, which can take 26 characters and whose reuse rules are
 		// not checked, so whether a wrapper reuses a directory with another name is not known.
-		if !gradleHashRe.MatchString(hash) {
+		if !validGradleHash(hash) {
 			undecided = true
 		}
 	}

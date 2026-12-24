@@ -1781,15 +1781,15 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 func TestGradleDirectoryNoWrapperNames(t *testing.T) {
 	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
 	layout := map[string]string{}
-	for _, hash := range []string{"aaa111", "not-a-hash", "0abc"} {
+	for _, hash := range []string{"aaa111", "not-a-hash", "0abc", maxGradleHash, "f5lxx1zz5pnorynqglhzmsp34"} {
 		layout[g+hash+"/gradle-8.5-bin.zip.lck"] = ""
 		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
 		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
 	}
 	got, found := homeRows(t, layout, "distribution_hash", "distribution_version", "installed", "scan_complete")
-	if strings.Join(got, ",") != " 8.5  0, 8.5  0,aaa111 8.5 1 1" ||
-		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=2]") ||
-		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=2]") {
+	if strings.Join(got, ",") != " 8.5  0, 8.5  0, 8.5  0,aaa111 8.5 1 1,"+maxGradleHash+" 8.5 1 1" ||
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=3]") ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=3]") {
 		t.Errorf("rows = %q, warnings = %s", got, found)
 	}
 }
