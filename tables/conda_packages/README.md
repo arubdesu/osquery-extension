@@ -252,8 +252,8 @@ The codes pkg/projectscan reports, for the roster, the project lists, a file tha
 | Entries read in one `envs` directory | 1,000 |
 | Environments read for one account, across its recorded projects and its home, or at one system location | 500 |
 | Candidate environments probed in one home, project or system location | 2,000 |
-| Package rows per query | 100,000 |
-| Bytes of package rows per query | 64 MiB |
+| Package rows per scan | 100,000 |
+| Bytes of package rows per scan | 64 MiB |
 
 A record's `files` and `paths_data` list every file the package installs, so the largest CUDA and deep learning packages write records of a few MiB.
 

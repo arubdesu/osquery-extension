@@ -63,7 +63,7 @@ const (
 	sourceSystemLocation   = "system_location"
 )
 
-// Caps on what one query reads and returns.
+// Caps on what one scan reads and returns.
 const (
 	// maxMetaEntries bounds the entries read in one conda-meta directory, and
 	// maxRecordsPerEnvironment the package records read from them. A full Anaconda
@@ -82,7 +82,7 @@ const (
 	// probed, so stale prefixes cannot use up the environment limit and the probes stay bounded.
 	maxEnvironmentsPerHome   = 500
 	maxEnvironmentCandidates = 4 * maxEnvironmentsPerHome
-	// maxRows bounds the package rows one query returns across every account and the system
+	// maxRows bounds the package rows one scan returns across every account and the system
 	// locations, and maxOutputBytes their bytes, so a host where users control many environments
 	// cannot grow the extension's memory without limit. A row takes about 700 bytes.
 	maxRows        = 100000
