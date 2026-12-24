@@ -211,7 +211,7 @@ A file no package owns was installed by `gem install`, `bundle install` or `gem 
 
 ### Folders of packaged gems that are not read
 
-Only packages write to these, so the OS package tables list everything in them. An option that names a folder, such as `gem install --install-dir`, can still put a gem in one, as in any other folder.
+Only packages write to these, so the OS package tables list everything in them. An option can still put a gem in one: `gem install --install-dir`, as in any other folder, and `gem install --vendor`, in the last one.
 
 | Folder | Why no gem of root's or a user's is in it |
 | --- | --- |
@@ -219,6 +219,7 @@ Only packages write to these, so the OS package tables list everything in them. 
 | `/usr/share/ruby3.4-gems` on Amazon Linux 2023 | in every `ruby3.4-rubygems` build, `Gem.default_dir` is in `/usr/local/share` for root and in the home for any other account. No `ruby3.4-default-gems` build, 3.4.8-27.amzn2023.0.2 to 3.4.13-27.amzn2023.0.9, has Bundler as a default gem, so `gem update --system` puts its Bundler in `Gem.default_dir` as well |
 | `/usr/share/gems/ruby3.4` and `/usr/share/ruby3.4/share/gems` on Amazon Linux 2023 | the packages of the first `ruby3.4` build put gems in the first, which its Ruby does not load from, and its Ruby loads from the second, which is not its `Gem.default_dir` either |
 | `/nix/store` on NixOS | the store is mounted read-only, and only the Nix daemon writes to it |
+| `<vendordir>/gems/<ABI>`, such as `/usr/lib/ruby/vendor_ruby/gems/3.3.0` on Debian (`Gem.vendor_dir`) | only `gem install --vendor` installs there, which RubyGems describes as "Only for use by gem repackagers" (`install_update_options.rb` at v4.1.2). RubyGems loads gems from it when it exists (`Gem.default_path`) |
 
 Not read are a gem installed in a Flatpak application's own data, `~/.var/app/<application>/data/gem`, whose path has the application's name, since no Ruby on Flathub was found that installs there, and the Rubies of Remi's repositories, which have no Ruby collection in `/opt/remi`. Clear Linux, discontinued in August 2025, put root's gems in `/usr/lib64/ruby/gems/<ABI>`, which is read.
 
