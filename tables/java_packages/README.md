@@ -83,8 +83,6 @@ Gradle writes a marker named after a file with `.fslck` appended while it stores
 
 A storage check is made on `files-2.1` only, not on each folder below it, so a network mount inside the cache is listed.
 
-A home whose `files-2.1` path is longer than 1,024 bytes, the longest `project_path` a query can name, has its cache left unread, and one `gradle_cache_path_too_long` row with an empty `project_path` reports it, so no row is reported with a `project_path` that a query naming it would not return.
-
 ### What the cache does not cover
 
 - A cache in another Gradle user home, the read-only cache, and Maven's `~/.m2/repository`.
@@ -150,7 +148,6 @@ Every value passes these checks before it reaches a column, and nothing that fai
 | `gradle_cache_unreadable` | the cache | folders that could not be listed, with `count=` and `reason=` |
 | `gradle_cache_links` | the cache | links, folders inside a SHA-1 folder, and other entries that are neither a file nor a directory, with `count=`, not followed |
 | `gradle_cache_in_progress` | the cache | Gradle's in-progress markers, names ending in `.fslck` in any ASCII case, with `count=`. No file of a SHA-1 folder with one is listed |
-| `gradle_cache_path_too_long` | the cache | the `files-2.1` path is longer than the longest `project_path` a query can name, with `limit=`, and the cache is not read. `project_path` is empty |
 
 The read failures (`source_unreadable`, `source_too_large`, `source_link_refused`, `project_read_refused`, `source_cloud_placeholder`), the project discovery codes, the `project_path` codes and the account codes are the ones `js_packages` reports, with the same sentences in this table's words.
 
@@ -183,7 +180,7 @@ One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WAL
 
 ## Narrowing by project
 
-`WHERE project_path = '/Users/alice/code/service'` reads only the named directory, as in `js_packages`. Naming a home's `files-2.1` folder returns only that cache's rows. The scan reads a named directory as a project, and so a directory a client records, the cache folder included, but Gradle writes no lock file in `files-2.1`, so the table drops the rows and findings of any lock file there, whether the folder is named or recorded. Naming it with a `group_id` or `artifact_id` that the cache has no file of returns nothing, as naming a project whose lock files do not list the module does, and not the `project_path_without_rows` row, whose sentence is about lock files. A cache that was not read in full returns its own warning rows. When the home could not be read, or the query stopped before its cache was read, the `project_path_without_rows` row is returned with the named group and module, because the home's own warning row has an empty `project_path`, which the constraint drops. A warning about another named directory in the home, such as one that could not be opened, does not keep it, as the cache was still read in full.
+`WHERE project_path = '/Users/alice/code/service'` reads only the named directory, as in `js_packages`. Naming a home's `files-2.1` folder returns only that cache's rows. Gradle writes no lock file in `files-2.1`, so the folder is never read as a project, whether a query names it or a client records it: a lock file someone put there is not read, and a folder that could not be opened or is stored elsewhere is reported once, as the cache. The 1,024-byte limit on a named project's path does not apply to it, so a `files-2.1` folder in a home with a longer path can be named too. Naming it with a `group_id` or `artifact_id` that the cache has no file of returns nothing, as naming a project whose lock files do not list the module does, and not the `project_path_without_rows` row, whose sentence is about lock files. A cache that was not read in full returns its own warning rows. When the home could not be read, or the query stopped before its cache was read, the `project_path_without_rows` row is returned with the named group and module, because the home's own warning row has an empty `project_path`, which the constraint drops. A warning about another named directory in the home, such as one that could not be opened, does not keep it, as the cache was still read in full.
 
 ## Narrowing by group and module
 

@@ -142,8 +142,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 	var withheld []row
 	seen := map[[2]string]struct{}{}
 	for _, r := range found {
-		if _, homeFinding := unread[r.User]; (!homeFinding && narrowedCacheWithoutRows(r, groups, modules)) ||
-			lockfileInCache(r) {
+		if _, homeFinding := unread[r.User]; !homeFinding && narrowedCacheWithoutRows(r, groups, modules) {
 			continue
 		}
 		published := publish(r)
@@ -186,15 +185,6 @@ var homeUnreadCodes = map[projectscan.Code]struct{}{
 func narrowedCacheWithoutRows(r row, groups, modules []string) bool {
 	return (groups != nil || modules != nil) && r.Warning.Code == projectscan.WarnNamedPathNoRows &&
 		r.Home != "" && r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))
-}
-
-// lockfileInCache reports whether r is a lock file row, or a finding about a lock file, in a
-// home's files-2.1 folder. The scan reads a directory a project_path constraint names, or a client
-// records, as a project, the cache folder included, and Gradle writes no lock file there, so the
-// folder's rows are the cache's alone.
-func lockfileInCache(r row) bool {
-	return r.Home != "" && slices.Contains(projectFiles, r.SourceFile) &&
-		r.ProjectPath == filepath.Join(r.Home, filepath.FromSlash(cacheFolder))
 }
 
 // namedCoordinates returns the values equality constraints on column name that a row can have,

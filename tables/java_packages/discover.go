@@ -1,6 +1,8 @@
 package java_packages
 
 import (
+	"path/filepath"
+
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -54,6 +56,9 @@ var scanner = projectscan.Scanner[packageEntry, struct{}, lockResult]{
 	Parse:             parseFile,
 	Build:             buildRows,
 	Publish:           publish,
+	// The Gradle cache is HomeRows' alone. Gradle writes no lock file there, so a client that
+	// records the folder, or a query that names it, does not make it a project.
+	HomeFolders: []string{filepath.FromSlash(cacheFolder)},
 }
 
 // parseFile parses one lock file read in full. Each reason the file's listing is short is one

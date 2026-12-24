@@ -494,6 +494,47 @@ func TestCacheFolderIsNotAProject(t *testing.T) {
 	}
 }
 
+// TestCacheFolderIsReportedOnce: a recorded or named files-2.1 folder that cannot be opened is one
+// row about the cache, with no row about a project that could not be opened.
+func TestCacheFolderIsReportedOnce(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "com.foo", "bar", "1.0", jarSHA1Dir, "bar-1.0.jar")
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	claudeList(t, home, cachePath)
+	original := seams
+	t.Cleanup(func() { seams = original })
+	seams.ProbeProject = func(probed, rel string) error {
+		if rel == filepath.FromSlash(cacheFolder) {
+			return fs.ErrPermission
+		}
+		return original.ProbeProject(probed, rel)
+	}
+	for _, qc := range []table.QueryContext{equals(map[string][]string{"project_path": {cachePath}}), {}} {
+		rows := run(t, roster(map[string]string{"alice": home}), qc)
+		if got := warnings(rows); len(rows) != 1 || len(got) != 1 ||
+			!strings.HasPrefix(got[0], cacheFolder+": "+warnSentences[warnCacheUnreadable]) {
+			t.Errorf("constraints %v: rows = %v, want one gradle_cache_unreadable row", qc.Constraints, rows)
+		}
+	}
+}
+
+// TestLockfileInTheCacheLeavesTheRowCap: the lock files in a recorded files-2.1 folder are not
+// read, so their entries leave the row cap to the cache's files.
+func TestLockfileInTheCacheLeavesTheRowCap(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	cacheFile(t, home, "com.foo", "bar", "1.0", jarSHA1Dir, "bar-1.0.jar")
+	cachePath := filepath.Join(home, filepath.FromSlash(cacheFolder))
+	testutil.WriteFile(t, filepath.Join(cachePath, projectLockfile), "g:a:1=x\ng:b:1=x\ng:c:1=x\n")
+	claudeList(t, home, cachePath)
+	original := scanner.MaxRows
+	t.Cleanup(func() { scanner.MaxRows = original })
+	scanner.MaxRows = 2
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(rows) != 1 || rows[0]["file_name"] != "bar-1.0.jar" || rows[0]["scan_complete"] != "1" {
+		t.Errorf("rows = %v, want the cached file alone, complete", rows)
+	}
+}
+
 // TestNamedCacheInAnUnreadHomeKeepsItsRow: naming a home's files-2.1 folder with a group, when
 // the home could not be read or the query stopped before it, keeps the project_path_without_rows
 // row, the one row with the named path, so the query does not read as "not in the cache".

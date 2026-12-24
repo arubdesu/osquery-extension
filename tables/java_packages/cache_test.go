@@ -176,14 +176,15 @@ func TestCacheRowsCountAFolderThatVanishes(t *testing.T) {
 	}
 }
 
-// TestCacheRowsWithholdACacheWithAnUnnamablePath: a files-2.1 folder whose path is longer than a
-// project_path a query can name is not read, and its one row has an empty project_path, so no
-// row reports a path that a query naming it would not return.
-func TestCacheRowsWithholdACacheWithAnUnnamablePath(t *testing.T) {
+// TestCacheInALongHomeIsListed: a files-2.1 folder whose path is longer than the longest project
+// a query can name is listed like any other. pkg/projectscan's TestALongHomeFolderCanBeNamed shows
+// that a query can name one of scanner.HomeFolders at that length.
+func TestCacheInALongHomeIsListed(t *testing.T) {
 	home := t.TempDir()
 	for len(filepath.Join(home, filepath.FromSlash(cacheFolder))) <= devclients.MaxProjectPathLen {
 		home = filepath.Join(home, strings.Repeat("h", 200))
 	}
+	path := filepath.Join(home, filepath.FromSlash(cacheFolder))
 	// The path is too long to create on macOS, so the probe and the listings stand for a cache
 	// with one file.
 	originalSeams, originalDirs, originalFiles := seams, listSubdirNames, listFiles
@@ -197,9 +198,10 @@ func TestCacheRowsWithholdACacheWithAnUnnamablePath(t *testing.T) {
 		return []string{"m-1.jar"}, 0, false, nil
 	}
 	rows := cacheRows(homeScope(home), nil, nil)
-	if len(rows) != 1 || rows[0].Entry.Listed() || rows[0].ProjectPath != "" ||
-		rows[0].Warning.Code != warnCachePathTooLong {
-		t.Errorf("rows = %+v, want one %s row with no project_path", rows, warnCachePathTooLong)
+	listed, findings := cacheSummary(rows)
+	want := []string{"g:m:1 m-1.jar " + jarSHA1Dir + " true"}
+	if !slices.Equal(listed, want) || findings != nil || rows[0].ProjectPath != path {
+		t.Errorf("rows = %+v, want %q in %s", rows, want, path)
 	}
 }
 
