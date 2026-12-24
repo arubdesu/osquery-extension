@@ -373,12 +373,14 @@ func TestParseMaven(t *testing.T) {
 	}
 
 	for name, data := range map[string]string{
-		"escaped colon":          "distributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip\n",
-		"space before =":         "distributionUrl = https://h.example.com/apache-maven-3.9.6-bin.zip\n",
-		"colon separator":        "distributionUrl:https://h.example.com/apache-maven-3.9.6-bin.zip\n",
-		"last line unterminated": "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip",
-		"set twice":              "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n",
-		"value ends with =":      "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=\n",
+		"escaped colon":              "distributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip\n",
+		"space before =":             "distributionUrl = https://h.example.com/apache-maven-3.9.6-bin.zip\n",
+		"colon separator":            "distributionUrl:https://h.example.com/apache-maven-3.9.6-bin.zip\n",
+		"unterminated after another": "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip",
+		"unterminated with a space":  "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip ",
+		"unterminated and escaped":   "distributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip",
+		"set twice":                  "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n",
+		"value ends with =":          "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=\n",
 	} {
 		parsedFile := parseMaven([]byte(data))
 		entry := parsedFile.Value.entry
@@ -390,6 +392,23 @@ func TestParseMaven(t *testing.T) {
 			t.Errorf("%s: got %+v, findings %v, want readers_differ with no URL values", name,
 				entry, parsedFile.Findings)
 		}
+	}
+	// only-mvnw stops on a distributionUrl it misses for the line feed at the end of the file, and
+	// runs without a distributionSha256Sum it misses, so only the URL is reported.
+	unterminated := "distributionUrl=" + url
+	for name, data := range map[string]string{"URL last": "wrapperVersion=3.3.4\n" + unterminated,
+		"URL alone": unterminated} {
+		parsedFile := parseMaven([]byte(data))
+		if entry := parsedFile.Value.entry; parsedFile.Unusable || len(parsedFile.Findings) != 0 ||
+			entry.Version != "3.9.6" || entry.Host != "repo.maven.apache.org" {
+			t.Errorf("%s with no line feed: got %+v, findings %v", name, entry, parsedFile.Findings)
+		}
+	}
+	parsedFile = parseMaven([]byte(unterminated + "\ndistributionSha256Sum=" + sum))
+	if entry := parsedFile.Value.entry; entry.Version != "3.9.6" || entry.DistributionSHA256 != "" ||
+		entry.DistributionSHA256Recorded != "" || len(parsedFile.Findings) != 1 ||
+		parsedFile.Findings[0] != (projectscan.Warning{Code: warnReadersDiffer, Count: 1}) {
+		t.Errorf("checksum with no line feed: got %+v, findings %v", entry, parsedFile.Findings)
 	}
 	if parsedFile := parseMaven([]byte("wrapperVersion=3.3.4\n")); !parsedFile.Unusable ||
 		parsedFile.Findings[0].Code != warnPropertiesRefused {

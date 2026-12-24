@@ -38,6 +38,10 @@ func TestRealWrapperProperties(t *testing.T) {
 			DistributionSHA256Recorded: "1",
 			DistributionSHA256:         "2de8fb0ea3128cf57d070602a2aa05821647943e1e09bd36f29eb1f7b2bd935d",
 			WrapperSHA256Recorded:      "0", WrapperVersion: "3.3.4"}, false},
+		// The file ends with no line feed, so only-mvnw would stop, and the jar reads the URL.
+		{"maven-unterminated/takari-maven-wrapper", mavenPropertiesFile, wrapperEntry{Tool: toolMaven,
+			Version: "3.3.1", DistributionType: typeBin, DistributionName: "apache-maven-3.3.1-bin",
+			Host: "repo1.maven.org", DistributionSHA256Recorded: "0", WrapperSHA256Recorded: "0"}, false},
 		// The jar reads https:// and the scripts' loop https\://, so the URL's values are not
 		// reported.
 		{"maven-escaped-colon/spring-data-commons", mavenPropertiesFile, wrapperEntry{Tool: toolMaven,
