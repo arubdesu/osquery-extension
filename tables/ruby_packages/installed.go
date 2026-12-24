@@ -24,6 +24,8 @@ import (
 //     chruby points GEM_HOME, with the full Ruby version (chruby.sh at v0.3.9), and the engine
 //     folder itself, which is Gem.user_dir for the packaged Ruby of Fedora and CentOS Stream, as
 //     they patch it to leave out the ABI version (ruby-2.3.0-ruby_version.patch)
+//   - in each home, `~/.ruby-standalone/gems/<engine>/<ABI version>`, the user installation
+//     directory of Debian's ruby-standalone (standaloneGemFolder)
 //   - in each home, the Rubies a version manager installs, each the prefix of its own default
 //     gem directory (Gem.default_dir), `<prefix>/lib/ruby/gems/<ABI version>` for MRI,
 //     `<prefix>/lib/ruby/gems/shared` for JRuby and `<prefix>/lib/gems` for TruffleRuby: rbenv's
@@ -118,17 +120,23 @@ var hostOS = runtime.GOOS
 // userGemFolders are the folders in a home with the user installation directories.
 var userGemFolders = []string{filepath.FromSlash(".gem"), filepath.FromSlash(".local/share/gem")}
 
+// standaloneGemFolder is the folder in a home with the user installation directories of Debian's
+// ruby-standalone, `<engine>/<ABI version>` alone (Gem.user_dir in debian_ruby_standalone.rb from
+// 0.5+deb8u1, and in rubygems-integration's operating_system.rb from 1.17). Root's gems go to
+// /var/lib/gems (Gem.default_dir there), a system directory.
+var standaloneGemFolder = filepath.FromSlash(".ruby-standalone/gems")
+
 // homeFolders are the fixed folders of a home that homeRoots list to find gem directories, relative
-// to it: each root's first folder, and each engine's folder in userGemFolders. installedHomeRows
-// alone reports the gems in an engine's folder and a finding about any of them, so none of them is
-// read as a project. Any other gem directory, and a folder below a version directory, has a version
-// in its path, so it is not fixed and not among them.
+// to it: each root's first folder, and each engine's folder in userGemFolders and
+// standaloneGemFolder. installedHomeRows alone reports the gems in an engine's folder and a finding
+// about any of them, so none of them is read as a project. Any other gem directory, and a folder
+// below a version directory, has a version in its path, so it is not fixed and not among them.
 func homeFolders() []string {
 	var folders []string
 	for _, root := range homeRoots() {
 		folders = append(folders, root[0].fixed)
 	}
-	for _, folder := range userGemFolders {
+	for _, folder := range append(slices.Clone(userGemFolders), standaloneGemFolder) {
 		for _, engine := range engineNames {
 			folders = append(folders, filepath.Join(folder, engine))
 		}
@@ -149,6 +157,7 @@ func homeRoots() [][]step {
 	for _, folder := range userGemFolders {
 		roots = append(roots, under([]step{fixed(folder)}, userScope))
 	}
+	roots = append(roots, under([]step{fixed(standaloneGemFolder)}, engineScope))
 	// The ruby snap sets GEM_HOME to ~/.gem, a gem directory itself (snapcraft.yaml in
 	// ruby/snap.ruby).
 	roots = append(roots, []step{fixed(".gem")})

@@ -451,6 +451,28 @@ func TestGemsInTheUserFoldersOfPackagedRubiesAreRead(t *testing.T) {
 	}
 }
 
+// TestAUsersGemsOfDebiansRubyStandaloneAreRead: ruby-standalone installs a user's gems in
+// ~/.ruby-standalone/gems/<engine>/<ABI version>, with their extensions in it, and a project_path
+// constraint can name that gem directory.
+func TestAUsersGemsOfDebiansRubyStandaloneAreRead(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	gemDir := filepath.Join(home, ".ruby-standalone", "gems", "ruby", "3.3.0")
+	installGem(t, gemDir, "nokogiri", "1.16.0", "ruby", true, true)
+	want := []string{"nokogiri@1.16.0 specifications " + gemDir + " 1"}
+	for name, constraint := range map[string]table.QueryContext{"unconstrained": {}, "named": onPath(gemDir)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if got := installedRows(rows); len(rows) != 1 || !reflect.DeepEqual(got, want) ||
+			rows[0]["scan_complete"] != "1" {
+			t.Errorf("%s: rows = %v, want %v alone and complete", name, rows, want)
+		}
+	}
+	for _, folder := range []string{".ruby-standalone/gems", ".ruby-standalone/gems/ruby"} {
+		if !slices.Contains(homeFolders(), filepath.FromSlash(folder)) {
+			t.Errorf("%s is read as a project when a client records it", folder)
+		}
+	}
+}
+
 // TestTheCurrentLinkOfRubyFrameworkGivesNoWarning: Ruby.framework's Versions has a `Current` link
 // to the one version directory on every Mac, which is not followed and not reported, so the
 // version's gems are listed once, complete and with no warning.
