@@ -199,13 +199,14 @@ WHERE resolved_kind = 'remote' AND resolved_host NOT IN ('', 'github.com')
   AND resolved_host NOT LIKE 'github.com:%';
 ```
 
-Packages a project's workspace state records at a different version from its `Package.resolved`, for one account. A pin or checkout with no version, such as one on a branch or a revision, has an empty `version` and is left out:
+Packages a project's workspace state records at a different version from its `Package.resolved`, for one account. A pin or checkout with no version, such as one on a branch or a revision, has an empty `version` and is left out. The `source_file` condition pairs a SwiftPM project's two files with each other and an Xcode project's two with each other, since a SwiftPM project and an Xcode project in one directory share a `project_path`:
 
 ```sql
 SELECT r.user, r.project_path, r.package_identity, r.version AS resolved, i.version AS installed
 FROM swift_packages r JOIN swift_packages i
   ON i.uid = r.uid AND i.project_path = r.project_path AND i.package_identity = r.package_identity
 WHERE r.source = 'resolved' AND i.source = 'installed'
+  AND (r.source_file = 'Package.resolved') = (i.source_file = '.build/workspace-state.json')
   AND r.version != '' AND i.version != '' AND r.version != i.version;
 ```
 
