@@ -81,7 +81,11 @@ func uvArchiveKind(path string, backslashSeparates bool) (wheel, sdist, decided 
 // uvPlainFileNameRe is a file name this table reads the same way on every system: ASCII letters,
 // digits, `.`, `_`, `+` and `-`, starting with a letter, digit or `_`, so with no separator, drive
 // prefix, `.` or `..` component, or byte a percent-decoding or the system's path rules may change.
-var uvPlainFileNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
+// A `!` is read only where an epoch has one, between two digits after a `-` and more digits, such
+// as `demo-4!10.0.tar.gz`: uv takes the name after the last `/` as it is and reads only its
+// extension (`SourceDistExtension::from_path` in `Package::to_source_dist`).
+var uvPlainFileNameRe = regexp.MustCompile(
+	`^[A-Za-z0-9_][A-Za-z0-9._+-]*(?:-[0-9]+![0-9][A-Za-z0-9._+-]*)?$`)
 
 // uvFileURL reports whether a registry file's `url` is in the one simple form this table reads
 // as a file uv 0.13.14 fetches: `http://` or `https://` in lowercase, then a host
