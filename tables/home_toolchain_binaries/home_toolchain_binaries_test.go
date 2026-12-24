@@ -652,9 +652,10 @@ func TestAnUndecidedSignatureIsNotReported(t *testing.T) {
 	}
 }
 
-// TestEveryColumnDeclaresHowOsqueryUsesIt: user and name, the constraints the scan narrows by, are
-// indexed only, and every other column is optimized only (see HomeToolchainBinariesColumns), so a
-// column added with neither option or with both fails here.
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user is indexed only. name, which the scan also narrows
+// by, is indexed and optimized, so an IN list of names is one scan. Every other column is optimized
+// only (see HomeToolchainBinariesColumns), so a column added with neither option or with both fails
+// here.
 func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
 	narrowing := map[string]bool{"user": true, "name": true}
 	found := 0
@@ -663,6 +664,9 @@ func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
 		if narrowing[column.Name] {
 			found++
 			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column.Name == "name" {
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn(), table.OptimizedColumn())
 		}
 		if column != want {
 			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)

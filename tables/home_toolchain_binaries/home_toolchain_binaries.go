@@ -42,18 +42,19 @@ import (
 // use: the binary and what its signature states, the directory and user it was found for, its
 // size, time and hashes, and whether its row is complete.
 //
-// The scan narrows by name and user, so they have IndexColumn. OptimizedColumn alone keeps osquery
-// from indexing every other column, as --extensions_default_index does one with no options: an
-// index on a column the scan does not narrow by costs one full scan per value in an IN list.
+// The scan narrows by name and user, so they have IndexColumn, and name has OptimizedColumn too, so
+// a list of names is one scan. OptimizedColumn alone keeps osquery from indexing every other
+// column, as --extensions_default_index does one with no options: an index on a column the scan
+// does not narrow by costs one full scan per value in an IN list.
 func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The file name as listed, the command a user types. Indexed, because a `name =`
 		// constraint, as a join from mcp_servers' command_basename makes, limits the files read.
-		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
-		// rescans the table (osquery#9230). The scan would then read every file, and one that
-		// used up a budget or a cap could leave out a named file and report it in a row with an
-		// empty name, which SQLite drops.
-		table.TextColumn("name", table.IndexColumn()),
+		// The one column with both options, since a query for a list of commands is a likely one:
+		// OptimizedColumn passes a whole IN list to one scan, where IndexColumn alone is one scan
+		// for each name. The cost is on osquery 5.14 through 5.24.0, which drops the list when it
+		// rescans the table (osquery#9230). The scan then reads every file, and SQLite filters.
+		table.TextColumn("name", table.IndexColumn(), table.OptimizedColumn()),
 		// file or symlink.
 		table.TextColumn("type", table.OptimizedColumn()),
 		// For a symlink, the link's text as written, and followed, not_followed or dangling.
@@ -84,8 +85,8 @@ func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 		// .local/bin or .nvm/versions/node/v22.11.0/bin, or the absolute path of the Homebrew
 		// prefix's bin directory, such as /opt/homebrew/bin, for a row from there.
 		table.TextColumn("directory", table.OptimizedColumn()),
-		// Not OptimizedColumn, for the same reason: rows about an account the query names would be
-		// missing.
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
 		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
