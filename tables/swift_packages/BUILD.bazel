@@ -29,6 +29,7 @@ go_test(
     name = "swift_packages_test",
     srcs = [
         "bounds_test.go",
+        "fuzz_test.go",
         "norace_test.go",
         "parse_test.go",
         "race_test.go",
