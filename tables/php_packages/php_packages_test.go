@@ -2674,7 +2674,7 @@ func TestAnInstallRecordComposerMayStopOnLeavesTheLockIncomplete(t *testing.T) {
 			pluginAPI: "2.6.0", installed: installedWith(nil, linked(`"conflict":{"psr/log":"~>1.0"}`)),
 			incomplete: true},
 		"a constraint outside the confirmed forms": {manifest: `{"config":{"allow-plugins":true}}`,
-			pluginAPI: "2.6.0", installed: installedWith(nil, linked(`"require":{"psr/log":"1.0 as 2.0"}`)),
+			pluginAPI: "2.6.0", installed: installedWith(nil, linked(`"require":{"psr/log":">=4.x-dev"}`)),
 			incomplete: true},
 		"confirmed constraints": {manifest: `{"config":{"allow-plugins":true}}`, pluginAPI: "2.6.0",
 			installed: installedWith(nil, installersEntry,

@@ -824,37 +824,44 @@ func autoloadPathConfirmed(raw []byte, kind string) bool {
 
 // The link constraint forms linksConfirmed confirms, each one composer/semver 3.6.0's
 // VersionParser::parseConstraints accepts (src/VersionParser.php): alternatives joined by `|` or
-// `||` with at most one space on each side, which it splits first, each one or more atoms joined
+// `||` with any spaces on each side, which it splits first (VersionParser.php:278), each one or more atoms joined
 // by one space or by a comma with at most one space after it, which it splits next. An atom is
 // `*`, a version with an optional `^`, `~` or comparison operator, or a version prefix followed by
-// `.*`, `.x` or `.X`, which takes no operator (VersionParser.php:444), each with an optional `@`
+// `.*`, `.x` or `.X`, which takes no operator (VersionParser.php:444), or by `.x-dev` after a `^` or
+// `~` (VersionParser.php:353), each with an optional `@`
 // stability flag, which parseConstraint strips first, or the flag alone, which it reads as `*`. A
 // comparison operator may have spaces after it, which the atom split does not split at and the
 // comparator pattern skips (VersionParser.php:285,506), and `^` and `~` may not. A flag after such
 // a space is stripped by normalize instead. A version is an optional lowercase `v`, which the
 // version, X range and normalize patterns take (VersionParser.php:158,353,444), and up to four
 // numbers, the first with at most five
-// digits as normalize's classical pattern takes it, an optional `-alpha`, `-beta` or `-RC`
-// modifier with an optional number, and an optional `-dev`, which the caret, tilde and comparison
-// patterns and normalize all take. A `dev-` branch, with an optional `#` reference
+// digits as normalize's classical pattern takes it, then a `.`, which $modifierRegex takes as a
+// separator with nothing after it (VersionParser.php:39), or an optional `alpha`, `beta` or `RC`
+// modifier, with or without a `-` before it, with an optional number, which may have a `.` before it, and an optional `-dev` or
+// `-DEV`, which the caret, tilde and comparison patterns and normalize all take. A `dev-` branch, with an optional `#` reference
 // parseConstraint strips, or a numbered `.x-dev` branch, each with an optional flag, is confirmed
 // only as a whole alternative, so a branch name ending in `as`, after which the atom split does
 // not split, is never joined to another atom. A hyphen range, two versions with ` - ` between them,
 // which the split leaves whole and which takes no flag (VersionParser.php:285,472), is confirmed
-// only as a whole alternative too.
+// only as a whole alternative too, and so is an atom or a branch with ` as ` and a version or a
+// branch after it. parseConstraint keeps only the left side of an alias, or normalize does after an
+// operator and a space (VersionParser.php:133,328), and ArrayLoader::createLink passes the whole
+// text to it (ArrayLoader.php:405-424 at 2.11.4), so the left side decides whether Composer stops.
 const (
-	linkVersion = `v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}(-(alpha|beta|RC|rc)[0-9]{0,9})?(-dev)?`
-	linkFlag    = `@(stable|RC|beta|alpha|dev)`
-	linkAtom    = `((\*|((>=|<=|>|<|!=|=) *|\^|~)?` + linkVersion + `|v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.[xX*])(` +
+	linkVersion = `v?[0-9]{1,5}(\.[0-9]{1,9}){0,3}(\.|(-?(alpha|beta|RC|rc)(\.?[0-9]{1,9})?)?(-(dev|DEV))?)`
+	linkFlag    = `@(stable|RC|beta|alpha|dev|STABLE|rc|BETA|ALPHA|DEV)`
+	linkAtom    = `((\*|((>=|<=|>|<|!=|==?) *|\^|~)?` + linkVersion + `|v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.[xX*]|[~^]v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-(dev|DEV))(` +
 		linkFlag + `)?|` + linkFlag + `)`
 	linkBranch = `(dev-[A-Za-z0-9][A-Za-z0-9._/-]*(#[0-9A-Za-z]{1,64})?|` +
-		`v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-dev)(` + linkFlag + `)?`
+		`v?[0-9]{1,5}(\.[0-9]{1,9}){0,2}\.x-(dev|DEV))(` + linkFlag + `)?`
 	linkRange = linkVersion + ` - ` + linkVersion
-	linkGroup = `(` + linkAtom + `(( |, ?)` + linkAtom + `)*|` + linkBranch + `|` + linkRange + `)`
+	linkAlias = `(` + linkAtom + `|` + linkBranch + `) as (` + linkVersion + `|` + linkBranch + `)`
+	linkGroup = `(` + linkAtom + `(( |, ?)` + linkAtom + `)*|` + linkBranch + `|` + linkRange + `|` +
+		linkAlias + `)`
 )
 
 // linkConstraintRe is a whole link constraint in the forms linksConfirmed confirms.
-var linkConstraintRe = regexp.MustCompile(`^` + linkGroup + `( ?\|\|? ?` + linkGroup + `)*$`)
+var linkConstraintRe = regexp.MustCompile(`^` + linkGroup + `( *\|\|? *` + linkGroup + `)*$`)
 
 // linksConfirmed reports whether every link constraint of an install record's entry is one
 // VersionParser::parseConstraints accepts, as linkConstraintRe confirms. ArrayLoader::load passes

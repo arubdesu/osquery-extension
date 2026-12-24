@@ -1367,7 +1367,7 @@ func TestLinkConstraintForms(t *testing.T) {
 		"dev-master#e9e2b905821ba0a5b59dab1a8eaf40634ce9cd49": true, "1.0.x-dev": true,
 		"dev-feature/a.b@dev": true, "^1.0 || dev-main": true, "self.version": true,
 		"": false, "not a constraint": false, "~>1.0": false, "^": false,
-		"dev-master as 1.x-dev": false, "^3.0|^4.x-dev": false, " ^1.0": false,
+		" ^1.0": false,
 		"^1.0 ": false, "123456": false, "^1.0,,^2.0": false, "dev-atlas ^1.0": false,
 		"^1.0 || ": false, "@foo": false,
 		// A `v` prefix, an `x` wildcard and spaces after a comparison operator.
@@ -1378,6 +1378,22 @@ func TestLinkConstraintForms(t *testing.T) {
 		">= v1.0":   true,
 		"8.0 - 8.4": true, "v1.0 - v2.0": true, "^4.8.35 || ^5.7 || 6.5 - 8": true,
 		"1.0-beta1 - 2.0-dev": true,
+		// Spaces beside a `|`, a trailing `.`, `-DEV`, a `.` before a modifier's number, and the
+		// forms next to them.
+		"^2.5.7 || ^3.1.5 ||  ^4.0": true, "^10.5.5  || ^11.0.0": true, "^1  |  ^2": true, "^1.0.": true,
+		"1.": true, "^1.0.@dev": true, ">=5.3,<8.0-DEV": true, "1.x-DEV": true, "1.0.0-alpha.2 | ^1.0": true,
+		"^1.0-RC.1-dev": true, "^1.10.0alpha2": true, "2.0.*@ALPHA": true, "== 2.4.7.0": true, "==1.0": true,
+		"^3.0|^4.x-dev": true, "~5.0.x-dev": true,
+		// An alias, whose left side alone decides.
+		"dev-master as 1.x-dev": true, "dev-master#2c025848417c1135031fdf9c728ee53d0a7ceaee as 3.0.999": true,
+		"^1.0 as 2.0": true, "1.0@dev as 2.0": true, ">= 1.0 as 2.0": true, "dev-a as dev-b || ^1.0": true,
+		"~>1.0 as 2.0": false, "main as 1.0": false, "4.xx as 1.0": false, "123456 as 1.0": false,
+		"1.0 as": false, "as 1.0": false, "1.0 as ": false, "1.0 as 2.0 as 3.0": false, "1.0as 2.0": false,
+		"1.0 as 2.0 ^3.0": false, "1.0 - 2.0 as 3.0": false, "^ 1.0 as 2.0": false, "1.0 AS 2.0": false,
+		"^1.0 ||| ^2.0": false, "^1.0 | | ^2.0": false, "|| ^1.0": false, "1..0": false, "1.0..": false,
+		"^.": false, "1.0.-": false, "1.0-alpha.": false, "1.0-alpha..2": false, "1.0-gamma.2": false,
+		"1.0-.2": false, "1.0-DEVX": false, "^1.0 -DEV": false, "=== 1.0": false, "=> 1.0": false,
+		"^4.x-devel": false, "^x-dev": false, "^1.2.3.4.x-dev": false, "1.0@BOGUS": false, "@\u017ftable": false,
 		// The near forms parseConstraints refuses, and hyphen ranges it reads that are not checked.
 		"8.0 -8.4": false, "8.0- 8.4": false, "8.0 - ": false, " - 8.4": false, "8.0 - 8.*": false,
 		"8.x - 9.0": false, "^8.0 - 8.4": false, ">=8.0 - 8.4": false, "8.0 - 8.4@dev": false,
