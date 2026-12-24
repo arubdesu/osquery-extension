@@ -197,13 +197,19 @@ SELECT user, source, project_path, group_id, artifact_id, version, scan_complete
 WHERE group_id IN ('org.apache.logging.log4j', 'org.springframework');
 ```
 
-osquery 5.14 through 5.24.0 loses that list after the first scan of a query that scans the table more than once, as a join or an `IN` list on `user` or `project_path` can ([osquery#9230](https://github.com/osquery/osquery/pull/9230), fixed in 5.24.1). The later scans read the whole cache and return the same package rows, but their diagnostic rows have an empty `group_id`, so SQLite drops them. On those versions, add `OR warning != ''` to such a query. Each scan then reads the whole cache, and every diagnostic row is returned, with an empty `group_id`:
+osquery 5.14 through 5.24.0 loses that list after the first scan of a query that scans the table more than once, as a join or an `IN` list on `user` or `project_path` can ([osquery#9230](https://github.com/osquery/osquery/pull/9230)). 5.24.1 has none of the problems below. On the earlier versions, each later scan reads the whole cache of the accounts it covers rather than the named folders, and its diagnostic rows have an empty `group_id` and `artifact_id`, so SQLite drops them. Two things can then go wrong with no warning row to show it:
+
+- The scan can reach the row, byte or time cap before it reaches a named group, and that group's packages are missing.
+- A problem in a group the query does not name, such as a folder that could not be listed, can make a named package's row read `scan_complete = 0`.
+
+On those versions, run one query per account or project, with `=` rather than `IN` on `user` or `project_path` and no join. That is one scan, which keeps the list and reads only the named folders:
 
 ```sql
 SELECT user, source, project_path, group_id, artifact_id, version, scan_complete, warning FROM java_packages
-WHERE user IN ('alice', 'bob')
-  AND (group_id IN ('org.apache.logging.log4j', 'org.springframework') OR warning != '');
+WHERE user = 'alice' AND group_id IN ('org.apache.logging.log4j', 'org.springframework');
 ```
+
+Writing the list as `(group_id IN (...) OR warning != '')` returns the diagnostic rows of every scan, but not the missing packages, because osquery then passes no list at all and each scan reads the whole cache.
 
 A named value matches a folder whose name is the same once trailing spaces are removed from both and ASCII letters are lowercased. osquery-go gives the table only each constraint's operator and value, not the collation SQLite compares with, so `group_id = 'org.example' COLLATE NOCASE` reaches the table as `group_id = 'org.example'`. Every folder that SQLite's built-in collations `BINARY`, `NOCASE` and `RTRIM` would match is read, each under its own name, such as `Org.Example`, and SQLite keeps the rows that the query's collation matches. osquery's own `version`, `version_arch`, `version_dpkg` and `version_rhel` collations compare by version segments, so a folder that only one of them matches, such as `org-example` for `org.example` under `version`, is not read.
 

@@ -57,9 +57,10 @@ func JavaPackagesColumns() []table.ColumnDefinition {
 		// These two alone have both options, since a query for a long list of packages is the
 		// likely one: OptimizedColumn passes a whole IN list to one scan, where IndexColumn alone
 		// is one scan and one copy of the diagnostic rows for each value. The cost is on osquery
-		// 5.14 through 5.24.0, which drops the list when it rescans the table (osquery#9230). The
-		// diagnostic rows then have no label and SQLite drops them, and the README gives the form
-		// of the query that keeps them.
+		// 5.14 through 5.24.0, which drops the list when it rescans the table (osquery#9230). A
+		// later scan then reads the whole cache, so it can reach a cap before a named group and
+		// miss its packages, and its diagnostic rows have no label, so SQLite drops the warning.
+		// The README gives the form of the query that is one scan and keeps the list.
 		table.TextColumn("group_id", table.IndexColumn(), table.OptimizedColumn()),
 		table.TextColumn("artifact_id", table.IndexColumn(), table.OptimizedColumn()),
 		// The exact version the lock file pins or the cache folder names.
