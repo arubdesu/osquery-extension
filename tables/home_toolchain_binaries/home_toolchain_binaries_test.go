@@ -242,7 +242,7 @@ func TestTheHashLimitsLeaveARowIncomplete(t *testing.T) {
 	}
 	state = settledState(runtime.GOOS)
 	rows = listDir(state, account, fsscan.ClassNone, "go/bin")
-	if rows[1].Entry.SHA256 == "" || !rows[1].ScanComplete {
+	if len(rows) != 2 || rows[1].Entry.SHA256 == "" || !rows[1].ScanComplete {
 		t.Errorf("a later query: rows = %+v, want bb-large hashed", rows)
 	}
 	if identified := runtime.GOOS != "windows"; identified && state.hashedBytes != 64 {
@@ -291,7 +291,8 @@ func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 	testutil.WriteFile(t, path, "#!/bin/sh\necho three\n")
 	state = settledState(runtime.GOOS)
 	rows = listDir(state, account, fsscan.ClassNone, ".bun/bin")
-	if state.hashedBytes == 0 || rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho three\n") {
+	if state.hashedBytes == 0 || len(rows) != 1 ||
+		rows[0].Entry.SHA256 != sha256Of("#!/bin/sh\necho three\n") {
 		t.Errorf("resized: hashed %d bytes, rows %+v, want the new hash", state.hashedBytes, rows)
 	}
 
@@ -304,9 +305,9 @@ func TestACachedFileIsReadAgainWhenItChanges(t *testing.T) {
 }
 
 // TestSignatureReadsStopAtTheBudget: on macOS rules, a Mach-O reached with no budget left gets
-// no signature, hash_budget_reached, and is not cached, and a value dropped on a row with
-// another warning is still counted.
+// no signature, hash_budget_reached, and is not cached.
 func TestSignatureReadsStopAtTheBudget(t *testing.T) {
+	skipWithoutExecuteBits(t)
 	home := filepath.Join(t.TempDir(), "alice")
 	path := filepath.Join(home, "go", "bin", "thin")
 	testutil.WriteFile(t, path, "\xcf\xfa\xed\xfe"+strings.Repeat("\x00", 60))
@@ -326,10 +327,15 @@ func TestSignatureReadsStopAtTheBudget(t *testing.T) {
 			state.hashedBytes, warnHashBudgetReached)
 	}
 	state = settledState("darwin")
-	if rows = listDir(state, account, fsscan.ClassNone, "go/bin"); rows[0].Entry.SigningStatus == "" {
+	if rows = listDir(state, account, fsscan.ClassNone, "go/bin"); len(rows) != 1 ||
+		rows[0].Entry.SigningStatus == "" {
 		t.Errorf("a later query: rows = %+v, want the signature read, not a cached refusal", rows)
 	}
+}
 
+// TestAValueDroppedBesideAnotherWarningIsCounted: a value dropped on a row that already has a
+// warning is counted in that warning.
+func TestAValueDroppedBesideAnotherWarningIsCounted(t *testing.T) {
 	checked := withValuesChecked(row{Entry: binaryEntry{Name: "tool", TeamID: "not-a-team!"},
 		Warning: projectscan.Warning{Code: warnHashBudgetReached, Limit: 16}})
 	if checked.Warning.Code != warnHashBudgetReached || checked.Warning.Dropped != 1 ||

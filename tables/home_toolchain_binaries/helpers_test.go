@@ -3,6 +3,7 @@ package home_toolchain_binaries
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,6 +20,16 @@ func makeExecutable(t *testing.T, paths ...string) {
 		if err := os.Chmod(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// skipWithoutExecuteBits skips a test that lists files under macOS rules, which list a regular file
+// only when it has an execute bit. Windows stores none, so there it would list nothing, and
+// production, which uses the rules of the platform it runs on, never reads a signature there.
+func skipWithoutExecuteBits(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS rules list only a file with an execute bit, which Windows does not store")
 	}
 }
 
