@@ -331,6 +331,40 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 	}
 }
 
+// TestTheCurrentLinkOfRubyFrameworkGivesNoWarning: Ruby.framework's Versions has a `Current` link
+// to the one version directory on every Mac, which is not followed and not reported, so the
+// version's gems are listed once, complete and with no warning.
+func TestTheCurrentLinkOfRubyFrameworkGivesNoWarning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("dirOwner reports no system directory on Windows")
+	}
+	const versions = "/System/Library/Frameworks/Ruby.framework/Versions"
+	var steps []step
+	for _, root := range systemRootsOn("darwin") {
+		if root.base == versions {
+			steps = root.steps
+		}
+	}
+	if steps == nil {
+		t.Fatalf("%s is not read on macOS", versions)
+	}
+	base := filepath.Join(systemTempDir(t), "Versions")
+	gemDir := filepath.Join(base, "2.6", "usr", "lib", "ruby", "gems", "2.6.0")
+	testutil.WriteFile(t, filepath.Join(gemDir, defaultSpecDir, "json-2.1.0.gemspec"),
+		gemspec("json", "2.1.0", "ruby", false))
+	if err := os.Symlink("2.6", filepath.Join(base, "Current")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
+	systemRoots = func() []systemRoot { return []systemRoot{{base, steps}} }
+	rows := run(t, roster(map[string]string{"alice": t.TempDir()}), table.QueryContext{})
+	want := []string{"json@2.1.0 specifications/default " + gemDir + " "}
+	if got := installedRows(rows); len(rows) != 1 || !reflect.DeepEqual(got, want) ||
+		rows[0]["scan_complete"] != "1" {
+		t.Errorf("rows = %v, want %v alone and complete", rows, want)
+	}
+}
+
 // TestExtensionsBuiltOutsideASystemGemDirectoryAreFound: Fedora builds the extensions of the gems
 // in /usr/local/share/gems in /usr/local/lib64/gems/ruby, so extension_built comes from there: 1
 // with the build marker, 0 without it, and NULL with a finding when that directory is a link.
