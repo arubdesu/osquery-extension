@@ -37,8 +37,9 @@ const (
 	// warnMemberStoredElsewhere is a workspace member directory stored where the scan does not read.
 	warnMemberStoredElsewhere warnCode = "rust_member_stored_elsewhere"
 	// warnBuildManifestsUnread is packages whose extracted manifest the package manifest cap, the
-	// budget or a refused .cargo left unread, with a copy that could not be read or establishes
-	// nothing, or whose build settings it leaves undecided.
+	// budget, another record that is or may be the same package, or a refused .cargo left unread,
+	// with a copy that could not be read or establishes nothing, or whose build settings it leaves
+	// undecided.
 	warnBuildManifestsUnread warnCode = "rust_build_manifests_unread"
 	warnEntriesTruncated     warnCode = "entries_truncated"
 	warnEntriesDropped       warnCode = "entries_dropped"
@@ -107,8 +108,9 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"this project's Cargo.lock, and its packages with no source are listed as local packages",
 	warnBuildManifestsUnread: "the extracted Cargo.toml of crates.io packages this project's " +
 		"Cargo.lock pins in the home's .cargo was not read for some packages, past the number this " +
-		"scan reads for one project, after the time budget ran out or because the home's .cargo is a " +
-		"link, could not be checked or is stored where this scan does not read, or has a copy whose .cargo-ok, " +
+		"scan reads for one project, after the time budget ran out, because the package has, or may " +
+		"have, another record in this Cargo.lock, or because the home's .cargo is a link, could not " +
+		"be checked or is stored where this scan does not read, or has a copy whose .cargo-ok, " +
 		"Cargo.toml or build script file could not be read or establishes nothing, or was read and " +
 		"is outside the form of the normalized manifest this table decides, or differs between the " +
 		"sparse and git registry copies, or is only in the directory Cargo 1.84 and earlier extract " +
