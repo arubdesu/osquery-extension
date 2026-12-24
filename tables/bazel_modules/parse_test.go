@@ -340,6 +340,7 @@ func TestParseLockRegistryHostForms(t *testing.T) {
 		"0x7f000001": false, "1.2.3.04": false, "010.0.0.1": false, "256.0.0.1": false, "1.2.3.4.5": false,
 		"127.0.0.1": true, "10.0.0.8:8080": true, "build.0xabc": true, "1.2.3.example": true,
 		"3com.example": true, "r.123": true, "a-xn--b.example": true, "0xyz.1": true,
+		"0x": true, "0x.1": true, "1.0x": true, "0X.1": true, "0x:8443": true,
 	} {
 		result := parseLock([]byte(lockWith("28",
 			`"https://`+host+`/modules/a/1.0/source.json": "`+sumA+`"`, "")))
