@@ -216,17 +216,21 @@ One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WAL
 
 The cost is reading each binary once: hashing is about 2 GB/s on Apple silicon, and the signature is a few small reads. What a query reads is cached in the extension's memory, keyed by each file's device, inode, size, modification time and status change time, so an unchanged file is not read again, and a file that self-updates or is replaced is read on the next query. A file is cached only when both of its times are more than 3 seconds before the query read it. Every write after that read sets the status change time to the time of the write, so on a filesystem whose timestamps tick at least every 3 seconds, as APFS, ext4 and FAT do, the write's status change time is later than the cached one and the file is read again, even when the write keeps its size. A file written less than 3 seconds before a query is read by that query and not cached, so a same-size rewrite within one tick of its last write is read again by the next query. The cache keeps at most 4,096 files, and when full one entry, chosen at random, makes room for each new one, so a query that visits more files than it holds still finds most of them cached on the next query. Nothing is cached on Windows, or for a home on a network or userspace filesystem, whose times come from another computer's clock, so there every query reads every file. The open file's own filesystem is checked too, so a file on a network or userspace filesystem mounted inside a local home, such as `~/go/bin` over NFS, is neither stored in the cache nor taken from it. A Mac whose clock is set back by more than 3 seconds after a file was cached can match a later rewrite to the cached times until the cache starts over. On the development Mac, with 36 rows and 1.4 GB of binaries already in the page cache, the first query took 1.2 seconds and later ones 0.3 seconds, most of it the roster query through the extension socket. A `name =` constraint reads only the files with that name.
 
+A query that scans the table more than once, as an `IN` list on `user` or `name` or a join can, has the time budget, the byte budget for hashes and the row and byte caps for each scan. A file an earlier scan read is cached for the later ones, as above.
+
 ## Accounts that share a home
 
 Two accounts with the same identity and home are scanned once, and the rows reported under each, as in the other tables in this family.
 
 ## Narrowing by user
 
-`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A requested account the roster does not contain gets an `account_not_in_roster` row.
+`WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A requested account the roster does not contain gets an `account_not_in_roster` row. `user IN ('alice', 'bob')` runs one scan per name.
+
+Only `user` and `name` narrow the scan. A constraint on any other column, such as `signing_status IN (...)`, is one scan that SQLite filters.
 
 ## Narrowing by name
 
-`WHERE name = 'claude'` reaches the table as an equality constraint. Each directory is still listed, and only the entries with that name are read, so a join from another table's command name reads only the files it names. `name = ''` selects the diagnostic rows, so it reads everything.
+`WHERE name = 'claude'` reaches the table as an equality constraint. Each directory is still listed, and only the entries with that name are read, so a join from another table's command name reads only the files it names. `name = ''` selects the diagnostic rows, so it reads everything. `name IN (...)` runs one scan per name, each listing every directory and reading only the files with that name: with osqueryi 5.24.1 on the development Mac, a scan took 0.3 seconds with the files cached.
 
 ## Joining with `users`
 

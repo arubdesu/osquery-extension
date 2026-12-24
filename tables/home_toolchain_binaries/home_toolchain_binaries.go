@@ -41,60 +41,69 @@ import (
 // HomeToolchainBinariesColumns returns the table schema, in the order the other inventory tables
 // use: the binary and what its signature states, the directory and user it was found for, its
 // size, time and hashes, and whether its row is complete.
+//
+// The scan narrows by name and user, so they have IndexColumn. OptimizedColumn alone keeps osquery
+// from indexing every other column, as --extensions_default_index does one with no options: an
+// index on a column the scan does not narrow by costs one full scan per value in an IN list.
 func HomeToolchainBinariesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// The file name as listed, the command a user types. Indexed, because a `name =`
 		// constraint, as a join from mcp_servers' command_basename makes, limits the files read.
-		table.TextColumn("name", table.IndexColumn(), table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230). The scan would then read every file, and one that
+		// used up a budget or a cap could leave out a named file and report it in a row with an
+		// empty name, which SQLite drops.
+		table.TextColumn("name", table.IndexColumn()),
 		// file or symlink.
-		table.TextColumn("type"),
+		table.TextColumn("type", table.OptimizedColumn()),
 		// For a symlink, the link's text as written, and followed, not_followed or dangling.
 		// A link is followed one hop to a file inside the same home, and the remaining columns
 		// then describe that file. Empty for a file.
-		table.TextColumn("link_target"),
-		table.TextColumn("link_status"),
+		table.TextColumn("link_target", table.OptimizedColumn()),
+		table.TextColumn("link_status", table.OptimizedColumn()),
 		// mach_o, elf, pe, script (a #! line) or other, from the file's first bytes.
-		table.TextColumn("format"),
+		table.TextColumn("format", table.OptimizedColumn()),
 		// macOS only, for a Mach-O: unsigned, adhoc, linker_signed, cms or malformed, with the
 		// code directory's identifier and, for cms, its Team ID. Not verified: a file can state
 		// any identifier and Team ID. `codesign --verify` alone checks that the signature is
 		// valid, not who signed it. Confirming the publisher needs a requirement that names
 		// them, such as -R='anchor apple generic and certificate leaf[subject.OU] = "TEAMID"'.
-		table.TextColumn("signing_status"),
-		table.TextColumn("signing_id"),
-		table.TextColumn("team_id"),
+		table.TextColumn("signing_status", table.OptimizedColumn()),
+		table.TextColumn("signing_id", table.OptimizedColumn()),
+		table.TextColumn("team_id", table.OptimizedColumn()),
 		// From the Go build information a Go binary embeds, read with debug/buildinfo and never
 		// by running the binary: the main module's version as written, (devel) included, its
 		// path and the toolchain, such as go1.27.5. version_source is go_buildinfo when it was
 		// read and empty otherwise, so an empty version reads as not knowable without running
 		// the binary.
-		table.TextColumn("version"),
-		table.TextColumn("module_path"),
-		table.TextColumn("go_version"),
-		table.TextColumn("version_source"),
+		table.TextColumn("version", table.OptimizedColumn()),
+		table.TextColumn("module_path", table.OptimizedColumn()),
+		table.TextColumn("go_version", table.OptimizedColumn()),
+		table.TextColumn("version_source", table.OptimizedColumn()),
 		// The directory relative to the home, with forward slashes on every platform, such as
 		// .local/bin or .nvm/versions/node/v22.11.0/bin, or the absolute path of the Homebrew
 		// prefix's bin directory, such as /opt/homebrew/bin, for a row from there.
-		table.TextColumn("directory"),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("directory", table.OptimizedColumn()),
+		// Not OptimizedColumn, for the same reason: rows about an account the query names would be
+		// missing.
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
-		// OptimizedColumn alone keeps osquery from indexing it: the scan does not narrow by uid.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// The file's size in bytes and modification time in seconds since the epoch, NULL for a
 		// link that was not followed.
-		table.BigIntColumn("size"),
-		table.BigIntColumn("mtime"),
+		table.BigIntColumn("size", table.OptimizedColumn()),
+		table.BigIntColumn("mtime", table.OptimizedColumn()),
 		// The SHA-256 of the whole file, and on macOS the CDHash of a signed Mach-O: the first 20
 		// bytes of the digest of the code directory the kernel chooses, as codesign -dvvv --arch
 		// shows it for the slice this Mac runs.
-		table.TextColumn("sha256"),
-		table.TextColumn("cdhash"),
+		table.TextColumn("sha256", table.OptimizedColumn()),
+		table.TextColumn("cdhash", table.OptimizedColumn()),
 		// 1 when everything this table reports about the row's own file was read, 0 on a binary
 		// row with a warning and on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
