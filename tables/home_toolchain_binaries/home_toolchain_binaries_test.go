@@ -419,7 +419,9 @@ func TestBothTooLongSigningValuesAreCounted(t *testing.T) {
 
 // TestFormatsAreDecidedFromTheFirstBytes: a Java class file, which shares a universal binary's
 // magic number, is not a Mach-O and is complete, a Mach-O too short for its header is a Mach-O
-// whose signature on macOS is malformed, and the signature's reads count toward the budget.
+// whose signature on macOS is malformed, and the signature's reads count toward the budget. On
+// Windows, whose files have no execute bit for the macOS rules to list, its own rules are used,
+// which read no signature.
 func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	files := map[string]string{
@@ -439,7 +441,11 @@ func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 		account.ID = account.UID
 	}
 	clearCache()
-	state := newQueryState(nil, testSeams(), "darwin")
+	rules, malformed := "darwin", string(machosig.StatusMalformed)
+	if runtime.GOOS == "windows" {
+		rules, malformed = "windows", ""
+	}
+	state := newQueryState(nil, testSeams(), rules)
 	got := map[string]row{}
 	for _, r := range listDir(state, account, fsscan.ClassNone, "go/bin") {
 		got[r.Entry.Name] = r
@@ -449,8 +455,8 @@ func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 		t.Errorf("Main = %+v, want format other, complete, with no signature", main)
 	}
 	if tiny := got["tiny"]; tiny.Entry.Format != formatMachO ||
-		tiny.Entry.SigningStatus != string(machosig.StatusMalformed) || !tiny.ScanComplete {
-		t.Errorf("tiny = %+v, want a complete Mach-O row with a malformed signature", tiny)
+		tiny.Entry.SigningStatus != malformed || !tiny.ScanComplete {
+		t.Errorf("tiny = %+v, want a complete Mach-O row with signing status %q", tiny, malformed)
 	}
 	// Where no signature is read, the first bytes alone decide.
 	for _, r := range listDir(newQueryState(nil, testSeams(), "linux"), account, fsscan.ClassNone,
@@ -470,7 +476,7 @@ func TestFormatsAreDecidedFromTheFirstBytes(t *testing.T) {
 	for _, content := range files {
 		total += int64(len(content))
 	}
-	if state.hashedBytes <= total {
+	if rules == "darwin" && state.hashedBytes <= total {
 		t.Errorf("hashed %d bytes, want more than the files' %d, with the signature reads", state.hashedBytes, total)
 	}
 }
@@ -610,6 +616,7 @@ func TestHashingStreamsTheFile(t *testing.T) {
 // of codeLimit on Apple silicon, and its identifier after its hashes, reports no signing status
 // and signature_undecided, not adhoc.
 func TestAnUndecidedSignatureIsNotReported(t *testing.T) {
+	skipWithoutExecuteBits(t)
 	directory := make([]byte, 112+4*32+5)
 	binary.BigEndian.PutUint32(directory[0:], 0xfade0c02) // CSMAGIC_CODEDIRECTORY
 	binary.BigEndian.PutUint32(directory[4:], uint32(len(directory)))
