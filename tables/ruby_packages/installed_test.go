@@ -16,6 +16,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -391,6 +392,100 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 			if r["package_name"] != "" && r["scan_complete"] != wantComplete {
 				t.Errorf("%s: scan_complete %s, want %s", name, r["scan_complete"], wantComplete)
 			}
+		}
+	}
+}
+
+// TestAHomeFolderIsNotAProject: a folder of a home that is listed to find gem directories gives the
+// rows of the gem directories below it, or its one finding, when a client records it or a
+// project_path constraint names it, and is not read as a project too, though it has a lockfile.
+func TestAHomeFolderIsNotAProject(t *testing.T) {
+	for _, folder := range homeFolders() {
+		home := filepath.Join(t.TempDir(), "alice")
+		path := filepath.Join(home, folder)
+		gemDir := filepath.Join(home, ".gem", "ruby", "3.4.0")
+		installGem(t, gemDir, "rake", "13.2.1", "ruby", false, false)
+		testutil.WriteFile(t, filepath.Join(path, gemfileLockFile), minimalLock("rack", "3.1.8"))
+		claudeList(t, home, path)
+		clienter := roster(map[string]string{"alice": home})
+		rows := run(t, clienter, table.QueryContext{})
+		if got := installedRows(rows); len(rows) != 1 || !reflect.DeepEqual(got,
+			[]string{"rake@13.2.1 specifications " + gemDir + " "}) {
+			t.Errorf("%s recorded: rows %v, want the installed gem alone", folder, rows)
+		}
+		rows = run(t, clienter, onPath(path))
+		if len(rows) != 1 || rows[0]["package_name"] != "" || rows[0]["project_path"] != path ||
+			!strings.Contains(rows[0]["warning"], warnSentences[projectscan.WarnNamedPathNoRows]) {
+			t.Errorf("%s named: rows %v, want one row saying it has no gem", folder, rows)
+		}
+	}
+}
+
+// TestAnUnreadableHomeFolderIsOneFinding: a folder of a home that is listed to find gem directories
+// and cannot be opened is one finding about the folder, recorded as a project or named, and is not
+// also counted as a project directory that could not be opened.
+func TestAnUnreadableHomeFolderIsOneFinding(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("mode bits do not stop this account")
+	}
+	for _, folder := range homeFolders() {
+		home := filepath.Join(t.TempDir(), "alice")
+		path := filepath.Join(home, folder)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		claudeList(t, home, path)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
+			rows := run(t, roster(map[string]string{"alice": home}), constraint)
+			if len(rows) != 1 || rows[0]["gem_dir"] != path || rows[0]["warning"] == "" {
+				t.Errorf("%s %s: rows %v, want one finding about the folder", folder, name, rows)
+			}
+		}
+	}
+}
+
+// TestALongHomeFolderCanBeNamed: a project_path constraint that names a folder listed to find gem
+// directories, longer than devclients.MaxProjectPathLen, gets the finding an unconstrained query
+// reports there.
+func TestALongHomeFolderCanBeNamed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a path this long needs the extended form on Windows")
+	}
+	base := t.TempDir()
+	// The home is short enough to open by its path, and the folder in it is past the cap, so it is
+	// created relative to an open directory.
+	home := base
+	for room := devclients.MaxProjectPathLen - 10 - len(home); room > 1; room = devclients.MaxProjectPathLen - 10 - len(home) {
+		home = filepath.Join(home, strings.Repeat("a", min(room-1, 200)))
+	}
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.FromSlash(".local/share/mise/installs/ruby")
+	path := filepath.Join(home, folder)
+	if len(path) <= devclients.MaxProjectPathLen {
+		t.Fatalf("the folder's path is %d bytes, want it past the cap", len(path))
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(base, filepath.Join(folder, "3.4.4")); err != nil {
+		t.Fatal(err)
+	}
+	for name, constraint := range map[string]table.QueryContext{"unconstrained": {}, "named": onPath(path)} {
+		rows := run(t, roster(map[string]string{"alice": home}), constraint)
+		if len(rows) != 1 || rows[0]["project_path"] != path ||
+			!strings.Contains(rows[0]["warning"], warnSentences[warnGemDirLinkRefused]) {
+			t.Errorf("%s: rows %v, want the finding about the folder", name, rows)
 		}
 	}
 }

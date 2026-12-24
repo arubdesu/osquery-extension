@@ -76,7 +76,8 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Publish: publish,
 	// The gems installed in each home's gem directories, and in each project's, and which
 	// lockfile Bundler run at the root reads, which depends on gems.rb and Gemfile.
-	HomeRows: installedHomeRows,
+	HomeRows:    installedHomeRows,
+	HomeFolders: homeFolders(),
 	ProjectRows: func(scope projectscan.ProjectScope, values []parseResult) []row {
 		return append(selectionRows(scope, values), installedProjectRows(scope)...)
 	},

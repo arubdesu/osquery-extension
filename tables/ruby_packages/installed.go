@@ -110,7 +110,28 @@ var (
 // another's.
 var hostOS = runtime.GOOS
 
-// homeRoots are the paths to gem directories in each home.
+// userGemFolders are the folders in a home with the user installation directories.
+var userGemFolders = []string{filepath.FromSlash(".gem"), filepath.FromSlash(".local/share/gem")}
+
+// homeFolders are the fixed folders of a home that homeRoots list to find gem directories, relative
+// to it: each root's first folder, and each engine's folder in userGemFolders. installedHomeRows
+// alone reports a finding about one, so none of them is read as a project. A gem directory, and a
+// folder below a version directory, has a version in its path, so it is not fixed and not among
+// them.
+func homeFolders() []string {
+	var folders []string
+	for _, root := range homeRoots() {
+		folders = append(folders, root[0].fixed)
+	}
+	for _, folder := range userGemFolders {
+		for _, engine := range engineNames {
+			folders = append(folders, filepath.Join(folder, engine))
+		}
+	}
+	return folders
+}
+
+// homeRoots are the paths to gem directories in each home, each starting with a fixed folder.
 func homeRoots() [][]step {
 	under := func(steps ...[]step) []step {
 		var out []step
@@ -119,16 +140,18 @@ func homeRoots() [][]step {
 		}
 		return out
 	}
-	roots := [][]step{
-		under([]step{fixed(".gem")}, engineScope),
-		under([]step{fixed(".local/share/gem")}, engineScope),
+	var roots [][]step
+	for _, folder := range userGemFolders {
+		roots = append(roots, under([]step{fixed(folder)}, engineScope))
+	}
+	roots = append(roots, [][]step{
 		{fixed(".rbenv/versions"), list(anyName), managedPrefix},
 		{fixed(".asdf/installs/ruby"), list(anyName), managedPrefix},
 		{fixed(".local/share/mise/installs/ruby"), list(anyName), managedPrefix},
 		{fixed(".rubies"), list(anyName), managedPrefix},
 		{fixed(".rvm/rubies"), list(anyName), managedPrefix},
 		{fixed(".rvm/gems"), list(anyName)},
-	}
+	}...)
 	if hostOS == "windows" {
 		// mise's data directory on Windows is in Local AppData (XDG_DATA_HOME in
 		// crates/mise-util/src/env.rs at v2026.12.9), read at its place in the profile.

@@ -50,6 +50,7 @@ go_test(
     data = ["README.md"] + glob(["testdata/**"]),
     embed = [":ruby_packages"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",
