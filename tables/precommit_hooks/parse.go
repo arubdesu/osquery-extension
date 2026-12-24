@@ -177,6 +177,11 @@ func parseConfig(data []byte) configResult {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
 	document, err := loadDocument(data)
+	if err != nil && limitOf(err) == 0 {
+		if text, loaded := withoutSlashEscapes(data); loaded != nil {
+			data, document, err = text, loaded, nil
+		}
+	}
 	if limit := limitOf(err); limit > 0 {
 		return configResult{Truncated: true, TruncatedLimit: limit}
 	}

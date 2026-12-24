@@ -308,11 +308,11 @@ func aliasedOversizedHooks(asID bool) string {
 		"]}\nrepos: [" + aliases("r", 520) + "]\n"
 }
 
-// TestRefusalRewriteIsOneParse: a file yaml.v3 refuses only for an escape and a `?` in a flow
+// TestRefusalRewriteIsTwoParses: a file yaml.v3 refuses only for an escape and a `?` in a flow
 // plain scalar, which libyaml reads, or an escape and a `:` before `[`, which the pure-Python
-// loader reads, is parsed once more with both rewritten, so it allocates within twice the bound of
-// one parse.
-func TestRefusalRewriteIsOneParse(t *testing.T) {
+// loader reads, is parsed once more without the escape's backslash and once with both rewritten, so
+// it allocates within three times the bound of one parse.
+func TestRefusalRewriteIsTwoParses(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation")
 	}
@@ -327,7 +327,7 @@ func TestRefusalRewriteIsOneParse(t *testing.T) {
 			t.Errorf("%s: result %+v, want 2 unreadable places from line 2", flow, result)
 		}
 		allocated := after.TotalAlloc - before.TotalAlloc
-		if limit := uint64(len(input)) * maxBytesPerInputByte * 2; allocated > limit {
+		if limit := uint64(len(input)) * maxBytesPerInputByte * 3; allocated > limit {
 			t.Errorf("%s: %d bytes allocated for %d bytes read, over %d", flow, allocated,
 				len(input), limit)
 		}

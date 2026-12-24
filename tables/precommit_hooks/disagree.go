@@ -470,10 +470,67 @@ func eachNode(root *yaml.Node, visit func(*yaml.Node)) {
 	}
 }
 
+// maxSimpleKeyLen is the most characters PyYAML's loaders read in a mapping key with no `?` before
+// it, and in the line a key is on up to its `:` (stale_possible_simple_keys in scanner.py).
+const maxSimpleKeyLen = 1024
+
+// withoutSlashEscapes returns data, which yaml.v3 refused, with the backslash of each `\/` escape in
+// a double-quoted scalar removed, and the document yaml.v3 then loads, or nil and nil when it loads
+// none. libyaml 0.2.5 and the pure-Python loader read the escape as `/`, so the text without the
+// backslash is the same document to them, on the same lines. textRegions finds the scalars, which
+// is a guess in a file outside the modeled set, so the document counts only when yaml.v3's nodes
+// put every `/` that lost its backslash in a double-quoted scalar. A line with an escape that is
+// longer than maxSimpleKeyLen could be a key only the shorter text is short enough for, so the file
+// is left as it is.
+func withoutSlashEscapes(data []byte) ([]byte, *yaml.Node) {
+	_, escapes := refusedEscapes(data)
+	if len(escapes) == 0 {
+		return nil, nil
+	}
+	regions := textRegions(data)
+	text := make([]byte, 0, len(data))
+	// slashes is the offset in text of each `/` that lost its backslash.
+	var slashes []int
+	last, lineEnd := 0, 0
+	for _, offset := range escapes {
+		if found, ok := regionAt(regions, offset); data[offset+1] != '/' || !ok || !found.double {
+			continue
+		}
+		if offset >= lineEnd {
+			lineEnd = offset + bytesUntil(data[offset:], "\n")
+			if lineEnd-bytes.LastIndexByte(data[:offset], '\n')-1 > maxSimpleKeyLen {
+				return nil, nil
+			}
+		}
+		text = append(text, data[last:offset]...)
+		slashes = append(slashes, len(text))
+		last = offset + 1
+	}
+	if len(slashes) == 0 {
+		return nil, nil
+	}
+	text = append(text, data[last:]...)
+	document, err := loadDocument(text)
+	if err != nil {
+		return nil, nil
+	}
+	spans := newConstruction(text).quotedSpans(document)
+	for _, offset := range slashes {
+		for len(spans) > 0 && spans[0].end <= offset {
+			spans = spans[1:]
+		}
+		if len(spans) == 0 || spans[0].start >= offset || text[spans[0].start] != '"' ||
+			spans[0].plain || spans[0].block {
+			return nil, nil
+		}
+	}
+	return text, document
+}
+
 // refusalDisagreement returns the number of places and the first line of the text in data that
 // yaml.v3 refuses and one of PyYAML's loaders reads, when yaml.v3 refused data, or 0 and 0:
 //   - an escape in a double-quoted scalar: `\/`, which yaml.v3 refuses and libyaml 0.2.5 and the
-//     pure-Python loader read as `/`, and a `\u` or `\U` escape of a UTF-16 surrogate, which
+//     pure-Python loader read as `/`, in a file withoutSlashEscapes does not read, and a `\u` or `\U` escape of a UTF-16 surrogate, which
 //     libyaml and yaml.v3 refuse and the pure-Python loader reads as that code point
 //     (refusedEscapes).
 //   - in a flow collection, a `?` after a character other than white space, a line break, `[`,
@@ -485,7 +542,7 @@ func eachNode(root *yaml.Node, visit func(*yaml.Node)) {
 //
 // Each is rewritten, the `?` as `x` and the `:` with a space after it, and the places count only
 // when the rewritten file then loads and has no `\'` escape, which libyaml refuses too, so the
-// file is parsed once more at most. A file with a `?` rewritten and also a surrogate escape or a
+// file is parsed once more at most, after the once withoutSlashEscapes can. A file with a `?` rewritten and also a surrogate escape or a
 // `:` rewritten is one neither of PyYAML's loaders reads, so nothing counts and it is not parsed
 // again. When the rewritten file nests past the 10,000 levels yaml.v3 reads, nothing counts and
 // the limit is returned, as the file is not decided. Comments, quoted scalars and flow collections

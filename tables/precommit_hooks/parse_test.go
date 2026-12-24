@@ -838,6 +838,16 @@ func TestTaggedValuesAreWithheld(t *testing.T) {
 	}
 }
 
+// TestSlashEscapesAreRead: a `\/` in a reported value is the `/` PyYAML's loaders construct.
+func TestSlashEscapesAreRead(t *testing.T) {
+	result := parseConfig([]byte(`{"repos":[{"repo":"https:\/\/example.com\/a","rev":"refs\/tags\/v1",` +
+		`"hooks":[{"id":"a"}]}]}`))
+	if len(result.Entries) != 1 || result.DroppedValues != 0 || result.Entries[0].RepoKind != kindRemote ||
+		result.Entries[0].RepoHost != "example.com" || result.Entries[0].Rev != "refs/tags/v1" {
+		t.Errorf("result = %+v, want a at refs/tags/v1 from example.com", result)
+	}
+}
+
 // TestSecondByteOrderMark: a second byte order mark at the start is not dropped, so the file lists
 // nothing and is counted, never refused, before any of it is parsed.
 func TestSecondByteOrderMark(t *testing.T) {
@@ -885,7 +895,8 @@ func TestDoubleQuotedEscapes(t *testing.T) {
 		"escaped backslash":      {local + `"a\\'b"` + "\n", listed},
 		"single-quoted":          {local + `'a\'` + "\n", listed},
 		"plain":                  {local + `a\'b` + "\n", listed},
-		"escaped slash":          {local + `"a\/b"` + "\n", unreadable},
+		"escaped slash":          {local + `"a\/b"` + "\n", listed},
+		"surrogate escape":       {local + `"a\/b\uD800"` + "\n", unreadable},
 		"quote after the scalar": {local + `"a\\" # \'` + "\n", listed},
 	} {
 		result := parseConfig([]byte(testCase.data))
@@ -896,7 +907,7 @@ func TestDoubleQuotedEscapes(t *testing.T) {
 		case malformed:
 			ok = result.Malformed && result.UnreadableYAML == 0 && len(result.Entries) == 0
 		case unreadable:
-			ok = !result.Malformed && result.UnreadableYAML == 1 && result.UnreadableYAMLLine == 7 &&
+			ok = !result.Malformed && result.UnreadableYAML == 2 && result.UnreadableYAMLLine == 7 &&
 				len(result.Entries) == 0
 		}
 		if !ok {
@@ -927,28 +938,30 @@ func TestUnreadableYAML(t *testing.T) {
 		data string
 		want want
 	}{
-		"escaped slash":              {hook(`a`) + "    files: \"^src\\/\"\n", want{1, 6}},
-		"escaped slashes":            {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), want{2, 1}},
-		"surrogate escape":           {"extra: \"\\uD800\"\n" + local, want{1, 1}},
-		"long surrogate escape":      {"extra: \"\\U0000dfff\"\n" + local, want{1, 1}},
-		"surrogate pair":             {"extra: \"\\uD83D\\uDE00\"\n" + local, want{2, 1}},
-		"slash and surrogate":        {"extra: [\"\\/\", \"\\uDC00\"]\n" + local, want{2, 1}},
-		"NUL in a standard tag":      {hook("!!str%00suffix a"), want{1, 5}},
-		"NUL in a verbatim tag":      {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
-		"NUL in a mapping tag":       {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
-		"standard tag":               {hook("!!str a"), want{1, 5}},
-		"verbatim tag":               {hook("!<tag:yaml.org,2002:str> a"), want{1, 5}},
-		"non-specific then a scalar": {"x: [! y]\n" + hook("a"), want{1, 1}},
-		"non-specific, a quoted key": {hook("a") + "    ! 'name': a\n", want{1, 6}},
-		"comma after a tag":          {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
-		"tag after a quoted key":     {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
-		"tag after a NEL":            {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
-		"tag and a tab":              {hook("!!str\ta"), want{2, 5}},
-		"brace after a tag":          {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
-		"two tags and a tab":         {"x: [!, !\t]\n" + hook("a"), want{3, 1}},
-		"empty non-specific name":    {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
-		"empty non-specific key":     {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
-		"tagged id on the next line": {"repos:\n- repo: https://example.com/a\n  rev: v1.0.0\n  hooks:\n  - id: !\n      check\n", want{1, 5}},
+		// The line could be a key longer than PyYAML's loaders read, and a quote inside a plain
+		// scalar makes the scan take the wrong text for a double-quoted one.
+		"escaped slash on a long line": {hook(`a`) + "    \"" + strings.Repeat("a", 1020) + "\\/\": 1\n", want{1, 6}},
+		"escaped slash after a quote":  {hook(`a`) + "    name: say \"x\n    files: \"\\/\"\n", want{1, 7}},
+		"surrogate escape":             {"extra: \"\\uD800\"\n" + local, want{1, 1}},
+		"long surrogate escape":        {"extra: \"\\U0000dfff\"\n" + local, want{1, 1}},
+		"surrogate pair":               {"extra: \"\\uD83D\\uDE00\"\n" + local, want{2, 1}},
+		"slash and surrogate":          {"extra: [\"\\/\", \"\\uDC00\"]\n" + local, want{2, 1}},
+		"NUL in a standard tag":        {hook("!!str%00suffix a"), want{1, 5}},
+		"NUL in a verbatim tag":        {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
+		"NUL in a mapping tag":         {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
+		"standard tag":                 {hook("!!str a"), want{1, 5}},
+		"verbatim tag":                 {hook("!<tag:yaml.org,2002:str> a"), want{1, 5}},
+		"non-specific then a scalar":   {"x: [! y]\n" + hook("a"), want{1, 1}},
+		"non-specific, a quoted key":   {hook("a") + "    ! 'name': a\n", want{1, 6}},
+		"comma after a tag":            {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
+		"tag after a quoted key":       {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
+		"tag after a NEL":              {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
+		"tag and a tab":                {hook("!!str\ta"), want{2, 5}},
+		"brace after a tag":            {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
+		"two tags and a tab":           {"x: [!, !\t]\n" + hook("a"), want{3, 1}},
+		"empty non-specific name":      {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
+		"empty non-specific key":       {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
+		"tagged id on the next line":   {"repos:\n- repo: https://example.com/a\n  rev: v1.0.0\n  hooks:\n  - id: !\n      check\n", want{1, 5}},
 		// Round 19: a `!` inside a quoted key hid the tags after it, and libyaml refused one
 		// flow sequence the pure-Python loader read.
 		"tag after a quoted verbatim tag text": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !<x':1,'name':! }\n", want{1, 4}},
@@ -989,19 +1002,15 @@ func TestUnreadableYAML(t *testing.T) {
 		"comment right after a header":  {strings.Replace(local, "entry: e", "entry: |#c\n      e", 1), want{1, 6}},
 		"anchored header and a comment": {strings.Replace(local, "entry: e", "entry: &a >-#c\n      e", 1), want{1, 6}},
 		// yaml.v3 refuses these, and one of PyYAML's loaders reads them.
-		"question mark in a flow URL":   {flowHook("args: [https://example.com/?a=b]"), want{1, 4}},
-		"colon before a bracket":        {flowHook("x:[1]"), want{1, 4}},
-		"escaped slash after a comment": {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", want{1, 7}},
+		"question mark in a flow URL": {flowHook("args: [https://example.com/?a=b]"), want{1, 4}},
+		"colon before a bracket":      {flowHook("x:[1]"), want{1, 4}},
 		// Round 21: a `:` directly after a quoted key is a value indicator in all three loaders,
 		// so it is not rewritten, and a quote after it starts the value.
-		"escape after a quoted key's bracket": {strings.Replace(local, "language: python", "language: system\n    first: {\"d\":[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
-		"JSON value with a query and escape":  {`{"repos":[{"repo":"local","hooks":[{"id":"h1","name":"n","entry":"https://example.com/?x=1\/2","language":"system"}]}]}` + "\n", want{1, 1}},
 		// Round 22: a `?` after a space inside a flow plain scalar is in the scalar for libyaml
 		// and ends it for the pure-Python loader, an escape in a comment is not a place, a
 		// quoted key may have spaces before its `:`, and both rewrites libyaml reads count.
 		"question mark after a space in a flow scalar": {flowHook("args: [a ?b]"), want{1, 4}},
 		"escape in a comment and a flow question mark": {"# see \\/ docs\n" + flowHook("args: [https://example.com/?a=b]"), want{1, 5}},
-		"spaced quoted key before a bracket":           {strings.Replace(local, "language: python", "language: system\n    first: {\"d\" :[1]}\n    second: \"b\\/c\"", 1), want{1, 9}},
 		"slash and a flow question mark":               {flowHook(`args: [a?b, "\/"]`), want{2, 4}},
 		// Round 23: a tab is outside the set the fallback scan models, so a file yaml.v3 refuses
 		// with one counts every tab and every `:` before a bracket, quoted scalars included.
@@ -1066,6 +1075,14 @@ func TestUnreadableYAML(t *testing.T) {
 		"percent after a space":         {strings.Replace(local, "name: n", "name: '\n      %n'", 1), listed},
 		"gemini's comment of bangs":     {"# " + strings.Repeat("! ", 50) + "x\n" + local, listed},
 		"bang after a word in a block":  {strings.Replace(local, "entry: e", "entry: |\n      echo hi!", 1), listed},
+		// Both of PyYAML's loaders read `\/` in a double-quoted scalar as `/`.
+		"escaped slash":                       {hook(`a`) + "    files: \"^src\\/\"\n", listed},
+		"escaped slashes":                     {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), listed},
+		"escaped slash after a comment":       {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", listed},
+		"escape after a quoted key's bracket": {strings.Replace(local, "language: python", "language: system\n    first: {\"d\":[1]}\n    second: \"b\\/c\"", 1), listed},
+		"JSON value with a query and escape":  {`{"repos":[{"repo":"local","hooks":[{"id":"h1","name":"n","entry":"https://example.com/?x=1\/2","language":"system"}]}]}` + "\n", listed},
+		"spaced quoted key before a bracket":  {strings.Replace(local, "language: python", "language: system\n    first: {\"d\" :[1]}\n    second: \"b\\/c\"", 1), listed},
+		"escaped slash in the hook's keys":    {`{"repos":[{"repo":"local","hooks":[{"i\u0064":"h","name":"n\\\/","entry":"\/bin\/e","language":"system"}]}]}` + "\n", listed},
 		// Both of PyYAML's loaders load a document that starts with either version.
 		"%YAML 1.1":                {"%YAML 1.1\n---\n" + hook("a"), listed},
 		"%YAML 1.2 after comments": {"# See https://pre-commit.com\n\n%YAML 1.2\n# c\n--- # d\n" + hook("a"), listed},
