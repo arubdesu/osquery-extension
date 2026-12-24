@@ -6,7 +6,7 @@ Core osquery has no table for Java dependencies. The name says java rather than 
 
 ## What a row establishes
 
-- A lock file row records what the lock file states, not what a build resolved. Gradle uses a lock file only for the configurations the build locks, and a lock file can lag the build scripts. Confirm a match with `./gradlew dependencies` in that project.
+- A lock file row records what the lock file states, not what a build resolved. Gradle uses a lock file only for the configurations the build locks, and a lock file can lag the build scripts. Confirm a match by reading files: the entry in the lock file `source_file` names, the versions the build scripts and `gradle/libs.versions.toml` declare, and the project's CI build logs. Don't run Gradle to confirm it, the `dependencies` and `buildEnvironment` tasks included: running any task runs the project's settings and build scripts and the plugins they apply, so it would run the plugin or build script module under suspicion with the credentials of whoever runs it.
 - A cache row records that Gradle downloaded the file for this account, not that a build still uses it. The cache also contains modules of projects the account no longer builds, until Gradle's cache cleanup removes them.
 - `file_sha1` is the name of the file's folder, which Gradle computed from the file's content when it stored it. The table does not hash the file, so the row is what Gradle recorded, not a verification of the bytes on disk.
 
