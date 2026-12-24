@@ -604,41 +604,74 @@ func TestStrayLinksKeepsAnOutsideLinkTheEarlierCountMissed(t *testing.T) {
 // TestALinkAddedBetweenListingsHidesNoOutsideLink: a runtime directory full to the cap has an
 // outside link, zz-link, and a link into its bundle is added before one of the budget checks, each
 // in turn. The outside link is there throughout, so whenever the link is added, before, between or
-// after the two listings, the runtime is never listed complete. Added between them, it puts
-// zz-link past the second listing's cap and is itself taken from the first one's count.
+// after the two listings, no runtime is listed complete. Added between them, it puts zz-link past
+// the second listing's cap and is itself taken from the first one's count, so entries_truncated is
+// the only finding.
+//
+// Added before the first listing, it can put the bundle past that listing's cap, which falls in the
+// order the file system lists entries in, and then entries_truncated is reported with no runtime.
+// The two bundles cover both outcomes: tmpfs lists the newest entry first, so the one created first
+// is past the cap, and APFS lists by a hash of the name, which puts a002.jdk last.
 func TestALinkAddedBetweenListingsHidesNoOutsideLink(t *testing.T) {
 	asdf := location{kind: locationAsdf, folder: filepath.Join(".asdf", "installs", "java"),
 		homes: toolHomes, nested: true}
+	truncated := projectscan.Warning{Code: warnEntriesTruncated, Limit: maxNested}
 	for _, loc := range []location{asdf, homeLocations("darwin")[1]} {
-		for addAt := 1; ; addAt++ {
-			home := filepath.Join(t.TempDir(), "alice")
-			entry := filepath.Join(home, loc.folder, "zulu-17")
-			testutil.WriteFile(t, filepath.Join(entry, "a.jdk", bundleHome, releaseFile), zuluRelease)
-			for index := range maxNested - 2 {
-				testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("m%02d.txt", index)), "")
-			}
-			if err := os.Symlink("/nonexistent/jdk", filepath.Join(entry, "zz-link")); err != nil {
-				t.Skipf("symlinks unavailable here: %v", err)
-			}
-			calls := 0
-			rd := reader{base: home, home: true, proceed: func() bool {
-				if calls++; calls == addAt {
-					if err := os.Symlink("a.jdk/Contents/Home/bin", filepath.Join(entry, "b-link")); err != nil {
-						t.Error(err)
+		for _, bundle := range []struct {
+			name  string
+			first bool
+		}{{"a.jdk", true}, {"a002.jdk", false}} {
+			between := false
+			for addAt := 1; ; addAt++ {
+				about := fmt.Sprintf("%s, %s, link added at check %d", loc.kind, bundle.name, addAt)
+				home := filepath.Join(t.TempDir(), "alice")
+				entry := filepath.Join(home, loc.folder, "zulu-17")
+				release := filepath.Join(entry, bundle.name, bundleHome, releaseFile)
+				if bundle.first {
+					testutil.WriteFile(t, release, zuluRelease)
+				}
+				for index := range maxNested - 2 {
+					testutil.WriteFile(t, filepath.Join(entry, fmt.Sprintf("m%02d.txt", index)), "")
+				}
+				if err := os.Symlink("/nonexistent/jdk", filepath.Join(entry, "zz-link")); err != nil {
+					t.Skipf("symlinks unavailable here: %v", err)
+				}
+				if !bundle.first {
+					testutil.WriteFile(t, release, zuluRelease)
+				}
+				calls := 0
+				rd := reader{base: home, home: true, proceed: func() bool {
+					if calls++; calls == addAt {
+						if err := os.Symlink(filepath.Join(bundle.name, bundleHome, "bin"),
+							filepath.Join(entry, "b-link")); err != nil {
+							t.Error(err)
+						}
+					}
+					return true
+				}}
+				rows, _ := rd.read(loc)
+				listed := 0
+				var findings []projectscan.Warning
+				for _, r := range rows {
+					if !r.Entry.Found {
+						findings = append(findings, r.Warning)
+						continue
+					}
+					listed++
+					if r.ScanComplete {
+						t.Errorf("%s: the runtime is complete beside an outside link", about)
 					}
 				}
-				return true
-			}}
-			rows, _ := rd.read(loc)
-			if len(rows) == 0 || !rows[0].Entry.Found {
-				t.Fatalf("%s, link added at check %d: rows %+v, want the runtime listed", loc.kind, addAt, rows)
+				if listed == 0 && !slices.Contains(findings, truncated) {
+					t.Errorf("%s: findings %+v and no runtime, want entries_truncated", about, findings)
+				}
+				between = between || listed == 1 && slices.Equal(findings, []projectscan.Warning{truncated})
+				if calls < addAt {
+					break
+				}
 			}
-			if rows[0].ScanComplete {
-				t.Errorf("%s, link added at check %d: the runtime is complete beside an outside link",
-					loc.kind, addAt)
-			}
-			if calls < addAt {
-				break
+			if !between {
+				t.Errorf("%s, %s: no check fell between the two listings", loc.kind, bundle.name)
 			}
 		}
 	}
