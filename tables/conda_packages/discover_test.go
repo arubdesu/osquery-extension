@@ -1208,6 +1208,44 @@ func TestALibmambaLineNamesTheRecordsChannelExactly(t *testing.T) {
 	}
 }
 
+// TestALibmambaLineNamesTheRecordsDownloadURL: mamba 2 writes the channel's name in the record and
+// the channel's platform URL, the directory of the record's download URL, in the history line, as
+// `micromamba create -c conda-forge` does, which establishes mamba. A line naming the directory of
+// another URL, a URL that is not for the record's subdir or its package file, and the same line in
+// a revision conda's History class wrote do not.
+func TestALibmambaLineNamesTheRecordsDownloadURL(t *testing.T) {
+	noSystem(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	const forge = "https://conda.anaconda.org/conda-forge/"
+	for _, test := range []struct{ version, line, url, want string }{
+		{"3.8.0", forge + "osx-arm64", forge + "osx-arm64/demo-1.0-0.conda", "demo@1.0 home_location mamba 1"},
+		{"3.8.0", forge + "osx-arm64", forge + "osx-arm64/demo-1.0-0.tar.bz2", "demo@1.0 home_location mamba 1"},
+		{"3.8.0", "https://conda.anaconda.org/bioconda/osx-arm64", forge + "osx-arm64/demo-1.0-0.conda",
+			"demo@1.0 home_location  0"},
+		{"3.8.0", forge + "linux-64", forge + "linux-64/demo-1.0-0.conda", "demo@1.0 home_location  0"},
+		{"3.8.0", forge + "osx-arm64", forge + "osx-arm64/other-1.0-0.conda", "demo@1.0 home_location  0"},
+		{"26.11.0", forge + "osx-arm64", forge + "osx-arm64/demo-1.0-0.conda", "demo@1.0 home_location  0"},
+	} {
+		env := filepath.Join(home, ".conda", "envs", "e")
+		if err := os.RemoveAll(env); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(env, condaMetaDir, "demo-1.0-0.json")
+		testutil.WriteFile(t, path, `{"name": "demo", "version": "1.0", "build": "0", "build_number": 0,
+		  "channel": "conda-forge", "subdir": "osx-arm64", "url": "`+test.url+`", "files": []}`)
+		backdate(t, path)
+		testutil.WriteFile(t, filepath.Join(env, historyFile), "==> 2026-12-01 16:40:02 <==\n"+
+			"# cmd: micromamba create -n e -c conda-forge demo\n# conda version: "+test.version+"\n+"+
+			test.line+"::demo-1.0-0\n")
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		got, complete := packages(rows), strings.HasSuffix(test.want, " 1")
+		if len(got) != 1 || got[0] != test.want || complete != (len(warnings(rows)) == 0) {
+			t.Errorf("version %s, line %s, url %s: packages %q, warnings %q, want %q", test.version,
+				test.line, test.url, got, warnings(rows), test.want)
+		}
+	}
+}
+
 // TestARecordWithNoReportedSubdirHasNoTool: a record whose subdir is absent, null, empty or a
 // value this table does not report gets no linked_by from any history line, a local channel's
 // line that states no subdir included, and is counted, as the line may be about a build for

@@ -1568,7 +1568,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 	// lineAmbiguous counts those whose last `+` line has more than one `::`, which conda splits
 	// at the first and this table at the last, or whose revision has another line about them.
 	versionUnknown, lineUnmatched, relinkUnconfirmed, lineAmbiguous := 0, 0, 0, 0
-	linkedBy := func(entry condaEntry) string {
+	linkedBy := func(entry condaEntry, urlDir string) string {
 		switch {
 		case !pixi && !markerUndecided && historyRead:
 			dist := entry.Name + "-" + entry.Version + "-" + entry.Build
@@ -1584,7 +1584,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			tool := history.linkedBy[dist]
 			text, stated := history.channel[dist]
 			if tool != "" && (!stated ||
-				!historyNamesRecord(text, entry.Channel, entry.Subdir, history.libmamba[dist])) {
+				!historyNamesRecord(text, entry.Channel, entry.Subdir, urlDir, history.libmamba[dist])) {
 				lineUnmatched++
 				return ""
 			}
@@ -1653,7 +1653,7 @@ func environmentRows(root, owner string, storage fsscan.ErrClass, env environmen
 			undecided++
 		}
 		parsed.entry.Environment, parsed.entry.Source = env.abs, env.source
-		parsed.entry.LinkedBy = linkedBy(parsed.entry)
+		parsed.entry.LinkedBy = linkedBy(parsed.entry, parsed.urlDir)
 		contents[name] = contentOf(data, recordInfo)
 		out.charge(row{Home: root, ProjectPath: projectPath, Entry: parsed.entry}, env.account)
 		listed = append(listed, parsed.entry)

@@ -161,6 +161,9 @@ type parsedRecord struct {
 	undecided bool
 	// linkScriptsUndecided is a record whose has_link_scripts is withheld, see linkScripts.
 	linkScriptsUndecided bool
+	// urlDir is the remote download URL up to its last `/`, when what follows is the package file
+	// the record's name, version and build give, for historyNamesRecord. It is never reported.
+	urlDir string
 }
 
 // utf8BOM is the byte order mark json.loads skips at the start of a UTF-8 document it is given as
@@ -413,6 +416,13 @@ func parseRecord(fileName string, data []byte) parsedRecord {
 		result.entry.URLKind, result.entry.URLHost = kind, host
 		if !ok {
 			drop()
+		}
+		if kind == kindRemote {
+			location, _ := jsonString(raw)
+			cut := strings.LastIndexByte(location, '/')
+			if file := location[cut+1:]; file == stem+".conda" || file == stem+".tar.bz2" {
+				result.urlDir = location[:cut]
+			}
 		}
 	}
 	for _, digest := range []struct {
@@ -1457,7 +1467,10 @@ var defaultsChannels = map[string]bool{"https://repo.anaconda.com/pkgs/main": tr
 // `pkgs/main` or a URL, is not matched exactly, as any `/` before `::` may state a subdir, and
 // MTransaction::execute writes the channel's platform URL in the history line
 // (libmamba/src/core/transaction.cpp at mamba 2.10.0), so the text alone does not say the line is
-// for the record's platform. conda writes the channel's canonical name and `/<subdir>` (PackageRecord.dist_str in
+// for the record's platform. That platform URL is also the directory of the package's download URL
+// (url_for_channel_platform in package_info.cpp), so a libmamba line also matches a record whose
+// channel is a name, such as `conda-forge`, when the text is urlDir, the directory of the record's
+// own download URL, and ends in `/<subdir>`. conda writes the channel's canonical name and `/<subdir>` (PackageRecord.dist_str in
 // conda/models/records.py at 26.11.0, since conda 4.8.1), and the canonical name is the channel's
 // URL for a channel that is no name under conda's configuration (Channel.canonical_name in
 // conda/models/channel.py), so a line of any other revision matches exactly `<channel>/<subdir>`,
@@ -1467,11 +1480,14 @@ var defaultsChannels = map[string]bool{"https://repo.anaconda.com/pkgs/main": tr
 // matched, even where some configuration of conda could have written the line for this record,
 // such as another channel_alias, as the line may also be about a build of the same name, version
 // and build from another channel or for another platform.
-func historyNamesRecord(text, channel, subdir string, libmambaRevision bool) bool {
+func historyNamesRecord(text, channel, subdir, urlDir string, libmambaRevision bool) bool {
 	if channel == "" || subdir == "" {
 		return false
 	}
 	if text == channel+"/"+subdir || (libmambaRevision && text == channel && !strings.Contains(text, "/")) {
+		return true
+	}
+	if libmambaRevision && text == urlDir && strings.HasSuffix(urlDir, "/"+subdir) {
 		return true
 	}
 	if name, below := strings.CutPrefix(channel, condaAliasPrefix); below && name != "" &&

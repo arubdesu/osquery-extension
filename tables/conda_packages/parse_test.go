@@ -52,7 +52,8 @@ func TestParseRecordListsAPackage(t *testing.T) {
 		BuildNumber: "0", Channel: "https://conda.anaconda.org/conda-forge",
 		Subdir: "osx-arm64", URLKind: kindRemote, URLHost: "conda.anaconda.org",
 		MD5: "00112233445566778899aabbccddeeff", SHA256: strings.Repeat("00112233445566778899aabbccddeeff", 2),
-		RecordFile: opensslFile, LinkScripts: "0"}}
+		RecordFile: opensslFile, LinkScripts: "0"},
+		urlDir: "https://conda.anaconda.org/conda-forge/osx-arm64"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
