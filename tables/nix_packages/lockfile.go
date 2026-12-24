@@ -737,7 +737,7 @@ var fetcherAttrs = map[string]map[string]attrRule{
 	typeGit: {"url": attrString, "ref": attrString, "rev": attrString, "narHash": attrString,
 		"lastModified": attrInteger, "revCount": attrInteger, "shallow": attrBool,
 		"submodules": attrBool, "lfs": attrBool, "allRefs": attrBool, "exportIgnore": attrBool,
-		"dir": attrString},
+		"dirtyRev": attrString, "dirtyShortRev": attrString, "dir": attrString},
 	// MercurialInputScheme in src/libfetchers/mercurial.cc.
 	typeHg: {"url": attrString, "ref": attrString, "rev": attrString, "revCount": attrInteger,
 		"narHash": attrString, "dir": attrString},
@@ -766,8 +766,8 @@ var defaultForgeHosts = map[string]string{
 }
 
 // modelInput checks one `locked` or `original` against the subset this table models, and reports
-// whether it is inside it. A locked input must be one isLocked accepts, or a relative path, which
-// LockedNode::LockedNode lets through.
+// whether it is inside it. A locked input must be one isLocked accepts, a git input with a NAR
+// hash, or a relative path, which LockedNode::LockedNode lets through.
 func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool) {
 	kind, _ := jsonString(attrs["type"])
 	rules, known := fetcherAttrs[kind]
@@ -824,8 +824,11 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 	case typeGit, typeHg:
 		location, ok := parseLocation(values["url"], kind)
 		// GitInputScheme::isLocked in git.cc refuses the null revision, and
-		// MercurialInputScheme::isLocked in mercurial.cc needs only a revision.
-		if !ok || (locked && (!hasRev || (kind == typeGit && model.rev == strings.Repeat("0", 40)))) {
+		// MercurialInputScheme::isLocked in mercurial.cc needs only a revision. A git input that is
+		// not locked, which Nix writes for a working tree with uncommitted changes, is read when it
+		// has a NAR hash, with a warning (LockedNode::LockedNode in lockfile.cc).
+		lockedByRev := hasRev && (kind != typeGit || model.rev != strings.Repeat("0", 40))
+		if !ok || (locked && !lockedByRev && (kind != typeGit || !hasNarHash)) {
 			return inputModel{}, false
 		}
 		model.host, model.hostKnown, model.urlRules = location.host, location.remote, location.urlRules

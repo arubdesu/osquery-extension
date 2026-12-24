@@ -978,6 +978,24 @@ func TestParseLockArrayInputs(t *testing.T) {
 	}
 }
 
+// TestParseLockDirtyGit: a git input Nix locked from a working tree with uncommitted changes has a
+// NAR hash and no `rev`, and may name the commit it started from in `dirtyRev`. Nix reads it with a
+// warning, so it is listed with no revision.
+func TestParseLockDirtyGit(t *testing.T) {
+	for name, dirty := range map[string]string{
+		"no commit named": "",
+		"dirtyRev":        `"dirtyRev":"` + revA + `-dirty","dirtyShortRev":"` + revA[:7] + `-dirty",`,
+	} {
+		node := `{"locked":{` + dirty + `"lastModified":1796020869,"narHash":"` + narHashA +
+			`","type":"git","url":"file:///srv/app?dir=cli","dir":"cli"},"original":{"type":"git","url":"file:///srv/app?dir=cli","dir":"cli"}}`
+		result := parseLock([]byte(lockWith(`"app":"a"`, `"a":`+node)))
+		if len(result.Entries) != 1 || result.Unchecked != 0 || result.Entries[0].Rev != "" ||
+			result.Entries[0].NarHash != narHashA || result.Entries[0].InputType != typeGit {
+			t.Errorf("%s: %+v, want one git input with no revision", name, result)
+		}
+	}
+}
+
 // TestParseLockInputNames: Nix checks no input name it reads from flake.nix or flake.lock, so a
 // name with a dot or a leading digit, as haskell.nix's `hls-2.0` and arkenfox-nixos's `100.0`, is
 // listed, and so is the path of an input under it.
