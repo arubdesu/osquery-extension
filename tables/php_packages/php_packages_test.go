@@ -3283,15 +3283,20 @@ func TestTheRootAutoloadLeavesTheLockUnchecked(t *testing.T) {
 		}
 		claudeList(t, home, project)
 		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-		complete := false
+		var complete []string
 		for _, r := range rows {
 			if r["project_path"] == project && r["source_file"] == lockFile && r["package_name"] != "" {
-				complete = r["scan_complete"] == "1"
+				complete = append(complete, r["scan_complete"])
 			}
 		}
+		want := []string{"1"}
+		if test.wantUnchecked {
+			want = []string{"0"}
+		}
 		if hasWarning(rows, lockFile, warnLockfileRecordUnchecked) != test.wantUnchecked ||
-			complete == test.wantUnchecked {
-			t.Errorf("%s: lock file complete %v, warnings %q", test.name, complete, warnings(rows))
+			!slices.Equal(complete, want) {
+			t.Errorf("%s: scan_complete of the lock file's package rows %q, want %q, warnings %q",
+				test.name, complete, want, warnings(rows))
 		}
 	}
 }
