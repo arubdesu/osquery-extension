@@ -144,19 +144,27 @@ So 1 says the record lists a link or unlink script. It does not establish that t
 
 ## With core osquery's `python_packages`
 
-`python_packages` (at osquery commit 6120b19) reads `site-packages` under `/opt/conda`, `/opt/miniconda3` and `/opt/anaconda3`, and on macOS and Linux under `miniforge3`, `miniconda3`, `anaconda3` and `mambaforge` in each home, with the environments in their `envs` directories. A Python package in such an environment is a row in both tables, and the table does not suppress either. A conda package name is often the PyPI name, but not always, such as `pytorch` for `torch`. On macOS and Linux `python_packages` reads another account's home only when the query constrains its `uid` (`usersFromContext` in `python_packages.cpp`), so the join passes each row's `uid`. To compare them on macOS and Linux:
+`python_packages` (at osquery commit 6120b19) reads `site-packages` under `/opt/conda`, `/opt/miniconda3` and `/opt/anaconda3`, and on macOS and Linux under `miniforge3`, `miniconda3`, `anaconda3` and `mambaforge` in each home, with the environments in their `envs` directories. A Python package in such an environment is a row in both tables, and the table does not suppress either. A conda package name is often the PyPI name, but not always, such as `pytorch` for `torch`. On macOS and Linux `python_packages` reads another account's home only when the query constrains its `uid` (`usersFromContext` in `python_packages.cpp`), so the query passes it each account's `uid`. To compare them on macOS and Linux:
 
 ```sql
+WITH c AS MATERIALIZED (
+  SELECT user, uid, environment_path, package_name, version
+  FROM conda_packages WHERE package_name != ''),
+a AS MATERIALIZED (SELECT DISTINCT uid FROM c WHERE uid != ''),
+p AS MATERIALIZED (
+  SELECT a.uid, p.name, p.version, p.directory
+  FROM a CROSS JOIN python_packages p ON p.uid = a.uid)
 SELECT c.user, c.environment_path, c.package_name, c.version AS conda_version, p.version AS dist_info_version
-FROM conda_packages c
-JOIN python_packages p
+FROM c JOIN p
   ON p.uid = c.uid
  AND substr(p.directory, 1, length(c.environment_path) + 1) = c.environment_path || '/'
  AND rtrim(substr(p.directory, length(c.environment_path) + 2), '/') LIKE 'lib/python%'
  AND lower(p.name) = lower(c.package_name);
 ```
 
-Both names are lowercased, so a name either table spells with capitals, such as `PyYAML`, still matches. The environment's path is compared literally, and only the part below it with `LIKE`, as `_` and `%` in a path would otherwise be wildcards, so an environment `ml_1` would match the Python packages of `mla1`. `python_packages` reports a named environment's `directory` as `lib/python<version>/site-packages`, from its `envs` patterns, and a home base environment's as `lib/python<version>` itself, from the `miniforge3/lib/python%` patterns in `kUserDirectoryPaths`, so the part below the environment is matched as `lib/python%` with any trailing `/` removed, which accepts both. The system locations' rows have no `uid`, so they are compared with the same query with `WHERE c.user = ''`, without `p.uid = c.uid` and with `CROSS JOIN` in place of `JOIN`. `CROSS JOIN` makes SQLite read this table first, once. Without it and without the `uid` condition, SQLite can scan this table again for each row of `python_packages`. The query does not match on Windows: `python_packages` reads only the Python installations the registry's `PythonCore` `InstallPath` keys record there and reports each install path itself as `directory` (`listWinPythonPaths` and `genPythonPackagesImpl` in `python_packages.cpp`), so neither the `/` after `environment_path` nor `lib/python%` matches it.
+`MATERIALIZED` reads each table into a copy before the join, so `python_packages` is read once per account rather than once per row of this table.
+
+Both names are lowercased, so a name either table spells with capitals, such as `PyYAML`, still matches. The environment's path is compared literally, and only the part below it with `LIKE`, as `_` and `%` in a path would otherwise be wildcards, so an environment `ml_1` would match the Python packages of `mla1`. `python_packages` reports a named environment's `directory` as `lib/python<version>/site-packages`, from its `envs` patterns, and a home base environment's as `lib/python<version>` itself, from the `miniforge3/lib/python%` patterns in `kUserDirectoryPaths`, so the part below the environment is matched as `lib/python%` with any trailing `/` removed, which accepts both. The system locations' rows have no `uid`, so they are compared with the same query without `a` and without `p.uid = c.uid`, with `p` as `SELECT name, version, directory FROM python_packages`, and with `AND user = ''` added in `c`. The query does not match on Windows: `python_packages` reads only the Python installations the registry's `PythonCore` `InstallPath` keys record there and reports each install path itself as `directory` (`listWinPythonPaths` and `genPythonPackagesImpl` in `python_packages.cpp`), so neither the `/` after `environment_path` nor `lib/python%` matches it.
 
 ## Constraints and joins
 
