@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"hash/maphash"
 	"math"
+	"net/netip"
 	"regexp"
 	"slices"
 	"sort"
@@ -529,13 +530,35 @@ func sharePath(path string) bool {
 }
 
 // validHost reports whether host is in hostRe, at most maxHostLen bytes before its port, with a
-// port no larger than 65535 and no known credential format.
+// port no larger than 65535, no known credential format and no label that starts with xn--, which
+// shows an internationalized name only encoded. When every label is a number, decimal or 0x and
+// hexadecimal digits, it must be an IPv4 address in dotted decimal. Bazel passes the host as
+// written to the JDK's InetAddress, which reads 127.1 as 127.0.0.1 and 010.0.0.1 as 10.0.0.1
+// (IPAddressUtil.textToNumericFormatV4) and, as of JDK 21, refuses 0x7f.0.0.1
+// (validateNumericFormatV4), so those are not addresses as written. Any other host, such as
+// build.0xabc, is a DNS name to it.
 func validHost(host string) bool {
 	if !hostRe.MatchString(host) || redact.ContainsDistinctiveToken(host) {
 		return false
 	}
 	name, port, hasPort := strings.Cut(host, ":")
-	return len(name) <= maxHostLen && (!hasPort || len(port) < 5 || port <= "65535")
+	if len(name) > maxHostLen || (hasPort && len(port) == 5 && port > "65535") {
+		return false
+	}
+	numbers := true
+	for label := range strings.SplitSeq(strings.ToLower(name), ".") {
+		if strings.HasPrefix(label, "xn--") {
+			return false
+		}
+		digits, hexadecimal := strings.CutPrefix(label, "0x")
+		numbers = numbers && ((hexadecimal && strings.Trim(digits, "0123456789abcdef") == "") ||
+			strings.Trim(label, "0123456789") == "")
+	}
+	if !numbers {
+		return true
+	}
+	address, err := netip.ParseAddr(name)
+	return err == nil && address.Is4()
 }
 
 // readYanked reads selectedYankedVersions into the module versions it lists, and whether every

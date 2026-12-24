@@ -330,6 +330,33 @@ func TestParseLockFileRegistryShare(t *testing.T) {
 	}
 }
 
+// TestParseLockRegistryHostForms: a registry host with an xn-- label, or one that is a number the
+// JDK reads as another address or refuses, is withheld and counted, and the row stays. An address
+// in dotted decimal, and a name with a number in it, are reported as written.
+func TestParseLockRegistryHostForms(t *testing.T) {
+	for host, reported := range map[string]bool{
+		"xn--bcher-kva.example": false, "r.XN--P1AI": false, "xn--bcher-kva.example:8443": false,
+		"127.1": false, "127.1:8080": false, "2130706433": false, "0x7f.0.0.1": false, "0X7F.0.0.1": false,
+		"0x7f000001": false, "1.2.3.04": false, "010.0.0.1": false, "256.0.0.1": false, "1.2.3.4.5": false,
+		"127.0.0.1": true, "10.0.0.8:8080": true, "build.0xabc": true, "1.2.3.example": true,
+		"3com.example": true, "r.123": true, "a-xn--b.example": true, "0xyz.1": true,
+	} {
+		result := parseLock([]byte(lockWith("28",
+			`"https://`+host+`/modules/a/1.0/source.json": "`+sumA+`"`, "")))
+		want, dropped := "a@1.0 true 0   "+sumA, 1
+		if reported {
+			want, dropped = "a@1.0 true 0 "+host+"  "+sumA, 0
+		}
+		if got := summary(result); len(got) != 1 || got[0] != want || result.Dropped != dropped {
+			t.Errorf("%s: dropped %d, %v, want %q", host, result.Dropped, got, want)
+		}
+		entry := moduleEntry{Name: "a", Version: "1.0", RegistryHost: host}
+		if got := publish(row{Entry: entry})["registry_host"]; (got == host) != reported {
+			t.Errorf("publish %s = %q", host, got)
+		}
+	}
+}
+
 // TestParseLockRegistryScheme: a registry with no scheme, or one other than https://, http:// and
 // file:, which RegistryFactoryImpl refuses, is no module file, and is counted.
 func TestParseLockRegistryScheme(t *testing.T) {
