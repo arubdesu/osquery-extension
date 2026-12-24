@@ -6,7 +6,7 @@ Core osquery has no Swift Package Manager reader.
 
 ## What a row establishes
 
-A row records what a file states. Treat it as a candidate to confirm, and confirm it with `swift package show-dependencies` or Xcode's package list in that project.
+A row records what a file states. Treat it as a candidate to confirm, and confirm it by reading the package's entry in the file `source_file` names, a JSON text file. Do not run `swift package show-dependencies`, `swift package resolve` or `swift build` in the project, or open it in Xcode, to confirm a match: each loads the package graph, which compiles and runs the `Package.swift` of the project and of its dependencies, and can fetch packages and rewrite both files.
 
 - `source = 'resolved'`: a pin in a `Package.resolved`. It is what the next resolve fetches, and so whose plugins and macros the next build runs. It can lag `Package.swift`, and it says nothing about what is checked out on this host.
 - `source = 'installed'`: a dependency SwiftPM's workspace state records it checked out or downloaded beside the state file, into `checkouts/` or `registry/downloads/`. It is what SwiftPM last resolved for the project on this host, not a check that the checkout is still there unchanged: SwiftPM clones again when a checkout is missing.
