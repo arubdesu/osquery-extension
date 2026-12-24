@@ -581,7 +581,7 @@ func clineURLAccepted(raw string) bool {
 	for _, label := range labels {
 		if label == "" || strings.HasPrefix(strings.ToLower(label), "xn--") ||
 			strings.ContainsFunc(label, func(r rune) bool {
-				return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+				return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
 			}) {
 			return false
 		}
