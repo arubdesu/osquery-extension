@@ -25,12 +25,12 @@ const configFile = ".pre-commit-config.yaml"
 // the rows the bytes read can produce.
 const maxConfigFileSize = 128 << 10
 
-// maxRows bounds the hook rows one query returns across every account, so a host where users
+// maxRows bounds the hook rows one scan returns across every account, so a host where users
 // control many large configurations cannot grow the extension's memory without limit. Reaching
 // it is reported, and the hook rows kept from the project it stops in are marked incomplete.
 const maxRows = 50000
 
-// maxOutputBytes bounds the bytes of hook rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of hook rows one scan returns across every account, as
 // maxRows bounds their number. A row takes about 500 bytes with a project path.
 const maxOutputBytes = 32 << 20
 
