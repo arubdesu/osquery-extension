@@ -2022,6 +2022,46 @@ func TestAGemDirectoryReplacedDuringItsReadIsReadOnce(t *testing.T) {
 	}
 }
 
+// TestAStopDuringAGemDirectoryOpensNothingMore: once the budget has said stop, whichever check in
+// or after the read of a project's gem directory it was, the directory is not opened again to
+// keep its identity, and the rows read before the stop are kept.
+func TestAStopDuringAGemDirectoryOpensNothingMore(t *testing.T) {
+	home, project := projectWith(t, map[string]string{gemfileFile: ""})
+	installGem(t, filepath.Join(project, "vendor", "bundle"), "rack", "3.0.0", "ruby", false, false)
+	saved := dirIdentity
+	t.Cleanup(func() { dirIdentity = saved })
+	most, kept := 0, false
+	for calls := range 60 {
+		budget, stopped := budgetOf(calls), false
+		dirIdentity = func(base, rel string) (os.FileInfo, error) {
+			if stopped {
+				t.Errorf("a stop after %d checks: %s is opened", calls, rel)
+			}
+			return saved(base, rel)
+		}
+		scope := projectscan.ProjectScope{Home: home, Owner: ownerID(), Storage: fsscan.ClassNone,
+			Continue: func() bool {
+				more := budget()
+				stopped = stopped || !more
+				return more
+			}}
+		scope.Project.Abs, scope.Project.Rel = project, filepath.Base(project)
+		listed := 0
+		for _, r := range installedProjectRows(scope) {
+			if r.Entry.Listed() {
+				listed++
+			}
+		}
+		if listed < most {
+			t.Errorf("a stop after %d checks lists %d gems, want the %d an earlier stop does", calls, listed, most)
+		}
+		most, kept = listed, kept || stopped && listed == 1
+	}
+	if most != 1 || !kept {
+		t.Errorf("%d gems without a stop, kept %v, want rack with and without one", most, kept)
+	}
+}
+
 // TestAStopBeforeTheBundleProbeProbesNothing: the budget is checked before .bundle is probed for
 // where it is stored, so a project stopped before ProjectRows' first read probes nothing.
 func TestAStopBeforeTheBundleProbeProbesNothing(t *testing.T) {

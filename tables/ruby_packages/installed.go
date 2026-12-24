@@ -793,8 +793,8 @@ func entryAt(base, rel string) (there bool, err error) {
 
 // dirIdentity returns what os.SameFile compares for the directory at rel below base, opened with
 // the scan's refusal of symbolic links. err is set when it could not be opened, and readGemDir
-// then reports why.
-func dirIdentity(base, rel string) (os.FileInfo, error) {
+// then reports why. A variable so tests can see what is opened.
+var dirIdentity = func(base, rel string) (os.FileInfo, error) {
 	dir, err := fsscan.OpenBeneath(base, rel)
 	if err != nil {
 		return nil, err
@@ -1124,19 +1124,19 @@ func installedProjectRows(scope projectscan.ProjectScope) []row {
 				opened = append(opened, info)
 			}
 			items, halted := readGemDir(reader, dir)
+			gems := gemRows(items, "", abs)
+			count.add(gems)
+			rows = append(rows, gems...)
+			// Past a cap, no other gem directory is read, so no other root or base is probed or
+			// listed to find one. After a stop, nothing is opened.
+			if halted || count.full() || !scope.Continue() {
+				return rows
+			}
 			// readGemDir opens the directory by name, so a directory put in its place between the
 			// look above and the read is the one read, and it is kept too, so another spelling of
 			// it is not read again.
 			if info, err := dirIdentity(scope.Home, dir); err == nil && !slices.ContainsFunc(opened, sameAs(info)) {
 				opened = append(opened, info)
-			}
-			gems := gemRows(items, "", abs)
-			count.add(gems)
-			rows = append(rows, gems...)
-			// Past a cap, no other gem directory is read, so no other root or base is probed or
-			// listed to find one.
-			if halted || count.full() {
-				return rows
 			}
 		}
 		if stopped {
