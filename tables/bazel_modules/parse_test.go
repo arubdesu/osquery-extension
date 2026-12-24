@@ -937,6 +937,21 @@ func TestParseLockVersion11BuildPart(t *testing.T) {
 			t.Errorf("%s: %+v", yanked, result)
 		}
 	}
+	// Every Bazel that writes version 11 reads the same version text twice as one key twice, a key
+	// that differs from both only in its build part included.
+	for _, yanked := range []string{`"a@1.0+b": "x", "a@1.0+b@extra": "y"`, `"a@1.0+b@extra": "x", "a@1.0+b": "y"`,
+		`"a@1.0": "x", "a@1.0@extra": "y"`, `"a@1.0+b": "x", "a@1.0": "y", "a@1.0+b@extra": "z"`,
+		`"a@1.0+b": "x", "a@1.0": "y", "a@1.0@extra": "z"`} {
+		if result := parseLock([]byte(lockWith("11", hashes, yanked))); result.NotModeled || !result.Malformed ||
+			len(result.Entries) != 0 {
+			t.Errorf("%s: %+v", yanked, result)
+		}
+	}
+	// No Bazel that writes version 28 compares the build part, so keys that differ in it are one key twice.
+	if result := parseLock([]byte(lockWith("28", hashes, `"a@1.0+b": "x", "a@1.0+c": "y"`))); result.NotModeled ||
+		!result.Malformed {
+		t.Errorf("version 28: %+v", result)
+	}
 }
 
 // TestParseLockYankedAllocations: a lock file at the size cap made of yanked versions allocates a
