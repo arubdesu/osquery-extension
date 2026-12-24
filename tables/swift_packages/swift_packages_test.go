@@ -374,7 +374,7 @@ func TestALongDerivedDataCanBeNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	if err := root.MkdirAll(derivedDataRel, 0o755); err != nil {
 		t.Fatal(err)
 	}
