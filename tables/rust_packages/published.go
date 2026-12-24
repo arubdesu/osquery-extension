@@ -81,7 +81,7 @@ func publishedForm(document map[string]any) bool {
 		return false
 	}
 	for _, kind := range []string{"bin", "example", "test", "bench"} {
-		if targets, present := document[kind]; present && !targetsForm(targets) {
+		if targets, present := document[kind]; present && !targetsForm(targets, kind) {
 			return false
 		}
 	}
@@ -199,10 +199,10 @@ func hintsForm(value any) bool {
 }
 
 // targetsForm reports whether a `[[bin]]`, `[[example]]`, `[[test]]` or `[[bench]]` list is
-// tables checkTarget reads as binaries, with unique names none of which is a build directory
-// name, plus `required-features`, a list of strings, and `doc-scrape-examples`, a boolean. Any
-// other key, `proc-macro`, `crate-type` and `edition` included, is withheld.
-func targetsForm(value any) bool {
+// tables checkTarget reads as targets of its kind, with unique names, plus `required-features`, a
+// list of strings, and `doc-scrape-examples`, a boolean. Any other key, `proc-macro`, `crate-type`
+// and `edition` included, is withheld.
+func targetsForm(value any, kind string) bool {
 	list, arrays, isList := structList(value)
 	if !isList || arrays > 0 {
 		return false
@@ -224,7 +224,7 @@ func targetsForm(value any) bool {
 				core[key] = setting
 			}
 		}
-		if checkTarget(core, false, seen) != manifestRead {
+		if checkTarget(core, kind, seen) != manifestRead {
 			return false
 		}
 	}

@@ -51,6 +51,15 @@ func TestOnlyThePublishedFormGivesAVerdict(t *testing.T) {
 		off + "[hints]\nmostly-unused = true\n": "0",
 		off + "[hints]\nmostly-unused = 1\n":    "0",
 		off + "[hints]\n":                       "0",
+		// Cargo refuses the names of its build directories only for a binary.
+		off + "[[test]]\nname = \"examples\"\npath = \"tests/examples.rs\"\n":  "0",
+		off + "[[example]]\nname = \"build\"\npath = \"examples/build.rs\"\n":  "0",
+		off + "[[bench]]\nname = \"deps\"\npath = \"benches/deps.rs\"\n":       "0",
+		off + "[[bin]]\nname = \"examples\"\npath = \"src/examples.rs\"\n":     "withheld",
+		off + "[[bin]]\nname = \"deps\"\n":                                     "withheld",
+		off + "[[bin]]\nname = \"build\"\n":                                    "withheld",
+		off + "[[bin]]\nname = \"incremental\"\n":                              "withheld",
+		off + "[[test]]\nname = \"examples\"\n[[test]]\nname = \"examples\"\n": "withheld",
 		// Tables and keys the writer never emits.
 		off + "workspace = \"..\"\n":                                                                  "withheld",
 		off + "[workspace]\n":                                                                         "withheld",

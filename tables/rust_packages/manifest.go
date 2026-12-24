@@ -266,7 +266,7 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 		verdict = worse(verdict, checkProfiles(profiles))
 	}
 	if lib, present := document["lib"]; present {
-		verdict = worse(verdict, checkTarget(lib, true, nil))
+		verdict = worse(verdict, checkTarget(lib, "lib", nil))
 	}
 	if bins, present := document["bin"]; present {
 		// Each binary is a TomlTarget, a derived struct.
@@ -279,7 +279,7 @@ func checkSections(document map[string]any, manifest cargoManifest, hasProject b
 		}
 		seen := map[string]bool{}
 		for _, bin := range list {
-			verdict = worse(verdict, checkTarget(bin, false, seen))
+			verdict = worse(verdict, checkTarget(bin, "bin", seen))
 		}
 	}
 	return verdict

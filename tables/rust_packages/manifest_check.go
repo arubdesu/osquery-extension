@@ -457,11 +457,16 @@ var targetFields = map[string]valueCheck{
 	"path": stringV, "test": boolV, "doctest": boolV, "bench": boolV, "doc": boolV, "harness": boolV,
 }
 
-// checkTarget checks a [lib] table, or one [[bin]] table, whose name Cargo requires. A library's
-// name may be absent and has no `-`. A binary's name is not one of the build directory names
-// is_conflicting_artifact_name refuses, and seen holds the binary names before it, which Cargo
-// requires to be unique.
-func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
+// artifactDirs are the names is_conflicting_artifact_name refuses.
+var artifactDirs = keySet("deps", "examples", "build", "incremental")
+
+// checkTarget checks a [lib] table, or one [[bin]], [[example]], [[test]] or [[bench]] table, whose
+// name Cargo requires, by its kind, the table's key. A library's name may be absent and has no
+// `-`. A binary's name is not one of the build directory names is_conflicting_artifact_name
+// refuses, which only validate_bin_name checks. seen has the names of the kind before it, which
+// Cargo requires to be unique.
+func checkTarget(value any, kind string, seen map[string]bool) manifestVerdict {
+	lib := kind == "lib"
 	table, verdict := structTable(value)
 	if table == nil {
 		return verdict
@@ -484,11 +489,7 @@ func checkTarget(value any, lib bool, seen map[string]bool) manifestVerdict {
 		return worse(verdict, manifestUnresolved)
 	}
 	if !lib {
-		switch name {
-		case "deps", "examples", "build", "incremental":
-			return worse(verdict, manifestUnresolved)
-		}
-		if seen[name] {
+		if seen[name] || kind == "bin" && artifactDirs[name] {
 			return worse(verdict, manifestUnresolved)
 		}
 		seen[name] = true
