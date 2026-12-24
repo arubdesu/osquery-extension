@@ -22,13 +22,13 @@ var projectFiles = []string{projectLockfile, buildscriptLockfile, settingsLockfi
 // maxLockfileSize bounds the read of one lock file. A large project's is under 100 KB.
 const maxLockfileSize = 4 << 20
 
-// maxRows bounds the package rows one query returns across every account, so a host where users
+// maxRows bounds the package rows one scan returns across every account, so a host where users
 // control many large lock files or caches cannot grow the extension's memory without limit.
 // Reaching it is reported, and the package rows kept from the project or cache it stops in are
 // marked incomplete.
 const maxRows = 100000
 
-// maxOutputBytes bounds the bytes of package rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of package rows one scan returns across every account, as
 // maxRows bounds their number.
 const maxOutputBytes = 64 << 20
 
