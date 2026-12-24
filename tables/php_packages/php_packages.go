@@ -35,58 +35,64 @@ import (
 // the project depends on it, where it is fetched from, whether it is a plugin and whether it runs,
 // the commit it pins, the kind of record and the file it comes from, the project and user it was
 // found for, what the file records to verify it, and whether the listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an
+// IN list.
 func PHPPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
-		table.TextColumn("package_name"),
+		table.TextColumn("package_name", table.OptimizedColumn()),
 		// The version as written, such as v6.4.3 or dev-main, empty when it is a number or a boolean.
-		table.TextColumn("version"),
+		table.TextColumn("version", table.OptimizedColumn()),
 		// The package type as written, such as library, composer-plugin or wordpress-plugin, empty
 		// when the entry has none, which Composer reads as library.
-		table.TextColumn("package_type"),
+		table.TextColumn("package_type", table.OptimizedColumn()),
 		// Empty in this version: only composer.json records what the root package requires, and
 		// its require and require-dev are not read.
-		table.TextColumn("relationship"),
+		table.TextColumn("relationship", table.OptimizedColumn()),
 		// prod or dev, from packages or packages-dev in a lock file and dev-package-names in an
 		// install record, and empty when the file does not record it.
-		table.TextColumn("dependency_type"),
+		table.TextColumn("dependency_type", table.OptimizedColumn()),
 		// remote, git or local, and the host of the recorded URL a fresh install with the merged
 		// settings takes first: the dist URL's, else the source URL's. The URL itself is never
 		// reported.
-		table.TextColumn("resolved_kind"),
-		table.TextColumn("resolved_host"),
+		table.TextColumn("resolved_kind", table.OptimizedColumn()),
+		table.TextColumn("resolved_host", table.OptimizedColumn()),
 		// 1 when package_type is composer-plugin or composer-installer, in any case, 0 for any
 		// other type or none, which Composer reads as library, NULL when the entry has a type
 		// this table withholds and on composer.phar rows.
-		table.IntegerColumn("composer_plugin"),
+		table.IntegerColumn("composer_plugin", table.OptimizedColumn()),
 		// On a plugin row, 1 when the merged allow-plugins allows the package, 0 when it denies it,
 		// NULL when Composer would ask or stop instead, as when no pattern matches or neither
 		// settings file sets allow-plugins, or when it depends on a file that could not be read
 		// or modeled. NULL on every other row.
-		table.IntegerColumn("plugin_allowed"),
+		table.IntegerColumn("plugin_allowed", table.OptimizedColumn()),
 		// The source reference, or the dist reference when there is no source: a commit ID of 40 or
 		// 64 hexadecimal digits, or a tag or Subversion path such as 8.x-1.5 or tags/1.16.1, which
 		// can be moved to other content.
-		table.TextColumn("reference"),
+		table.TextColumn("reference", table.OptimizedColumn()),
 		// lockfile, installed or phar.
-		table.TextColumn("source"),
-		table.TextColumn("source_file"),
+		table.TextColumn("source", table.OptimizedColumn()),
+		table.TextColumn("source_file", table.OptimizedColumn()),
 		// The Plugin API version of the Composer that wrote a lock file.
-		table.TextColumn("plugin_api_version"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		// Matches the uid of core osquery's per-user tables. OptimizedColumn alone keeps osquery
-		// from indexing it, as js_packages does.
+		table.TextColumn("plugin_api_version", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
+		// Matches the uid of core osquery's per-user tables.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the dist records a shasum, and the SHA-1 itself.
-		table.IntegerColumn("checksum_recorded"),
-		table.TextColumn("checksum"),
+		table.IntegerColumn("checksum_recorded", table.OptimizedColumn()),
+		table.TextColumn("checksum", table.OptimizedColumn()),
 		// The SHA-256 of a composer.phar present at the project root.
-		table.TextColumn("phar_sha256"),
+		table.TextColumn("phar_sha256", table.OptimizedColumn()),
 		// 1 when the file the row comes from was read in full with nothing left out and the scan
 		// of its project was not stopped. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
