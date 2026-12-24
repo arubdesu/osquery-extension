@@ -79,6 +79,8 @@ var scanner = projectscan.Scanner[hookEntry, struct{}, configResult]{
 	Build:             buildRows,
 	Publish:           publish,
 	HomeRows:          cacheRows,
+	// The store itself is never a project. A clone in it can be one, when it is recorded or named.
+	HomeFolders: []string{cacheRel},
 }
 
 // parseFile parses one configuration read in full. Each reason the file's listing is short is

@@ -13,6 +13,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -787,6 +788,90 @@ func TestASymlinkedCacheIsReported(t *testing.T) {
 	if got := warnings(rows); len(hooks(rows)) != 0 || len(got) != 1 ||
 		!strings.HasPrefix(got[0], warnSentences[warnCacheUnreadable]) {
 		t.Errorf("rows = %v, want one %s row", rows, warnCacheUnreadable)
+	}
+}
+
+// TestTheCacheDirectoryIsNotAProject: the cache directory a client recorded, or a query names, is
+// listed as pre-commit's store alone. A configuration in it is not read, a storage refusal is one
+// row, and a clone in it that a query names is still read as a project too.
+func TestTheCacheDirectoryIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	clone := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	store := filepath.Dir(clone)
+	config := "repos:\n- repo: meta\n  hooks:\n  - id: identity\n"
+	for _, dir := range []string{store, clone} {
+		testutil.WriteFile(t, filepath.Join(dir, configFile), config)
+	}
+	claudeList(t, home, store)
+	users := roster(map[string]string{"alice": home})
+	constraints := map[string]table.QueryContext{"recorded": {}, "named": onPath(store)}
+	for name, constraint := range constraints {
+		for _, r := range run(t, users, constraint) {
+			if r["source"] == sourceConfig {
+				t.Errorf("%s: row = %v, want no configuration row from the cache directory", name, r)
+			}
+		}
+	}
+	configured := 0
+	for _, r := range run(t, users, onPath(clone)) {
+		if r["source"] == sourceConfig && r["project_path"] == clone {
+			configured++
+		}
+	}
+	if configured != 1 {
+		t.Errorf("named clone: %d configuration rows, want 1", configured)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(base, rel string) error {
+		if rel == cacheRel {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	want := warnSentences[warnCacheUnreadable] + " [reason=network_filesystem]"
+	for name, constraint := range constraints {
+		rows := run(t, users, constraint)
+		if len(rows) != 1 || rows[0]["project_path"] != store || rows[0]["warning"] != want {
+			t.Errorf("%s, on a network filesystem: rows = %v, want one %q", name, rows, want)
+		}
+	}
+}
+
+// TestALongCacheDirectoryCanBeNamed: a project_path constraint that names a cache directory whose
+// path is longer than devclients.MaxProjectPathLen returns the row an unconstrained query does.
+func TestALongCacheDirectoryCanBeNamed(t *testing.T) {
+	// The home is short enough to create on macOS, whose paths end at 1,023 bytes, and the cache
+	// directory in it is not, so the storage check answers for the directory.
+	home := t.TempDir()
+	for room := devclients.MaxProjectPathLen - 10 - len(home); room > 1; {
+		part := min(room, 200)
+		if room-part == 1 {
+			part--
+		}
+		home = filepath.Join(home, strings.Repeat("a", part-1))
+		room -= part
+	}
+	store := filepath.Join(home, cacheRel)
+	if len(store) <= devclients.MaxProjectPathLen {
+		t.Fatalf("the cache directory's path is %d bytes, want more than %d", len(store),
+			devclients.MaxProjectPathLen)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(_, rel string) error {
+		if rel == cacheRel {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return nil
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), onPath(store))
+	want := warnSentences[warnCacheUnreadable] + " [reason=network_filesystem]"
+	if len(rows) != 1 || rows[0]["project_path"] != store || rows[0]["warning"] != want {
+		t.Errorf("rows = %v, want one %q at the cache directory", rows, want)
 	}
 }
 
