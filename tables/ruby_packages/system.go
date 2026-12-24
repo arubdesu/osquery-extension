@@ -38,9 +38,13 @@ import (
 //     `/usr/local/share/gems`, a gem directory itself, where `gem install` run as root installs for
 //     it (Gem.default_dirs in operating_system.rb of Fedora's ruby package), with the extensions
 //     built for its gems in the directories systemExtensionDirs names. Packaged gems are in
-//     /usr/share/gems. RHEL 10's ruby4.0 has `/usr/local/share/ruby4.0/gems/ruby4.0` instead, Amazon
-//     Linux 2023's ruby3.2 and ruby3.4 `/usr/local/share/ruby3.4-gems`, and RHEL 7's software
-//     collections `/opt/rh/rh-ruby30/root/usr/local/share/gems`
+//     /usr/share/gems. RHEL 10's ruby4.0 has `/usr/local/share/ruby4.0/gems/ruby4.0` instead, and
+//     RHEL 7's software collections `/opt/rh/rh-ruby30/root/usr/local/share/gems`
+//   - Amazon Linux 2023's versioned Rubies, whose operating_system.rb gives another directory in
+//     some builds: `/usr/local/share/ruby3.2-gems` and `/usr/local/share/ruby3.4-gems`, or
+//     `/usr/local/share/ruby3.4/share/gems` in the first ruby3.4 build, and for ruby4.0
+//     `/usr/local/share/gems`, or `/usr/share/gems/ruby4.0`, where its packages put gems too, in
+//     its first two builds
 //   - Gentoo's packaged Ruby: `/usr/local/<libdir>/ruby/gems/<ABI version>`, where root's
 //     `gem install` installs (gentoo-defaults-5.rb of dev-ruby/rubygems), <libdir> being lib64 on a
 //     64-bit platform and lib on a 32-bit one
@@ -101,10 +105,12 @@ func systemRootsOn(platform string) []systemRoot {
 	case "linux":
 		roots := append(homebrew("/home/linuxbrew/.linuxbrew"), shared...)
 		return append(roots, systemRoot{"/var/lib/gems", []step{list(anyName)}},
-			systemRoot{"/usr/local/share/gems", nil},
+			systemRoot{localGems, nil},
 			systemRoot{"/usr/local/share", []step{list(versionedGemsRe.MatchString)}},
-			systemRoot{"/usr/local/share", []step{list(versionedRubyRe.MatchString), fixed("gems"),
-				list(versionedRubyRe.MatchString)}},
+			systemRoot{"/usr/local/share", []step{list(versionedRubyRe.MatchString),
+				{branches: [][]step{{fixed("gems"), list(versionedRubyRe.MatchString)},
+					{fixed("share/gems")}}}}},
+			systemRoot{amazonRuby40Gems, nil},
 			systemRoot{"/opt/rh", []step{list(collectionRubyRe.MatchString),
 				fixed("root/usr/local/share/gems")}},
 			systemRoot{"/usr/local/lib64/ruby/gems", []step{list(anyName)}},
@@ -117,10 +123,14 @@ func systemRootsOn(platform string) []systemRoot {
 
 // The system directories a rule of their own applies to.
 const (
-	rvmRubies    = "/usr/local/rvm/rubies"
-	rvmGems      = "/usr/local/rvm/gems"
-	usrLibGems   = "/usr/lib/ruby/gems"
-	usrLib64Gems = "/usr/lib64/ruby/gems"
+	rvmRubies  = "/usr/local/rvm/rubies"
+	rvmGems    = "/usr/local/rvm/gems"
+	usrLibGems = "/usr/lib/ruby/gems"
+	// localGems is where root's gems go with the operating_system.rb of Fedora and others.
+	localGems = "/usr/local/share/gems"
+	// amazonRuby40Gems is where root's gems went with Amazon Linux's first two ruby4.0 builds.
+	amazonRuby40Gems = "/usr/share/gems/ruby4.0"
+	usrLib64Gems     = "/usr/lib64/ruby/gems"
 )
 
 var (
@@ -207,8 +217,12 @@ func aliasedLibDir(base string, roots []systemRoot) bool {
 // versioned Ruby and its software collections, build the extensions of the gems in
 // `<prefix>/share` in `<prefix>/<libdir>/gems/<Ruby's name>` instead (Gem.default_ext_dir_for),
 // where <libdir> is lib64 on a 64-bit platform and lib on a 32-bit one, and the name is ruby, or
-// the versioned Ruby's, such as ruby3.4.
+// the versioned Ruby's, such as ruby3.4. Amazon Linux's ruby4.0 has no name of its own in the gem
+// directory, so its directories are named here.
 func systemExtensionDirs(gemDir string) []string {
+	if gemDir == amazonRuby40Gems {
+		return []string{"/usr/lib64/gems/ruby4.0", "/usr/share/ruby4.0/lib64/gems/ruby/ruby"}
+	}
 	match := localGemsRe.FindStringSubmatch(gemDir)
 	if match == nil {
 		return nil
@@ -217,7 +231,11 @@ func systemExtensionDirs(gemDir string) []string {
 	if name == "" {
 		name = "ruby"
 	}
-	return []string{match[1] + "/lib64/gems/" + name, match[1] + "/lib/gems/" + name}
+	dirs := []string{match[1] + "/lib64/gems/" + name, match[1] + "/lib/gems/" + name}
+	if gemDir == localGems {
+		dirs = append(dirs, "/usr/local/lib64/gems/ruby4.0")
+	}
+	return dirs
 }
 
 // maxSystemRows bounds the gem rows the system directories give one query, as maxRows bounds the

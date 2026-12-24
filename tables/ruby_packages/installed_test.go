@@ -304,10 +304,14 @@ func TestTheGemInstallDirectoriesOfLinuxPackagesAreRead(t *testing.T) {
 		{"/var/lib/gems", "3.3.0"},
 		// operating_system.rb in Fedora's ruby package, for gem install run as root.
 		{"/usr/local/share/gems", ""},
-		// The same file in RHEL 10's ruby4.0, Amazon Linux's ruby3.4-rubygems and RHEL 7's
+		// The same file in RHEL 10's ruby4.0, Amazon Linux's ruby3.2-rubygems and ruby3.4-rubygems,
+		// the first build of the latter, the first two of ruby4.0-rubygems, and RHEL 7's
 		// rh-ruby30-rubygems.
 		{"/usr/local/share", "ruby4.0/gems/ruby4.0"},
+		{"/usr/local/share", "ruby3.2-gems"},
 		{"/usr/local/share", "ruby3.4-gems"},
+		{"/usr/local/share", "ruby3.4/share/gems"},
+		{"/usr/share/gems/ruby4.0", ""},
 		{"/opt/rh", "rh-ruby30/root/usr/local/share/gems"},
 		// gentoo-defaults-5.rb in dev-ruby/rubygems, on a 64-bit platform and a 32-bit one.
 		{"/usr/local/lib64/ruby/gems", "3.4.0"},
@@ -509,7 +513,11 @@ func TestExtensionsBuiltOutsideASystemGemDirectoryAreFound(t *testing.T) {
 	}
 	t.Cleanup(func() { systemRoots = func() []systemRoot { return nil } })
 	for gemDir, want := range map[string][]string{
-		"/usr/local/share/gems":                 {"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby"},
+		"/usr/local/share/gems": {"/usr/local/lib64/gems/ruby", "/usr/local/lib/gems/ruby",
+			"/usr/local/lib64/gems/ruby4.0"},
+		"/usr/local/share/ruby3.4/share/gems": {"/usr/local/share/ruby3.4/lib64/gems/ruby",
+			"/usr/local/share/ruby3.4/lib/gems/ruby"},
+		"/usr/share/gems/ruby4.0":               {"/usr/lib64/gems/ruby4.0", "/usr/share/ruby4.0/lib64/gems/ruby/ruby"},
 		"/usr/local/share/ruby3.4-gems":         {"/usr/local/lib64/gems/ruby3.4", "/usr/local/lib/gems/ruby3.4"},
 		"/usr/local/share/ruby4.0/gems/ruby4.0": {"/usr/local/lib64/gems/ruby4.0", "/usr/local/lib/gems/ruby4.0"},
 		"/opt/rh/rh-ruby30/root/usr/local/share/gems": {"/opt/rh/rh-ruby30/root/usr/local/lib64/gems/ruby",
