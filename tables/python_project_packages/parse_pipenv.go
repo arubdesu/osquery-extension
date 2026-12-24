@@ -1524,9 +1524,26 @@ func newPipenvIndex(location string) pipenvIndex {
 	if strings.ContainsRune(location, 0) {
 		index.location.Host, index.ok = "", false
 	}
+	if pipenvRawExpansion(location) {
+		index.location.Host, index.ok = "", false
+	}
 	sum := sha256.Sum256([]byte(location))
 	index.identity = string(sum[:])
 	return index
+}
+
+// pipenvRawExpansion reports whether an environment variable in a source URL's user information
+// may change its host. pipenv expands a URL with a `$` in `expand_url_credentials`
+// (pipenv/utils/shell.py at v2026.12.6), which percent-encodes what it puts in the user
+// information, except where Python's `urlsplit` raises, where it expands the whole URL as it is,
+// so a variable with `@other.example/` in it names another host. `urlsplit` raises for an
+// authority with a `[` or `]` that is not an IPv6 host, or with a character outside ASCII whose
+// NFKC form has a delimiter, such as U+2100. This table does not port those checks and takes any
+// authority with a `[`, a `]` or a character outside ASCII.
+func pipenvRawExpansion(location string) bool {
+	authority := urlAuthority(location)
+	return strings.Contains(location, "$") &&
+		(strings.ContainsAny(authority, "[]") || !asciiOnly(authority))
 }
 
 // pipenvKind is the kind of an index at a source URL, read only from the forms pip fetches an

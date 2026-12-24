@@ -4981,3 +4981,26 @@ func TestPipenvPinForms(t *testing.T) {
 		}
 	}
 }
+
+// TestPipenvRawExpansionHost: pipenv expands a source URL's variables without encoding them where
+// Python's `urlsplit` raises, so one may name another host, and the host is withheld and counted.
+// Where `urlsplit` reads the URL, or the URL has no variable, the host as written is the one used.
+func TestPipenvRawExpansionHost(t *testing.T) {
+	for location, want := range map[string]string{
+		"https://a$BAR]@pypi.org/simple":          "",
+		"https://[user]:${PASS}@pypi.org/simple":  "",
+		"https://a\u2100$BAR@pypi.org/simple":     "",
+		"https://a\uff20$BAR@pypi.org/simple":     "",
+		"https://${USER}:${PASS}@pypi.org/simple": "pypi.org",
+		"https://$USER@pypi.org/simple":           "pypi.org",
+		"https://user:pass]@pypi.org/simple":      "pypi.org",
+		"https://a\u2100@pypi.org/simple":         "pypi.org",
+	} {
+		result := parsePipenv([]byte(`{"_meta": {"hash": {}, "requires": {}, "pipfile-spec": 6, "sources": [` +
+			`{"name": "corp", "url": "` + location + `"}]}, "default": {"demo": {"version": "==1.0"}}}`))
+		found, listed := byName(result)["demo@1.0"]
+		if !listed || found.Kind != kindRemote || found.Host != want || result.DroppedValues != 1 {
+			t.Errorf("%s: %+v, want kind remote, host %q and one value counted", location, result, want)
+		}
+	}
+}
