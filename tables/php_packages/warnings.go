@@ -61,7 +61,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"composer-plugin-api requirement Composer needs to load it, or a package with a " +
 		"version that is not a string, a target-dir with a NUL character or a dependency " +
 		"constraint in a form this table does not check, or, beside a plugin not refused, a " +
-		"package with an autoload in a form this table does not check, where Composer may ask " +
+		"package or this project's composer.json with an autoload in a form this table does not check, where Composer may ask " +
 		"an interactive user or stop before it reads this composer.lock; its packages are " +
 		"listed as incomplete",
 	warnSettingsUnusable: "this Composer settings file, the project's composer.json, the Composer " +
