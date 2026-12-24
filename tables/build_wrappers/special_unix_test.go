@@ -142,8 +142,9 @@ func TestANonRegularGradleLockIsUndecided(t *testing.T) {
 }
 
 // TestBazelWrapperSpecialNames: an executable FIFO at a name Bazelisk tries before tools/bazel is
-// a wrapper it runs, and a workspace marker that is a dangling link or a link to a directory is
-// not one ws.FindWorkspaceRoot stops at, so in each case tools/bazel's hash is not reported.
+// the wrapper it selects, and fails to run, and a workspace marker that is a dangling link or a link
+// to a directory is not one ws.FindWorkspaceRoot stops at, so in each case tools/bazel's hash is not
+// reported.
 func TestBazelWrapperSpecialNames(t *testing.T) {
 	files := map[string]string{bazelVersionFile: "7.4.1", bazelWrapperFile: wrapperScript}
 	for name, prepare := range map[string]func(project string) error{
