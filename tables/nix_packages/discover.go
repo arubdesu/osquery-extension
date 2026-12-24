@@ -26,7 +26,7 @@ const (
 // kilobytes, so 4 MiB is far past anything Nix writes.
 const maxLockFileSize = 4 << 20
 
-// maxRows and maxOutputBytes bound the rows, and their bytes, one query returns across every
+// maxRows and maxOutputBytes bound the rows, and their bytes, one scan returns across every
 // account and the system profiles.
 const (
 	maxRows        = 20000
