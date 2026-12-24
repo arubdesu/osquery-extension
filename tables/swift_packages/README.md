@@ -166,6 +166,8 @@ The project list caps, the time budget, accounts that share a home, narrowing by
 
 `WHERE project_path = '/Users/alice/code/App'` reads only that directory's files when a client records it or the query names it, as in `go_modules`. DerivedData is still listed and each project directory's `info.plist` read, because the project it names is only known from it, and only the directories whose project is the named one have their workspace state and Xcode `Package.resolved` read. Naming `~/Library/Developer/Xcode/DerivedData` itself, by its absolute path, returns the rows about the listing, such as `swift_derived_data_links`, and does so when that path is longer than the 1,024 bytes a named project's path can have.
 
+Only `user` and `project_path` narrow the scan. An `IN` list on either runs one scan per value, each reading only what it names, with the time budget and the row and byte caps for each scan. A constraint on any other column, such as `package_identity IN (...)`, is one scan that SQLite filters.
+
 ## Control flow
 
 1. `generate` reads the `user` and `project_path` constraints and calls `projectscan.Scanner.DiscoverAll`, which reads the account roster from osquery's `users` table.
@@ -209,5 +211,7 @@ WHERE r.source = 'resolved' AND i.source = 'installed'
   AND (r.source_file = 'Package.resolved') = (i.source_file = '.build/workspace-state.json')
   AND r.version != '' AND i.version != '' AND r.version != i.version;
 ```
+
+SQLite scans the table once for one side of the join, and once for each row of that side it matches, reading only that row's project.
 
 Two Xcode projects in one directory share a `project_path`, and the table reports nothing that tells which DerivedData workspace state belongs to which, so for them this query also pairs one project's pin with the other's installed record.

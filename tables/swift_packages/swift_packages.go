@@ -43,59 +43,63 @@ import (
 // the package, its state, where it is fetched from, its artifact, the kind of record and the file
 // it comes from, the project and user it was found for, the artifact's checksum, and whether the
 // file's listing is complete.
+//
+// The scan narrows by project_path and user, so they have IndexColumn. OptimizedColumn alone keeps
+// osquery from indexing every other column, as --extensions_default_index does one with no
+// options: an index on a column the scan does not narrow by costs one full scan per value in an IN
+// list.
 func SwiftPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// SwiftPM's identity for the package, as the file records it or, for a version 1 pin, as
 		// SwiftPM derives it from the location. package_name is the name a version 1 pin or the
 		// workspace state records, empty otherwise.
-		table.TextColumn("package_identity"),
-		table.TextColumn("package_name"),
+		table.TextColumn("package_identity", table.OptimizedColumn()),
+		table.TextColumn("package_name", table.OptimizedColumn()),
 		// What the record pins or checked out: a version, a branch, and the commit. Each is
 		// empty when the record has none.
-		table.TextColumn("version"),
-		table.TextColumn("branch"),
-		table.TextColumn("revision"),
+		table.TextColumn("version", table.OptimizedColumn()),
+		table.TextColumn("branch", table.OptimizedColumn()),
+		table.TextColumn("revision", table.OptimizedColumn()),
 		// On an installed row, how SwiftPM has the package: checkout, registry_download, local,
 		// edited or custom.
-		table.TextColumn("state"),
+		table.TextColumn("state", table.OptimizedColumn()),
 		// remote (a git repository), local (a repository or directory on this disk) or registry,
 		// and the host of a remote location. A registry pin records no location.
-		table.TextColumn("resolved_kind"),
-		table.TextColumn("resolved_host"),
+		table.TextColumn("resolved_kind", table.OptimizedColumn()),
+		table.TextColumn("resolved_host", table.OptimizedColumn()),
 		// On an artifact row: the binary target's name, xcframework, artifacts_archive or unknown,
 		// and the artifact bundle's types SwiftPM keeps joined by commas, such as executable, which
 		// a plugin runs at build.
-		table.TextColumn("artifact_target"),
-		table.TextColumn("artifact_kind"),
-		table.TextColumn("artifact_types"),
+		table.TextColumn("artifact_target", table.OptimizedColumn()),
+		table.TextColumn("artifact_kind", table.OptimizedColumn()),
+		table.TextColumn("artifact_types", table.OptimizedColumn()),
 		// resolved for a Package.resolved pin, installed for a dependency the workspace state
 		// records, artifact for a binary artifact it records. Empty on a diagnostic row.
-		table.TextColumn("source"),
+		table.TextColumn("source", table.OptimizedColumn()),
 		// The file the row came from, relative to project_path, or, for a workspace state in
 		// DerivedData, to install_path, and the format version the file declares.
-		table.TextColumn("source_file"),
-		table.TextColumn("file_version"),
+		table.TextColumn("source_file", table.OptimizedColumn()),
+		table.TextColumn("file_version", table.OptimizedColumn()),
 		// On an installed or artifact row, the directory the workspace state is in: the
 		// project's .build, or Xcode's DerivedData directory for the project.
-		table.TextColumn("install_path"),
-		table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
+		table.TextColumn("install_path", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("project_path", table.IndexColumn()),
+		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share,
-		// while user_id is the whole SID. OptimizedColumn alone keeps osquery from indexing it, as
-		// --extensions_default_index does a column with no options: the scan does not narrow by
-		// uid, so an index would make `JOIN users USING (uid)` one full scan per users row, where
-		// SQLite otherwise matches uid after one scan.
+		// while user_id is the whole SID.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// On an artifact row, the checksum the workspace state records.
-		table.TextColumn("artifact_checksum"),
+		table.TextColumn("artifact_checksum", table.OptimizedColumn()),
 		// 1 when the file the row comes from was read in full with nothing left out, such as an
 		// entry dropped or a value not reported, and the scan of its project was not stopped
 		// partway. 0 on every diagnostic row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 
