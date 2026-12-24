@@ -75,36 +75,41 @@ var scanner = projectscan.Scanner[runtimeEntry, struct{}, struct{}]{
 
 // JavaRuntimesColumns returns the table schema: the runtime, where it is, what its bundle says,
 // the account whose home it was found in, and whether its listing is complete.
+//
+// The scan narrows by user, so it has IndexColumn. OptimizedColumn alone keeps osquery from
+// indexing every other column, as --extensions_default_index does one with no options: an index on
+// a column the scan does not narrow by costs one full scan per value in an IN list.
 func JavaRuntimesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		// IMPLEMENTOR and IMPLEMENTOR_VERSION, such as "Azul Systems, Inc." and Zulu21.32+17-CA.
-		table.TextColumn("vendor"),
-		table.TextColumn("vendor_version"),
+		table.TextColumn("vendor", table.OptimizedColumn()),
+		table.TextColumn("vendor_version", table.OptimizedColumn()),
 		// JAVA_VERSION, such as 21.0.2 or 1.8.0_392, and JAVA_RUNTIME_VERSION, such as
 		// 21.0.2+13-LTS, which JDK 8 builds do not write.
-		table.TextColumn("java_version"),
-		table.TextColumn("runtime_version"),
+		table.TextColumn("java_version", table.OptimizedColumn()),
+		table.TextColumn("runtime_version", table.OptimizedColumn()),
 		// OS_NAME and OS_ARCH, the platform the runtime was built for.
-		table.TextColumn("os_name"),
-		table.TextColumn("os_arch"),
+		table.TextColumn("os_name", table.OptimizedColumn()),
+		table.TextColumn("os_arch", table.OptimizedColumn()),
 		// CFBundleIdentifier and CFBundleVersion from a macOS bundle's Contents/Info.plist.
-		table.TextColumn("bundle_identifier"),
-		table.TextColumn("bundle_version"),
+		table.TextColumn("bundle_identifier", table.OptimizedColumn()),
+		table.TextColumn("bundle_version", table.OptimizedColumn()),
 		// The runtime's home, the directory its release file is in.
-		table.TextColumn("java_home"),
+		table.TextColumn("java_home", table.OptimizedColumn()),
 		// system, app_bundled, intellij, gradle, sdkman, asdf, mise or jabba, and the folder read.
-		table.TextColumn("location"),
-		table.TextColumn("location_path"),
-		table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works,
-		// and is not indexed, as in js_packages.
+		table.TextColumn("location", table.OptimizedColumn()),
+		table.TextColumn("location_path", table.OptimizedColumn()),
+		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
+		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
+		table.TextColumn("user", table.IndexColumn()),
+		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works.
 		table.BigIntColumn("uid", table.OptimizedColumn()),
 		// The whole SID on Windows, where uid is only its last part, and the uid on macOS and Linux.
-		table.TextColumn("user_id"),
+		table.TextColumn("user_id", table.OptimizedColumn()),
 		// 1 when the runtime's release file, and its Info.plist where there is one, were read in
 		// full with nothing left out, and its folder was listed in full. 0 on every finding row.
-		table.IntegerColumn("scan_complete"),
-		table.TextColumn("warning"),
+		table.IntegerColumn("scan_complete", table.OptimizedColumn()),
+		table.TextColumn("warning", table.OptimizedColumn()),
 	}
 }
 

@@ -654,3 +654,24 @@ func TestARuntimeInADirectoryNamedHomeIsNotABundle(t *testing.T) {
 		t.Errorf("rows %+v, want one complete row at Contents/Home with no bundle version", rows)
 	}
 }
+
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user, the constraint the scan narrows by, is indexed
+// only, and every other column is optimized only (see JavaRuntimesColumns), so a column added with
+// neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true}
+	found := 0
+	for _, column := range JavaRuntimesColumns() {
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
+		}
+	}
+	if found != len(narrowing) {
+		t.Errorf("found %d user columns, want %d", found, len(narrowing))
+	}
+}
