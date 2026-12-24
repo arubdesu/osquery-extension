@@ -10,6 +10,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -119,30 +120,110 @@ func TestEntriesPastCapChecked(t *testing.T) {
 	}
 }
 
-// TestXcodeResolvedLinkRefused: an Xcode project's Package.resolved that is a symbolic link is not
-// followed, and is reported.
-func TestXcodeResolvedLinkRefused(t *testing.T) {
+// linkedXcodeProject writes an Xcode workspace in alice's home whose DerivedData directory names it,
+// with a link to target, as written, for its Package.resolved, and returns the home and the
+// workspace's directory. A Package.resolved with nine pins is at the root of the directory.
+func linkedXcodeProject(t *testing.T, target string) (home, app string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("symbolic links need privileges on Windows")
+		t.Skip("symbolic links need privileges on Windows, where none is followed")
 	}
 	withDerivedData(t)
-	home := filepath.Join(t.TempDir(), "alice")
-	app := filepath.Join(home, "Code", "App")
-	target := filepath.Join(home, "elsewhere.resolved")
-	testutil.WriteFile(t, target, resolvedV2("2"))
-	resolved := filepath.Join(app, "App.xcworkspace", filepath.FromSlash(xcworkspaceResolved))
-	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, resolved); err != nil {
-		t.Fatal(err)
-	}
+	home = filepath.Join(t.TempDir(), "alice")
+	app = filepath.Join(home, "Code", "App")
+	copyFixture(t, filepath.Join(app, fileResolved), "real", "resolved-2", "swiftlint", fileResolved)
+	link(t, target, filepath.Join(app, "App.xcworkspace", filepath.FromSlash(xcworkspaceResolved)))
 	dir := filepath.Join(home, filepath.FromSlash(derivedDataRel), "App-"+hash)
 	testutil.WriteFile(t, filepath.Join(dir, fileInfoPlist), infoPlist(t, filepath.Join(app, "App.xcworkspace")))
+	return home, app
+}
+
+// link makes a symbolic link to target at path, with the directories above it.
+func link(t *testing.T, target, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// rootResolved is the link text public projects commit for a workspace's Package.resolved.
+const rootResolved = "../../../" + fileResolved
+
+// TestXcodeResolvedLinkFollowed: an Xcode workspace's Package.resolved and a DerivedData workspace
+// state that are symbolic links to regular files in the home are read, with their own source_file.
+func TestXcodeResolvedLinkFollowed(t *testing.T) {
+	home, app := linkedXcodeProject(t, rootResolved)
+	state := filepath.Join(home, "shared-state.json")
+	testutil.WriteFile(t, state, derivedState)
+	link(t, state, filepath.Join(home, filepath.FromSlash(derivedDataRel), "App-"+hash,
+		filepath.FromSlash(fileDerivedState)))
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	want := map[string]int{"warning: " + fileXcworkspaceResolved + ": " +
-		warnSentences["source_link_refused"]: 1}
+	want := map[string]int{fileXcworkspaceResolved + " resolved 1": 9,
+		fileDerivedState + " installed 1": 1, fileDerivedState + " artifact 1": 1}
 	if got := countBy(rows, app); !equalCounts(got, want) {
 		t.Errorf("rows %v, want %v", got, want)
+	}
+}
+
+// TestXcodeResolvedLinkRefused: a link outside the home, to another link, below a linked directory,
+// or into a cloud provider's folder is a source_link_refused row, a target past the size cap or with
+// a second hard link keeps its own refusal, and a dangling link is absent.
+func TestXcodeResolvedLinkRefused(t *testing.T) {
+	refused := warnSentences[projectscan.WarnSourceLinkRefused]
+	for name, testCase := range map[string]struct {
+		target string
+		setup  func(t *testing.T, home, app string)
+		want   string
+	}{
+		"outside the home": {"../../../../../../outside.resolved", func(t *testing.T, home, _ string) {
+			testutil.WriteFile(t, filepath.Join(filepath.Dir(home), "outside.resolved"), resolvedV2("2"))
+		}, refused},
+		"to another link": {"../../../second.resolved", func(t *testing.T, _, app string) {
+			link(t, fileResolved, filepath.Join(app, "second.resolved"))
+		}, refused},
+		"below a linked directory": {rootResolved, func(t *testing.T, _, app string) {
+			swiftpm := filepath.Join(app, "App.xcworkspace", "xcshareddata", "swiftpm")
+			if err := os.Rename(swiftpm, filepath.Join(app, "swiftpm")); err != nil {
+				t.Fatal(err)
+			}
+			link(t, "../../swiftpm", swiftpm)
+		}, refused},
+		"into a cloud folder": {"../../../cloud/" + fileResolved, func(t *testing.T, home, app string) {
+			testutil.WriteFile(t, filepath.Join(app, "cloud", fileResolved), resolvedV2("2"))
+			substituted := seams
+			under := seams.UnderCloudStorage
+			seams.UnderCloudStorage = func(rel string) bool {
+				return under(rel) || strings.HasPrefix(rel, filepath.Join("Code", "App", "cloud"))
+			}
+			t.Cleanup(func() { seams = substituted })
+		}, refused},
+		"to a file past the size cap": {rootResolved, func(t *testing.T, _, app string) {
+			testutil.WriteFile(t, filepath.Join(app, fileResolved), strings.Repeat(" ", maxFileSize+1))
+		}, warnSentences[projectscan.WarnSourceTooLarge]},
+		"to a file with a second hard link": {rootResolved, func(t *testing.T, _, app string) {
+			if err := os.Link(filepath.Join(app, fileResolved), filepath.Join(app, "copy")); err != nil {
+				t.Fatal(err)
+			}
+		}, warnSentences[projectscan.WarnProjectRefused]},
+		"to nothing": {"../../../absent.resolved", func(*testing.T, string, string) {}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, app := linkedXcodeProject(t, testCase.target)
+			testCase.setup(t, home, app)
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			if testCase.want == "" {
+				if len(rows) != 0 {
+					t.Errorf("rows %v, want none", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0]["project_path"] != app ||
+				!strings.HasPrefix(rows[0]["warning"], fileXcworkspaceResolved+": "+testCase.want) {
+				t.Errorf("rows %v, want one row starting %q", rows, testCase.want)
+			}
+		})
 	}
 }

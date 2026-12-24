@@ -275,11 +275,18 @@ func readRecord(scope projectscan.HomeScope, dirRel string) (found record, ok bo
 
 // readFile reads and parses one SwiftPM file at rel, relative to the home, and lists its rows
 // with projectPath and installPath, and a diagnostic row for each finding about it. Its rows are
-// complete when it has no finding. An absent file has no rows.
+// complete when it has no finding. An absent file has no rows. A file that is a symbolic link is
+// followed one hop when fsscan.ReadLinkTarget accepts its target, as projectscan's scan of a
+// recorded project does, since projects link an Xcode project's Package.resolved to the
+// repository's own. A symbolic link anywhere else on the path is refused.
 func readFile(scope projectscan.HomeScope, rel, file, sourceFile, projectPath,
 	installPath string) []row {
 	data, err := fsscan.ReadProjectFile(scope.Home, rel, file,
 		seams.ReadOpts(maxFileSize, scope.Owner))
+	if fsscan.ClassifyError(err) == fsscan.ClassRefusedPath {
+		data, err = fsscan.ReadLinkTarget(scope.Home, scope.Storage, filepath.Join(rel, filepath.Dir(file)),
+			filepath.Base(file), seams.ReadOpts(maxFileSize, scope.Owner), seams.LinkChecks(), err)
+	}
 	if err != nil {
 		if warning, report := readWarning(err, maxFileSize); report {
 			return []row{{ProjectPath: projectPath, SourceFile: sourceFile, Warning: warning}}
@@ -302,8 +309,8 @@ func readFile(scope projectscan.HomeScope, rel, file, sourceFile, projectPath,
 
 // readWarning classifies a failed read of a file in DerivedData or an Xcode project, or reports
 // that there is nothing to say. Absence, and a regular file where a directory on the way should
-// be, are silent. A symbolic link is not followed, and is reported, as is content a cloud
-// storage provider stores.
+// be, are silent. A symbolic link that was not followed is reported, as is content a cloud storage
+// provider stores.
 func readWarning(err error, maxSize int64) (projectscan.Warning, bool) {
 	if fsscan.IsNotDirectory(err) {
 		return projectscan.Warning{}, false
