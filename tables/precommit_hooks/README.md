@@ -406,7 +406,7 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 
 `user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
 
-Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `rev IN (...)` with any number of values, is one scan of every account that SQLite filters.
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `rev IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account only when no `user` or `project_path` constraint narrows it.
 
 ## Narrowing by project
 
@@ -438,7 +438,7 @@ FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
 
 ## Joining with other tables
 
-SQLite scans the table on the inner side of a join once per row of the outer side. `LEFT JOIN` and `CROSS JOIN` let the query fix the order, because the table on their left is the outer side. A plain `JOIN` leaves the order to SQLite, and one with another table of this extension on a column other than `user` or `project_path` can rescan that table once per row of this one. To look for a list of revisions, use `rev IN (SELECT ...)`, which is one scan whatever the length of the list.
+SQLite scans the table on the inner side of a join once per row of the outer side. So a join on `user` or `project_path` with this table on the inner side is one scan of this table per outer row, each narrowed to that row's value. `LEFT JOIN` and `CROSS JOIN` let the query fix the order, because the table on their left is the outer side. A plain `JOIN` leaves the order to SQLite, and one with another table of this extension on a column other than `user` or `project_path` can rescan that table once per row of this one. To look for a list of revisions, use `rev IN (SELECT ...)`, which is one scan whatever the length of the list.
 
 ## Example queries
 
