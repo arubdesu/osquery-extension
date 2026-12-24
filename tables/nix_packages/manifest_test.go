@@ -213,6 +213,7 @@ func TestParseFlakeURLForms(t *testing.T) {
 		"github host":      {"github:o/r/" + revA + "?host=git.corp.example.com&narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "github:o/r?host=git.corp.example.com", typeGitHub, "git.corp.example.com", false},
 		"path":             {pathLocked, "path:/srv/flake", typePath, "", false},
 		"git":              {gitLocked, "git+https://git.corp.example.com/team/flake?ref=main", typeGit, "git.corp.example.com", false},
+		"git no rev":       {"git+file:///srv/flake", "git+file:///srv/flake", typeGit, "", false},
 		"flake id":         {lockedRipgrep, "nixpkgs", typeGitHub, "github.com", false},
 		"github no hash":   {"github:NixOS/nixpkgs/" + revA, "flake:nixpkgs", typeGitHub, "github.com", false},
 		"tarball":          {"https://corp.example.com/x.tar.gz?narHash=sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo%3D", "https://corp.example.com/x.tar.gz", "", "", true},
@@ -394,8 +395,8 @@ func TestParseManifestManyOutputsAllocation(t *testing.T) {
 // TestParseManifestLongReferenceAllocation: a manifest at the size cap whose one element has a
 // forge reference of many path segments, or of many empty query parameters, in its locked or
 // original reference is parsed within maxParseAllocation. The element is listed, without a source
-// when the reference is not modeled. Nix skips an empty query parameter, so the original
-// `github:a/b?&&...` is the modeled `github:a/b`.
+// when the reference is not modeled. Nix skips an empty path segment and an empty query parameter,
+// so `github:a/b///...` and `github:a/b?&&...` are the modeled `github:a/b`.
 func TestParseManifestLongReferenceAllocation(t *testing.T) {
 	build := func(locked, original string) []byte {
 		return []byte(`{"version":3,"elements":{"x":` + element([]string{ripgrepPath}, sourced(locked, original)) + `}}`)
@@ -410,8 +411,8 @@ func TestParseManifestLongReferenceAllocation(t *testing.T) {
 		unchecked int
 	}{
 		"locked segments":     {build(fill("github:a/b/", "a/"), "flake:nixpkgs"), 1},
-		"locked empty":        {build(fill("github:a/b/", "/"), "flake:nixpkgs"), 1},
-		"locked parameters":   {build(fill("github:a/b?", "&"), "flake:nixpkgs"), 1},
+		"locked empty":        {build(fill("github:a/b/", "/"), "flake:nixpkgs"), 0},
+		"locked parameters":   {build(fill("github:a/b?", "&"), "flake:nixpkgs"), 0},
 		"original segments":   {build(lockedRipgrep, fill("github:a/b/", "a/")), 1},
 		"original parameters": {build(lockedRipgrep, fill("github:a/b?", "&")), 0},
 	} {

@@ -542,7 +542,9 @@ func parseFlakeURL(reference string, locked bool) (inputModel, bool) {
 			return inputModel{}, false
 		}
 	}
-	return modelInput(attrs, locked)
+	// ProfileManifest only parses its locked reference and never asks isLocked, so one with no
+	// revision, as `nix profile add` writes for a git tree with uncommitted changes, is read.
+	return modelInput(attrs, false)
 }
 
 // addQuery adds a flake reference's query parameters to its attributes, each name and value

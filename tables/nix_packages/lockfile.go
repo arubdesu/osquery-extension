@@ -810,9 +810,7 @@ func modelInput(attrs map[string]json.RawMessage, locked bool) (inputModel, bool
 			return inputModel{}, false
 		}
 		// GitArchiveInputScheme::isLocked in github.cc needs a revision alone, as
-		// trust-tarballs-from-git-forges is true by default. Nix 2.20.0 and earlier write a forge
-		// reference in a manifest with no NAR hash (toURL in github.cc), and ProfileManifest does
-		// not check one for it.
+		// trust-tarballs-from-git-forges is true by default.
 		if locked && !hasRev {
 			return inputModel{}, false
 		}
