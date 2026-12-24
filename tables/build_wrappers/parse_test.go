@@ -378,7 +378,6 @@ func TestParseMaven(t *testing.T) {
 		"colon separator":            "distributionUrl:https://h.example.com/apache-maven-3.9.6-bin.zip\n",
 		"unterminated after another": "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip",
 		"unterminated with a space":  "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip ",
-		"ended by a carriage return": "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\r",
 		"unterminated and escaped":   "distributionUrl=https\\://h.example.com/apache-maven-3.9.6-bin.zip",
 		"set twice":                  "distributionUrl=https://a.example.com/x.zip\ndistributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip\n",
 		"value ends with =":          "distributionUrl=https://h.example.com/apache-maven-3.9.6-bin.zip?a=\n",
@@ -398,18 +397,20 @@ func TestParseMaven(t *testing.T) {
 	// runs without a distributionSha256Sum it misses, so only the URL is reported.
 	unterminated := "distributionUrl=" + url
 	for name, data := range map[string]string{"URL last": "wrapperVersion=3.3.4\n" + unterminated,
-		"URL alone": unterminated} {
+		"URL alone": unterminated, "URL and a carriage return": unterminated + "\r"} {
 		parsedFile := parseMaven([]byte(data))
 		if entry := parsedFile.Value.entry; parsedFile.Unusable || len(parsedFile.Findings) != 0 ||
 			entry.Version != "3.9.6" || entry.Host != "repo.maven.apache.org" {
 			t.Errorf("%s with no line feed: got %+v, findings %v", name, entry, parsedFile.Findings)
 		}
 	}
-	parsedFile = parseMaven([]byte(unterminated + "\ndistributionSha256Sum=" + sum))
-	if entry := parsedFile.Value.entry; entry.Version != "3.9.6" || entry.DistributionSHA256 != "" ||
-		entry.DistributionSHA256Recorded != "" || len(parsedFile.Findings) != 1 ||
-		parsedFile.Findings[0] != (projectscan.Warning{Code: warnReadersDiffer, Count: 1}) {
-		t.Errorf("checksum with no line feed: got %+v, findings %v", entry, parsedFile.Findings)
+	for _, end := range []string{"", "\r"} {
+		parsedFile := parseMaven([]byte(unterminated + "\ndistributionSha256Sum=" + sum + end))
+		if entry := parsedFile.Value.entry; entry.Version != "3.9.6" || entry.DistributionSHA256 != "" ||
+			entry.DistributionSHA256Recorded != "" || len(parsedFile.Findings) != 1 ||
+			parsedFile.Findings[0] != (projectscan.Warning{Code: warnReadersDiffer, Count: 1}) {
+			t.Errorf("checksum ending %q: got %+v, findings %v", end, entry, parsedFile.Findings)
+		}
 	}
 	if parsedFile := parseMaven([]byte("wrapperVersion=3.3.4\n")); !parsedFile.Unusable ||
 		parsedFile.Findings[0].Code != warnPropertiesRefused {
