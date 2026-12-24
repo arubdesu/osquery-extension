@@ -51,7 +51,7 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 		if user != "" || !credentialFree(remote.text) {
 			dropped = true
 		}
-		_, remoteHost, plain := plainURL(remote.text, false, gemSchemes)
+		_, remoteHost, plain := plainURL(withoutScopes(remote.text), false, gemSchemes)
 		if !plain {
 			unchecked = true
 		}
@@ -65,6 +65,25 @@ func gemLocation(remotes []remoteValue) (kind, host string, dropped, unchecked b
 		}
 	}
 	return kind, host, dropped, unchecked
+}
+
+// withoutScopes returns a GEM remote with the `@` that starts a path segment removed, as in
+// `https://gem.coop/@team/`, so plainURL, whose path has no `@`, reads the rest. An `@` left
+// elsewhere in the path, or one alone in its segment, is refused there, as the `//` it leaves is.
+// RFC3986_Parser's user information and host have no `/`, so an `@` after the authority's `/` is
+// in the path whatever follows it, and Bundler connects to the host before it. A remote whose host
+// has a port or no dot is returned as it is, so `https://alice:1234/@gems.example/`, which may be
+// a password with a `/` in it and which Gem::URI reads as the host alice and the port 1234, has
+// its host withheld rather than part of the password reported.
+func withoutScopes(remote string) string {
+	scheme, rest, _ := strings.Cut(remote, "://")
+	authority, path, hasPath := strings.Cut(rest, "/")
+	host := authority[strings.LastIndexByte(authority, '@')+1:]
+	if !hasPath || !strings.Contains(path, "@") || strings.Contains(host, ":") ||
+		!strings.Contains(host, ".") {
+		return remote
+	}
+	return scheme + "://" + authority + strings.ReplaceAll("/"+path, "/@", "/")
 }
 
 // normalizeSuffix is URINormalizer.normalize_suffix with its default trailing slash: a remote

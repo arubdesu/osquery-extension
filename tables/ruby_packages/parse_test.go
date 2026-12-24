@@ -504,6 +504,71 @@ func TestRemoteLocations(t *testing.T) {
 	}
 }
 
+// TestAnAtSignInAGemRemotesPath: an `@` that starts a path segment, as in gem.coop's
+// `https://gem.coop/@team/`, leaves the host reported, as Gem::URI::RFC3986_Parser ends the user
+// information and the host at the first `/`. Near it, an `@` in the authority is the user
+// information's, so the host is the one after it, a remote that may be a password with a `/` in it
+// has its host withheld, as has one with an `@` elsewhere in its path, and a remote Gem::URI may
+// refuse stays undecided. A GIT remote's path has no `@` in the allowlist.
+func TestAnAtSignInAGemRemotesPath(t *testing.T) {
+	gem := func(remote string) string {
+		return "GEM\n  remote: " + remote + "\n  specs:\n    rack (3.1.8)\n"
+	}
+	git := func(remote string) string {
+		return "GIT\n  remote: " + remote + "\n  revision: 0123456789abcdef0123456789abcdef01234567\n" +
+			"  specs:\n    rack (3.1.8)\n"
+	}
+	for data, want := range map[string]struct {
+		host                          string
+		dropped, unchecked, undecided int
+	}{
+		gem("https://gem.coop/@jgarber/"):                       {host: "gem.coop"},
+		gem("https://gem.coop/@jgarber"):                        {host: "gem.coop"},
+		gem("https://gem.coop/teams/@one/@two/"):                {host: "gem.coop"},
+		gem("https://gem.coop/@evil.example/"):                  {host: "gem.coop"},
+		gem("https://alice:pw@gem.coop/@evil.example/"):         {host: "gem.coop", dropped: 1},
+		gem("https://gem.coop@evil.example/"):                   {host: "evil.example", dropped: 1},
+		gem("https://gem.coop@evil.example/@jgarber/"):          {host: "evil.example", dropped: 1},
+		gem("https://gem.coop:443@evil.example/@jgarber/"):      {host: "evil.example", dropped: 1},
+		gem("https://alice:1234/@evil.example/"):                {unchecked: 1},
+		gem("https://alice.smith:1234/@evil.example/"):          {unchecked: 1},
+		gem("https://s3cret/@evil.example/"):                    {unchecked: 1},
+		gem("https://gem.coop:8443/@jgarber/"):                  {unchecked: 1},
+		gem("https://gem.coop/team@evil.example/"):              {unchecked: 1},
+		gem("https://gem.coop/alice:pw@evil.example/"):          {unchecked: 1},
+		gem("https://gem.coop/@@evil.example/"):                 {unchecked: 1},
+		gem("https://gem.coop/@/"):                              {unchecked: 1},
+		gem("https://gem.coop/@"):                               {unchecked: 1},
+		gem("https://gem.coop//@evil.example/"):                 {unchecked: 1},
+		gem("https://gem.coop/@../"):                            {unchecked: 1},
+		gem("https://gem.coop/%40evil.example/"):                {host: "gem.coop"},
+		gem("https://gem.coop?@evil.example/"):                  {unchecked: 1},
+		gem("https://gem.coop?/@evil.example/"):                 {unchecked: 1},
+		gem("https://gem.coop/@jgarber/?channel=stable"):        {unchecked: 1},
+		gem("https://Gem.Coop/@jgarber/"):                       {unchecked: 1},
+		gem("https://a@b@evil.example/@jgarber/"):               {dropped: 1, undecided: 1},
+		gem(`https://gem.coop\@evil.example/`):                  {dropped: 1, undecided: 1},
+		gem(`https://gem.coop/\@evil.example/`):                 {undecided: 1},
+		gem("https://gem.coop#@evil.example/"):                  {undecided: 1},
+		gem("https://alice:p#w/@evil.example/"):                 {undecided: 1},
+		gem("https://alice:pw/@evil.example/"):                  {undecided: 1},
+		git("https://git.example.com/@team/rack.git"):           {unchecked: 1},
+		git("git@git.example.com:@team/rack.git"):               {unchecked: 1},
+		git("ssh://git@git.example.com/@evil.example/rack.git"): {unchecked: 1},
+	} {
+		result := parseLockfile([]byte(data))
+		if len(result.Entries) != 1 {
+			t.Errorf("%q: %+v", data, result)
+			continue
+		}
+		if got := result.Entries[0].Host; got != want.host || result.DroppedValues != want.dropped ||
+			result.Unchecked != want.unchecked || result.UndecidedRemotes != want.undecided {
+			t.Errorf("%q: host %q dropped %d unchecked %d undecided %d, want %+v", data, got,
+				result.DroppedValues, result.Unchecked, result.UndecidedRemotes, want)
+		}
+	}
+}
+
 // TestMatchNameVersion: NAME_VERSION as Ruby's matcher reads each line. The expected captures
 // were produced by Ruby 3.4.5 with the pattern of lockfile_parser.rb at v4.1.2.
 func TestMatchNameVersion(t *testing.T) {
@@ -791,6 +856,8 @@ func TestParseBoundsMemoryAndTimeAtTheSizeCap(t *testing.T) {
 		"a long name's checksums":  longNameChecksums(),
 		"one long remote": []byte("GEM\n  remote: https://" + strings.Repeat(".", maxLockfileSize-64) +
 			"a/\n  specs:\n    g (1)\n"),
+		"one long remote with at signs": []byte("GEM\n  remote: https://gems.example" +
+			strings.Repeat("/@a", (maxLockfileSize-64)/3) + "\n  specs:\n    g (1)\n"),
 		"one long git remote": []byte("GIT\n  remote: " + strings.Repeat(".", maxLockfileSize-64) +
 			"a:x\n  specs:\n    g (1)\n"),
 	} {
