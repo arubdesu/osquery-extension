@@ -1758,3 +1758,32 @@ func TestEveryArrayLoaderFieldType(t *testing.T) {
 		}
 	}
 }
+
+// TestRootAutoloadForms: a composer.json's autoload has the forms an install record entry's has,
+// except that `files`, which registerPackage empties, and `target-dir`, which it puts before no path
+// of the root package, do not count.
+func TestRootAutoloadForms(t *testing.T) {
+	for manifest, want := range map[string]bool{
+		`{}`: true,
+		`{"autoload":{"psr-4":{"App\\":"src/"},"classmap":["database/"],"files":["a.php"]}}`: true,
+		`{"autoload":{"files":[""]},"target-dir":"a*"}`:                                      true,
+		`{"autoload":{"files":[1]}}`:                                                         true,
+		`{"autoload":{"classmap":["src/"]},"target-dir":"a*"}`:                               true,
+		`{"autoload-dev":{"classmap":["missing*/"]}}`:                                        true,
+		` {"autoload":{"classmap":["src/"]},"autoload":{"psr-4":{"App\\":"src/"}}}`:          true,
+		`{"autoload":{"classmap":["missing*/"]}}`:                                            false,
+		`{"autoload":{"psr-4":{"App":"src/"}}}`:                                              false,
+		`{"autoload":{"psr-0":{"0":"src/"}}}`:                                                false,
+		`{"autoload":{"psr-4":{"App\\":[["src/"]]}}}`:                                        false,
+		`{"autoload":{"exclude-from-classmap":[1]}}`:                                         false,
+		` {"autoload":{"psr-4":{}},"autoload":{"classmap":["missing*/"]}}`:                   false,
+	} {
+		result := parseFile(manifestFile, []byte(manifest)).Value
+		if result.AutoloadUnconfirmed == want {
+			t.Errorf("%s: confirmed %v, want %v", manifest, !result.AutoloadUnconfirmed, want)
+		}
+	}
+	if parseFile(manifestFile, []byte(`[`)).Value.AutoloadUnconfirmed {
+		t.Error("a composer.json that is not JSON has its autoload checked")
+	}
+}

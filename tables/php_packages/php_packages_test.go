@@ -3236,3 +3236,62 @@ func TestAProjectAuthLookStopsAfterTheComposerJSONLook(t *testing.T) {
 		t.Errorf("auth.json looked at: %v, rows %+v", authLooked, rows)
 	}
 }
+
+// TestTheRootAutoloadLeavesTheLockUnchecked: an autoload of the project's own composer.json Composer
+// may stop on when it registers a plugin leaves the lock file's rows incomplete beside
+// php_lockfile_install_record_unchecked, when the project's or the global install record lists a
+// plugin that is not refused, and in a Composer home, and not otherwise.
+func TestTheRootAutoloadLeavesTheLockUnchecked(t *testing.T) {
+	withAutoload := func(allow, autoload string) string {
+		return `{"config":{"allow-plugins":` + allow + `},"autoload":` + autoload + `}`
+	}
+	const starred, plain = `{"classmap":["missing*/"]}`, `{"classmap":["src/"]}`
+	for _, test := range []struct {
+		name                string
+		manifest            string
+		record, global      string
+		home, wantUnchecked bool
+	}{
+		{"plugin", withAutoload("true", starred), installersEntry, "", false, true},
+		{"plugin, plain autoload", withAutoload("true", plain), installersEntry, "", false, false},
+		{"refused plugin", withAutoload("false", starred), installersEntry, "", false, false},
+		{"library", withAutoload("true", starred), monologEntry, "", false, false},
+		{"no install record", withAutoload("true", starred), "", "", false, false},
+		{"global plugin", withAutoload("true", starred), "", allowInstallers, false, true},
+		{"global plugin, plain autoload", withAutoload("true", plain), "", allowInstallers, false, false},
+		// The global install's own root package is not registered in another project.
+		{"global root autoload", withAutoload("true", plain), "", withAutoload("true", starred), false, false},
+		{"Composer home", withAutoload("true", starred), installersEntry, "", true, true},
+		{"Composer home, plain autoload", withAutoload("true", plain), installersEntry, "", true, false},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		composerHome := filepath.Join(home, composerHomeRel())
+		project := filepath.Join(home, "app")
+		if test.home {
+			project = composerHome
+		}
+		testutil.WriteFile(t, filepath.Join(project, manifestFile), test.manifest)
+		testutil.WriteFile(t, filepath.Join(project, lockFile), lockWith(monologEntry))
+		if test.record != "" {
+			testutil.WriteFile(t, filepath.Join(project, filepath.FromSlash(installedDefaultFile)),
+				installedWith(nil, test.record))
+		}
+		if test.global != "" {
+			testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), test.global)
+			testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+				installedWith(nil, installersEntry))
+		}
+		claudeList(t, home, project)
+		rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+		complete := false
+		for _, r := range rows {
+			if r["project_path"] == project && r["source_file"] == lockFile && r["package_name"] != "" {
+				complete = r["scan_complete"] == "1"
+			}
+		}
+		if hasWarning(rows, lockFile, warnLockfileRecordUnchecked) != test.wantUnchecked ||
+			complete == test.wantUnchecked {
+			t.Errorf("%s: lock file complete %v, warnings %q", test.name, complete, warnings(rows))
+		}
+	}
+}

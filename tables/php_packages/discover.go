@@ -93,8 +93,9 @@ func newScanner(pathFilter map[string]struct{}) projectscan.Scanner[phpEntry, st
 func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	switch file {
 	case manifestFile:
-		return projectscan.Parsed[parseResult]{Value: parseResult{Present: true,
-			Settings: readSettings(data, true)}}
+		settings := readSettings(data, true)
+		return projectscan.Parsed[parseResult]{Value: parseResult{Present: true, Settings: settings,
+			AutoloadUnconfirmed: !settings.unparsed && !rootAutoloadConfirmed(data)}}
 	case pharFile:
 		digest := sha256.Sum256(data)
 		return projectscan.Parsed[parseResult]{Value: parseResult{Present: true,
@@ -263,19 +264,23 @@ func projectRows(states *homeStates, homeListed func(dir string) bool,
 		// recordsSure is set when each was fully read and lists no plugin that no allow-plugins
 		// value or rule decides or whose registration members pluginRegistrable does not confirm,
 		// the extra.class only on a plugin not refused, as installed reports it, and, when any
-		// of them lists a plugin not refused, none of them lists a package whose autoload
+		// of them lists a plugin not refused, neither composer.json nor any of them has an autoload
 		// autoloadConfirmed does not confirm, as recordsComplete decides. The skip of a local
 		// plugin the root package no longer requires is not modeled, so such a plugin leaves the
 		// rows incomplete too.
 		checkRecords := lock.Present && !notSelected
 		recordsSure := true
+		// The composer.json counts as a record that lists no plugin: its autoload is registered
+		// beside each plugin's.
+		root := recordCheck{sure: true, autoloadUnconfirmed: manifest.AutoloadUnconfirmed}
 		homeRead := state.homeRead(scope.Home, scope.Owner, scope.Storage, dir.rel, scope.Continue)
 		if checkRecords && isHome {
 			// Composer run in the Composer home is the global install, so it loads only the
 			// home's install record, with the project's merged settings, and no other global
 			// install (Factory.php:329,446). The read is kept for the global install's rows.
 			recordsSure = !dir.unread &&
-				recordsComplete(newReporter("").installed(settings, settings.allow, path, homeRead, true))
+				recordsComplete(root,
+					newReporter("").installed(settings, settings.allow, path, homeRead, true))
 		}
 		switch {
 		case !isHome:
@@ -297,7 +302,7 @@ func projectRows(states *homeStates, homeListed func(dir string) bool,
 					globalRecord = state.globalRecord(scope.Home, scope.Owner, scope.Storage,
 						scope.Continue)
 				}
-				recordsSure = recordsComplete(projectRecord, globalRecord)
+				recordsSure = recordsComplete(root, projectRecord, globalRecord)
 			}
 		case homeListed(path) && (everyPath || filepath.Clean(scope.Project.Abs) == path):
 			// homeRows runs after every project of the account, so it lists the install record

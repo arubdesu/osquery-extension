@@ -99,6 +99,9 @@ type parseResult struct {
 	// NoDevList is set for a composer.lock whose `packages-dev` is absent or null, which
 	// Locker::getLockedRepository(true) refuses (Locker.php:183-189 at 2.11.4).
 	NoDevList bool
+	// AutoloadUnconfirmed is set on a composer.json whose `autoload` rootAutoloadConfirmed does not
+	// confirm, which may make Composer stop when it loads a plugin.
+	AutoloadUnconfirmed bool
 }
 
 // maxEntriesPerFile bounds the package entries read from one lock file or install record. A large
@@ -694,6 +697,23 @@ var autoloadKinds = [...]string{"psr-0", "psr-4", "classmap", "files", "exclude-
 // Composer reads it or not. Whether the files a path names exist, and what the code in them does,
 // is not checked.
 func autoloadConfirmed(autoload, targetDir []byte) bool {
+	return autoloadFormsConfirmed(autoload, targetDir, true)
+}
+
+// rootAutoloadConfirmed reports whether a composer.json's `autoload` is in a form autoloadConfirmed
+// confirms. registerPackage registers the root package's autoload beside each plugin's, with its
+// `files` emptied, and no `target-dir` is put before its paths (PluginManager.php:234-256 and
+// AutoloadGenerator.php:1303-1322 at 2.11.4). It takes the root package of the Composer that runs,
+// for a plugin of the global install too, so a Composer home's counts only in that home.
+// `autoload-dev` is not read, as the generator's dev mode is not set until the autoloader is dumped,
+// after the installed plugins are loaded.
+func rootAutoloadConfirmed(manifest []byte) bool {
+	return autoloadFormsConfirmed(jsonscan.Member(manifest[jsonscan.Space(manifest, 0):], "autoload"),
+		nil, false)
+}
+
+// autoloadFormsConfirmed is autoloadConfirmed's check, which reads `files` only when readFiles is set.
+func autoloadFormsConfirmed(autoload, targetDir []byte, readFiles bool) bool {
 	if jsonscan.Null(autoload) || autoload[0] == '[' {
 		return true
 	}
@@ -711,7 +731,7 @@ func autoloadConfirmed(autoload, targetDir []byte) bool {
 	})
 	for index, kind := range autoloadKinds {
 		value := values[index]
-		if !phpArray(value) || phpEmptyArray(value) {
+		if !phpArray(value) || phpEmptyArray(value) || kind == "files" && !readFiles {
 			continue
 		}
 		switch kind {
