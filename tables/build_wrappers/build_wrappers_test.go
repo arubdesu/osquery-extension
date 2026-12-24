@@ -1778,23 +1778,26 @@ func TestAnUnreadLockIsUndecided(t *testing.T) {
 // TestGradleDirectoryNoWrapperNames: Gradle names a URL directory with the URL's MD5 in base 36,
 // with no leading zero, so a complete distribution under another name is no wrapper's, and
 // installed is NULL with its hash dropped. A wrapper before 2.2 names it with the MD5 in base 32,
-// so a 25-character one above the largest base-36 MD5 keeps its hash, with installed still NULL.
+// so a 25-character one above the largest base-36 MD5, and a 26-character one no larger than an
+// MD5, keep their hash, with installed still NULL.
 func TestGradleDirectoryNoWrapperNames(t *testing.T) {
 	g := ".gradle/wrapper/dists/gradle-8.5-bin/"
 	layout := map[string]string{}
 	// The base-32 MD5 of https://services.gradle.org/distributions/gradle-2.1-bin.zip?n=34.
 	base32 := "r4kcb11ksjsblkbv053r858g9"
+	// The same without the query, and the largest MD5 in base 32.
+	base32Long, base32Max := "2pk0g2l49n2sbne636fhtlet6a", "7"+strings.Repeat("v", 25)
 	for _, hash := range []string{"aaa111", "not-a-hash", "0abc", maxGradleHash, "f5lxx1zz5pnorynqglhzmsp34",
-		base32, "w" + base32[1:]} {
+		base32, "w" + base32[1:], base32Long, base32Max, "8" + strings.Repeat("0", 25), "0" + base32Long[1:]} {
 		layout[g+hash+"/gradle-8.5-bin.zip.lck"] = ""
 		layout[g+hash+"/gradle-8.5-bin.zip.ok"] = ""
 		maps.Copy(layout, gradleLib(t, g+hash+"/gradle-8.5", "8.5", "8.5"))
 	}
 	got, found := homeRows(t, layout, "distribution_hash", "distribution_version", "installed", "scan_complete")
-	if strings.Join(got, ",") != " 8.5  0, 8.5  0, 8.5  0, 8.5  0,aaa111 8.5 1 1,"+maxGradleHash+" 8.5 1 1,"+
+	if strings.Join(got, ",") != strings.Repeat(" 8.5  0,", 6)+base32Long+" 8.5  0,"+base32Max+" 8.5  0,aaa111 8.5 1 1,"+maxGradleHash+" 8.5 1 1,"+
 		base32+" 8.5  0" ||
-		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=5]") ||
-		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=4]") {
+		!strings.Contains(found, warnSentences[warnInstallUndecided]+" [count=9]") ||
+		!strings.Contains(found, warnSentences[warnValuesDropped]+" [count=6]") {
 		t.Errorf("rows = %q, warnings = %s", got, found)
 	}
 }

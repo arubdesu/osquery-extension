@@ -57,14 +57,15 @@ const (
 
 // The hash grammars: Gradle's base-36 MD5, at most 25 characters with no leading zero, as
 // BigInteger.toString(36) writes it (base36GradleHash also bounds its value), or a
-// base-32 one of 25 characters, and Maven's, the 32-bit hash in hexadecimal with no leading
+// base-32 one of 25 or 26 characters, and Maven's, the 32-bit hash in hexadecimal with no leading
 // zero, as the jar's Integer.toHexString and only-mvnw's printf %x write it, or mvnw.cmd's
 // SHA-256, two digits per byte.
 var (
 	gradleHashRe = regexp.MustCompile(`^(?:0|[1-9a-z][0-9a-z]{0,24})$`)
-	// base32HashRe is a 25-character MD5 as Gradle wrappers before 2.2 write it, with
-	// BigInteger.toString(32) (PathAssembler.getMd5Hash at v2.1.0). Every such number is an MD5.
-	base32HashRe  = regexp.MustCompile(`^[1-9a-v][0-9a-v]{24}$`)
+	// base32HashRe is an MD5 of 25 or 26 characters as Gradle wrappers before 2.2 write it, with
+	// BigInteger.toString(32) (PathAssembler.getMd5Hash at v1.0 and v2.1.0). The largest MD5 is 7
+	// and 25 times v, so every number of this form is an MD5. A shorter one is also in gradleHashRe.
+	base32HashRe  = regexp.MustCompile(`^(?:[1-9a-v][0-9a-v]{24}|[1-7][0-9a-v]{25})$`)
 	mavenHashRe   = regexp.MustCompile(`^(?:0|[1-9a-f][0-9a-f]{0,7}|[0-9a-f]{64})$`)
 	lowerSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -100,7 +101,7 @@ func base36GradleHash(hash string) bool {
 }
 
 // validGradleHash reports whether distribution_hash lists hash: a base36GradleHash name, or a
-// 25-character base-32 one, which about one MD5 in sixteen gives above maxGradleHash.
+// base-32 one from a wrapper before 2.2, which most MD5s give 26 characters.
 func validGradleHash(hash string) bool {
 	return base36GradleHash(hash) || base32HashRe.MatchString(hash)
 }
