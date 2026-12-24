@@ -229,8 +229,10 @@ func validName(name string) bool {
 // assignment, such as tool.--api-key=value, or with any of its credential formats, such as a
 // bare sk- key, is not. The one exception is the gitlab-<word>- format in a value with no
 // equals sign, which command names such as gitlab-ci-multi-runner-darwin-arm64, and the
-// identifiers linkers derive from them, share: there gitlab- is read as gitlab. before the
-// check, so every other format still withholds the value. A value with an equals sign gets no
+// identifiers linkers derive from them, share: there gitlab- is read as gitlab_ before the
+// check, so every other format still withholds the value. The underscore is a character a sk- key
+// can contain and one that can come before a key, so sk-gitlab-<token> and gitlab-sk-<token> are
+// still found. A value with an equals sign gets no
 // exception, so tool.--api-key=gitlab-ci-<token> and tool.--api-key=sk-<token> are withheld.
 func credentialFree(value string) bool {
 	if redact.ContainsDistinctiveToken(value) {
@@ -238,7 +240,7 @@ func credentialFree(value string) bool {
 	}
 	checked := value
 	if !strings.Contains(value, "=") {
-		checked = strings.ReplaceAll(value, "gitlab-", "gitlab.")
+		checked = strings.ReplaceAll(value, "gitlab-", "gitlab_")
 	}
 	return redact.Secret(checked) == checked
 }
