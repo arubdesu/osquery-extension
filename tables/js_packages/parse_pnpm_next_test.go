@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // pnpmNextHead is the start of a lockfile document of pnpm's next format.
@@ -357,49 +359,168 @@ func TestPnpmNextFormsNotModeled(t *testing.T) {
 	}
 }
 
-// pnpmNextAllocation bounds the bytes one parse of a document at the size cap may allocate. The 9.0
-// text written from it is at most twice its size, and building that text and reading it each cost
-// what reading a file of that size does.
-const pnpmNextAllocation = 4 * maxParseAllocation
+// peakHeapInUse returns the most bytes of heap in use while work runs, above those before it, as
+// sampled each millisecond.
+func peakHeapInUse(work func()) uint64 {
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	done, peak := make(chan struct{}), make(chan uint64)
+	go func() {
+		var most uint64
+		for {
+			var sample runtime.MemStats
+			runtime.ReadMemStats(&sample)
+			most = max(most, sample.HeapInuse)
+			select {
+			case <-done:
+				peak <- most - min(most, before.HeapInuse)
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	work()
+	close(done)
+	return <-peak
+}
 
-// TestPnpmNextWorkIsBounded: a document at the size cap made of small packages, of small
-// dependencies, or of many projects or aliases that share one long version, allocates at most
-// pnpmNextAllocation, and one past the record cap is truncated.
+// TestPnpmNextWorkIsBounded: a document at the size cap, whichever part of it repeats or is long,
+// allocates at most maxParseAllocation and has no more heap in use, and one past a cap is truncated
+// with that cap's limit.
 func TestPnpmNextWorkIsBounded(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation")
 	}
-	long := strings.Repeat("9", 1<<20)
+	number := strconv.Itoa
+	long, half := strings.Repeat("9", 1<<20), strings.Repeat("a", 7<<20)
 	path := strings.Repeat("a", 4000)
 	catalog := `"settings": {"catalogs": {"default": {"a": {"specifier": "1", "version": "1.0.` + long + `"}}}}, "projects": {`
 	entry := `{"integrity": "` + integrityA + `"}`
+	variant := `{"integrity": "` + integrityA + `", "resolution": {"archive": "tarball", "bin": "n", "type": "binary", "url": "u"}, "targets": [`
+	runtimeStart := `"packages": {"node@runtime:24.0.0": {"resolution": {"type": "variations", "variants": [`
+	runtimeEnd := `]}, "version": "24.0.0"}}}`
+	target := func(int) string { return `{"cpu":"x64","os":"linux"}` }
+	setup := func(size int) string {
+		return "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages:\n\n" +
+			"  a@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n" + strings.Repeat("\n", size) + "\n---\n"
+	}
+	// each joins the records of 0 to maxRecordsPerFile.
+	each := func(record func(index int) string) string {
+		records := make([]string, maxRecordsPerFile)
+		for index := range records {
+			records[index] = record(index)
+		}
+		return strings.Join(records, ",")
+	}
+	named := func(value string) func(index int) string {
+		return func(index int) string { return `"p` + number(index) + `":` + value }
+	}
 	for name, testCase := range map[string]struct {
 		prefix, suffix string
 		record         func(index int) string
 		entries        int
-		truncated      bool
+		// limit is that of the truncation, 0 for a file not cut, or -1 for one not modeled.
+		limit int64
 	}{
 		"packages": {`"packages": {`, "}}", func(index int) string {
-			return `"p` + strconv.Itoa(index) + `@1.0.0":{"integrity":"sha1-qUiQTy8PR5uPgZdpSzAYSw0u0cs="}`
-		}, maxEntriesPerFile, true},
+			return `"p` + number(index) + `@1.0.0":{"integrity":"sha1-qUiQTy8PR5uPgZdpSzAYSw0u0cs="}`
+		}, maxEntriesPerFile, maxRecordsPerFile},
+		"every cap at once": {`"settings": {"catalogs": {"default": {` + each(named(`"1.0.0"`)) + `}}, "patchedDependencies": {` +
+			each(func(index int) string { return `"p` + number(index) + `@1.0.0":"a"` }) + `}}, "projects": {` +
+			each(func(index int) string {
+				return `"` + number(index) + `": {"name": "` + number(index) + `", "dependencies": {"p` + number(index) + `": "catalog:"}}`
+			}) + `}, "packages": {`, "}}", func(index int) string {
+			return `"p` + number(index) + `@1.0.0":{"integrity":"sha1-qUiQTy8PR5uPgZdpSzAYSw0u0cs="}`
+		}, maxEntriesPerFile, maxRecordsPerFile},
+		"packages of a long key": {`"packages": {`, "}}", func(index int) string {
+			return `"p` + number(index) + `@https://example.com/` + path + `":{"resolution":{"tarball":"u"},"version":"1.0.0"}`
+		}, 679, maxPnpmNextText},
+		"one package of a long key": {`"packages": {"p@` + half + `":` + entry, "}}", func(int) string { return "" }, 0, maxPnpmNextText},
+		"packages with a resolution": {`"packages": {`, "}}", func(index int) string {
+			return `"p` + number(index) + `@1.0.0":{"resolution":{"tarball":"u"}}`
+		}, maxEntriesPerFile, maxRecordsPerFile},
+		"packages with a patch": {`"settings": {"patchedDependencies": {"p0@1.0.0": "a"}}, "packages": {`, "}}", func(index int) string {
+			return `"p` + number(index) + `@1.0.0":{"integrity":"sha1-qUiQTy8PR5uPgZdpSzAYSw0u0cs="}`
+		}, maxEntriesPerFile, maxRecordsPerFile},
+		"directories": {`"packages": {`, "}}", func(index int) string { return `"p` + number(index) + `@file:a":{}` },
+			0, maxRecordsPerFile},
+		"targets":       {runtimeStart + variant, "]}" + runtimeEnd, target, 1, 0},
+		"empty targets": {runtimeStart + variant, "]}" + runtimeEnd, func(int) string { return "{}" }, 0, -1},
+		"variants":      {runtimeStart, runtimeEnd, func(int) string { return variant + target(0) + "]}" }, 1, 0},
+		"runtimes": {`"packages": {`, "}}", func(index int) string {
+			return `"n` + number(index) + `@tool:24.0.0": {"resolution": {"type": "variations", "variants": [` + variant +
+				target(0) + `]}]}, "version": "24.0.0"}`
+		}, maxEntriesPerFile, maxRecordsPerFile},
+		"patches": {`"settings": {"patchedDependencies": {`, "}}}", func(index int) string {
+			return `"p` + number(index) + `":"a"`
+		}, 0, -1},
+		"patches of one package": {`"settings": {"patchedDependencies": {`, "}}}", func(index int) string {
+			return `"p@1.0.` + number(index) + `":"a"`
+		}, 0, -1},
+		"catalog entries": {`"settings": {"catalogs": {"` + half + `": {`, "}}}}", func(index int) string {
+			return `"` + number(index) + `":"1"`
+		}, 0, -1},
+		"named projects": {`"projects": {`, "}}", func(index int) string {
+			return `"` + number(index) + `":{"name":"` + number(index) + `"}`
+		}, 0, -1},
+		"snapshots of one package": {`"packages": {"a@1.0.0": {"integrity": "` + integrityA + `", "snapshots": [`, "]}}}",
+			func(int) string { return `{"a":{}}` }, 1, 0},
 		"dependencies": {`"projects": {"a": {"name": "p", "dependencies": {`, "}}}}", func(index int) string {
-			return `"p` + strconv.Itoa(index) + `":"workspace:p@*"`
-		}, 0, true},
+			return `"p` + number(index) + `":"workspace:p@*"`
+		}, 0, 0},
+		"dependencies on packages": {`"projects": {"a": {"dependencies": {"p": "1.0.0"}}}, "packages": {"p@1.0.0": ` + entry +
+			`}, "time": {`, "}}", func(index int) string { return `"` + number(index) + `":"t"` }, 1, 0},
+		"dependencies of a mapping": {`"projects": {"a": {"name": "p", "dependencies": {`, "}}}}", func(index int) string {
+			return `"p` + number(index) + `":{"specifier":"workspace:p@*"}`
+		}, 0, 0},
 		"projects of one long version": {catalog, `}, "packages": {"a@1.0.` + long + `": ` + entry + `}}`, func(index int) string {
-			return `"` + strconv.Itoa(index) + `": {"dependencies": {"a": "catalog:"}}`
-		}, 0, false},
-		"aliases of one long path": {`"projects": {"a": {"dependencies": {`, `}}}, "packages": {"p@file:` + path + `": {}}}`,
-			func(index int) string { return `"p` + strconv.Itoa(index) + `":"workspace:p@*"` }, 0, false},
+			return `"` + number(index) + `": {"dependencies": {"a": "catalog:"}}`
+		}, 0, -1},
+		"links of one long path": {`"projects": {"a": {"dependencies": {`, `}}}}`, func(index int) string {
+			return `"p` + number(index) + `":"link:` + path + `"`
+		}, 0, 0},
+		"packages of a long path": {`"projects": {"a": {"dependencies": {}}}, "packages": {`, "}}", func(index int) string {
+			return `"p` + number(index) + `@file:` + path + `": {"version": "1.0.0"}`
+		}, 514, maxPnpmNextText},
+		"aliases of one long path": {`"projects": {"a": {"dependencies": {`,
+			`}}}, "packages": {"p@file:` + path + `": {}, "a@1.0.0": ` + entry + `}}`,
+			func(index int) string { return `"p` + number(index) + `":"workspace:p@*"` }, 1, 0},
 	} {
-		data := lockfileAtTheCap(pnpmNextHead+testCase.prefix, ",", testCase.suffix, testCase.record)
-		result, allocated := allocatedBy(parsePnpm, data)
-		t.Logf("%s: %.1f MiB allocated", name, float64(allocated)/(1<<20))
-		if len(result.Entries) != testCase.entries || result.Truncated != testCase.truncated || result.Malformed {
-			t.Errorf("%s: %d entries, truncated %v, malformed %v, want %d and %v", name, len(result.Entries),
-				result.Truncated, result.Malformed, testCase.entries, testCase.truncated)
-		}
-		if allocated > pnpmNextAllocation {
-			t.Errorf("%s: allocated %d bytes, want at most %d", name, allocated, pnpmNextAllocation)
+		// The setup document is read before the other, with the same caps.
+		for _, before := range []string{"", setup(1), setup(5 << 20)} {
+			t.Run(fmt.Sprintf("%s, %d", name, len(before)), func(t *testing.T) {
+				data := lockfileAtTheCap(before+pnpmNextHead+testCase.prefix, ",", testCase.suffix, testCase.record)
+				if name == "one package of a long key" {
+					data = []byte(before + pnpmNextHead + testCase.prefix + testCase.suffix)
+				}
+				result, allocated := allocatedBy(parsePnpm, data)
+				peak := peakHeapInUse(func() { parsePnpm(data) })
+				t.Logf("%d entries, %.1f MiB allocated, %.1f MiB of heap in use", len(result.Entries),
+					float64(allocated)/(1<<20), float64(peak)/(1<<20))
+				if peak > maxParseAllocation {
+					t.Errorf("%d bytes of heap in use, want at most %d", peak, maxParseAllocation)
+				}
+				limit := result.TextLimit
+				switch {
+				case result.FormUnmodeled:
+					limit = -1
+				case result.RecordCapReached:
+					limit = maxRecordsPerFile
+				}
+				// With a setup document either cap can be the first reached.
+				if before != "" && testCase.limit > 0 && limit > 0 {
+					limit = testCase.limit
+				}
+				if limit != testCase.limit || result.Truncated != (limit > 0) || result.Malformed ||
+					before == "" && len(result.Entries) != testCase.entries {
+					t.Errorf("%d entries, limit %d, truncated %v, malformed %v, want %d and %d", len(result.Entries), limit,
+						result.Truncated, result.Malformed, testCase.entries, testCase.limit)
+				}
+				if allocated > maxParseAllocation {
+					t.Errorf("allocated %d bytes, want at most %d", allocated, maxParseAllocation)
+				}
+			})
 		}
 	}
 }
@@ -425,5 +546,22 @@ func TestPnpmNextDeclarationsOfManyMembers(t *testing.T) {
 	clean(t, result)
 	if got, want := briefs(result), []string{"foo@1.0.0 direct_root/prod remote - ++"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// TestPnpmNextTextLimitIsReported: a document whose keys take more than maxPnpmNextText in the 9.0
+// layout lists the packages that fit, each with its patch, and reports that limit.
+func TestPnpmNextTextLimitIsReported(t *testing.T) {
+	path := strings.Repeat("a", 8000)
+	data := lockfileAtTheCap(pnpmNextHead+`"packages": {`, ",", "}}", func(index int) string {
+		return `"p` + strconv.Itoa(index) + `@https://example.com/` + path + `":{"resolution":{"tarball":"u"},"version":"1.0.0"}`
+	})
+	parsed := parseFile(pnpmLockFile, data)
+	if len(parsed.Findings) != 1 || parsed.Findings[0].Code != warnEntriesTruncated ||
+		parsed.Findings[0].Limit != maxPnpmNextText {
+		t.Errorf("findings %+v, want one %s with limit %d", parsed.Findings, warnEntriesTruncated, maxPnpmNextText)
+	}
+	if entries := parsed.Value.Entries; len(entries) == 0 || entries[0].Patched != patchedNo || parsed.Value.Dropped != 0 {
+		t.Errorf("%d entries, %d dropped, want unpatched packages and none dropped", len(entries), parsed.Value.Dropped)
 	}
 }

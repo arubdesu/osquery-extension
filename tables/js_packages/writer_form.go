@@ -2,14 +2,17 @@ package js_packages
 
 import (
 	"bytes"
+	"encoding/json"
 	"hash/maphash"
 	"unicode/utf8"
 )
 
-// formScan walks a JSON lockfile, a bun.lock or the JSON document of a pnpm-lock.yaml that has been
-// read as valid JSON, and finds the
+// formScan walks a JSON lockfile, a bun.lock or the JSON document of a pnpm-lock.yaml, and finds the
 // first place where it differs from what the package manager's writer emits, so a parser reads
-// only those forms. Each reader consumes one value at index and reports false at the first
+// only those forms. A place where it is not JSON, apart from a comma pnpm and Bun write before a
+// closing bracket, is one too, and so is an object or array nested deeper than maxJSONDepth, so a
+// document it finds no difference in is valid. An npm lockfile and a bun.lock are checked for both
+// before. Each reader consumes one value at index and reports false at the first
 // difference, whose offset at keeps. White space between tokens is not checked, and nor is the order
 // of the keys a writer sorts by name, as neither changes what JSON.parse or Bun's reader reads.
 type formScan struct {
@@ -29,6 +32,8 @@ type formScan struct {
 	keys     map[uint64]struct{}
 	inserted []uint64
 	serial   uint64
+	// depth counts the objects and arrays open at index.
+	depth int
 }
 
 // maxFormKeys bounds the keys formScan keeps for the open objects of one file. Each object keeps at
@@ -66,8 +71,8 @@ func (scan *formScan) peek() byte {
 
 // next reads what follows the opening bracket or a member of a container: it reports more for
 // another member, after the comma before it, and false at the closing bracket, which it consumes.
-// The document is valid, so a member is followed by a comma or the closing bracket, and in a
-// bun.lock or a pnpm-lock.yaml a comma may come before the closing bracket.
+// A member is followed by a comma or the closing bracket, and in a bun.lock or a pnpm-lock.yaml a
+// comma may come before the closing bracket.
 func (scan *formScan) next(first bool, closing byte) (more, ok bool) {
 	char := scan.peek()
 	switch {
@@ -78,6 +83,8 @@ func (scan *formScan) next(first bool, closing byte) (more, ok bool) {
 		return false, true
 	case first:
 		return true, true
+	case char != ',':
+		return false, scan.fail(scan.index)
 	}
 	scan.index++
 	if (scan.bun || scan.pnpm) && scan.peek() == closing {
@@ -91,9 +98,11 @@ func (scan *formScan) next(first bool, closing byte) (more, ok bool) {
 // offset the key starts at, with index at the key's value, which member must read. unique refuses
 // a key that repeats one before it, and nonEmpty an empty key. It returns the number of members.
 func (scan *formScan) object(unique, nonEmpty bool, member func(key []byte, at int) bool) (count int, ok bool) {
-	if scan.peek() != '{' {
+	if scan.peek() != '{' || scan.depth >= maxJSONDepth {
 		return 0, scan.fail(scan.index)
 	}
+	scan.depth++
+	defer func() { scan.depth-- }()
 	scan.index++
 	scan.serial++
 	serial, mark := scan.serial, len(scan.inserted)
@@ -116,7 +125,9 @@ func (scan *formScan) object(unique, nonEmpty bool, member func(key []byte, at i
 			return count, scan.fail(at)
 		}
 		// The colon after the key.
-		scan.peek()
+		if scan.peek() != ':' {
+			return count, scan.fail(scan.index)
+		}
 		scan.index++
 		scan.peek()
 		count++
@@ -227,9 +238,11 @@ func fieldPlace(order []formField, key []byte) (int, string) {
 
 // array reads an array, calling element with the index of each element, at its start.
 func (scan *formScan) array(element func(index int) bool) (count int, ok bool) {
-	if scan.peek() != '[' {
+	if scan.peek() != '[' || scan.depth >= maxJSONDepth {
 		return 0, scan.fail(scan.index)
 	}
+	scan.depth++
+	defer func() { scan.depth-- }()
 	scan.index++
 	for first := true; ; first = false {
 		more, ok := scan.next(first, ']')
@@ -281,11 +294,13 @@ func (scan *formScan) text() ([]byte, bool) {
 	}
 	start := scan.index
 	for index := start + 1; index < len(scan.data); index++ {
-		switch scan.data[index] {
-		case '"':
+		switch char := scan.data[index]; {
+		case char == '"':
 			scan.index = index + 1
 			return scan.data[start:scan.index], true
-		case '\\':
+		case char < ' ':
+			return nil, scan.fail(index)
+		case char == '\\':
 			width := scan.escape(index)
 			if width == 0 {
 				return nil, scan.fail(index)
@@ -307,6 +322,9 @@ func (scan *formScan) text() ([]byte, bool) {
 // JSON.stringify, `\b` and `\f` as `\u` and four digits, and no surrogate, which its strings never
 // have (push_string in yaml_emit/flow.rs at v13.0.0-alpha.0).
 func (scan *formScan) escape(index int) int {
+	if index+1 == len(scan.data) {
+		return 0
+	}
 	switch scan.data[index+1] {
 	case 'b', 'f':
 		if scan.pnpm {
@@ -344,8 +362,8 @@ func (scan *formScan) escape(index int) int {
 }
 
 // anyValue reads a value of any type in a form JSON.stringify writes: a string as text reads it, a
-// number as number reads it, a literal, an array, or an object with no key twice. The file was
-// checked for nesting past maxJSONDepth, which bounds the recursion.
+// number as number reads it, a literal, an array, or an object with no key twice. maxJSONDepth bounds
+// the recursion.
 func (scan *formScan) anyValue() bool {
 	switch scan.peek() {
 	case '"':
@@ -372,7 +390,7 @@ func (scan *formScan) number() bool {
 	start := scan.index
 	end := scan.scalarEnd()
 	scan.index = end
-	if !jsNumberForm(scan.data[start:end]) {
+	if text := scan.data[start:end]; !jsNumberForm(text) || scan.pnpm && !json.Valid(text) {
 		return scan.fail(start)
 	}
 	return true

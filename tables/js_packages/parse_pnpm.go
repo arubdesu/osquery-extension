@@ -357,13 +357,13 @@ func parsePnpm(data []byte) parseResult {
 	if start := pnpmNextStart(data); start >= 0 {
 		return parsePnpmNext(data, start)
 	}
-	return parsePnpmLayout(data, false)
+	return parsePnpmLayout(data, false, nil)
 }
 
 // parsePnpmInstalled reads the packages of pnpm's lock.yaml, which has pnpmNextVersion in the 9.0
 // layout.
 func parsePnpmInstalled(data []byte) parseResult {
-	return parsePnpmLayout(data, true)
+	return parsePnpmLayout(data, true, nil)
 }
 
 // parsePnpmLayout reads the packages of a lockfile pnpm writes in YAML, lockfileVersion 5, 6, 7 and
@@ -383,7 +383,10 @@ func parsePnpmInstalled(data []byte) parseResult {
 // version 5, are the project root, and any other importer is a workspace member. Only version 5
 // and 6 entries have a dev flag and a requiresBuild mark, so an indirect package in a version 9
 // lockfile has no dependency type, and no package in one has an install-script mark.
-func parsePnpmLayout(data []byte, next bool) parseResult {
+//
+// rest, when it is not nil, gives emit the lines after data, until emit returns false, for a
+// document that parsePnpmNext writes in this layout, so no text of it is kept.
+func parsePnpmLayout(data []byte, next bool, rest func(emit func(line string) bool)) parseResult {
 	// pnpm removes a byte order mark before it reads the file.
 	data = devclients.StripBOM(data)
 	// js-yaml refuses a NUL anywhere in the file, a comment included, and a control character
@@ -659,7 +662,8 @@ func parsePnpmLayout(data []byte, next bool) parseResult {
 	// (envOnlyDocument in yamlDocuments.ts at v11.29.0).
 	envOnly, rootImporter := false, false
 	// js-yaml takes `---#` as a marker only at the file's start, and a later `---` only before
-	// white space or the line's end (testDocumentSeparator).
+	// white space or the line's end (testDocumentSeparator). The lines of rest are of the document
+	// after the setup one, so they have no marker.
 	forEachLine(data, func(number int, line string) bool {
 		envOnly = envOnly || rootImporter && strings.HasPrefix(line, "    configDependencies:")
 		rootImporter = number > 1 && line == "  .:"
@@ -674,7 +678,20 @@ func parsePnpmLayout(data []byte, next bool) parseResult {
 	// blockKey is the indentation of the key whose block scalar is open, or -1, and blockText its
 	// content's indentation once known.
 	blockKey, blockText := -1, 0
-	forEachLine(data, func(number int, line string) bool {
+	eachLine := func(visit func(number int, line string) bool) {
+		number, reading := 0, true
+		forEachLine(data, func(at int, line string) bool {
+			number, reading = at, visit(at, line)
+			return reading
+		})
+		if reading && rest != nil {
+			rest(func(line string) bool {
+				number++
+				return visit(number, line)
+			})
+		}
+	}
+	eachLine(func(number int, line string) bool {
 		// A block scalar's content lines are text, a `#` in them included.
 		switch content, refused := yamlBlockContent(line, &blockKey, &blockText); {
 		case refused:

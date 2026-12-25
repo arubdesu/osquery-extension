@@ -104,6 +104,9 @@ type parseResult struct {
 	// KeyLimit is maxYarnClassicKeys when a Yarn Classic file has more descriptors than are kept as
 	// keys, so an entry a later one replaces can be listed, or 0.
 	KeyLimit int64
+	// TextLimit is maxPnpmNextText when it, and not a count, is what kept packages or declared
+	// names of a pnpm 13.0 lockfile from being read, with Truncated, or 0.
+	TextLimit int64
 	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set
 	// only with Malformed.
 	ErrorLine int

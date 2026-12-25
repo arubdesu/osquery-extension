@@ -151,8 +151,11 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	var findings []projectscan.Warning
 	if result.Truncated {
 		limit := int64(maxEntriesPerFile)
-		if result.RecordCapReached {
+		switch {
+		case result.RecordCapReached:
 			limit = maxRecordsPerFile
+		case result.TextLimit > 0:
+			limit = result.TextLimit
 		}
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
 	} else if result.KeyLimit > 0 {

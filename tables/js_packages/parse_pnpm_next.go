@@ -2,10 +2,10 @@ package js_packages
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/binary"
+	"hash/maphash"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 )
@@ -36,44 +36,64 @@ func pnpmNextStart(data []byte) int {
 	return start
 }
 
+// maxPnpmNextText bounds the text in the 9.0 layout that one document is read through, so that
+// reading a document at the size cap allocates no more than reading the other formats does. It
+// leaves each of the maxEntriesPerFile packages that can be listed more than 800 bytes, and a
+// registry package is counted as about 450.
+const maxPnpmNextText = 8 << 20
+
 // parsePnpmNext reads a pnpm-lock.yaml whose lockfile document, in the format of pnpmNextVersion,
 // starts at start. pnpm reads that format by restoring the 9.0 one from it (next_format_read.rs in
 // crates/lockfile at v13.0.0-alpha.0), and so does this: pnpmNext checks that the document has
-// only the forms pnpm writes and writes what a row needs of it in the 9.0 layout, and
-// parsePnpmLayout reads that after the setup document, with one set of caps for both. pnpm refuses
+// only the forms pnpm writes, and then gives parsePnpmLayout what a row needs of it, line by line
+// in the 9.0 layout, after the setup document and with one set of caps for both. pnpm refuses
 // a document that is not JSON once the comma after each last entry is removed (json_document.rs).
 func parsePnpmNext(data []byte, start int) parseResult {
-	document := data[start:]
-	_, emptyElement := jsoncForms(document)
-	stripped, terminated := devclients.StripJSONC(document)
-	if emptyElement || !terminated {
-		return parseResult{Malformed: true}
-	}
-	if result, refused := refusedJSON(stripped); refused {
-		if result.ErrorLine > 0 {
-			result.ErrorLine += lineAt(data, int64(start)) - 1
-		}
-		return result
-	}
-	next := pnpmNext{scan: newFormScan(document, false), projects: -1, limit: 2*len(document) + 1<<20,
-		keys: make(map[string]bool), injected: make(map[string]string), linked: make(map[string]string),
-		catalogs: make(map[string]string), patches: make(map[string]*pnpmNextPatches),
-		declared: make(map[pnpmNextDeclared]bool)}
+	document := slices.Clip(data[start:])
+	next := pnpmNext{scan: newFormScan(document, false), projects: -1, packages: -1, seed: maphash.MakeSeed(),
+		keys: make(map[uint64]bool), injected: make(map[uint64]pnpmNextSpan), linked: make(map[uint64]pnpmNextSpan),
+		catalogs: make(map[uint64]pnpmNextCatalogEntry), patches: make(map[uint64]pnpmNextPatches),
+		exact: make(map[uint64]pnpmNextSpan), declared: make(map[uint64]bool)}
 	next.scan.pnpm = true
-	if at := next.read(); at >= 0 {
-		return parseResult{FormUnmodeled: true, ErrorLine: lineAt(data, int64(start+at))}
+	next.read()
+	// The scan finds a difference in every document that is not JSON, and only then is a copy made
+	// to tell which one is not.
+	if next.scan.at >= 0 {
+		if result, refused := pnpmNextRefused(document); refused {
+			if result.ErrorLine > 0 {
+				result.ErrorLine += lineAt(data, int64(start)) - 1
+			}
+			return result
+		}
+		return parseResult{FormUnmodeled: true, ErrorLine: lineAt(data, int64(start+next.scan.at))}
 	}
-	text := slices.Concat(data[:start], []byte("lockfileVersion: '"+pnpmNextVersion+"'\n"),
-		next.importers.Bytes(), next.packages.Bytes(), next.snapshots.Bytes())
-	result := parsePnpmLayout(text, true)
-	if next.truncated && !result.FormUnmodeled && !result.Malformed && !result.Unsupported {
-		result.Truncated, result.RecordCapReached = true, true
+	result := parsePnpmLayout(data[:start], true, next.write)
+	if next.scan.at >= 0 {
+		return parseResult{FormUnmodeled: true, ErrorLine: lineAt(data, int64(start+next.scan.at))}
+	}
+	if (next.truncated || next.full) && !result.FormUnmodeled && !result.Malformed && !result.Unsupported {
+		result.Truncated = true
+		if next.truncated {
+			result.RecordCapReached = true
+		} else {
+			result.TextLimit = maxPnpmNextText
+		}
 	}
 	// A line past the setup document is not one of the file's.
 	if result.ErrorLine >= lineAt(data, int64(start)) {
 		result.ErrorLine = 0
 	}
 	return result
+}
+
+// pnpmNextRefused is refusedJSON for a document with a comma after each last entry.
+func pnpmNextRefused(document []byte) (parseResult, bool) {
+	_, emptyElement := jsoncForms(document)
+	stripped, terminated := devclients.StripJSONC(document)
+	if emptyElement || !terminated {
+		return parseResult{Malformed: true}, true
+	}
+	return refusedJSON(stripped)
 }
 
 // pnpmNext reads the lockfile document of pnpmNextVersion and writes its projects and packages in
@@ -97,51 +117,71 @@ func parsePnpmNext(data []byte, start int) parseResult {
 // The graph below the projects, a package's `dependencies`, `optionalDependencies`,
 // `peerDependencies` and `snapshots`, names no row and gives none a value, so it is checked only for
 // the JSON pnpm writes.
+//
+// Every string is a slice of the document, without its quotes and as the document spells it.
+// pnpm's writer has one spelling for each string, which formScan checks, so two strings are equal
+// when their spellings are, and in quotes a spelling is the same string in YAML. The maps are keyed
+// by the hash of a string, and have at most maxRecordsPerFile entries, so an entry costs the same
+// whatever the string's length.
 type pnpmNext struct {
 	scan *formScan
-	// projects is the offset of the value of `projects`, or -1.
-	projects int
-	// keys are the package keys, at most maxRecordsPerFile, past which partial is set. Past the
-	// same number no package is written, as parsePnpmLayout keeps none.
-	keys    map[string]bool
+	seed maphash.Seed
+	// projects and packages are the offsets of the values of those keys, or -1.
+	projects, packages int
+	// keys are the package keys. partial is set at one past maxRecordsPerFile, which is checked and
+	// not kept, because parsePnpmLayout keeps no more packages either.
+	keys    map[uint64]bool
 	partial bool
-	entries int
 	// injected is the path of the one `name@file:<path>` key of each package name, and linked the
 	// path of the one project that records each name, empty for a name two have.
-	injected, linked map[string]string
-	// catalogs are the references catalog entries give, by catalog and name, and patches the
-	// patched packages by name.
-	catalogs map[string]string
-	patches  map[string]*pnpmNextPatches
-	// declared are the declarations read for writing, so one that many projects have is resolved and
-	// written once.
-	declared map[pnpmNextDeclared]bool
-	// truncated is set when a declaration past maxPnpmNextDeclared is not written.
-	truncated bool
-	// importers, packages and snapshots are the sections written, at most limit bytes in all,
-	// which a file reaches only when many dependencies share one long version.
-	importers, packages, snapshots bytes.Buffer
-	limit                          int
+	injected, linked map[uint64]pnpmNextSpan
+	// catalogs are the catalog entries by catalog and name, patches the patched packages by name,
+	// and exact the hash of each patch for an exact version, by name and version.
+	catalogs map[uint64]pnpmNextCatalogEntry
+	patches  map[uint64]pnpmNextPatches
+	exact    map[uint64]pnpmNextSpan
+	// declared are the declarations written, by the key of the package each names, the group it is in
+	// and whether the root project makes it, which are all a row takes from one, so a package that
+	// many projects or aliases have is written once for each. A `link:` names no package, and one is
+	// written for them all, as a file that declares anything has a relationship for every row.
+	declared map[uint64]bool
+	// emit takes a line in the 9.0 layout and reports whether to go on, line is the one being
+	// built, and written counts the bytes of the lines so far.
+	emit    func(line string) bool
+	line    []byte
+	written int
+	// entries counts the packages written.
+	entries int
+	// truncated is set when a declaration or a package past the record cap is not written, and
+	// full when one past maxPnpmNextText is not. closed is set at the first such package.
+	truncated, full, closed bool
+	// joined is the memory a reference of two strings is built in.
+	joined []byte
 }
 
-// pnpmNextDeclared is a declaration: its alias, its specifier and any version as written, which give
-// the package it names whichever project makes it, the group it is in, and whether the root project
-// makes it.
-type pnpmNextDeclared struct {
-	alias, specifier, version, group string
-	root                             bool
+// pnpmNextCatalogEntry is the version a catalog's entry gives, and the name before it when the
+// entry's specifier is an `npm:` alias.
+type pnpmNextCatalogEntry struct{ name, version pnpmNextSpan }
+
+// pnpmNextSpan is where a string is in the document, in a third of the memory of a slice.
+type pnpmNextSpan struct{ start, end uint32 }
+
+// span returns the span of a slice of the document, whose capacity ends where the document does.
+func (next *pnpmNext) span(text []byte) pnpmNextSpan {
+	start := len(next.scan.data) - cap(text)
+	return pnpmNextSpan{uint32(start), uint32(start + len(text))}
 }
+
+func (next *pnpmNext) text(span pnpmNextSpan) []byte { return next.scan.data[span.start:span.end] }
 
 // maxPnpmNextDeclared is how many declarations are written, past which the result is truncated.
 const maxPnpmNextDeclared = maxRecordsPerFile
 
-// pnpmNextPatches are the patches of one package name: the hash for each exact version, the hash
-// for every version, and whether one is for a range.
+// pnpmNextPatches are the patches of one package name that are not for an exact version: the hash
+// for every version, whether that is by the name alone, and whether one is for a range.
 type pnpmNextPatches struct {
-	exact  map[string]string
-	all    string
-	bare   bool
-	ranged bool
+	all          pnpmNextSpan
+	bare, ranged bool
 }
 
 // The places of the top-level keys in pnpmNextTopFields.
@@ -174,9 +214,8 @@ var (
 	pnpmNextTargetFields  = pnpmNextFields("cpu", "libc", "os")
 )
 
-// read returns the offset of the first form pnpm does not write, or -1. The projects are read
-// twice, for the names they record and, once every package is read, for their dependencies.
-func (next *pnpmNext) read() int {
+// read checks the document and keeps what its references are resolved with.
+func (next *pnpmNext) read() {
 	scan := next.scan
 	_, ok := scan.fields(pnpmNextTopFields, func(place int, _ string, _ int) bool {
 		switch place {
@@ -189,88 +228,145 @@ func (next *pnpmNext) read() int {
 			next.projects = scan.index
 			return next.readProjects(false)
 		case pnpmNextPackages:
-			return next.readPackages()
+			next.packages = scan.index
+			_, ok := scan.object(true, true, func(key []byte, at int) bool {
+				if len(next.keys) >= maxRecordsPerFile {
+					next.partial, next.truncated = true, true
+				}
+				return next.checkPackage(key, at)
+			})
+			return ok
 		}
 		return scan.textMap(false)
 	})
-	if ok && scan.peek() != 0 {
+	if ok && (scan.peek() != 0 || scan.index < len(scan.data)) {
 		scan.fail(scan.index)
 	}
-	if scan.at < 0 && next.projects >= 0 {
-		scan.index = next.projects
-		next.readProjects(true)
-	}
-	return scan.at
 }
 
-// string reads a string and decodes it.
-func (next *pnpmNext) string() (string, bool) {
+// write gives emit the lines of the document in the 9.0 layout, until emit returns false or a
+// dependency names no package of the document, which the scan then has the offset of.
+func (next *pnpmNext) write(emit func(line string) bool) {
+	next.emit = emit
+	next.add("lockfileVersion: '", pnpmNextVersion, "'")
+	if !next.end() {
+		return
+	}
+	if next.projects >= 0 {
+		next.scan.index = next.projects
+		if !next.readProjects(true) {
+			return
+		}
+	}
+	if next.packages < 0 {
+		return
+	}
+	// The packages are read again for each of their two sections, the second for as many of them
+	// as the first has.
+	if next.eachPackage("packages:", maxRecordsPerFile, next.writePackage) {
+		written := next.entries
+		next.entries, next.closed = 0, false
+		next.eachPackage("snapshots:", written, next.writeSnapshot)
+	}
+}
+
+// add appends parts of a line, and quoted a string of the document in quotes.
+func (next *pnpmNext) add(parts ...string) {
+	for _, part := range parts {
+		next.line = append(next.line, part...)
+	}
+}
+
+func (next *pnpmNext) quoted(parts ...[]byte) {
+	next.line = append(next.line, '"')
+	for _, part := range parts {
+		next.line = append(next.line, part...)
+	}
+	next.line = append(next.line, '"')
+}
+
+// end gives emit the line built, and reports whether to go on. A character js-yaml refuses is a
+// form not read, as in the other layouts.
+func (next *pnpmNext) end() bool {
+	if yamlUnprintableLine(next.line) > 0 {
+		return next.scan.fail(next.scan.index)
+	}
+	line := string(next.line)
+	next.line = next.line[:0]
+	return next.emit(line)
+}
+
+// room takes size bytes of the text's bound, and reports false when that is more than limit in
+// all. The declarations have half of maxPnpmNextText, so they leave room for the packages.
+func (next *pnpmNext) room(size, limit int) bool {
+	if next.written+size > limit {
+		next.full = true
+		return false
+	}
+	next.written += size
+	return true
+}
+
+// unquoted returns a string formScan.text returned without its quotes.
+func unquoted(raw []byte) []byte { return raw[1 : len(raw)-1] }
+
+// string reads a string and returns it without its quotes.
+func (next *pnpmNext) string() ([]byte, bool) {
 	raw, ok := next.scan.text()
 	if !ok {
-		return "", false
+		return nil, false
 	}
-	return pnpmNextText(raw), true
-}
-
-// pnpmNextText decodes a string formScan.text returned.
-func pnpmNextText(raw []byte) string {
-	if bytes.IndexByte(raw, '\\') < 0 {
-		return string(raw[1 : len(raw)-1])
-	}
-	var text string
-	_ = json.Unmarshal(raw, &text)
-	return text
+	return unquoted(raw), true
 }
 
 // flag reads `true` or `false`.
 func (next *pnpmNext) flag() bool { return next.scan.oneOf("true", "false") }
 
-// write adds the parts to section, and reports false past limit.
-func (next *pnpmNext) write(section *bytes.Buffer, parts ...string) bool {
+// hash returns the hash of the parts joined.
+func (next *pnpmNext) hash(parts ...[]byte) uint64 {
+	var hasher maphash.Hash
+	hasher.SetSeed(next.seed)
 	for _, part := range parts {
-		if next.importers.Len()+next.packages.Len()+next.snapshots.Len()+len(part) > next.limit {
-			return next.scan.fail(next.scan.index)
-		}
-		section.WriteString(part)
+		_, _ = hasher.Write(part)
 	}
-	return true
+	return hasher.Sum64()
 }
 
-// pnpmNextQuoted writes text as a double-quoted YAML scalar, which a JSON string is.
-func pnpmNextQuoted(text string) string {
-	if !strings.ContainsFunc(text, func(char rune) bool { return char < ' ' || char == '"' || char == '\\' }) {
-		return `"` + text + `"`
-	}
-	quoted, _ := json.Marshal(text)
-	return string(quoted)
-}
+var pnpmNextAt = []byte("@")
 
 // pnpmNextSplit returns the name and the rest of a `name@rest` text, split at the first `@` after a
 // scope's (version_separator_index in crates/deps-path at v13.0.0-alpha.0), and reports whether it
 // has both.
-func pnpmNextSplit(text string) (name, rest string, found bool) {
-	if text == "" {
-		return "", "", false
+func pnpmNextSplit(text []byte) (name, rest []byte, found bool) {
+	if len(text) == 0 {
+		return nil, nil, false
 	}
-	at := strings.IndexByte(text[1:], '@')
+	at := bytes.IndexByte(text[1:], '@')
 	if at < 0 || at+2 == len(text) {
-		return text, "", false
+		return text, nil, false
 	}
 	return text[:at+1], text[at+2:], true
 }
 
-// pnpmNextRuntime writes the `tool:` pnpm 12.30 spells a runtime's version with as `runtime:`, the
+// pnpmNextRuntime splits a version or a `name@version` around the scheme of its version, for one
+// with the `tool:` pnpm 12.30 spells a runtime's version with. The scheme is then `runtime:`, the
 // spelling pnpm reads it as and writes in a 9.0 file (runtime_spelled in next_format_importer.rs at
-// v12.30.1).
-func pnpmNextRuntime(reference string) string {
-	if version, found := strings.CutPrefix(reference, "tool:"); found {
-		return "runtime:" + version
+// v12.30.1). Any other text is rest.
+func pnpmNextRuntime(text []byte) (lead, scheme, rest []byte) {
+	if _, version, found := pnpmNextSplit(text); found && !bytes.HasPrefix(text, pnpmNextTool) {
+		if bytes.HasPrefix(version, pnpmNextTool) {
+			return text[:len(text)-len(version)], pnpmNextRuntimeScheme, version[len(pnpmNextTool):]
+		}
+	} else if version, found := bytes.CutPrefix(text, pnpmNextTool); found {
+		return nil, pnpmNextRuntimeScheme, version
 	}
-	if name, version, found := pnpmNextSplit(reference); found && strings.HasPrefix(version, "tool:") {
-		return name + "@runtime:" + strings.TrimPrefix(version, "tool:")
-	}
-	return reference
+	return nil, nil, text
 }
+
+var (
+	pnpmNextTool          = []byte("tool:")
+	pnpmNextRuntimeScheme = []byte("runtime:")
+)
 
 func (next *pnpmNext) settings() bool {
 	scan := next.scan
@@ -278,8 +374,10 @@ func (next *pnpmNext) settings() bool {
 		switch string(key) {
 		case `"catalogs"`:
 			_, ok := scan.object(true, true, func(catalog []byte, _ int) bool {
+				// A catalog's name is hashed once, however many entries it has.
+				hash := next.hash(unquoted(catalog))
 				_, ok := scan.object(true, true, func(name []byte, at int) bool {
-					return next.catalogEntry(pnpmNextText(catalog)+"\x00"+pnpmNextText(name), at)
+					return next.catalogEntry(next.catalogKey(hash, unquoted(name)), at)
 				})
 				return ok
 			})
@@ -287,7 +385,7 @@ func (next *pnpmNext) settings() bool {
 		case `"patchedDependencies"`:
 			_, ok := scan.object(true, true, func(selector []byte, at int) bool {
 				hash, ok := next.string()
-				return ok && (next.patch(pnpmNextText(selector), hash) || scan.fail(at))
+				return ok && (next.patch(unquoted(selector), hash) || scan.fail(at))
 			})
 			return ok
 		}
@@ -296,19 +394,26 @@ func (next *pnpmNext) settings() bool {
 	return ok
 }
 
+// catalogKey returns the hash of an entry's name in the catalog whose name has the hash catalog.
+func (next *pnpmNext) catalogKey(catalog uint64, name []byte) uint64 {
+	var prefix [8]byte
+	binary.LittleEndian.PutUint64(prefix[:], catalog)
+	return next.hash(prefix[:], name)
+}
+
 // catalogEntry reads a catalog's entry and keeps the reference a `catalog:` specifier gives: the
 // version, after the name when the entry's specifier is an `npm:` alias (implied_version.rs). The
 // entry's version is the one its specifier gives when it is a string.
-func (next *pnpmNext) catalogEntry(key string, at int) bool {
+func (next *pnpmNext) catalogEntry(key uint64, at int) bool {
 	scan := next.scan
-	var specifier, version string
+	var specifier, version []byte
 	if scan.peek() == '"' {
 		text, ok := next.string()
 		if !ok {
 			return false
 		}
 		specifier, version = text, text
-		if target, alias := strings.CutPrefix(text, "npm:"); alias {
+		if target, alias := bytes.CutPrefix(text, pnpmNextNPM); alias {
 			if _, version, ok = pnpmNextSplit(target); !ok {
 				return scan.fail(at)
 			}
@@ -326,154 +431,199 @@ func (next *pnpmNext) catalogEntry(key string, at int) bool {
 			return scan.fail(at)
 		}
 	}
-	if target, alias := strings.CutPrefix(specifier, "npm:"); alias {
+	entry := pnpmNextCatalogEntry{version: next.span(version)}
+	if target, alias := bytes.CutPrefix(specifier, pnpmNextNPM); alias {
 		name, _, _ := pnpmNextSplit(target)
-		version = name + "@" + version
+		entry.name = next.span(name)
 	}
 	if len(next.catalogs) >= maxRecordsPerFile {
 		return scan.fail(at)
 	}
-	next.catalogs[key] = version
+	next.catalogs[key] = entry
 	return true
 }
+
+var pnpmNextNPM = []byte("npm:")
 
 // patch keeps a patch's hash by the selector it is for: `name@version`, `name@range`, or `name`,
 // which `name@*` is too and which wins over it (group_patched_dependencies in crates/patching-config
 // at v13.0.0-alpha.0).
-func (next *pnpmNext) patch(selector, hash string) bool {
+func (next *pnpmNext) patch(selector, hash []byte) bool {
 	name, version, versioned := pnpmNextSplit(selector)
-	patches := next.patches[name]
-	if patches == nil {
-		if len(next.patches) >= maxRecordsPerFile {
-			return false
-		}
-		patches = &pnpmNextPatches{exact: make(map[string]string)}
-		next.patches[name] = patches
+	if len(next.patches)+len(next.exact) >= maxRecordsPerFile {
+		return false
 	}
+	if versioned && versionRe.Match(version) {
+		next.exact[next.hash(name, pnpmNextAt, version)] = next.span(hash)
+		return true
+	}
+	key := next.hash(name)
+	patches := next.patches[key]
 	switch {
 	case !versioned:
-		patches.all, patches.bare = hash, true
-	case versionRe.MatchString(version):
-		patches.exact[version] = hash
-	case strings.TrimSpace(version) != "*":
+		patches.all, patches.bare = next.span(hash), true
+	case string(bytes.TrimSpace(version)) != "*":
 		patches.ranged = true
 	case !patches.bare:
-		patches.all = hash
+		patches.all = next.span(hash)
 	}
+	next.patches[key] = patches
 	return true
 }
 
-// readProjects reads `projects`: the names they record, or, when write is set, their dependencies.
+// readProjects reads `projects`: the names they record, or, when write is set, their dependencies,
+// which it writes. A project that adds no declaration is left out, and so is `importers:` when none
+// adds one.
 func (next *pnpmNext) readProjects(write bool) bool {
 	scan := next.scan
-	if write && !next.write(&next.importers, "\nimporters:\n") {
-		return false
-	}
-	_, ok := scan.object(true, true, func(key []byte, _ int) bool {
-		path := pnpmNextText(key)
-		start, empty := next.importers.Len(), true
-		if write && !next.write(&next.importers, "\n  ", pnpmNextQuoted(path), ":") {
-			return false
-		}
-		_, ok := scan.fields(pnpmNextProjectFields, func(_ int, name string, _ int) bool {
+	opened := false
+	_, ok := scan.object(true, true, func(key []byte, at int) bool {
+		path := unquoted(key)
+		root, projectOpened := string(path) == ".", false
+		_, ok := scan.fields(pnpmNextProjectFields, func(group int, name string, _ int) bool {
 			switch name {
 			case "name":
 				recorded, ok := next.string()
-				if ok && !write {
-					next.link(recorded, path)
-				}
-				return ok
+				return ok && (write || next.link(recorded, path) || scan.fail(at))
 			case "linkDirectory":
 				return next.flag()
 			case "publishDirectory":
 				_, ok := scan.text()
 				return ok
 			}
-			before := next.importers.Len()
-			group := "\n    " + name + ":"
+			groupOpened := false
 			_, ok := scan.object(true, true, func(alias []byte, at int) bool {
-				declared, ok := next.dependency()
+				specifier, version, ok := next.dependency()
 				if !ok {
 					return scan.fail(at)
 				}
 				if !write {
 					return true
 				}
-				declared.alias, declared.group, declared.root = pnpmNextText(alias), name, path == "."
-				if next.declared[declared] {
-					return true
-				}
-				reference, ok := next.resolve(declared)
+				reference, declare, ok := next.declare(unquoted(alias), specifier, version, group, root)
 				if !ok {
 					return scan.fail(at)
 				}
-				if len(next.declared) >= maxPnpmNextDeclared {
-					next.truncated = true
+				size := len(alias) + len(reference) + len("      :\n        version: \"\"\n")
+				if !projectOpened {
+					size += len(path) + len("importers:\n  \"\":\n")
+				}
+				if !declare || !next.room(size+len("    :\n")+len(name), maxPnpmNextText/2) {
 					return true
 				}
-				next.declared[declared] = true
-				heading := ""
-				if next.importers.Len() == before {
-					heading = group
+				if !opened {
+					next.add("importers:")
+					if opened = true; !next.end() {
+						return false
+					}
 				}
-				empty = false
-				return next.write(&next.importers, heading, "\n      ", pnpmNextQuoted(declared.alias),
-					":\n        version: ", pnpmNextQuoted(reference))
+				if !projectOpened {
+					next.add("  ")
+					next.quoted(path)
+					next.add(":")
+					if projectOpened = true; !next.end() {
+						return false
+					}
+				}
+				if !groupOpened {
+					next.add("    ", name, ":")
+					if groupOpened = true; !next.end() {
+						return false
+					}
+				}
+				next.add("      ")
+				next.quoted(unquoted(alias))
+				next.add(":")
+				if !next.end() {
+					return false
+				}
+				next.add("        version: ")
+				next.quoted(reference)
+				return next.end()
 			})
 			return ok
 		})
-		if !ok || !write {
-			return ok
-		}
-		// A project that adds no declaration is left out.
-		if empty {
-			next.importers.Truncate(start)
-			return true
-		}
-		return next.write(&next.importers, "\n")
+		return ok
 	})
-	if write && next.importers.Len() == len("\nimporters:\n") {
-		next.importers.Reset()
-	}
 	return ok
 }
 
-// link keeps the path of the project that records name, or none when two do, which pnpm links
-// neither of (one_to_one in next_format_linked.rs).
-func (next *pnpmNext) link(name, path string) {
-	if _, taken := next.linked[name]; taken {
-		path = ""
+// declare returns the reference of a declaration, and whether it is to be written: one that no
+// project before it made, within the declarations' cap. ok is false for one that names no package.
+func (next *pnpmNext) declare(alias, specifier, version []byte, group int, root bool) (reference []byte,
+	first, ok bool) {
+	// A name longer than a package's is not modeled, as in the other layouts.
+	if len(alias) > maxNameLen {
+		return nil, false, false
 	}
-	next.linked[name] = path
+	reference, key, ok := next.resolve(alias, specifier, version)
+	if !ok {
+		// A package past the record cap is not one of keys, or of the injected ones.
+		return nil, false, next.partial
+	}
+	hash := next.declaration(key, group, root)
+	if next.declared[hash] {
+		return nil, false, true
+	}
+	if len(next.declared) >= maxPnpmNextDeclared {
+		next.truncated = true
+		return nil, false, true
+	}
+	next.declared[hash] = true
+	return reference, true, true
 }
 
-// pnpmNextKey returns the package key a reference from alias names: the reference itself for one
-// that starts with a package's name, and `alias@reference` otherwise (looks_like_alias and
-// resolved_key in resolved_dependency.rs).
-func pnpmNextKey(alias, reference string) string {
-	at, colon := strings.IndexByte(reference, '@'), strings.IndexByte(reference, ':')
-	if at == 0 || at > 0 && (colon < 0 || at < colon) {
-		return reference
+// declaration returns the hash of a declaration of the package whose key has the hash key.
+func (next *pnpmNext) declaration(key uint64, group int, root bool) uint64 {
+	var parts [10]byte
+	binary.LittleEndian.PutUint64(parts[:], key)
+	parts[8] = byte(group)
+	if root {
+		parts[9] = 1
 	}
-	return alias + "@" + reference
+	return next.hash(parts[:])
+}
+
+// link keeps the path of the project that records name, or none when two do, which pnpm links
+// neither of (one_to_one in next_format_linked.rs). It reports false past maxRecordsPerFile names.
+func (next *pnpmNext) link(name, path []byte) bool {
+	hash := next.hash(name)
+	if _, taken := next.linked[hash]; taken {
+		path = nil
+	} else if len(next.linked) >= maxRecordsPerFile {
+		return false
+	}
+	next.linked[hash] = next.span(path)
+	return true
+}
+
+// named returns the hash of the package key a reference from alias names: the reference itself for
+// one that starts with a package's name, and `alias@reference` otherwise (looks_like_alias and
+// resolved_key in resolved_dependency.rs).
+func (next *pnpmNext) named(alias, reference []byte) uint64 {
+	at, colon := bytes.IndexByte(reference, '@'), bytes.IndexByte(reference, ':')
+	if at == 0 || at > 0 && (colon < 0 || at < colon) {
+		return next.hash(reference)
+	}
+	return next.hash(alias, pnpmNextAt, reference)
 }
 
 // dependency reads the specifier and the version a project's dependency records.
-func (next *pnpmNext) dependency() (declared pnpmNextDeclared, ok bool) {
+func (next *pnpmNext) dependency() (specifier, version []byte, ok bool) {
 	scan := next.scan
 	if scan.peek() == '"' {
-		declared.specifier, ok = next.string()
-		return declared, ok
+		specifier, ok = next.string()
+		return specifier, nil, ok
 	}
 	specified := false
 	_, ok = scan.fields(pnpmNextDependencyFields, func(_ int, name string, at int) (ok bool) {
 		switch name {
 		case "specifier":
-			declared.specifier, ok = next.string()
+			specifier, ok = next.string()
 			specified = true
 		case "version":
-			declared.version, ok = next.string()
-			ok = ok && (declared.version != "" || scan.fail(at))
+			version, ok = next.string()
+			ok = ok && (len(version) > 0 || scan.fail(at))
 		case "with":
 			ok = scan.peek() == '{' && scan.anyValue() || scan.fail(scan.index)
 		default:
@@ -481,7 +631,7 @@ func (next *pnpmNext) dependency() (declared pnpmNextDeclared, ok bool) {
 		}
 		return ok
 	})
-	return declared, ok && specified
+	return specifier, version, ok && specified
 }
 
 // maxPnpmNextReference bounds the version a specifier gives, which many dependencies can share, so
@@ -489,104 +639,151 @@ func (next *pnpmNext) dependency() (declared pnpmNextDeclared, ok bool) {
 const maxPnpmNextReference = 4096
 
 // resolve returns the version pnpm records for a dependency in a 9.0 file, without its peer and
-// patch groups, and reports whether it names a package of the file or is a `link:`.
-func (next *pnpmNext) resolve(declared pnpmNextDeclared) (string, bool) {
-	version := declared.version
-	if version == "" {
+// patch groups, and the hash of the package key it names, 0 for a `link:`, and reports whether the
+// file has that package. The version is valid until the next call.
+func (next *pnpmNext) resolve(alias, specifier, version []byte) (reference []byte, key uint64, ok bool) {
+	parts := [3][]byte{version}
+	if len(version) == 0 {
 		var found bool
-		if version, found = next.implied(declared.alias, declared.specifier); !found || len(version) > maxPnpmNextReference {
-			return "", false
+		if parts, found = next.implied(alias, specifier); !found ||
+			len(parts[0])+len(parts[1])+len(parts[2]) > maxPnpmNextReference {
+			return nil, 0, false
 		}
 	}
-	version = pnpmNextRuntime(version)
-	return version, strings.HasPrefix(version, "link:") || next.partial || next.keys[pnpmNextKey(declared.alias, version)]
+	reference = parts[0]
+	if len(parts[1]) > 0 {
+		reference = next.join(parts[0], parts[1], parts[2])
+	}
+	if lead, scheme, rest := pnpmNextRuntime(reference); scheme != nil {
+		reference = slices.Concat(lead, scheme, rest)
+	}
+	if bytes.HasPrefix(reference, []byte("link:")) {
+		return reference, 0, true
+	}
+	key = next.named(alias, reference)
+	return reference, key, next.keys[key]
 }
 
-// implied returns the version a specifier gives, as implied_version.rs derives it: for `workspace:`
-// the path of the injected package or the linked project of the name it has, for `catalog:` the
-// catalog entry's, and otherwise the specifier without `npm:`.
-func (next *pnpmNext) implied(alias, specifier string) (string, bool) {
-	if target, found := strings.CutPrefix(specifier, "workspace:"); found {
+// join returns the parts joined, in memory the next call uses again.
+func (next *pnpmNext) join(parts ...[]byte) []byte {
+	next.joined = next.joined[:0]
+	for _, part := range parts {
+		next.joined = append(next.joined, part...)
+	}
+	return next.joined
+}
+
+// implied returns the parts of the version a specifier gives, as implied_version.rs derives it: for
+// `workspace:` the path of the injected package or the linked project of the name it has, for
+// `catalog:` the catalog entry's, and otherwise the specifier without `npm:`.
+func (next *pnpmNext) implied(alias, specifier []byte) (parts [3][]byte, found bool) {
+	if target, found := bytes.CutPrefix(specifier, []byte("workspace:")); found {
 		name, _, named := pnpmNextSplit(target)
 		if !named {
 			name = alias
 		}
-		injected, linked := next.injected[name], next.linked[name]
+		hash := next.hash(name)
+		injected, linked := next.text(next.injected[hash]), next.text(next.linked[hash])
 		switch {
-		case (injected == "") == (linked == ""):
-			return "", false
-		case linked != "":
-			return "link:" + linked, true
-		case name != alias:
-			return name + "@file:" + injected, true
+		case (len(injected) == 0) == (len(linked) == 0):
+			return parts, false
+		case len(linked) > 0:
+			return [3][]byte{[]byte("link:"), linked}, true
+		case !bytes.Equal(name, alias):
+			return [3][]byte{name, []byte("@file:"), injected}, true
 		}
-		return "file:" + injected, true
+		return [3][]byte{[]byte("file:"), injected}, true
 	}
-	if catalog, found := strings.CutPrefix(specifier, "catalog:"); found {
-		if catalog == "" {
-			catalog = "default"
+	if catalog, found := bytes.CutPrefix(specifier, []byte("catalog:")); found {
+		if len(catalog) == 0 {
+			catalog = []byte("default")
 		}
-		version, found := next.catalogs[catalog+"\x00"+alias]
-		return version, found
+		entry, found := next.catalogs[next.catalogKey(next.hash(catalog), alias)]
+		if name := next.text(entry.name); len(name) > 0 {
+			return [3][]byte{name, pnpmNextAt, next.text(entry.version)}, found
+		}
+		return [3][]byte{next.text(entry.version)}, found
 	}
-	return strings.TrimPrefix(specifier, "npm:"), true
+	return [3][]byte{bytes.TrimPrefix(specifier, pnpmNextNPM)}, true
 }
 
-func (next *pnpmNext) readPackages() bool {
-	if !next.write(&next.packages, "\npackages:\n") || !next.write(&next.snapshots, "\nsnapshots:\n") {
-		return false
-	}
-	count, ok := next.scan.object(true, true, func(key []byte, at int) bool {
-		// A key with no `tool:` is written as the file has it.
-		written := string(key)
-		text := written[1 : len(written)-1]
-		if strings.IndexByte(text, '\\') >= 0 {
-			text = pnpmNextText(key)
+// pnpmNextEntry is a package: its key around the scheme of its version, as pnpmNextRuntime splits
+// it, its name, its resolution, and its integrity and version as written, with their quotes.
+type pnpmNextEntry struct {
+	lead, scheme, rest, name []byte
+	resolution               pnpmNextResolution
+	integrity, recorded      []byte
+}
+
+// eachPackage writes a section's key and gives visit each package, until it has written limit or
+// is closed. It reports false when emit stopped.
+func (next *pnpmNext) eachPackage(section string, limit int, visit func(entry pnpmNextEntry) bool) bool {
+	next.scan.index = next.packages
+	opened, done := false, false
+	_, ok := next.scan.object(true, true, func(key []byte, at int) bool {
+		if done = next.closed || next.entries >= limit; done {
+			return false
 		}
-		if runtime := pnpmNextRuntime(text); runtime != text {
-			written, text = pnpmNextQuoted(runtime), runtime
+		entry, ok := next.readPackage(key, at)
+		if !ok {
+			return false
 		}
-		return next.readPackage(text, written, at)
+		if !opened {
+			opened = true
+			next.add(section)
+			if !next.end() {
+				return false
+			}
+		}
+		return visit(entry)
 	})
-	if count == 0 {
-		next.packages.Reset()
-		next.snapshots.Reset()
-	}
-	return ok
+	return ok || done
 }
 
-// readPackage reads the entry of a package key, quoted in the 9.0 layout, and writes its resolution and version, and one
-// snapshot, with the package's patch, in the 9.0 layout.
-func (next *pnpmNext) readPackage(key, quoted string, at int) bool {
+// checkPackage reads the entry of a package key, and keeps what the dependencies that name it are
+// resolved with, unless the record cap is reached.
+func (next *pnpmNext) checkPackage(key []byte, at int) bool {
+	if pnpmNextGrouped(unquoted(key)) {
+		return next.scan.fail(at)
+	}
+	entry, ok := next.readPackage(key, at)
+	if !ok || next.partial {
+		return ok
+	}
+	next.keys[next.hash(entry.lead, entry.scheme, entry.rest)] = true
+	_, version, _ := pnpmNextSplit(unquoted(key))
+	if directory, local := bytes.CutPrefix(version, pnpmNextFile); local {
+		hash := next.hash(entry.name)
+		if _, seen := next.injected[hash]; seen {
+			directory = nil
+		}
+		next.injected[hash] = next.span(directory)
+	}
+	return true
+}
+
+var pnpmNextFile = []byte("file:")
+
+// readPackage reads the entry of a package key.
+func (next *pnpmNext) readPackage(key []byte, at int) (entry pnpmNextEntry, ok bool) {
 	scan := next.scan
-	name, version, found := pnpmNextSplit(key)
-	if !found || pnpmWithoutSuffix(key) != key {
-		return scan.fail(at)
+	name, version, found := pnpmNextSplit(unquoted(key))
+	if !found {
+		return entry, scan.fail(at)
 	}
-	directory, local := strings.CutPrefix(version, "file:")
-	if _, seen := next.injected[name]; local && seen {
-		directory = ""
-	}
-	if local {
-		next.injected[name] = directory
-	}
-	if len(next.keys) < maxRecordsPerFile {
-		next.keys[key] = true
-	} else {
-		next.partial = true
-	}
-	var resolution pnpmNextResolution
+	entry.lead, entry.scheme, entry.rest = pnpmNextRuntime(unquoted(key))
+	entry.name = name
+	directory, local := bytes.CutPrefix(version, pnpmNextFile)
 	resolved := false
-	var integrity, recorded []byte
-	_, ok := scan.fields(pnpmNextPackageFields, func(_ int, field string, _ int) (ok bool) {
+	_, ok = scan.fields(pnpmNextPackageFields, func(_ int, field string, _ int) (ok bool) {
 		switch field {
 		case "resolution":
-			resolution, ok = next.resolution()
+			entry.resolution, ok = next.resolution()
 			resolved = true
 		case "integrity":
-			integrity, ok = scan.text()
+			entry.integrity, ok = scan.text()
 		case "version":
-			recorded, ok = scan.text()
+			entry.recorded, ok = scan.text()
 		case "engines":
 			ok = scan.textMap(false)
 		case "cpu", "os", "unboundPeerDependencies":
@@ -618,69 +815,147 @@ func (next *pnpmNext) readPackage(key, quoted string, at int) bool {
 		return ok
 	})
 	if !ok {
-		return false
+		return entry, false
 	}
 	if !resolved {
 		// An entry with no resolution is a crate's or a registry package's, by its integrity, or
 		// the directory its key names (join_implied in next_format_package_resolution.rs).
-		switch crate := strings.HasPrefix(version, "crate:"); {
-		case local == (integrity != nil):
-			return scan.fail(at)
+		switch crate := bytes.HasPrefix(version, []byte("crate:")); {
+		case local == (entry.integrity != nil):
+			return entry, scan.fail(at)
 		case local:
-			resolution.fields = []string{`type: directory`, "directory: " + pnpmNextQuoted(version[len("file:"):])}
+			entry.resolution.add("type", []byte("directory"))
+			entry.resolution.directory = directory
 		case crate:
-			resolution.fields = []string{`type: crate`}
+			entry.resolution.add("type", []byte("crate"))
 		}
-	} else if resolution.integrity == pnpmNextRequired && integrity == nil ||
-		resolution.integrity == pnpmNextRefused && integrity != nil {
-		return scan.fail(at)
+	} else if !entry.resolution.integrity.allows(entry.integrity) {
+		return entry, scan.fail(at)
 	}
-	if integrity != nil {
-		resolution.fields = append(resolution.fields, "integrity: "+string(integrity))
-	}
-	if next.entries++; next.entries > maxRecordsPerFile+1 {
-		return true
-	}
-	if !next.write(&next.packages, "\n  ", quoted, ":\n    resolution:") {
-		return false
-	}
-	if resolution.variants == nil {
-		ok = next.write(&next.packages, " {", strings.Join(resolution.fields, ", "), "}\n")
-	} else {
-		ok = next.write(&next.packages, "\n      type: variations\n      variants:\n") &&
-			next.write(&next.packages, resolution.variants...)
-	}
-	if ok && recorded != nil {
-		ok = next.write(&next.packages, "    version: ", string(recorded), "\n")
-		version = pnpmNextText(recorded)
-	}
-	return ok && next.snapshot(name, version, key, quoted)
+	return entry, true
 }
 
-// snapshot writes the snapshot of a package key, with the hash of the patch pnpm restores for its
+// pnpmNextGrouped reports whether a key ends with a group in parentheses, which a key in this format
+// does not have.
+func pnpmNextGrouped(key []byte) bool {
+	return bytes.HasSuffix(key, []byte(")")) && len(pnpmWithoutSuffix(string(key))) != len(key)
+}
+
+// writePackage writes a package's entry in the 9.0 layout, or nothing when the entry and its
+// snapshot are past the text's bound.
+func (next *pnpmNext) writePackage(entry pnpmNextEntry) bool {
+	resolution := &entry.resolution
+	// The key is written here and in at most two snapshots.
+	size := 3*(len(entry.lead)+len(entry.scheme)+len(entry.rest)) + len(entry.integrity) + len(entry.recorded) +
+		len(resolution.directory) + pnpmNextEntrySize
+	for _, field := range resolution.fields[:resolution.count] {
+		size += len(field.name) + len(field.raw) + len(": , ")
+	}
+	if !next.room(size, maxPnpmNextText) {
+		next.closed = true
+		return true
+	}
+	next.entries++
+	next.add("  ")
+	next.quoted(entry.lead, entry.scheme, entry.rest)
+	next.add(":")
+	if !next.end() {
+		return false
+	}
+	if resolution.variants {
+		// The variants are checked where they are read, and parsePnpmLayout takes from them only
+		// whether one records an integrity, so one stands for all.
+		variants := pnpmNextVariants[:]
+		if !resolution.recorded {
+			variants = pnpmNextVariants[:len(pnpmNextVariants)-1]
+		}
+		for _, line := range variants {
+			next.add(line)
+			if !next.end() {
+				return false
+			}
+		}
+	} else {
+		next.add("    resolution: {")
+		separator := ""
+		for _, field := range resolution.fields[:resolution.count] {
+			next.add(separator, field.name, ": ")
+			next.line = append(next.line, field.raw...)
+			separator = ", "
+		}
+		if resolution.directory != nil {
+			next.add(separator, "directory: ")
+			next.quoted(resolution.directory)
+			separator = ", "
+		}
+		if entry.integrity != nil {
+			next.add(separator, "integrity: ")
+			next.line = append(next.line, entry.integrity...)
+		}
+		next.add("}")
+		if !next.end() {
+			return false
+		}
+	}
+	if entry.recorded == nil {
+		return true
+	}
+	next.add("    version: ")
+	next.line = append(next.line, entry.recorded...)
+	return next.end()
+}
+
+// pnpmNextEntrySize is about what the lines of an entry and its snapshots have beside the strings of
+// the document, its variants and a patch's hash included.
+const pnpmNextEntrySize = 256
+
+// pnpmNextVariants are the lines of a `variations` resolution of one variant, the last for one that
+// records an integrity.
+var pnpmNextVariants = [...]string{"    resolution:", "      type: variations", "      variants:",
+	"        - targets:", "            - os: any", "          resolution:", "            type: binary",
+	"            integrity: recorded"}
+
+// writeSnapshot writes the snapshot of a package, with the hash of the patch pnpm restores for its
 // name and version, an exact version's before a range's and that before one for every version
 // (get_patch_info in crates/patching-config). Which versions a range takes is not decided here, so
 // a package with one for a range and none for its version has two snapshots, one patched and one
 // not, which leaves its patch unknown, as does a hash that is not one pnpm writes.
-func (next *pnpmNext) snapshot(name, version, key, quoted string) bool {
-	hash, unknown := "", false
-	if patches := next.patches[name]; patches != nil {
-		exact := false
-		if hash, exact = patches.exact[version]; !exact {
-			hash, unknown = patches.all, patches.ranged
-		}
-		if (exact || patches.all != "") && !pnpmNextHashRe.MatchString(hash) {
-			unknown = true
-		}
+func (next *pnpmNext) writeSnapshot(entry pnpmNextEntry) bool {
+	next.entries++
+	exact := next.hash(entry.name, pnpmNextAt, entry.scheme, entry.rest)
+	if entry.recorded != nil {
+		exact = next.hash(entry.name, pnpmNextAt, unquoted(entry.recorded))
+	} else if entry.scheme == nil {
+		exact = next.hash(entry.rest)
 	}
-	if (hash == "" || unknown) && !next.write(&next.snapshots, "\n  ", quoted, ": {}\n") {
-		return false
+	patches := next.patches[next.hash(entry.name)]
+	span, found := next.exact[exact]
+	unknown := false
+	if !found {
+		span, unknown = patches.all, patches.ranged
+	}
+	hash := next.text(span)
+	if (found || len(hash) > 0) && !pnpmNextHashRe.Match(hash) {
+		unknown = true
+	}
+	if len(hash) == 0 || unknown {
+		next.add("  ")
+		next.quoted(entry.lead, entry.scheme, entry.rest)
+		next.add(": {}")
+		if !next.end() {
+			return false
+		}
 	}
 	if unknown {
-		hash = "unknown"
+		hash = []byte("unknown")
 	}
-	return hash == "" ||
-		next.write(&next.snapshots, "\n  ", pnpmNextQuoted(key+"(patch_hash="+hash+")"), ": {}\n")
+	if len(hash) == 0 {
+		return true
+	}
+	next.add("  ")
+	next.quoted(entry.lead, entry.scheme, entry.rest, []byte("(patch_hash="), hash, []byte(")"))
+	next.add(": {}")
+	return next.end()
 }
 
 // pnpmNextHashRe matches a patch's hash, a SHA-256 digest in hex or, from earlier releases, a
@@ -688,12 +963,25 @@ func (next *pnpmNext) snapshot(name, version, key, quoted string) bool {
 var pnpmNextHashRe = regexp.MustCompile(`^[0-9a-z]{1,128}$`)
 
 // pnpmNextResolution is a resolution as it is written in the 9.0 layout: its fields for a flow
-// mapping, or the lines of its variants, and whether the entry or the variant it is in records an
-// integrity beside it.
+// mapping, each value as written with its quotes, apart from the path of a directory its key names,
+// which has none, or that it has variants and whether one records an integrity. integrity says
+// whether the entry or the variant it is in records one beside it.
 type pnpmNextResolution struct {
-	fields    []string
-	variants  []string
-	integrity pnpmNextIntegrity
+	fields             [len(pnpmNextResolutionFields)]pnpmNextField
+	count              int
+	directory          []byte
+	variants, recorded bool
+	integrity          pnpmNextIntegrity
+}
+
+type pnpmNextField struct {
+	name string
+	raw  []byte
+}
+
+func (resolution *pnpmNextResolution) add(name string, raw []byte) {
+	resolution.fields[resolution.count] = pnpmNextField{name, raw}
+	resolution.count++
 }
 
 type pnpmNextIntegrity int
@@ -701,7 +989,7 @@ type pnpmNextIntegrity int
 const (
 	pnpmNextOptional pnpmNextIntegrity = iota
 	pnpmNextRequired
-	pnpmNextRefused
+	pnpmNextRefusedBeside
 )
 
 // pnpmNextResolutions are the fields of each type of resolution pnpm has, true for one it always
@@ -717,20 +1005,36 @@ var pnpmNextResolutions = map[string]map[string]bool{
 	"crate":      {"type": true},
 }
 
+// pnpmNextResolutionFields are the fields of the types in pnpmNextResolutions and the integrity a
+// custom resolver's can have.
+var pnpmNextResolutionFields = [...]string{"tarball", "gitHosted", "path", "type", "directory", "repo",
+	"commit", "url", "bin", "archive", "prefix", "variants", "integrity"}
+
+// allows reports whether an entry or a variant can have integrity, or none, beside its resolution.
+func (integrity pnpmNextIntegrity) allows(raw []byte) bool {
+	return integrity == pnpmNextOptional || (integrity == pnpmNextRequired) == (raw != nil)
+}
+
 // resolution reads the resolution of an entry or a variant.
 func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 	scan := next.scan
 	var resolution pnpmNextResolution
-	start, kind := scan.index, ""
-	written := make(map[string]bool)
+	// written marks the pnpmNextResolutionFields the resolution has, and other a field that is none.
+	var written [len(pnpmNextResolutionFields)]bool
+	start, other := scan.index, false
+	var kind []byte
 	_, ok := scan.object(true, true, func(key []byte, _ int) bool {
-		field := pnpmNextText(key)
-		if len(written) <= len(pnpmResolutionKeys) {
-			written[field] = true
+		field := ""
+		for place, name := range pnpmNextResolutionFields {
+			if string(unquoted(key)) == name {
+				field, written[place] = name, true
+			}
 		}
+		other = other || field == ""
 		if field == "variants" && scan.peek() == '[' {
 			var ok bool
-			resolution.variants, ok = next.variants()
+			resolution.variants = true
+			resolution.recorded, ok = next.variants()
 			return ok
 		}
 		if !pnpmResolutionKeys[field] {
@@ -738,49 +1042,46 @@ func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 		}
 		raw, ok := scan.text()
 		if field == "type" && ok {
-			kind = pnpmNextText(raw)
+			kind = unquoted(raw)
 		}
-		resolution.fields = append(resolution.fields, field+": "+string(raw))
+		resolution.add(field, raw)
 		return ok
 	})
 	if !ok {
 		return resolution, false
 	}
-	fields, known := pnpmNextResolutions[kind]
-	for field := range written {
-		if _, has := fields[field]; known && !has {
+	fields, known := pnpmNextResolutions[string(kind)]
+	for place, name := range pnpmNextResolutionFields {
+		if always, has := fields[name]; known && !has && written[place] || always && !written[place] {
 			return resolution, scan.fail(start)
 		}
 	}
-	for field, always := range fields {
-		if always && !written[field] {
-			return resolution, scan.fail(start)
-		}
+	if known && other {
+		return resolution, scan.fail(start)
 	}
-	switch kind {
+	switch string(kind) {
 	case "":
 	case "binary", "crate":
 		resolution.integrity = pnpmNextRequired
 	case "variations":
-		if resolution.integrity = pnpmNextRefused; resolution.variants == nil {
+		if resolution.integrity = pnpmNextRefusedBeside; !resolution.variants {
 			return resolution, scan.fail(start)
 		}
 	default:
 		// A `variants` of a custom resolver is not a runtime's.
-		resolution.integrity, resolution.variants = pnpmNextRefused, nil
+		resolution.integrity, resolution.variants = pnpmNextRefusedBeside, false
 	}
 	return resolution, true
 }
 
-// variants reads the downloads of a `variations` resolution, one for each platform, and returns
-// their lines in the 9.0 layout.
-func (next *pnpmNext) variants() ([]string, bool) {
+// variants reads the downloads of a `variations` resolution, one for each platform, and reports
+// whether one records an integrity.
+func (next *pnpmNext) variants() (recorded, ok bool) {
 	scan := next.scan
-	lines := []string{}
 	count, ok := scan.array(func(int) bool {
 		var resolution pnpmNextResolution
 		var integrity []byte
-		var targets []string
+		targeted := false
 		start := scan.index
 		members, ok := scan.fields(pnpmNextVariantFields, func(_ int, field string, _ int) (ok bool) {
 			switch field {
@@ -789,7 +1090,7 @@ func (next *pnpmNext) variants() ([]string, bool) {
 			case "resolution":
 				resolution, ok = next.resolution()
 			default:
-				targets, ok = next.targets()
+				targeted, ok = next.targets()
 			}
 			return ok
 		})
@@ -798,36 +1099,30 @@ func (next *pnpmNext) variants() ([]string, bool) {
 		}
 		if integrity != nil {
 			members--
-			resolution.fields = append(resolution.fields, "integrity: "+string(integrity))
 		}
-		if members != 2 || resolution.variants != nil || len(resolution.fields) == 0 || len(targets) == 0 ||
-			resolution.integrity == pnpmNextRequired && integrity == nil ||
-			resolution.integrity == pnpmNextRefused && integrity != nil {
+		if members != 2 || resolution.variants || resolution.count == 0 && integrity == nil || !targeted ||
+			!resolution.integrity.allows(integrity) {
 			return scan.fail(start)
 		}
-		lines = append(lines, "        - resolution:\n")
-		for _, field := range resolution.fields {
-			lines = append(lines, "            ", field, "\n")
+		recorded = recorded || len(integrity) > len(`""`)
+		for _, field := range resolution.fields[:resolution.count] {
+			recorded = recorded || field.name == "integrity" && len(field.raw) > len(`""`)
 		}
-		lines = append(append(lines, "          targets:\n"), targets...)
 		return true
 	})
-	return lines, ok && (count > 0 || scan.fail(scan.index))
+	return recorded, ok && (count > 0 || scan.fail(scan.index))
 }
 
-// targets reads the platforms of a variant, and returns their lines in the 9.0 layout.
-func (next *pnpmNext) targets() ([]string, bool) {
+// targets reads the platforms of a variant, and reports whether one names a part of a platform.
+func (next *pnpmNext) targets() (targeted, ok bool) {
 	scan := next.scan
-	var lines []string
-	_, ok := scan.array(func(int) bool {
-		lead := "            - "
-		_, ok := scan.fields(pnpmNextTargetFields, func(_ int, field string, _ int) bool {
-			raw, ok := scan.text()
-			lines = append(lines, lead, field, ": ", string(raw), "\n")
-			lead = "              "
+	_, ok = scan.array(func(int) bool {
+		members, ok := scan.fields(pnpmNextTargetFields, func(int, string, int) bool {
+			_, ok := scan.text()
 			return ok
 		})
+		targeted = targeted || members > 0
 		return ok
 	})
-	return lines, ok
+	return targeted, ok
 }
