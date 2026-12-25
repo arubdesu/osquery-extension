@@ -189,7 +189,8 @@ func (cache *denoCache) list(dir, name string, depth int) {
 			case partial:
 				// `1.0.0-rc.badc0de1.tmp` can be a version too, and a directory with no package.json
 				// a package or a segment of a registry's path, so only `1.0.badc0de1.tmp` or
-				// `.1.0.0_badc0de1` with one is known to be a download.
+				// `.1.0.0_badc0de1` with one is known to be a download. So is `.1.0.0-rc.1_badc0de1`,
+				// as no version starts with a dot.
 				if !unpacked || versioned {
 					cache.dropped++
 				}

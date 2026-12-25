@@ -402,6 +402,8 @@ func TestDenoCacheVersionShapedNames(t *testing.T) {
 			want: []string{"a@1.0.0 false"}, dropped: 1},
 		"a hidden download": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/.1.1.0_badc0de1"},
 			want: []string{"a@1.0.0 true"}},
+		"a hidden prerelease download": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/.1.1.0-rc.1_badc0de1",
+			"npm.example.com/a/.1.1.0+build.1_badc0de1"}, want: []string{"a@1.0.0 true"}},
 		"a hidden download with no package.json yet": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/.1.1.0_badc0de1/"},
 			want: []string{"a@1.0.0 false"}, dropped: 1},
 		"registry paths named as downloads": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/.1.0.0_12345678/b/1.0.0",
