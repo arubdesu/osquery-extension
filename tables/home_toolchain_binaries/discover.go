@@ -34,8 +34,15 @@ func homeBinDirs(goos string) []string {
 			".bun/bin",                             // Bun and bun install --global
 			".deno/bin",                            // deno install --global
 			".dotnet/tools",                        // dotnet tool install --global
+			".krew/bin",                            // krew, kubectl's plugins
+			".pixi/bin",                            // pixi and pixi global install
+			".proto/shims",                         // proto
+			".proto/bin",                           // proto
+			"AppData/Local/Pub/Cache/bin",          // dart pub global activate
+			"AppData/Roaming/Composer/vendor/bin",  // composer global require
 			"scoop/shims",                          // Scoop
 			".pyenv/pyenv-win/shims",               // pyenv-win
+			".pyenv/pyenv-win/bin",                 // pyenv-win itself
 			"AppData/Local/Microsoft/WinGet/Links", // winget's links to portable packages
 		}
 	case "darwin", "linux":
@@ -50,15 +57,39 @@ func homeBinDirs(goos string) []string {
 			".yarn/bin",               // yarn global add, Yarn 1
 			".dotnet/tools",           // dotnet tool install --global
 			".pyenv/shims",            // pyenv
+			".pyenv/bin",              // pyenv itself
 			".rbenv/shims",            // rbenv
+			".rbenv/bin",              // rbenv itself
 			".nodenv/shims",           // nodenv
+			".nodenv/bin",             // nodenv itself
 			".asdf/shims",             // asdf
+			".asdf/bin",               // asdf itself, before 0.16
 			".local/share/mise/shims", // mise
+			".goenv/shims",            // goenv
+			".goenv/bin",              // goenv itself
+			".jenv/shims",             // jEnv
+			".jenv/bin",               // jEnv itself
+			".proto/shims",            // proto
+			".proto/bin",              // proto
+			".krew/bin",               // krew, kubectl's plugins
+			".pixi/bin",               // pixi and pixi global install
+			".ghcup/bin",              // GHCup
+			".pub-cache/bin",          // dart pub global activate
+			".tfenv/bin",              // tfenv
+			".composer/vendor/bin",    // composer global require
+			// The same, where Composer uses the XDG folders or this one exists.
+			".config/composer/vendor/bin",
 		}
 		if goos == "darwin" {
-			return append(dirs, "Library/pnpm") // pnpm add --global, PNPM_HOME unset
+			return append(dirs,
+				"Library/pnpm", // pnpm add --global, PNPM_HOME unset
+				".swiftly/bin", // swiftly
+			)
 		}
-		return append(dirs, ".local/share/pnpm")
+		return append(dirs,
+			".local/share/pnpm",        // pnpm add --global, PNPM_HOME unset
+			".local/share/swiftly/bin", // swiftly
+		)
 	}
 	return nil
 }
@@ -109,7 +140,7 @@ func (query *queryState) homeRows(scope projectscan.HomeScope) []row {
 	}
 	dirs := homeBinDirs(runtime.GOOS)
 	if runtime.GOOS != "windows" {
-		versions, finding := nodeVersionDirs(account.Path)
+		versions, finding := query.nodeVersionDirs(account.Path, scope.Storage, scope.Continue)
 		if !finding.Empty() {
 			add(nvmVersionsDir, row{Entry: binaryEntry{Directory: nvmVersionsDir}, Warning: finding})
 		}
@@ -139,9 +170,17 @@ func budgetRow(ctx context.Context) row {
 }
 
 // nodeVersionDirs returns the bin directory of each nvm version to list, and a finding when
-// some were not: more versions than maxNodeVersions, a version directory that is a link, or a
-// name that is not a version.
-func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
+// some were not: more versions than maxNodeVersions, a version directory that is a link, a
+// name that is not a version, or nvmVersionsDir stored elsewhere than the home.
+func (query *queryState) nodeVersionDirs(home string,
+	homeStorage fsscan.ErrClass, continueReads func() bool) ([]string, projectscan.Warning) {
+	if finding, absent := query.storedElsewhere(home, homeStorage, nvmVersionsDir); absent || !finding.Empty() {
+		return nil, finding
+	}
+	// The check opens the directory, which can take the rest of the time.
+	if !continueReads() {
+		return nil, projectscan.Warning{}
+	}
 	// Every directory read is ranked, and the versions are kept from it newest first, so
 	// directories with other names cannot push a version past the keep.
 	names, _, links, truncated, err := fsscan.ListRecentDirNames(home,
@@ -170,6 +209,20 @@ func nodeVersionDirs(home string) ([]string, projectscan.Warning) {
 	return dirs, projectscan.Warning{}
 }
 
+// storedElsewhere is the finding for a directory on a network or userspace filesystem the home is not
+// on, such as ~/go/bin over NFS, and empty for any other. Nothing read there can be cached, so every
+// query would read each of its binaries over the network again. It is the check a recorded project's
+// directory gets, and a link's target. absent reports that there is no such directory to list.
+func (query *queryState) storedElsewhere(home string, homeStorage fsscan.ErrClass,
+	dir string) (finding projectscan.Warning, absent bool) {
+	class := fsscan.ClassifyError(query.seams.ProbeProject(home, filepath.FromSlash(dir)))
+	if class != homeStorage &&
+		(class == fsscan.ClassNetworkFilesystem || class == fsscan.ClassUserspaceFilesystem) {
+		return projectscan.Warning{Code: warnDirectoryUnreadable, Class: class}, false
+	}
+	return projectscan.Warning{}, class == fsscan.ClassAbsent
+}
+
 // directoryRows lists one directory: a row for each executable regular file and each symbolic
 // link, and a diagnostic row for each reason the listing is short. stopped reports that the
 // time budget or a cancellation ended the listing, as continueReads reported, which projectscan
@@ -178,6 +231,16 @@ func (query *queryState) directoryRows(account fsscan.UserHome, homeStorage fssc
 	continueReads func() bool, dir string) (rows []row, stopped bool) {
 	diagnostic := func(w projectscan.Warning) row {
 		return row{Entry: binaryEntry{Directory: dir}, Warning: w}
+	}
+	finding, absent := query.storedElsewhere(account.Path, homeStorage, dir)
+	if absent {
+		return nil, false
+	}
+	if !finding.Empty() {
+		return []row{diagnostic(finding)}, false
+	}
+	if !continueReads() {
+		return nil, true
 	}
 	entries, truncated, err := fsscan.ListEntriesUnder(account.Path, filepath.FromSlash(dir),
 		maxDirectoryEntries)

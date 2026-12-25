@@ -14,8 +14,9 @@ import (
 
 // The Homebrew prefix's bin directory is listed once per scan, outside every home. Homebrew's
 // installer gives the prefix to the account that installs it, so each entry is attributed to the
-// account that owns it, by its lstat uid, when that account is on the roster. An entry root or
-// an account off the roster owns is skipped without a row: on an Intel Mac the prefix is
+// account that owns it, by its lstat uid, when that account is on the roster, whether or not its
+// home was inspected, since the prefix is outside it. An entry root or an account off the roster
+// owns is skipped without a row: on an Intel Mac the prefix is
 // /usr/local, whose bin directory also has root-owned files other installers wrote, which core
 // osquery's hash and signature tables cover. A link is followed one hop inside the prefix, as a
 // home's links are inside the home, so a formula's link into ../Cellar is described.
@@ -42,7 +43,8 @@ func homebrewPrefix(goos string, host machosig.Host) string {
 
 // prefixRows lists the Homebrew prefix's bin directory. It is projectscan.Scanner.SharedRows, so
 // the roster and the output caps are the scan's, and the time budget, the byte budget and the
-// inspection cache are the homes'. Only the accounts an entry can be attributed to, those with a POSIX uid
+// inspection cache are the homes'. accounts are the ones whose homes the scan listed, to which it
+// adds the roster's others. Only the accounts an entry can be attributed to, those with a POSIX uid
 // other than root's, get its rows.
 func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time) []row {
@@ -55,23 +57,38 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 	// entry and finding once. Its home is not kept, since the prefix stands in for it.
 	eligible := make([]fsscan.UserHome, 0, len(accounts))
 	seen := make(map[fsscan.UserHome]bool, len(accounts))
-	for _, account := range accounts {
-		key := fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}
-		if key.ID != "" && key.ID != rootOwner && !seen[key] {
-			seen[key] = true
-			eligible = append(eligible, key)
+	include := func(accounts []fsscan.UserHome) {
+		for _, account := range accounts {
+			key := fsscan.UserHome{Name: account.Name, UID: account.UID, ID: account.ID}
+			if key.ID != "" && key.ID != rootOwner && !seen[key] {
+				seen[key] = true
+				eligible = append(eligible, key)
+			}
 		}
 	}
+	include(accounts)
+	scanned := len(eligible)
+	include(query.rosterAccounts())
 	if len(eligible) == 0 {
 		return nil
 	}
 	accounts = eligible
+	// The accounts a finding about the prefix's directory is reported under. One whose home was
+	// not inspected is among them only when the query names it, since a Mac has over a hundred
+	// service accounts, and with no others the finding is reported under none.
+	told := accounts
+	if query.users == nil {
+		told = accounts[:scanned]
+	}
+	if len(told) == 0 {
+		told = []fsscan.UserHome{{}}
+	}
 	dir := path.Join(query.prefix, prefixBinDir)
-	// A finding about the prefix's directory itself is reported under every account, since which
+	// A finding about the prefix's directory itself is reported under each of them, since which
 	// accounts own the entries it leaves unlisted is not known, so a `user =` query keeps it.
-	everyAccount := func(w projectscan.Warning) []row {
-		out := make([]row, 0, len(accounts))
-		for _, account := range accounts {
+	everyTold := func(w projectscan.Warning) []row {
+		out := make([]row, 0, len(told))
+		for _, account := range told {
 			diagnostic := row{Entry: binaryEntry{Directory: dir}, Warning: w}
 			diagnostic.User, diagnostic.UID, diagnostic.UserID = account.Name, account.UID, account.ID
 			out = append(out, diagnostic)
@@ -87,7 +104,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		if ctx.Err() != nil {
 			code = projectscan.WarnCancelledPreShared
 		}
-		return everyAccount(projectscan.Warning{Code: code})
+		return everyTold(projectscan.Warning{Code: code})
 	}
 	if !query.budgetRemains(ctx, deadline) {
 		return beforeListing()
@@ -104,11 +121,21 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 	switch storage {
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
-		return everyAccount(projectscan.Warning{Code: warnDirectoryUnreadable, Class: storage})
+		return everyTold(projectscan.Warning{Code: warnDirectoryUnreadable, Class: storage})
+	}
+	finding, absent := query.storedElsewhere(query.prefix, storage, prefixBinDir)
+	if absent {
+		return nil
+	}
+	if !finding.Empty() {
+		return everyTold(finding)
+	}
+	if !query.budgetRemains(ctx, deadline) {
+		return beforeListing()
 	}
 	entries, truncated, err := query.listPrefix(query.prefix, prefixBinDir, maxDirectoryEntries)
 	if err != nil {
-		return everyAccount(projectscan.Warning{Code: warnDirectoryUnreadable,
+		return everyTold(projectscan.Warning{Code: warnDirectoryUnreadable,
 			Class: fsscan.ClassifyError(err)})
 	}
 	owners := ownersByID(accounts)
@@ -168,11 +195,11 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 			// Under each account with an entry left unread, once, so a `user =` query keeps it.
 			stopped := budgetRow(ctx)
 			stopped.Entry.Directory = dir
-			told := map[fsscan.UserHome]bool{}
+			reported := map[fsscan.UserHome]bool{}
 			for _, unread := range candidates[index:] {
 				for _, owner := range unread.owned {
-					if !told[owner] {
-						told[owner] = true
+					if !reported[owner] {
+						reported[owner] = true
 						stopped.User, stopped.UID, stopped.UserID = owner.Name, owner.UID, owner.ID
 						addLabeled(stopped)
 					}
@@ -203,7 +230,7 @@ func (query *queryState) prefixRows(ctx context.Context, accounts []fsscan.UserH
 		addLabeled(finding)
 	}
 	if truncated {
-		addLabeled(everyAccount(projectscan.Warning{Code: warnDirectoryTruncated,
+		addLabeled(everyTold(projectscan.Warning{Code: warnDirectoryTruncated,
 			Limit: maxDirectoryEntries})...)
 	}
 	return query.expandPrefixRows(order, refs, inspected, labeled)

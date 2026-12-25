@@ -187,7 +187,7 @@ func TestEveryValueGetsTheNameCredentialCheck(t *testing.T) {
 	for _, name := range []string{"v22.11.0", "v1.2.3-" + key} {
 		testutil.WriteFile(t, filepath.Join(versions, name, "bin", "node"), "x")
 	}
-	dirs, finding := nodeVersionDirs(home)
+	dirs, finding := newQueryState(nil, testSeams(), runtime.GOOS).nodeVersionDirs(home, fsscan.ClassNone, always)
 	if len(dirs) != 1 || dirs[0] != ".nvm/versions/node/v22.11.0/bin" || finding.Count != 1 {
 		t.Errorf("dirs = %v, finding = %+v, want v22.11.0 and 1 counted", dirs, finding)
 	}
@@ -528,7 +528,7 @@ func TestNodeVersionsAreKeptAfterTheGrammar(t *testing.T) {
 	for index := 0; index <= maxNodeVersions; index++ {
 		testutil.WriteFile(t, filepath.Join(versions, "other"+strconv.Itoa(index), "x"), "x")
 	}
-	dirs, finding := nodeVersionDirs(home)
+	dirs, finding := newQueryState(nil, testSeams(), runtime.GOOS).nodeVersionDirs(home, fsscan.ClassNone, always)
 	if len(dirs) != 1 || dirs[0] != ".nvm/versions/node/v1.2.3/bin" ||
 		finding.Count != maxNodeVersions+1 {
 		t.Errorf("dirs = %v, finding = %+v, want v1.2.3 and %d counted", dirs, finding,
@@ -550,7 +550,7 @@ func TestNodePrereleasesAreListed(t *testing.T) {
 	for _, name := range append([]string{"v24.0.0-rc.1a", "v24.0.0-"}, listed...) {
 		testutil.WriteFile(t, filepath.Join(versions, name, "bin", "node"), "x")
 	}
-	dirs, finding := nodeVersionDirs(home)
+	dirs, finding := newQueryState(nil, testSeams(), runtime.GOOS).nodeVersionDirs(home, fsscan.ClassNone, always)
 	slices.Sort(dirs)
 	var want []string
 	for _, name := range listed {
@@ -575,6 +575,32 @@ func TestHomeDirsAreFixedRelativePaths(t *testing.T) {
 			if strings.HasPrefix(dir, "/") || strings.Contains(dir, `\`) || strings.Contains(dir, "..") ||
 				!directory.MatchString(dir) {
 				t.Errorf("%s: %q is not a clean relative path the directory grammar admits", goos, dir)
+			}
+		}
+	}
+}
+
+// TestPackageManagerDirectoriesAreListed: the directory each of these package and version managers
+// puts its commands in by default, and its own command where that is another directory, is read on
+// the platforms it is the default on, and only there.
+func TestPackageManagerDirectoriesAreListed(t *testing.T) {
+	unix, all := []string{"darwin", "linux"}, []string{"darwin", "linux", "windows"}
+	for dir, platforms := range map[string][]string{
+		".krew/bin": all, ".pixi/bin": all, ".proto/shims": all, ".proto/bin": all,
+		".goenv/shims": unix, ".goenv/bin": unix, ".jenv/shims": unix, ".jenv/bin": unix,
+		".pyenv/shims": unix, ".pyenv/bin": unix, ".rbenv/shims": unix, ".rbenv/bin": unix,
+		".nodenv/shims": unix, ".nodenv/bin": unix, ".asdf/shims": unix, ".asdf/bin": unix,
+		".pyenv/pyenv-win/shims": {"windows"}, ".pyenv/pyenv-win/bin": {"windows"},
+		".ghcup/bin": unix, ".tfenv/bin": unix,
+		".pub-cache/bin": unix, "AppData/Local/Pub/Cache/bin": {"windows"},
+		".composer/vendor/bin": unix, ".config/composer/vendor/bin": unix,
+		"AppData/Roaming/Composer/vendor/bin": {"windows"},
+		".swiftly/bin":                        {"darwin"}, ".local/share/swiftly/bin": {"linux"},
+	} {
+		for _, goos := range all {
+			want := slices.Contains(platforms, goos)
+			if got := slices.Contains(homeBinDirs(goos), dir); got != want {
+				t.Errorf("%s on %s: listed %v, want %v", dir, goos, got, want)
 			}
 		}
 	}

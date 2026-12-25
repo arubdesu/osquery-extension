@@ -81,8 +81,7 @@ func TestSharedRowsAreCappedPerAccount(t *testing.T) {
 
 // TestSharedRowsAreNotListedWhenNothingCanBeKept: once the query is cancelled or a cap or the
 // deadline is spent, SharedRows is not called, an account the homes already told is not told
-// again, and an account they did not tell gets the before-shared-directory finding. A query with
-// no accounts gets nothing.
+// again, and an account they did not tell gets the before-shared-directory finding.
 func TestSharedRowsAreNotListedWhenNothingCanBeKept(t *testing.T) {
 	aliceHome := filepath.Join(t.TempDir(), "alice")
 	bobHome := filepath.Join(t.TempDir(), "bob")
@@ -155,9 +154,67 @@ func TestSharedRowsAreNotListedWhenNothingCanBeKept(t *testing.T) {
 		got[0] != string(WarnCancelledPreShared) {
 		t.Errorf("cancelled: SharedRows called %d times, bob told %v", sharedCalls, got)
 	}
-	if found = scan.sharedRows(context.Background(), nil, time.Now().Add(time.Minute), room, room,
-		nil); sharedCalls != 0 || len(found) != 0 {
-		t.Errorf("no accounts: SharedRows called %d times, rows %+v", sharedCalls, found)
+}
+
+// TestSharedRowsAreListedWithNoAccounts: a query none of whose accounts has a home on the roster
+// still calls SharedRows once, with no accounts and the query's deadline, also when that deadline
+// has passed or the query is cancelled, since only SharedRows can report the stop, and its rows
+// are within the caps. A query with a project_path constraint does not call it.
+func TestSharedRowsAreListedWithNoAccounts(t *testing.T) {
+	called, sharedCalls := 0, 0
+	scan := homeOnlyScanner(&called)
+	var deadline time.Time
+	scan.SharedRows = func(_ context.Context, accounts []fsscan.UserHome,
+		until time.Time) []Row[testEntry, struct{}] {
+		sharedCalls++
+		deadline = until
+		if len(accounts) != 0 {
+			t.Errorf("SharedRows got accounts %+v, want none", accounts)
+		}
+		shared := Row[testEntry, struct{}]{User: "service", UID: "7", UserID: "7",
+			Entry: testEntry{Name: "shared"}, ScanComplete: true}
+		return []Row[testEntry, struct{}]{shared, shared, shared}
+	}
+	missing := fixtureRoster(map[string]string{"alice": filepath.Join(t.TempDir(), "missing")})
+	for name, test := range map[string]struct {
+		limits Limits
+		listed int
+		code   Code
+	}{
+		"within the caps": {Limits{Rows: 3, Bytes: 1 << 20}, 3, ""},
+		"the row cap":     {Limits{Rows: 2, Bytes: 1 << 20}, 2, WarnRowLimitInHome},
+		"the byte cap":    {Limits{Rows: 3, Bytes: 1}, 0, WarnOutputSizeInHome},
+	} {
+		sharedCalls = 0
+		listed, told := 0, Code("")
+		for _, r := range scan.DiscoverWithin(context.Background(), missing, nil, nil, test.limits) {
+			switch {
+			case r.Entry.Listed():
+				listed++
+			case r.User == "service":
+				told = r.Warning.Code
+			}
+		}
+		if sharedCalls != 1 || listed != test.listed || told != test.code {
+			t.Errorf("%s: SharedRows called %d times, %d rows, told %q, want once, %d and %q", name,
+				sharedCalls, listed, told, test.listed, test.code)
+		}
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	past, room := time.Now().Add(-time.Second), Limits{Rows: 3, Bytes: 1 << 20}
+	for _, ctx := range []context.Context{context.Background(), cancelled} {
+		sharedCalls = 0
+		scan.sharedRows(ctx, nil, past, room, room, nil)
+		if sharedCalls != 1 || !deadline.Equal(past) {
+			t.Errorf("a stop: SharedRows called %d times with deadline %v, want once with %v",
+				sharedCalls, deadline, past)
+		}
+	}
+	sharedCalls = 0
+	scan.DiscoverWithin(context.Background(), missing, nil, map[string]struct{}{"/nowhere": {}}, room)
+	if sharedCalls != 0 {
+		t.Errorf("a project_path constraint: SharedRows called %d times, want none", sharedCalls)
 	}
 }
 

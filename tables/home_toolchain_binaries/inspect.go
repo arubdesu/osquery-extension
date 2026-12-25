@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -104,14 +105,18 @@ type queryState struct {
 	maxVersionBytes int64
 	// prefix is the Homebrew prefix whose bin directory is listed, or "" for none.
 	prefix string
+	// users is the names a `user =` constraint asks for, or nil, and roster the rows the scan read
+	// from osquery's users table.
+	users  map[string]struct{}
+	roster []map[string]string
 	// listPrefix lists the prefix's bin directory, fsscan.ListEntriesUnder outside tests, which
 	// give entries owners other than the account running them.
 	listPrefix func(root, rel string, limit int) ([]fsscan.ListedEntry, bool, error)
 	// fileStorage classifies the filesystem of an open file, fsscan.FileStorage outside tests,
 	// which cannot mount a network filesystem.
 	fileStorage func(*os.File) fsscan.ErrClass
-	// maxRows is the scan's row cap, maxRows outside tests.
-	maxRows int
+	// maxRows and maxOutputBytes are the scan's caps, the constants of the same names outside tests.
+	maxRows, maxOutputBytes int
 	// maxModuleInfo is maxModuleInfoBytes, lowered by tests.
 	maxModuleInfo int64
 	// budgetRemains reports whether the time budget and the query's context allow another read of
@@ -128,7 +133,8 @@ func newQueryState(names map[string]struct{}, seams projectscan.Seams, goos stri
 	return &queryState{names: names, seams: seams, goos: goos, host: currentHost(), now: time.Now,
 		maxHashSize: maxHashSize, maxHashBytes: maxHashBytesPerQuery, maxVersionBytes: maxVersionBytes,
 		listPrefix: fsscan.ListEntriesUnder, fileStorage: fsscan.FileStorage, maxRows: maxRows,
-		maxModuleInfo: maxModuleInfoBytes, readLink: fsscan.ReadLinkBeneath,
+		maxOutputBytes: maxOutputBytes,
+		maxModuleInfo:  maxModuleInfoBytes, readLink: fsscan.ReadLinkBeneath,
 		budgetRemains: fsscan.BudgetRemains}
 }
 
@@ -324,7 +330,7 @@ func (query *queryState) inspectFile(account fsscan.UserHome, homeStorage fsscan
 	// A home on a network or userspace filesystem reports times from another clock, so a
 	// settled time there proves nothing about a later write, and nothing read there is cached or
 	// taken from the cache. The same holds for a file on such a filesystem mounted inside a
-	// local home, such as ~/go/bin over NFS, so the open file's own filesystem is asked too.
+	// local home, where its directory is not, so the open file's own filesystem is asked too.
 	cacheable := identified && homeStorage == fsscan.ClassNone &&
 		query.fileStorage(file) == fsscan.ClassNone
 	if cached, hit := lookup(before, cacheable); hit {
@@ -488,7 +494,10 @@ type goVersion struct {
 // readVersion reads the Go build information of the open file, size bytes long, into found: for
 // a Mach-O from the slice the signature is read from, and only when it has the Go linker's
 // section, and for an ELF or PE file only when pinELF or pinPE admits its headers. A binary with
-// none, or that debug/buildinfo cannot parse, gets no version and no finding. A read the file
+// none, or that debug/buildinfo cannot parse, gets no version and no finding, with four exceptions.
+// A Mach-O whose section is not inside its segment, or starts with Go's header, or that has the section and more than
+// maxMachOSegments segments, gets version_not_read. So does module information with a broken line,
+// unless it is sound through its mod line, when its version is reported. A read the file
 // fails, which a parser can report as a file with no build information, gives version_not_read
 // with its reason and leaves the inspection uncached, so the hash read after it is still
 // reported. The reads count toward the scan's byte budget and stop at maxVersionBytes. The bytes debug/buildinfo is given,
@@ -530,7 +539,11 @@ func (query *queryState) readVersionRecording(file io.ReaderAt, size int64, foun
 				has, err = machosig.HasSection(checked, length, goBuildInfoSection)
 			}
 			// An image pinMachO could not pin is checked for HasSection's finding, never parsed.
+			// One that passes that check and has no parsed reader has too many segments.
 			if err == nil && (!has || parsed == nil) {
+				if has {
+					found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: maxMachOSegments})
+				}
 				return true
 			}
 			image = parsed
@@ -569,12 +582,32 @@ func (query *queryState) readVersionRecording(file io.ReaderAt, size int64, foun
 		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})
 	case blob.refused:
 		found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxModuleInfo})
-	case err == nil:
-		found.version = goVersion{version: detached(build.Main.Version),
-			modulePath: detached(build.Main.Path), goVersion: detached(build.GoVersion),
-			source: versionSourceGo}
+	case err != nil && *failure != nil:
+		// readVersion reports the failed read with its reason.
+	case err != nil:
+		build, broken := blob.throughModule(err)
+		if build != nil {
+			found.version = versionFrom(build)
+		} else if broken || found.format == formatMachO && goVersionUnread(image) {
+			found.note(projectscan.Warning{Code: warnVersionNotRead})
+		} else if counted.refused {
+			// The look at the section took the last of the bytes, so what it has is not known.
+			if budget <= query.maxVersionBytes {
+				found.noteBudget(query.maxHashBytes)
+				return false
+			}
+			found.note(projectscan.Warning{Code: warnVersionNotRead, Limit: query.maxVersionBytes})
+		}
+	default:
+		found.version = versionFrom(build)
 	}
 	return true
+}
+
+// versionFrom is the goVersion of build.
+func versionFrom(build *buildinfo.BuildInfo) goVersion {
+	return goVersion{version: detached(build.Main.Version), modulePath: detached(build.Main.Path),
+		goVersion: detached(build.GoVersion), source: versionSourceGo}
 }
 
 // maxCachedValue bounds a build information value kept, above the longest any column's grammar
@@ -633,6 +666,8 @@ type buildInfoReader struct {
 	limit   int64
 	found   bool
 	refused bool
+	// last is what the last three reads after the magic returned, for throughModule.
+	last [3][]byte
 }
 
 func (reader *buildInfoReader) ReadAt(buffer []byte, offset int64) (int, error) {
@@ -641,10 +676,45 @@ func (reader *buildInfoReader) ReadAt(buffer []byte, offset int64) (int, error) 
 		return 0, errBudgetReached
 	}
 	count, err := reader.file.ReadAt(buffer, offset)
+	if reader.found {
+		reader.last = [3][]byte{reader.last[1], reader.last[2], bytes.Clone(buffer[:count])}
+	}
 	if bytes.Contains(buffer[:count], buildInfoMagic) {
 		reader.found = true
 	}
 	return count, err
+}
+
+// throughModule parses the module information debug/buildinfo.Read refused with failure as far as
+// its first mod line, or returns nil when that part is not sound or failure is about something
+// else. broken reports that a line of the module information is what was refused.
+// runtime/debug.ParseBuildInfo refuses all of it for one broken line, such as a build
+// setting's, after the module's own. debug/buildinfo reads the module information last, after
+// its length or address, and the toolchain version before that.
+func (reader *buildInfoReader) throughModule(failure error) (build *buildinfo.BuildInfo, broken bool) {
+	// The 16 bytes of framing at each end, as debug/buildinfo strips them.
+	modules := string(reader.last[2])
+	if len(modules) < 33 || modules[len(modules)-17] != '\n' {
+		return nil, false
+	}
+	modules = modules[16 : len(modules)-16]
+	// The same text gives the same error, which tells a broken line from any other failure.
+	if _, err := debug.ParseBuildInfo(modules); err == nil || err.Error() != failure.Error() {
+		return nil, false
+	}
+	end := 0
+	for line := range strings.Lines(modules) {
+		end += len(line)
+		if strings.HasPrefix(line, "mod\t") {
+			build, err := debug.ParseBuildInfo(modules[:end])
+			if err != nil || !validModulePath(build.Main.Path) {
+				return nil, true
+			}
+			build.GoVersion = string(reader.last[0])
+			return build, true
+		}
+	}
+	return nil, true
 }
 
 // formatOf names a file's format from its first eight bytes, or as many as it has.

@@ -178,13 +178,15 @@ type Scanner[E Entry, P, F any] struct {
 	// the table's. The scan applies the
 	// output caps to the listed rows one account at a time, in the order each account first
 	// appears, with what the homes left of them, and reports a cap under each account it cut that
-	// neither the homes nor SharedRows had already told of a stop. It is not called when there are
-	// no accounts, or under a project_path constraint, since a directory outside every home has an
-	// empty project_path and no row of it could match. Once the query is cancelled, or the deadline
-	// or a cap is spent, it is not called either, and each account the homes had not already told
-	// of a stop gets WarnCancelledPreShared, WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or
-	// WarnOutputSizePreShared, since which accounts the directory has entries for is not known
-	// without listing it.
+	// neither the homes nor SharedRows had already told of a stop. It is not called under a
+	// project_path constraint, since a directory outside every home has an empty project_path and
+	// no row of it could match. With no accounts it is called all the same, also once the query is
+	// cancelled or the deadline is spent, since the directory can have entries of an account whose
+	// home the roster does not list, and only SharedRows can report the stop. With accounts, once
+	// the query is cancelled, or the deadline or a cap is spent, it is not called, and each account
+	// the homes had not already told of a stop gets WarnCancelledPreShared,
+	// WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or WarnOutputSizePreShared, since which
+	// accounts the directory has entries for is not known without listing it.
 	SharedRows func(ctx context.Context, accounts []fsscan.UserHome, deadline time.Time) []Row[E, P]
 }
 

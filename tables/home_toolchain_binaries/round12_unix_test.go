@@ -18,24 +18,27 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
+// goBlob is a Go 1.18+ build information blob of the toolchain version and the module information
+// modules, framed as cmd/go frames it.
+func goBlob(version, modules string) []byte {
+	blob := make([]byte, 32)
+	copy(blob, "\xff Go buildinf:")
+	blob[14], blob[15] = 8, 2 // pointer size, inline strings
+	for _, value := range []string{version, "0123456789abcdef" + modules + "fedcba9876543210"} {
+		blob = append(binary.AppendUvarint(blob, uint64(len(value))), value...)
+	}
+	return blob
+}
+
 // craftedGoELF is an ELF file whose .go.buildinfo section holds a Go 1.18+ build information
 // blob, the toolchain go1.27.5 and the module information modules, framed as cmd/go frames it.
 func craftedGoELF(modules string) []byte {
-	var blob bytes.Buffer
-	header := make([]byte, 32)
-	copy(header, "\xff Go buildinf:")
-	header[14], header[15] = 8, 2 // pointer size, inline strings
-	blob.Write(header)
-	for _, value := range []string{"go1.27.5",
-		"0123456789abcdef" + modules + "fedcba9876543210"} {
-		blob.Write(binary.AppendUvarint(nil, uint64(len(value))))
-		blob.WriteString(value)
-	}
+	blob := goBlob("go1.27.5", modules)
 	const headerSize, programSize, sectionSize, address = 64, 56, 64, 0x1000
 	names := "\x00.go.buildinfo\x00.shstrtab\x00"
 	namesAt := headerSize + programSize
 	blobAt := (namesAt + len(names) + 15) &^ 15
-	sectionsAt := (blobAt + blob.Len() + 15) &^ 15
+	sectionsAt := (blobAt + len(blob) + 15) &^ 15
 	image := make([]byte, sectionsAt+3*sectionSize)
 	copy(image, "\x7fELF\x02\x01\x01")
 	binary.LittleEndian.PutUint16(image[16:], 2)    // ET_EXEC
@@ -54,16 +57,16 @@ func craftedGoELF(modules string) []byte {
 	binary.LittleEndian.PutUint32(program[4:], 6) // PF_R|PF_W
 	binary.LittleEndian.PutUint64(program[8:], uint64(blobAt))
 	binary.LittleEndian.PutUint64(program[16:], address)
-	binary.LittleEndian.PutUint64(program[32:], uint64(blob.Len()))
-	binary.LittleEndian.PutUint64(program[40:], uint64(blob.Len()))
+	binary.LittleEndian.PutUint64(program[32:], uint64(len(blob)))
+	binary.LittleEndian.PutUint64(program[40:], uint64(len(blob)))
 	copy(image[namesAt:], names)
-	copy(image[blobAt:], blob.Bytes())
+	copy(image[blobAt:], blob)
 	section := image[sectionsAt+sectionSize:]
 	binary.LittleEndian.PutUint32(section[0:], 1) // .go.buildinfo
 	binary.LittleEndian.PutUint32(section[4:], 1) // SHT_PROGBITS
 	binary.LittleEndian.PutUint64(section[16:], address)
 	binary.LittleEndian.PutUint64(section[24:], uint64(blobAt))
-	binary.LittleEndian.PutUint64(section[32:], uint64(blob.Len()))
+	binary.LittleEndian.PutUint64(section[32:], uint64(len(blob)))
 	shstrtab := image[sectionsAt+2*sectionSize:]
 	binary.LittleEndian.PutUint32(shstrtab[0:], 15) // .shstrtab
 	binary.LittleEndian.PutUint32(shstrtab[4:], 3)  // SHT_STRTAB

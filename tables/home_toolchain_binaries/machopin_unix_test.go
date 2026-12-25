@@ -149,7 +149,7 @@ func (reader *readCounter) ReadAt(buffer []byte, offset int64) (int, error) {
 // would have debug/buildinfo's search read one byte and zero a 1 MiB buffer per segment, 14 GB
 // zeroed for 14 KB read, which neither byte limit bounds. An image with more than
 // maxMachOSegments segment commands is not parsed, so the file is read a few times, not once per
-// segment, and the row has no version and no finding.
+// segment, and the row has no version and version_not_read.
 func TestManyOneByteMachOSegmentsAreNotParsed(t *testing.T) {
 	const segments, base = 14_000, uint64(1) << 32
 	dataAt := uint64(32 + maxMachOCommandBytes) // just past the load commands
@@ -164,9 +164,9 @@ func TestManyOneByteMachOSegmentsAreNotParsed(t *testing.T) {
 	state := newQueryState(nil, testSeams(), "darwin")
 	found := inspection{format: formatMachO, complete: true}
 	state.readVersion(reader, int64(len(image)), &found)
-	if reader.reads > 100 || found.version.source != "" || !found.finding.Empty() {
-		t.Errorf("read the file %d times, found %+v, want at most 100 reads, no version and no "+
-			"finding", reader.reads, found)
+	if reader.reads > 100 || found.version.source != "" || found.finding.Code != warnVersionNotRead {
+		t.Errorf("read the file %d times, found %+v, want at most 100 reads, no version and "+
+			"version_not_read", reader.reads, found)
 	}
 }
 

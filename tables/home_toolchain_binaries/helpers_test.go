@@ -67,6 +67,6 @@ func settledState(goos string) *queryState {
 // row and the output caps are projectscan's.
 func scanHome(ctx context.Context, state *queryState, account fsscan.UserHome,
 	deadline time.Time) []row {
-	limits := projectscan.Limits{Rows: state.maxRows, Bytes: maxOutputBytes}
+	limits := projectscan.Limits{Rows: state.maxRows, Bytes: state.maxOutputBytes}
 	return state.scanner().DiscoverHome(ctx, account, deadline, limits, limits, nil)
 }

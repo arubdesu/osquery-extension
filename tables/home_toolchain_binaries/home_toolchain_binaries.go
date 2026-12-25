@@ -129,13 +129,18 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 		names = nil
 	}
 	query := newQueryState(names, seams, runtime.GOOS)
-	query.prefix = prefix
-	found := query.scanner().DiscoverAll(ctx, clienter, userFilter, nil)
+	query.prefix, query.users = prefix, userFilter
+	found := query.scan(ctx, clienter)
 	rows := make([]map[string]string, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, publish(r))
 	}
 	return rows, nil
+}
+
+// scan lists the rows of every account the query asks about, keeping the roster it reads.
+func (query *queryState) scan(ctx context.Context, clienter utils.OsqueryClienter) []row {
+	return query.scanner().DiscoverAll(ctx, rosterRecorder{clienter, &query.roster}, query.users, nil)
 }
 
 // scanner is the scan of the homes, and of the Homebrew prefix where there is one. With no
@@ -145,7 +150,7 @@ func (query *queryState) scanner() projectscan.Scanner[binaryEntry, struct{}, st
 	seams := query.seams
 	scanner := projectscan.Scanner[binaryEntry, struct{}, struct{}]{
 		MaxRows:        query.maxRows,
-		MaxOutputBytes: maxOutputBytes,
+		MaxOutputBytes: query.maxOutputBytes,
 		Seams:          func() projectscan.Seams { return seams },
 		Publish:        publish,
 		HomeRows:       query.homeRows,
@@ -157,7 +162,7 @@ func (query *queryState) scanner() projectscan.Scanner[binaryEntry, struct{}, st
 }
 
 // maxRows bounds the binary rows one scan returns across every account, and maxOutputBytes
-// their bytes. A home with every directory full contains about 20,000 entries, and real homes a few
+// their bytes. A home with every directory full without nvm contains about 35,000 entries, and real homes a few
 // hundred, so the caps bind only on a host where users fill the directories on purpose.
 const (
 	maxRows        = 50000

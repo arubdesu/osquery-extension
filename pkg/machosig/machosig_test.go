@@ -1865,3 +1865,59 @@ func TestOnlyAScatterEntrysCountAndBaseAreRewritten(t *testing.T) {
 		t.Errorf("identifier in base: Read = %+v %v, want ErrUndecided", got, err)
 	}
 }
+
+// TestASignatureCommandPastTheCountIsMalformed: the kernel reads as many load commands as the
+// header counts, and codesign reads on to the end of the bytes the header gives them, so an
+// LC_CODE_SIGNATURE there, behind any commands codesign can step over, is one codesign finds and
+// the kernel does not. Read reads that image as malformed and HasSection finds no section in it.
+// Bytes codesign cannot step over end its search, so the image has no signature for either.
+func TestASignatureCommandPastTheCountIsMalformed(t *testing.T) {
+	command := func(kind, size uint32) []byte {
+		bytes := make([]byte, max(size, 8))
+		binary.LittleEndian.PutUint32(bytes[0:], kind)
+		binary.LittleEndian.PutUint32(bytes[4:], size)
+		return bytes
+	}
+	signature := command(loadCodeSig, linkeditCmdSize)
+	other := command(0x7f, 8)
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	for name, test := range map[string]struct {
+		rest []byte
+		want Status
+	}{
+		"nothing":                            {nil, StatusUnsigned},
+		"a signature":                        {signature, StatusMalformed},
+		"a signature behind another":         {join(other, signature), StatusMalformed},
+		"another command only":               {other, StatusUnsigned},
+		"a signature behind a short command": {join([]byte{0, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0}, signature), StatusMalformed},
+		"zero padding":                       {make([]byte, 64), StatusUnsigned},
+		"a signature behind zeros":           {join(make([]byte, 8), signature), StatusUnsigned},
+		"a command past the table":           {command(loadCodeSig, 64)[:16], StatusUnsigned},
+		"fewer bytes than a command is":      {signature[:4], StatusUnsigned},
+	} {
+		image := append(segmentImage(1, "__go_buildinfo"), test.rest...)
+		binary.LittleEndian.PutUint32(image[4:], cpuTypeARM64)
+		binary.LittleEndian.PutUint32(image[20:], uint32(len(image)-32))
+		if got, err := read(t, image, HostAppleSilicon); err != nil || got.Status != test.want {
+			t.Errorf("%s: Read = %+v %v, want %s", name, got, err, test.want)
+		}
+		has, err := HasSection(bytes.NewReader(image), int64(len(image)), "__go_buildinfo")
+		if err != nil || has != (test.want == StatusUnsigned) {
+			t.Errorf("%s: HasSection = %v %v", name, has, err)
+		}
+	}
+	// Bytes past the ones the header gives the commands are not commands to either.
+	image := append(segmentImage(1, "__go_buildinfo"), signature...)
+	binary.LittleEndian.PutUint32(image[4:], cpuTypeARM64)
+	if got, err := read(t, image, HostAppleSilicon); err != nil || got.Status != StatusUnsigned {
+		t.Errorf("past the load commands: Read = %+v %v, want unsigned", got, err)
+	}
+	// The kernel reads the signature the count includes, and so does codesign, which takes the first.
+	signed := thinMachO(cpuTypeARM64, superblob(slotBlob{slotCodeDirectory,
+		codeDirectoryBlob(0x20400, flagAdhoc, 2, "tool", "")}))
+	copy(signed[48:], signature)
+	binary.LittleEndian.PutUint32(signed[20:], 2*linkeditCmdSize)
+	if got, err := read(t, signed, HostAppleSilicon); err != nil || got.Status != StatusAdhoc {
+		t.Errorf("a second signature past the count: Read = %+v %v, want adhoc", got, err)
+	}
+}

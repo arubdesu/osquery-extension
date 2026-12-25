@@ -41,6 +41,10 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 }, map[warnCode]string{
 	projectscan.WarnRosterUnreachable: "osquery could not be reached to list user accounts, so " +
 		"no account's directories were inspected",
+	projectscan.WarnAccountNotInspected: "this account's home was not inspected, for the reason " +
+		"given, so none of the binaries in it are listed",
+	projectscan.WarnAccountsHomeUnusable: "accounts with no usable home directory did not have " +
+		"one inspected, and a query for a specific user says why",
 	projectscan.WarnHomeUnreadable: "this account's home directory could not be opened, so none " +
 		"of the binaries in it are listed",
 	projectscan.WarnBudgetExhaustedPreHome: "the query budget was exhausted before this account " +
@@ -52,19 +56,19 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	projectscan.WarnCancelledInHome: "the query was cancelled part way through this account, so " +
 		"some of its binaries may not be listed",
 	projectscan.WarnBudgetExhaustedPreShared: "the query budget was exhausted before the " +
-		"Homebrew prefix's bin directory was listed, so this account's binaries there are not " +
-		"listed",
+		"Homebrew prefix's bin directory was listed, so its binaries are not listed",
 	projectscan.WarnCancelledPreShared: "the query was cancelled before the Homebrew prefix's " +
-		"bin directory was listed, so this account's binaries there are not listed",
+		"bin directory was listed, so its binaries are not listed",
 	projectscan.WarnRowLimitPreShared: "the query reached the number of binary rows this table " +
-		"returns before the Homebrew prefix's bin directory was listed, so this account's " +
-		"binaries there are not listed",
+		"returns before the Homebrew prefix's bin directory was listed, so its " +
+		"binaries are not listed",
 	projectscan.WarnOutputSizePreShared: "the query reached the number of bytes this table " +
-		"returns before the Homebrew prefix's bin directory was listed, so this account's " +
-		"binaries there are not listed",
+		"returns before the Homebrew prefix's bin directory was listed, so its " +
+		"binaries are not listed",
 
-	warnDirectoryUnreadable: "this directory exists and could not be listed, or is a symbolic " +
-		"link, which is not followed, so its binaries are not listed",
+	warnDirectoryUnreadable: "this directory exists and could not be listed, is a symbolic " +
+		"link, which is not followed, or is on a network or userspace filesystem, unlike this " +
+		"account's home or Homebrew's prefix, so its binaries are not listed",
 	warnDirectoryTruncated: "this directory has more entries than this table reads, so " +
 		"binaries past the limit are not listed",
 	warnEntriesDropped: "entries in this directory have a name outside the grammar this table " +
@@ -97,5 +101,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"Go build information, are outside their grammar or contain a known credential format, " +
 		"so they are not reported",
 	warnVersionNotRead: "this binary's Go build information is past the bytes this table reads " +
-		"from one binary for it, or a read of it failed, so its version is not reported",
+		"from one binary for it, a read of it failed, it has a line Go does not read, its section " +
+		"is outside the segment that has it or states a wrong length, or the binary has more segments than this table " +
+		"searches, so its version is not reported",
 })

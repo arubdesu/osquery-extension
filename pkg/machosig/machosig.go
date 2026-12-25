@@ -48,8 +48,9 @@ const (
 	// StatusCMS is a code directory without CS_ADHOC beside a CMS signature blob. The CMS
 	// signature is not verified, and its certificates are not read.
 	StatusCMS Status = "cms"
-	// StatusMalformed is a signature the kernel's checks would refuse, or a code directory that
-	// is neither ad hoc nor accompanied by a CMS signature.
+	// StatusMalformed is a signature the kernel's checks would refuse, a code directory that is
+	// neither ad hoc nor accompanied by a CMS signature, or an LC_CODE_SIGNATURE past the load
+	// commands the header counts, which codesign reads and the kernel does not.
 	StatusMalformed Status = "malformed"
 )
 
@@ -361,6 +362,26 @@ func signatureRangeRefused(command []byte, size int64) bool {
 	return dataOffset+dataSize > math.MaxUint32 || dataOffset+dataSize > size
 }
 
+// uncountedSignature reports whether rest, what the load command table has after the commands the
+// header counts, has an LC_CODE_SIGNATURE codesign would find. parse_machfile in xnu-12377.121.6
+// bsd/kern/mach_loader.c stops at ncmds, while codesign on macOS 27.4 reads on to the end of
+// sizeofcmds, one command after another, over one shorter than a command's own 8 bytes too, and
+// stops at one of no bytes, such as zero padding, or one that ends past the table. Only an image with no counted LC_CODE_SIGNATURE is asked about: both use the first.
+func uncountedSignature(rest []byte) bool {
+	for len(rest) >= 8 {
+		size := binary.LittleEndian.Uint32(rest[4:])
+		if size == 0 || uint64(size) > uint64(len(rest)) {
+			return false
+		}
+		if binary.LittleEndian.Uint32(rest) == loadCodeSig {
+			// codesign takes the first, and refuses one too short to say where the signature is.
+			return size >= linkeditCmdSize
+		}
+		rest = rest[size:]
+	}
+	return false
+}
+
 // versionCommand reports whether the load command is LC_BUILD_VERSION or an LC_VERSION_MIN
 // command. parse_machfile in xnu-12377.121.6 bsd/kern/mach_loader.c refuses a second of these,
 // counted together, whatever their sizes.
@@ -470,6 +491,9 @@ func HasSection(image io.ReaderAt, size int64, name string) (bool, error) {
 			}
 		}
 		offset += commandSize
+	}
+	if !signed && uncountedSignature(commands[offset:]) {
+		return false, nil
 	}
 	return found, nil
 }
@@ -666,6 +690,9 @@ func readThin(image io.ReaderAt, size int64, host Host) (Signature, error) {
 			signature = commands[offset : offset+commandSize]
 		}
 		offset += commandSize
+	}
+	if signature == nil && uncountedSignature(commands[offset:]) {
+		return Signature{Status: StatusMalformed}, nil
 	}
 	if signature == nil {
 		return Signature{Status: StatusUnsigned}, nil

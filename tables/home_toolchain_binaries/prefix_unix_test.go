@@ -495,3 +495,26 @@ func TestAccountsThePrefixCannotBeAttributedToGetNoPrefixRows(t *testing.T) {
 		t.Errorf("unlistable: rows %s, want alice's only", got)
 	}
 }
+
+// TestAPrefixWhoseBinIsOnAServerIsNotRead: a local prefix whose bin directory is on a network
+// filesystem is not listed, and the row about it has the reason.
+func TestAPrefixWhoseBinIsOnAServerIsNotRead(t *testing.T) {
+	home, prefix := filepath.Join(t.TempDir(), "alice"), homebrewFixture(t)
+	testutil.WriteFile(t, filepath.Join(home, ".keep"), "")
+	seams := testSeams()
+	probe := seams.ProbeProject
+	seams.ProbeProject = func(base, rel string) error {
+		if base == prefix && rel == prefixBinDir {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return probe(base, rel)
+	}
+	rows, err := generate(t.Context(), emptyQuery(), roster(home, "", ""), seams, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := warnSentences[warnDirectoryUnreadable] + " [reason=network_filesystem]"
+	if len(rows) != 1 || rows[0]["warning"] != want || rows[0]["name"] != "" {
+		t.Errorf("rows = %v, want one %q", rows, want)
+	}
+}

@@ -1,6 +1,8 @@
 package home_toolchain_binaries
 
 import (
+	"bytes"
+	"debug/macho"
 	"encoding/binary"
 	"io"
 )
@@ -117,4 +119,45 @@ func clearRelocations(command []byte, wide bool) {
 		start := header + int(index)*section + relocationsAt
 		clear(command[start : start+8])
 	}
+}
+
+// goVersionUnread reports whether image, the parsed reader pinMachO returns, is a Go program although
+// debug/buildinfo read nothing from it: its first __go_buildinfo section starts with the header of
+// Go's build information, such as one that states a length it does not have, or has bytes and is not
+// inside the file-backed part of the segment that has it. debug/buildinfo looks for the section's
+// address in the segments, so it can find nothing there.
+func goVersionUnread(image io.ReaderAt) bool {
+	parsed, err := macho.NewFile(image)
+	if err != nil {
+		return false
+	}
+	sections := parsed.Sections // each segment's in turn, in the order of the segments
+	for _, load := range parsed.Loads {
+		segment, ok := load.(*macho.Segment)
+		if !ok {
+			continue
+		}
+		for _, section := range sections[:segment.Nsect] {
+			if section.Name == goBuildInfoSection {
+				start := section.Addr - segment.Addr
+				if section.Size == 0 {
+					return false
+				}
+				if section.Addr < segment.Addr || start > segment.Filesz ||
+					section.Size > segment.Filesz-start {
+					return true
+				}
+				// debug/buildinfo takes the header only at an address that is a multiple of 16.
+				skipped := -section.Addr & 15
+				if section.Size < skipped+uint64(len(buildInfoMagic)) {
+					return false
+				}
+				head := make([]byte, len(buildInfoMagic))
+				read, _ := segment.ReadAt(head, int64(start+skipped))
+				return bytes.Equal(head[:read], buildInfoMagic)
+			}
+		}
+		sections = sections[segment.Nsect:]
+	}
+	return false
 }

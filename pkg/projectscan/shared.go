@@ -16,12 +16,10 @@ import (
 // called, since every row it listed would be dropped, and each account not yet told gets the
 // before-shared-directory finding, since which accounts the shared directory has entries for is
 // not known without listing it. A cancellation is checked first, as RowsForHome checks it, and is
-// the one finding then. A query with no accounts gets nothing.
+// the one finding then. With no accounts there is none to tell and SharedRows is called whatever
+// the stop, since it reports its own.
 func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.UserHome,
 	deadline time.Time, remaining, limits Limits, earlier []Row[E, P]) []Row[E, P] {
-	if len(accounts) == 0 {
-		return nil
-	}
 	told := map[fsscan.UserHome]bool{}
 	for _, r := range earlier {
 		switch r.Warning.Code {
@@ -46,7 +44,7 @@ func (scan Scanner[E, P, F]) sharedRows(ctx context.Context, accounts []fsscan.U
 			stopped = append(stopped, Warning{Code: WarnBudgetExhaustedPreShared})
 		}
 	}
-	if len(stopped) > 0 {
+	if len(stopped) > 0 && len(accounts) > 0 {
 		var out []Row[E, P]
 		for _, account := range accounts {
 			// An account the roster lists twice, with two homes, is told once.

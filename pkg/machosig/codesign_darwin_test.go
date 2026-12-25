@@ -3,6 +3,7 @@
 package machosig
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -189,5 +190,145 @@ int main(void) { printf("%s", SLICE); return 0; }
 	if got := readFile(t, universalPath, host); got.Status != StatusLinkerSigned &&
 		got.Status != StatusAdhoc {
 		t.Errorf("Read = %+v, want the linker's ad hoc signature", got)
+	}
+}
+
+// TestCodesignFindsASignaturePastTheCount: codesign shows the signature of this test binary when
+// the header counts one command fewer, so that its LC_CODE_SIGNATURE, moved last, is past the
+// count, and finds none when those bytes are zeros. Read reports the first as malformed and the
+// second as unsigned.
+func TestCodesignFindsASignaturePastTheCount(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/codesign"); err != nil {
+		t.Skip("codesign is not available")
+	}
+	host, err := CurrentHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint32(image) != magic64 || readFile(t, self, host).CDHash == "" {
+		t.Skip("the test binary is not a signed thin Mach-O")
+	}
+	count := binary.LittleEndian.Uint32(image[16:])
+	end := 32 + int(binary.LittleEndian.Uint32(image[20:]))
+	var signature, others []byte
+	for offset := 32; offset < end; {
+		size := int(binary.LittleEndian.Uint32(image[offset+4:]))
+		if command := image[offset : offset+size]; binary.LittleEndian.Uint32(command) == loadCodeSig {
+			signature = append(signature, command...)
+		} else {
+			others = append(others, command...)
+		}
+		offset += size
+	}
+	binary.LittleEndian.PutUint32(image[16:], count-1)
+	for name, test := range map[string]struct {
+		rest  []byte
+		shown bool
+		want  Status
+	}{
+		"signature": {signature, true, StatusMalformed},
+		"zeros":     {make([]byte, len(signature)), false, StatusUnsigned},
+		"a signature command of 8 bytes": {append([]byte{loadCodeSig, 0, 0, 0, 8, 0, 0, 0}, make([]byte, len(signature)-8)...),
+			false, StatusUnsigned},
+		// The 4-byte command puts the next one at its size field, which with the 8 is a command of 8.
+		"a short command, then the signature": {append([]byte{0, 0, 0, 0, 4, 0, 0, 0, 8, 0, 0, 0}, signature...),
+			true, StatusMalformed},
+	} {
+		image := bytes.Clone(image)
+		restEnd := 32 + len(others) + len(test.rest)
+		if restEnd > end && !bytes.Equal(image[end:restEnd], make([]byte, restEnd-end)) {
+			t.Logf("%s: no room after the load commands", name)
+			continue
+		}
+		copy(image[32:end], others)
+		copy(image[32+len(others):], test.rest)
+		binary.LittleEndian.PutUint32(image[20:], uint32(restEnd-32))
+		path := filepath.Join(t.TempDir(), "tool")
+		if err := os.WriteFile(path, image, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command("/usr/bin/codesign", "-dvvv", path).CombinedOutput()
+		if shown := codesignFields.Match(output); shown != test.shown {
+			t.Errorf("%s: codesign shows a signature: %v, want %v: %v %s", name, shown, test.shown, err,
+				output)
+		}
+		if got := readFile(t, path, host); got.Status != test.want {
+			t.Errorf("%s: Read = %+v, want %s", name, got, test.want)
+		}
+	}
+}
+
+// TestMacOSRunsSignaturesCodesignDoesNotFind: codesign finds no signature in copies of this test
+// binary whose code directory has nothing around it, one hash too few, or a 64-bit code limit past
+// the end of the file. macOS, which kills an unsigned program on Apple silicon, runs each, and Read
+// reports each as signed.
+func TestMacOSRunsSignaturesCodesignDoesNotFind(t *testing.T) {
+	host, err := CurrentHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.family() != cpuTypeARM64&cpuSubtypeMask {
+		t.Skip("only Apple silicon needs a signature to run a program")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.LittleEndian.Uint32(original) != magic64 || readFile(t, self, host).Status != StatusLinkerSigned {
+		t.Skip("the test binary is not a thin Mach-O the linker signed")
+	}
+	signatureAt := 0
+	for offset, end := 32, 32+int(binary.LittleEndian.Uint32(original[20:])); offset < end; {
+		if binary.LittleEndian.Uint32(original[offset:]) == loadCodeSig {
+			signatureAt = int(binary.LittleEndian.Uint32(original[offset+8:]))
+		}
+		offset += int(binary.LittleEndian.Uint32(original[offset+4:]))
+	}
+	if binary.BigEndian.Uint32(original[signatureAt+8:]) != 1 {
+		t.Skip("the signature has more than its code directory")
+	}
+	const codeSlotsAt, codeLimit64At = 28, 56
+	directoryAt := signatureAt + int(binary.BigEndian.Uint32(original[signatureAt+16:]))
+	for name, change := range map[string]func(image, directory []byte){
+		"nothing around it": func(image, directory []byte) {
+			copy(image[signatureAt:], bytes.Clone(directory))
+		},
+		"one hash too few": func(_, directory []byte) {
+			slots := binary.BigEndian.Uint32(directory[codeSlotsAt:])
+			binary.BigEndian.PutUint32(directory[codeSlotsAt:], slots-1)
+		},
+		"a code limit past the end": func(_, directory []byte) {
+			binary.BigEndian.PutUint64(directory[codeLimit64At:], 1<<40)
+		},
+	} {
+		image := bytes.Clone(original)
+		length := int(binary.BigEndian.Uint32(image[directoryAt+4:]))
+		change(image, image[directoryAt:directoryAt+length])
+		path := filepath.Join(t.TempDir(), "tool")
+		if err := os.WriteFile(path, image, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, path, host); got.Status != StatusLinkerSigned || got.CDHash == "" {
+			t.Errorf("%s: Read = %+v, want linker_signed with its CDHash", name, got)
+		}
+		if output, err := exec.Command(path, "-test.run=^$").CombinedOutput(); err != nil {
+			t.Errorf("%s: macOS did not run it: %v %s", name, err, output)
+		}
+		output, err := exec.Command("/usr/bin/codesign", "-dvvv", path).CombinedOutput()
+		if err == nil || !strings.Contains(string(output), "not signed at all") {
+			t.Errorf("%s: codesign found a signature: %v %s", name, err, output)
+		}
 	}
 }
