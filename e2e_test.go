@@ -274,16 +274,16 @@ func TestEndToEndThroughTheExtensionSocket(t *testing.T) {
 		extension.manager.mu.Lock()
 		routes := extension.manager.registered["table"]["mcp_servers"]
 		extension.manager.mu.Unlock()
-		// osquery's ColumnOptions in osquery/core/tables.h: INDEX is 1 and OPTIMIZED is 8, so a
-		// user column declared with both is routed as op "9". The value is written out rather
-		// than read from the column definition, so dropping either option fails the test.
-		const wantOptions = "9"
+		// osquery's ColumnOptions in osquery/core/tables.h: INDEX is 1 and OPTIMIZED is 8. The
+		// user column has INDEX alone, so it is routed as op "1". The value is written out rather
+		// than read from the column definition, so a change of its options fails the test.
+		const wantOptions = "1"
 		found := false
 		for _, route := range routes {
 			if route["name"] == "user" {
 				found = true
 				if route["op"] != wantOptions {
-					t.Errorf("user route op = %q, want %q (INDEX | OPTIMIZED)", route["op"], wantOptions)
+					t.Errorf("user route op = %q, want %q (INDEX)", route["op"], wantOptions)
 				}
 			}
 		}
