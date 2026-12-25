@@ -113,11 +113,11 @@ func TestDenoCacheNames(t *testing.T) {
 func TestDenoCacheFollowsTheScope(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	denoCached(t, home, "registry.npmjs.org/a/1.0.0", "registry.npmjs.org/b/1.0.0")
-	saved, savedList := seams, listSubdirNames
-	t.Cleanup(func() { seams, listSubdirNames = saved, savedList })
+	saved, savedList := seams, listDenoFolder
+	t.Cleanup(func() { seams, listDenoFolder = saved, savedList })
 	probes, lists := 0, 0
 	seams.ProbeProject = func(base, rel string) error { probes++; return saved.ProbeProject(base, rel) }
-	listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+	listDenoFolder = func(base, rel string, limit int) ([]string, int, int, bool, error) {
 		lists++
 		return savedList(base, rel, limit)
 	}
@@ -149,8 +149,8 @@ func TestDenoCacheFollowsTheScope(t *testing.T) {
 func TestDenoCacheStoredElsewhereIsNotListed(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	denoCached(t, home, "registry.npmjs.org/a/1.0.0", "npm.example.com/b/1.0.0")
-	saved, savedList := seams, listSubdirNames
-	t.Cleanup(func() { seams, listSubdirNames = saved, savedList })
+	saved, savedList := seams, listDenoFolder
+	t.Cleanup(func() { seams, listDenoFolder = saved, savedList })
 	for elsewhere, want := range map[string][]string{
 		denoCachePath(): nil,
 		filepath.Join(denoCachePath(), "npm.example.com"): {"a@1.0.0 false"},
@@ -161,7 +161,7 @@ func TestDenoCacheStoredElsewhereIsNotListed(t *testing.T) {
 			}
 			return saved.ProbeProject(base, rel)
 		}
-		listSubdirNames = func(base, rel string, limit int) ([]string, int, bool, error) {
+		listDenoFolder = func(base, rel string, limit int) ([]string, int, int, bool, error) {
 			if strings.HasPrefix(rel, elsewhere) {
 				t.Errorf("%s was listed", rel)
 			}
@@ -183,28 +183,28 @@ func TestDenoCacheStoredElsewhereIsNotListed(t *testing.T) {
 	}
 }
 
-// TestDenoCacheCaps: a cache with more directories, levels or packages than are read is reported
+// TestDenoCacheCaps: a cache with more entries, levels or packages than are read is reported
 // with the cap it reached, and its rows are incomplete.
 func TestDenoCacheCaps(t *testing.T) {
-	savedList, savedManifest := listSubdirNames, denoManifestAt
-	t.Cleanup(func() { listSubdirNames, denoManifestAt = savedList, savedManifest })
+	savedList, savedManifest := listDenoFolder, denoManifestAt
+	t.Cleanup(func() { listDenoFolder, denoManifestAt = savedList, savedManifest })
 	denoManifestAt = func(string, string) bool { return true }
 	// The registry has the given number of packages, and each the given number of versions.
 	cache := func(packages, versions int) {
-		names := func(prefix string, count, limit int) ([]string, int, bool, error) {
+		names := func(prefix string, count, limit int) ([]string, int, int, bool, error) {
 			var out []string
 			for number := range min(count, limit) {
 				out = append(out, fmt.Sprintf("%s%d", prefix, number))
 			}
-			return out, 0, count > limit, nil
+			return out, 0, len(out), count > limit, nil
 		}
-		listSubdirNames = func(_, rel string, limit int) ([]string, int, bool, error) {
+		listDenoFolder = func(_, rel string, limit int) ([]string, int, int, bool, error) {
 			switch below, _ := filepath.Rel(denoCachePath(), rel); strings.Count(filepath.ToSlash(below), "/") {
 			case 1:
 				return names("1.0.", versions, limit)
 			default:
 				if below == "." {
-					return []string{"registry.npmjs.org"}, 0, false, nil
+					return []string{"registry.npmjs.org"}, 0, 1, false, nil
 				}
 				return names("package", packages, limit)
 			}
@@ -217,7 +217,7 @@ func TestDenoCacheCaps(t *testing.T) {
 	}{
 		{10, 1000, maxEntriesPerFile, 0},
 		{11, 1000, maxEntriesPerFile, maxEntriesPerFile},
-		{maxDenoCacheFolders, 1, 0, maxDenoCacheFolders},
+		{maxDenoCacheEntries, 1, 0, maxDenoCacheEntries},
 	} {
 		cache(test.packages, test.versions)
 		names, findings := cachedRows(denoCacheRows(denoScope(home)))
@@ -233,10 +233,10 @@ func TestDenoCacheCaps(t *testing.T) {
 			t.Errorf("%d packages of %d versions: first row %q", test.packages, test.versions, names[0])
 		}
 	}
-	listSubdirNames, denoManifestAt = savedList, savedManifest
+	listDenoFolder, denoManifestAt = savedList, savedManifest
 	denoCached(t, home, "npm.example.com/a/1.0.0", "npm.example.com/"+strings.Repeat("path/", maxDenoCacheDepth)+"b/1.0.0")
 	names, findings := cachedRows(denoCacheRows(denoScope(home)))
-	if want := []projectscan.Warning{{Code: warnEntriesTruncated, Limit: maxDenoCacheFolders}}; !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || !reflect.DeepEqual(findings, want) {
+	if want := []projectscan.Warning{{Code: warnEntriesTruncated, Limit: maxDenoCacheEntries}}; !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || !reflect.DeepEqual(findings, want) {
 		t.Errorf("too many levels: rows %q, findings %+v, want a incomplete and %+v", names, findings, want)
 	}
 }
@@ -306,5 +306,32 @@ func TestDenoCacheFolderThatIsAFile(t *testing.T) {
 		if rows := denoCacheRows(denoScope(home)); len(rows) != 0 {
 			t.Errorf("%s is a file: %+v, want no row", file, rows)
 		}
+	}
+}
+
+// TestDenoCacheCountsEveryEntry: files and links use up the entries one cache is read for, as
+// directories do, so a cache of many files is not read past the cap.
+func TestDenoCacheCountsEveryEntry(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := denoCached(t, home, "npm.example.com/a/1.0.0", "npm.example.com/b/1.0.0")
+	for number := range 5 {
+		testutil.WriteFile(t, filepath.Join(folder, "npm.example.com", "a", fmt.Sprintf("file%d", number)), "")
+	}
+	// The registry, a and b, and a's version and five files are nine entries, and b's version one.
+	for room, want := range map[int][]string{10: {"a@1.0.0", "b@1.0.0"}, 9: {"a@1.0.0"}, 2: nil} {
+		cache := &denoCache{scope: denoScope(home), gathered: newCollector(""), room: room}
+		cache.list(denoCachePath(), "", 0)
+		var names []string
+		for _, entry := range cache.gathered.finish().Entries {
+			names = append(names, entry.Name+"@"+entry.Version)
+		}
+		if !reflect.DeepEqual(names, want) || cache.full != (room < 10) || cache.room < 0 {
+			t.Errorf("room for %d entries: %q, full %v, %d left, want %q", room, names, cache.full, cache.room, want)
+		}
+	}
+	names, links, entries, truncated, err := listDenoFolder(home, filepath.Join(denoCachePath(), "npm.example.com", "a"), 3)
+	if len(names) > 1 || links != 0 || entries != 3 || !truncated || err != nil {
+		t.Errorf("a folder of six entries read for three: %q, %d links, %d entries, truncated %v, %v",
+			names, links, entries, truncated, err)
 	}
 }

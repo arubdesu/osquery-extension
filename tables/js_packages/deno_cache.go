@@ -2,6 +2,9 @@ package js_packages
 
 import (
 	"encoding/base32"
+	"errors"
+	"io"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -31,9 +34,9 @@ import (
 // directory names are the record.
 const denoCacheFolder = "deno/npm"
 
-// maxDenoCacheFolders bounds the directories the listing of one cache finds, and so the listings
-// it makes, as maxRecordsPerFile bounds a lockfile's records.
-const maxDenoCacheFolders = maxRecordsPerFile
+// maxDenoCacheEntries bounds the directory entries read in one cache, files and links included, and
+// so the listings it makes, as maxRecordsPerFile bounds a lockfile's records.
+const maxDenoCacheEntries = maxRecordsPerFile
 
 // maxDenoCacheDepth is how many levels below the cache's npm folder are listed: the registry's
 // host, each segment of its path, the package's scope and its name. A private registry's path has
@@ -85,7 +88,7 @@ func denoCacheRows(scope projectscan.HomeScope) []row {
 	if !scope.Wanted(path) || !scope.Continue() {
 		return nil
 	}
-	cache := &denoCache{scope: scope, gathered: newCollector(""), room: maxDenoCacheFolders}
+	cache := &denoCache{scope: scope, gathered: newCollector(""), room: maxDenoCacheEntries}
 	if seams.UnderCloudStorage(folder) {
 		cache.findings = append(cache.findings,
 			projectscan.Warning{Code: warnDenoCacheElsewhere, Class: fsscan.ClassCloudPlaceholder})
@@ -97,7 +100,7 @@ func denoCacheRows(scope projectscan.HomeScope) []row {
 	if result.Truncated {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxEntriesPerFile})
 	} else if cache.full {
-		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxDenoCacheFolders})
+		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: maxDenoCacheEntries})
 	}
 	if dropped := result.Dropped + cache.dropped; dropped > 0 {
 		findings = append(findings, projectscan.Warning{Code: warnEntriesDropped, Count: dropped})
@@ -119,8 +122,8 @@ type denoCache struct {
 	scope    projectscan.HomeScope
 	gathered *collector
 	findings []projectscan.Warning
-	// room is how many more directories the listing may find, full is set when it found more, and
-	// stopped when the budget ended it.
+	// room is how many more directory entries may be read, full is set when there were more, and
+	// stopped when the budget ended the listing.
 	room          int
 	full, stopped bool
 	// listed counts the versions found, and dropped the directories with the name of a version, a
@@ -147,7 +150,7 @@ func (cache *denoCache) list(dir, name string, depth int) {
 	if !cache.probe(dir) {
 		return
 	}
-	children, links, truncated, err := listSubdirNames(cache.scope.Home, dir, cache.room)
+	children, links, entries, truncated, err := listDenoFolder(cache.scope.Home, dir, cache.room)
 	if err != nil {
 		cache.find(corepackFailure(err))
 		return
@@ -156,7 +159,7 @@ func (cache *denoCache) list(dir, name string, depth int) {
 		cache.find(projectscan.Warning{Code: projectscan.WarnSourceLinkRefused})
 	}
 	cache.full = cache.full || truncated
-	cache.room -= len(children)
+	cache.room -= entries
 	versions := make(map[string]bool)
 	for _, child := range children {
 		if cache.stopped || cache.gathered.result.Truncated {
@@ -199,6 +202,55 @@ func (cache *denoCache) list(dir, name string, depth int) {
 			}
 		}
 	}
+}
+
+// maxDenoListingReads bounds the reads of one directory. One that returns every entry is followed
+// by one that finds the end, so more are needed only when entries vanish.
+const maxDenoListingReads = 8
+
+// listDenoFolder lists the directories directly in rel, which is relative to home, sorted, with the
+// containment OpenBeneath gives. At most limit entries of any type are read, entries is how many
+// were, and truncated reports that there are more. An entry's type is the one the directory
+// listing gives. links counts the entries that are neither a directory nor a regular file, such as
+// a symbolic link or a Windows junction, and not a registry.json, the one file Deno writes beside
+// versions, which Windows can store as a reparse point. A folder that is gone gives nothing.
+// fsscan's ListSubdirNames does not say how many files it read. Tests replace it.
+var listDenoFolder = func(home, rel string, limit int) (names []string, links, entries int, truncated bool, err error) {
+	dir, err := fsscan.OpenBeneath(home, rel)
+	if err != nil {
+		if fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err) {
+			err = nil
+		}
+		return nil, 0, 0, false, err
+	}
+	defer func() { _ = dir.Close() }()
+	truncated = true
+	for range maxDenoListingReads {
+		// One entry past the limit tells a directory cut at it from one that ends there.
+		read, err := dir.ReadDir(limit + 1 - entries)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, 0, entries, false, err
+		}
+		for _, entry := range read {
+			if entries == limit {
+				slices.Sort(names)
+				return names, links, entries, true, nil
+			}
+			entries++
+			switch kind := entry.Type(); {
+			case kind == fs.ModeDir:
+				names = append(names, entry.Name())
+			case !kind.IsRegular() && entry.Name() != "registry.json":
+				links++
+			}
+		}
+		if err != nil {
+			truncated = false
+			break
+		}
+	}
+	slices.Sort(names)
+	return names, links, entries, truncated, nil
 }
 
 // below lists a directory one level below depth, unless a cap is reached.
