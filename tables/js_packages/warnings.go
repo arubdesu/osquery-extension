@@ -140,9 +140,9 @@ var ownWarnSentences = map[warnCode]string{
 		"bytes, or a packages entry under a member's name that is another workspace or a file: " +
 		"path, or a workspace: entry under another key for a member a root " +
 		"dependency's name took, or for a member the declared-name cap leaves unmatched, or a key " +
-		"under ./ that such a member's dependency binds to, or a required peer whose name a member " +
-		"has or has a registry entry of another package than the entry at the key the tree " +
-		"gives, or whose range, a catalog: one's entry included, has a :, a / or an " +
+		"under ./ that such a member's dependency binds to, or a required peer that Bun binds to " +
+		"another package than the entry at the key the tree gives, or for which this table " +
+		"cannot tell, or whose range, a catalog: one's entry included, has a :, a / or an " +
 		"escape and does not start with workspace:, or entries whose required dependencies take " +
 		"the check of where Bun binds them past its work cap, or two packages entries of one " +
 		"package that differ in more than bundled and optionalPeers, or, from lockfile version 2, " +

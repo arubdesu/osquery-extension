@@ -15305,9 +15305,10 @@ func TestLongDeclaredNamesAreUnmodeled(t *testing.T) {
 
 // TestBunCatalogPeerRange: Bun's reader takes the range of a `catalog:` peer from the catalog it names
 // (resolve_range and locate in CatalogMap.rs at bun-v1.4.5), so the peer is read as one with that
-// range written out: by the tree when the range is of the peer's own package and only that package
-// has the name, and not modeled when it can be an alias or a source, in either spelling of the
-// default catalog. Bun writes a major version alone in an override's key, as `is-number@6`.
+// range written out: by the tree when Bun binds it there, and not modeled when a higher version in
+// the range is elsewhere, when the range can be an alias or a source, in either spelling of the
+// default catalog, or when the two spellings give two ranges. Bun writes a major version alone in an
+// override's key, as `is-number@6`.
 func TestBunCatalogPeerRange(t *testing.T) {
 	const six, seven = `"is-number": ["is-number@6.0.0", "", {}, ""]`, `, "x/is-number": ["is-number@7.0.0", "", {}, ""]`
 	lock := func(peer, top, packages string) parseResult {
@@ -15326,7 +15327,8 @@ func TestBunCatalogPeerRange(t *testing.T) {
 		{"catalog:g", `"catalog": ` + source + `, "catalogs": {"g": ` + plain + `},`, six, false},
 		{"catalog:", ``, six, false},
 		{"^6.0.0", `"overrides": {"is-number@6": {".": "6.0.0"}, "x@1.0": {".": "1.0.0"}},`, six, false},
-		{"catalog:", `"catalog": ` + plain + `,`, six + seven, true},
+		{"catalog:", `"catalog": {"is-number": ">=6.0.0"},`, six + seven, true},
+		{"catalog:", `"catalog": ` + plain + `, "catalogs": {"default": {"is-number": ">=6.0.0"}},`, six + seven, true},
 		{"catalog:", `"catalog": ` + source + `,`, six, true},
 		{"catalog:default", `"catalog": ` + source + `,`, six, true},
 		{"catalog:", `"catalogs": {"default": ` + source + `},`, six, true},
@@ -15371,14 +15373,16 @@ func TestBunNullGroupPastTheNameCap(t *testing.T) {
 
 // TestBunRequiredPeersBoundByVersion: Bun's reader binds a required peer of the root or a member
 // to a member of that name whose version the range satisfies, then to a package of that name whose
-// version satisfies it, before the key the tree gives, and the table does not evaluate a range, so
-// a file with a required peer whose name has another registry entry than the one at the tree's key,
-// or a member, or whose range can be an alias or a git source, is not modeled. A `catalog:` range is
-// the catalog's, and one with no entry there matches no package, so Bun binds it by the tree. An
-// optional peer, a `workspace:` range and a name whose every entry is of the package at the tree's
-// key are read by the tree. Bun writes `bundled` and `optionalPeers` per path
-// (write_package_info_object in bun.lock.rs at bun-v1.4.5), so copies that differ only there are of
-// one package.
+// version satisfies it, highest first, before the key the tree gives. So a file with a required peer
+// whose range a higher version than the one at the tree's key satisfies, or a member's version
+// beside a registry entry of the name, or whose range is not read or can be an alias or a git
+// source, is not modeled. A peer is read by the tree when no version satisfies the range, when the
+// highest that does is at the tree's key, and when the workspace also depends on the package there
+// and it is in range. A `catalog:` range is the catalog's, and one with no entry there matches no
+// package, so Bun binds it by the tree. An optional peer, a `workspace:` range and a name with one
+// version, at the tree's key, are read by the tree. Bun writes `bundled` and `optionalPeers` per
+// path (write_package_info_object in bun.lock.rs at bun-v1.4.5), so copies that differ only there
+// are of one package.
 func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	lock := func(root, members, packages string) string {
 		return `{"lockfileVersion": 1, "workspaces": {"": {"name": "app", ` + root + `}` + members + `},
@@ -15390,6 +15394,8 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	  "fill-range": ["fill-range@7.1.1", "", {"dependencies": {"is-number": "^7.0.0"}}, ""],
 	  "fill-range/is-number": ` + seven
 	deps := `"dependencies": {"is-odd": "3.0.1", "fill-range": "7.1.1"}`
+	both := six + `, "x/is-number": ` + seven
+	sixPeer := []string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@7.0.0 indirect/- remote - -"}
 	for name, data := range map[string]string{
 		"two versions": lock(deps+`, "peerDependencies": {"is-number": "^7.0.0"}`, "", tree),
 		"one copy, nested only": lock(`"peerDependencies": {"is-number": "^7.0.0"}`, "",
@@ -15401,6 +15407,18 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 			`, "packages/n": {"name": "is-number", "version": "6.0.0"}`, `"app/is-number": `+seven+`, `+six),
 		"a member's peer with its own copy": lock(``,
 			`, "packages/w": {"name": "w", "peerDependencies": {"is-number": "^6.0.0"}}`, `"w/is-number": `+seven+`, `+six),
+		"a higher version in range elsewhere": lock(`"peerDependencies": {"is-number": ">=6"}`, "", both),
+		"an own optional dependency": lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"optionalDependencies": {"is-number": "^6.0.0"}, "peerDependencies": {"is-number": ">=6"}`, "", both),
+		"an own dependency out of range": lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"peerDependencies": {"is-number": "^7.0.0"}`, "", both),
+		"the root's dependency under a member's peer": lock(`"dependencies": {"is-number": "^6.0.0"}`,
+			`, "packages/w": {"name": "w", "peerDependencies": {"is-number": ">=6"}}`, both),
+		"a range not read": lock(`"peerDependencies": {"is-number": "6.0.0 - 7.0.0"}`, "", both),
+		"a pre-release of the range's numbers": lock(`"peerDependencies": {"is-number": ">=8.0.0-rc.1"}`, "",
+			both+`, "y/is-number": ["is-number@8.0.0-rc.2", "", {}, ""]`),
+		"a member any version of which is taken": lock(`"peerDependencies": {"is-number": "*"}`,
+			`, "packages/n": {"name": "is-number"}`, `"app/is-number": `+seven+`, `+six),
 	} {
 		if result := parseBun([]byte(data)); !unmodeled(result) {
 			t.Errorf("%s: %q, %+v, want not modeled", name, briefs(result), result)
@@ -15430,6 +15448,19 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 				"is-number@7.0.0 indirect/- remote - -", "is-odd@3.0.1 direct_root/prod remote - -"}},
 		"a workspace range": {lock(`"peerDependencies": {"is-number": "workspace:*"}`, "", six+`, "fill-range/is-number": `+seven),
 			[]string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@7.0.0 indirect/- remote - -"}},
+		"the highest version in range at the key": {lock(`"peerDependencies": {"is-number": "^5 || ^6"}`, "", both), sixPeer},
+		"no version in range":                     {lock(`"peerDependencies": {"is-number": "^5.0.0"}`, "", both), sixPeer},
+		"a tag, which no version satisfies":       {lock(`"peerDependencies": {"is-number": "latest"}`, "", both), sixPeer},
+		"a catalog peer with no entry":            {lock(`"peerDependencies": {"is-number": "catalog:"}`, "", both), sixPeer},
+		"the workspace's own dependency in range": {lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"peerDependencies": {"is-number": ">=6"}`, "", both),
+			[]string{"is-number@6.0.0 direct_root/prod remote - -", "is-number@7.0.0 indirect/- remote - -"}},
+		"a pre-release the range does not write": {lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.1.0-rc.1", "", {}, ""]`),
+			[]string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@6.1.0-rc.1 indirect/- remote - -"}},
+		"a member out of range": {lock(`"dependencies": {"is-number": "^6.0.0"}, "peerDependencies": {"is-number": "^6.0.0"}`,
+			`, "packages/n": {"name": "is-number", "version": "9.0.0"}`, six),
+			[]string{"is-number@6.0.0 direct_root/prod remote - -"}},
 		"no copy": {lock(`"peerDependencies": {"is-even": "^1.0.0"}`, "", six), []string{"is-number@6.0.0 indirect/- remote - -"}},
 		"an alias at the key": {lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
 			`"is-number": ["other@6.0.0", "", {}, ""]`), []string{"other@6.0.0 direct_root/peer remote - -"}},
@@ -15442,10 +15473,91 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	}
 }
 
-// TestBunManyPeersOfOneLongEntryCompareItOnce: each required peer's name and key is compared with
-// the first entry of its name once, so 1,000 or 20,000 members that each declare a peer whose key
-// holds a 7 MiB entry written like an earlier copy cost one comparison of it, and a file of 20,000
-// is read.
+// TestBunPeerRanges: a range is read as query::parse and Group::satisfies in SemverQuery.rs at
+// bun-v1.4.5 read it, and one in another form is not read.
+func TestBunPeerRanges(t *testing.T) {
+	for _, test := range []struct{ text, in, out string }{
+		{"^1.2.3", "1.2.3 1.9.0", "1.2.2 2.0.0 1.3.0-rc.1"},
+		{"^0.2.3", "0.2.3 0.2.9", "0.3.0 0.2.2"},
+		{"^0.0.3", "0.0.3", "0.0.4 0.0.2"},
+		{"^0", "0.0.0 0.9.9", "1.0.0"},
+		{"^0.0", "0.0.9", "0.1.0"},
+		{"^1.x", "1.0.0 1.9.0", "2.0.0"},
+		{"~1.2.3", "1.2.3 1.2.9", "1.3.0 1.2.2"},
+		{"~1", "1.0.0 1.9.0", "2.0.0"},
+		{"1.2.3", "1.2.3", "1.2.4"},
+		{"=1.2.3", "1.2.3", "1.2.4"},
+		{"1", "1.0.0 1.9.9", "2.0.0 0.9.0"},
+		{"1.2.x", "1.2.0 1.2.9", "1.3.0"},
+		{">1.2.3", "1.2.4", "1.2.3"},
+		{">1.2", "1.3.0", "1.2.9"},
+		{">=1.2", "1.2.0 2.0.0", "1.1.9"},
+		{"<=1.2", "1.2.9 0.1.0", "1.3.0"},
+		{"<1.2", "1.1.9", "1.2.0"},
+		{"<=1.2.3", "1.2.3", "1.2.4"},
+		{">=1.0.0 <2.0.0", "1.0.0 1.9.9", "2.0.0 0.9.9"},
+		{">= 1.0.0 < 2.0.0", "1.0.0", "2.0.0"},
+		{"^1 || ^3.0.0", "1.5.0 3.1.0", "2.0.0 4.0.0"},
+		{"^1||^3", "1.5.0 3.1.0", "2.0.0"},
+		{"*", "0.0.0 9.9.9", ""},
+		{"x", "0.0.0", ""},
+		{">=2.0.0-rc.1", "2.0.0 2.1.0", "1.9.9 2.1.0-rc.1"},
+		{"latest", "", "1.0.0"},
+	} {
+		parsed, read := parseBunRange(test.text)
+		if !read {
+			t.Errorf("%q: not read", test.text)
+			continue
+		}
+		for want, versions := range map[bool]string{true: test.in, false: test.out} {
+			for text := range strings.FieldsSeq(versions) {
+				version, valid := parseBunVersion(text)
+				if got, known := parsed.satisfiedBy(version); !valid || !known || got != want {
+					t.Errorf("%q with %s: %v, known %v, want %v", test.text, text, got, known, want)
+				}
+			}
+		}
+	}
+	for _, text := range []string{"", " ", "||", "^1 ||", "1.0.0 - 2.0.0", "1.0.0 2.0.0", "v1.0.0", "^", "<*", "1.x.3",
+		"1.2-rc.1", "01.0.0", "^1.0.0+build", "x-tag", "9007199254740991", strings.Repeat("1||", 400) + "1"} {
+		if parsed, read := parseBunRange(text); read {
+			t.Errorf("%.40q: %+v, want not read", text, parsed)
+		}
+	}
+	for text, want := range map[string]bool{"*": true, ">=0.0.0": true, ">=0": true, "x": true, "^1": false, "* || ^1": false, "latest": false} {
+		parsed, read := parseBunRange(text)
+		if star, known := parsed.star(); !read || !known || star != want {
+			t.Errorf("%q: star %v, known %v, want %v", text, star, known, want)
+		}
+	}
+	parsed, _ := parseBunRange(">=2.0.0-rc.1")
+	if _, known := parsed.satisfiedBy(bunVersion{numbers: bunNumbers{2, 0, 0}, pre: true}); known {
+		t.Error("a pre-release of the range's numbers: known, want not known")
+	}
+}
+
+// TestBunPeerWorkIsBounded: the comparisons of ranges with versions stop at the check's work, and
+// the peer they stop at is not bound.
+func TestBunPeerWorkIsBounded(t *testing.T) {
+	const versions = 1000
+	peers := []bunPeer{{name: "x", key: "x", rangeText: "<0.0.1 || <0.0.2"}}
+	check := bunPeerCheck{copies: bunPeerCopies(peers), packages: map[string][]byte{"x": []byte(`["x@1.0.0"]`)},
+		work: 3 * versions, sorted: map[string][]bunVersion{}, checked: map[bunPeer]bool{}}
+	for index := range versions {
+		check.copies.add("x", strconv.Itoa(index+1)+".0.0")
+	}
+	if !check.bound(peers[0]) || check.work != 0 {
+		t.Errorf("within the work: %d left, want bound with 0 left", check.work)
+	}
+	peers[0].rangeText = "<0.0.1"
+	if check.bound(peers[0]) {
+		t.Error("past the work: bound, want not bound")
+	}
+}
+
+// TestBunManyPeersOfOneLongEntryCompareItOnce: each distinct required peer is checked once, so 1,000
+// or 20,000 members that each declare a peer whose key has a 7 MiB entry cost one check of it, and a
+// file of 20,000 is read.
 func TestBunManyPeersOfOneLongEntryCompareItOnce(t *testing.T) {
 	long := `["x@1.0.0", "", {"os": "` + strings.Repeat("a", 7<<20) + `"}, ""]`
 	packages := map[string][]byte{"a/x": []byte(long), "x": []byte(long)}
@@ -15454,12 +15566,16 @@ func TestBunManyPeersOfOneLongEntryCompareItOnce(t *testing.T) {
 		for index := range peers {
 			peers[index] = bunPeer{name: "x", key: "x"}
 		}
-		copies := bunPeerCopies(peers)
-		copies.add("x", packages["a/x"])
-		copies.add("x", packages["x"])
-		bound, comparisons := bunPeersBound(peers, copies, packages, func(string) bool { return false })
-		if !bound || comparisons != 1 {
-			t.Errorf("%d peers: bound %v after %d comparisons, want bound after 1", members, bound, comparisons)
+		check := bunPeerCheck{copies: bunPeerCopies(peers), packages: packages, work: 1,
+			sorted: map[string][]bunVersion{}, checked: map[bunPeer]bool{}}
+		check.copies.add("x", "1.0.0")
+		for _, peer := range peers {
+			if !check.bound(peer) {
+				t.Fatalf("%d peers: not bound", members)
+			}
+		}
+		if len(check.checked) != 1 {
+			t.Errorf("%d peers: %d checked, want 1", members, len(check.checked))
 		}
 	}
 	var data strings.Builder

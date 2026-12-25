@@ -3,6 +3,8 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "js_packages",
     srcs = [
+        "bun_peers.go",
+        "bun_range.go",
         "corepack.go",
         "discover.go",
         "js_packages.go",

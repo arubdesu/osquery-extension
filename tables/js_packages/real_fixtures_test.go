@@ -53,6 +53,14 @@ var realLockfiles = []realFixture{
 		{"typescript", "5.9.3", relationshipDirectRoot, dependencyTypePeer, kindRemote, "", ""},
 		{"undici-types", "7.16.0", relationshipIndirect, "", kindRemote, "", ""},
 	}},
+	// 52 records: 8 are workspace members. `@ts2v/stdlib` requires the member `@ts2v/runtime` as a peer
+	// with the range `^2.0.0`, which the member's version 2.0.0 satisfies, and no registry entry has
+	// the name.
+	{dir: "bun-v1/sndv-hdl-member-peer", source: bunLockFile, entries: 44, spots: []realSpot{
+		{"serialport", "13.0.0", relationshipDirectRoot, dependencyTypeProd, kindRemote, "", ""},
+		{"@biomejs/biome", "1.9.4", relationshipDirectWorkspace, dependencyTypeDev, kindRemote, "", ""},
+		{"@serialport/parser-readline", "12.0.0", relationshipIndirect, "", kindRemote, "", ""},
+	}, absent: []string{"@ts2v/runtime"}},
 	// 18 records, each listed.
 	{dir: "bun-v2/yugen-tui-small", source: bunLockFile, entries: 18, spots: []realSpot{
 		{"@opentui/core", "0.9.12", relationshipDirectRoot, dependencyTypeProd, kindRemote, "", ""},

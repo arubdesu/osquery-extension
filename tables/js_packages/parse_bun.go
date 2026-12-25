@@ -41,7 +41,7 @@ import (
 // package name>/<dependency>` when the top-level key of the workspace's name is not the workspace,
 // so a member's declaration matches that nested key when it exists, and the top-level key
 // otherwise. Bun binds a required peer by version, so a file with one is read only where
-// bunPeersBound finds that binding the same as the tree's. The metadata object,
+// bunPeerCheck finds that binding the same as the tree's. The metadata object,
 // the third element, has `"hasInstallScript": true` for a package with an install
 // script. Bun 1.1.39 through 1.4.3 never write the key, and 1.4.4 and later write it only when
 // true, under the same lockfileVersion values, so a package without it is not known to lack an
@@ -160,7 +160,7 @@ func parseBun(data []byte) parseResult {
 		return true
 	})
 	// declared and rootDeclared are by `packages` key, and peers are the required peers the
-	// workspaces declare, which bunPeersBound checks once every package is read.
+	// workspaces declare, which bunPeerCheck reads once every package is read.
 	declared := make(map[string]string)
 	rootDeclared := make(map[string]bool)
 	var peers []bunPeer
@@ -261,7 +261,7 @@ func parseBun(data []byte) parseResult {
 				_, repeatedPath := members[workspaceKey]
 				membersPartial = membersPartial || !named || repeatedPath
 				if named {
-					members[workspaceKey] = bunMember{name: name, linked: linked}
+					members[workspaceKey] = bunMember{name: name, linked: linked, version: fields.versionText()}
 				}
 				if !linked {
 					prefix = "./" + prefix
@@ -269,7 +269,7 @@ func parseBun(data []byte) parseResult {
 			}
 			var required []string
 			accepted, namesModeled := bunDeclarations(workspaceKey, name, prefix, fields, packages,
-				declared, rootDeclared, &peers, &unbound, &required, top.plainPeer, &budget)
+				declared, rootDeclared, &peers, &unbound, &required, top.peerRange, &budget)
 			unmodeledWorkspace = unmodeledWorkspace || !namesModeled
 			if member, found := members[workspaceKey]; workspaceKey != "" && found && !member.linked {
 				member.required = required
@@ -361,7 +361,7 @@ func parseBun(data []byte) parseResult {
 			}
 			continue
 		}
-		copies.add(found.name, packages[key])
+		copies.add(found.name, found.version)
 		// Past the cap a later path of a listed key can still replace the one read, so a partial
 		// read leaves a listed package's patch unknown too.
 		if plain, listed := patches[found.name+"@"+found.version]; listed {
@@ -382,11 +382,24 @@ func parseBun(data []byte) parseResult {
 		}
 		gathered.add(found.candidate)
 	}
-	if bound, _ := bunPeersBound(peers, copies, packages, func(peer string) bool {
-		_, member := memberNames[maphash.String(seed, peer)]
-		return member
-	}); !bound {
-		return parseResult{FormUnmodeled: true}
+	peerCheck := bunPeerCheck{copies: copies, packages: packages, members: make(map[string]string),
+		work: int64(len(data))*bunBindWorkPerByte + 1<<20, sorted: make(map[string][]bunVersion),
+		checked: make(map[bunPeer]bool)}
+	for _, member := range members {
+		if _, wanted := copies[member.name]; wanted {
+			peerCheck.members[member.name] = member.version
+		}
+	}
+	for _, peer := range peers {
+		// A member past the name budget is not in members, and its file is truncated.
+		if _, member := memberNames[maphash.String(seed, peer.name)]; member {
+			if _, read := peerCheck.members[peer.name]; !read {
+				return parseResult{FormUnmodeled: true}
+			}
+		}
+		if !peerCheck.bound(peer) {
+			return parseResult{FormUnmodeled: true}
+		}
 	}
 	budget.mark(&gathered.result)
 	return gathered.finish()
@@ -679,53 +692,6 @@ func bunResolve(path string, dependency []byte, buffer *[]byte, exists func([]by
 	}
 }
 
-// bunPeer is a required peer a workspace declares: the name, and the `packages` key the
-// declaration matches by the tree.
-type bunPeer struct{ name, key string }
-
-// bunCopies holds, for each name a required peer has, the first registry entry of that name read,
-// as a slice of the file, and whether a later one is of another package.
-type bunCopies map[string]*struct {
-	first    []byte
-	distinct bool
-}
-
-// bunPeerCopies starts the set of copies for the names peers have.
-func bunPeerCopies(peers []bunPeer) bunCopies {
-	copies := make(bunCopies, len(peers))
-	for _, peer := range peers {
-		copies[peer.name] = nil
-	}
-	return copies
-}
-
-// add records a registry entry, raw, of the package named name, when a required peer has that
-// name.
-func (copies bunCopies) add(name string, raw []byte) {
-	held, wanted := copies[name]
-	switch {
-	case !wanted:
-	case held == nil:
-		copies[name] = &struct {
-			first    []byte
-			distinct bool
-		}{first: raw}
-	case !bunSamePackage(held.first, raw):
-		held.distinct = true
-	}
-}
-
-// bunSamePackage reports whether two `packages` rows are of one package to Bun's reader, by their
-// identifiers. bunRowsDiffer has then checked that the rows are alike but for `bundled` and
-// `optionalPeers`, which Bun writes per path: a package that bundles a copy of what a peer names
-// has a `bundled` row beside the top one (write_package_info_object in bun.lock.rs and Tree.rs at
-// bun-v1.4.5).
-func bunSamePackage(first, second []byte) bool {
-	firstName, firstSpec := bunResolution(bunIdentifier(first))
-	secondName, secondSpec := bunResolution(bunIdentifier(second))
-	return bytes.Equal(firstName, secondName) && bytes.Equal(firstSpec, secondSpec)
-}
-
 // bunIdentifier returns the first element of a `packages` row, as written without its quotes, or
 // nil when it is no string.
 func bunIdentifier(raw []byte) []byte {
@@ -738,37 +704,6 @@ func bunIdentifier(raw []byte) []byte {
 		return nil
 	}
 	return identifier[1 : len(identifier)-1]
-}
-
-// bunPeersBound reports whether Bun binds every required peer to the package at the key the table
-// matches it to. Bun's reader binds a required peer of the root or a member to a member of that
-// name whose version the range satisfies, then to the first package of that name, in the order Bun
-// keeps them, whose version satisfies it, and only then to the key the tree gives
-// (resolve_peer_dep_version_based and version_based_peer_range in bun.lock.rs at bun-v1.4.5), and
-// the table does not evaluate a range. So the binding is the tree's only when no member has the
-// name and every registry entry of that name is of the package at the tree's key (bunSamePackage),
-// which Bun reads once, or there is none, and a file with any other required peer is not modeled. A registry entry is the only kind whose version a plain range can satisfy
-// (satisfies_dependency_version in resolution.rs at bun-v1.4.5). Each name and key is compared
-// once, so many peers that match one long entry cost its length once. It also returns the number
-// of comparisons made, which the tests read.
-func bunPeersBound(peers []bunPeer, copies bunCopies, packages map[string][]byte,
-	member func(string) bool) (bound bool, comparisons int) {
-	compared := make(map[bunPeer]bool)
-	for _, peer := range peers {
-		if member(peer.name) {
-			return false, comparisons
-		}
-		held := copies[peer.name]
-		if held == nil || compared[peer] {
-			continue
-		}
-		comparisons++
-		if at := packages[peer.key]; held.distinct || at == nil || !bunSamePackage(at, held.first) {
-			return false, comparisons
-		}
-		compared[peer] = true
-	}
-	return true, comparisons
 }
 
 // bunPatches returns the `name@version` keys of a bun.lock's `patchedDependencies`, which
@@ -804,16 +739,23 @@ func bunPatches(raw []byte, budget *recordBudget) (patches map[string]bool, part
 // `catalog` and `catalogs`.
 type bunTopLevel struct {
 	overrides, catalog, catalogs []byte
-	// sourced names each catalog entry whose value has a `:`, a `/` or an escape, as undecided
-	// reads them. Its value can name another package or a source, and any other is a range of the
-	// package of its own name.
-	sourced map[bunCatalogEntry]bool
+	// ranges has the range each catalog entry gives, as undecided reads them.
+	ranges map[bunCatalogEntry]bunCatalogRange
 }
 
 // bunCatalogEntry is a package's entry in a catalog. The catalog's name is empty for `catalog` and
 // for the one named `default`, each of which Bun reads for the other's name when its own has no
 // entry (locate in CatalogMap.rs at bun-v1.4.5).
 type bunCatalogEntry struct{ catalog, name string }
+
+// bunCatalogRange is the range of a catalog entry, as written without its quotes. sourced marks one
+// with a `:`, a `/` or an escape, which can name another package or a source, where any other is a
+// range of the package of the entry's own name. differs marks an entry the default catalog's two
+// spellings give two ranges, of which the table does not say which one Bun reads.
+type bunCatalogRange struct {
+	text             []byte
+	sourced, differs bool
+}
 
 // bunCatalogEntryOf returns the entry of a package in the catalog named as written.
 func bunCatalogEntryOf(catalog, name string) bunCatalogEntry {
@@ -823,18 +765,31 @@ func bunCatalogEntryOf(catalog, name string) bunCatalogEntry {
 	return bunCatalogEntry{catalog, name}
 }
 
-// plainPeer reports whether the range of a required peer, as written without its quotes, is one of
-// versions of the package of the peer's own name, which bunPeersBound checks. Bun reads a
-// `catalog:` peer's range from the catalog, whose name it trims (resolve_range in CatalogMap.rs and
-// parse_with_tag in dependency.rs at bun-v1.4.5), and binds one with no entry there by the tree, as
-// its range matches no package. A range with another `:`, a `/` or an escape can be an alias or a
-// source.
-func (top bunTopLevel) plainPeer(name string, rangeText []byte) bool {
+// peerRange returns a required peer of the package named name with its range, as written without its
+// quotes, and reports whether the range is one of versions of that package, which bunPeerCheck
+// reads. Bun reads a `catalog:` peer's range from the catalog, whose name it trims (resolve_range in
+// CatalogMap.rs and parse_with_tag in dependency.rs at bun-v1.4.5), and binds one with no entry there
+// by the tree, as its range matches no package. A range with another `:`, a `/` or an escape can be
+// an alias or a source. One longer than parseBunRange reads is left out, so its text is not copied.
+func (top bunTopLevel) peerRange(name string, rangeText []byte) (peer bunPeer, plain bool) {
+	peer.name = name
 	catalog, found := bytes.CutPrefix(rangeText, []byte("catalog:"))
 	if found && bytes.IndexByte(catalog, '\\') < 0 {
-		return !top.sourced[bunCatalogEntryOf(strings.Trim(string(catalog), " \t\n\r\v\f"), name)]
+		entry, listed := top.ranges[bunCatalogEntryOf(strings.Trim(string(catalog), " \t\n\r\v\f"), name)]
+		if entry.sourced {
+			return peer, false
+		}
+		peer.unmatched, rangeText = !listed, entry.text
+		if entry.differs {
+			rangeText = nil
+		}
+	} else if bytes.ContainsAny(rangeText, `:/\`) {
+		return peer, false
 	}
-	return !bytes.ContainsAny(rangeText, `:/\`)
+	if len(rangeText) <= maxBunRangeLen {
+		peer.rangeText = string(rangeText)
+	}
+	return peer, true
 }
 
 // undecided reports whether the table cannot tell if Bun's reader refuses the file for one of
@@ -864,15 +819,20 @@ func (top *bunTopLevel) undecided(budget *recordBudget) bool {
 		})
 		return true
 	})
-	top.sourced = make(map[bunCatalogEntry]bool)
+	top.ranges = make(map[bunCatalogEntry]bunCatalogRange)
 	catalog := func(catalogName string, entries []byte) {
 		jsonMembers(entries, func(name string, value []byte) bool {
 			parses := bunVersionParses(value)
 			// Past the name cap a name makes the file undecided, but every value is still checked.
 			charged := !budget.namesSpent && budget.name()
 			undecided = undecided || !parses || !charged
-			if charged && bytes.ContainsAny(value, `:/\`) {
-				top.sourced[bunCatalogEntryOf(catalogName, name)] = true
+			if charged {
+				entry := bunCatalogEntryOf(catalogName, name)
+				text := value[1 : len(value)-1]
+				earlier, repeated := top.ranges[entry]
+				top.ranges[entry] = bunCatalogRange{text: text,
+					sourced: earlier.sourced || bytes.ContainsAny(text, `:/\`),
+					differs: earlier.differs || repeated && !bytes.Equal(earlier.text, text)}
 			}
 			return true
 		})
@@ -1150,6 +1110,15 @@ func (fields bunWorkspace) identity(workspaceKey string) (name string, read, mod
 	return name, true, bunWorkspaceVersion(version)
 }
 
+// versionText returns a member's version, or nothing when identity does not model it.
+func (fields bunWorkspace) versionText() string {
+	var version string
+	if fields.version == nil || json.Unmarshal(fields.version, &version) != nil {
+		return ""
+	}
+	return version
+}
+
 // bunWorkspaceVersion reports whether a workspace version is one Bun reads as a semantic version
 // for certain: one versionRe matches, with each of the three numbers fitting the unsigned 64-bit
 // integers Bun reads them as (VersionType<u64> in src/semver/Version.rs at bun-v1.4.5).
@@ -1173,12 +1142,12 @@ func bunWorkspaceVersion(version string) bool {
 // dependency map, a dependency's range, its unresolved list or its optionalPeers list has another
 // type, and modeled false when a dependency's name is outside the npm name grammar or longer than
 // a package name, its range is one whose parse bunVersionParses does not decide, or a required
-// peer's range is one whose binding bunPeersBound does not check. It appends each other required
+// peer's range is one whose binding bunPeerCheck does not read. It appends each other required
 // peer to peers, and to unbound each production or development dependency of the root or of a
 // linked member that no `packages` key binds.
 func bunDeclarations(workspaceKey, name, prefix string, fields bunWorkspace, packages map[string][]byte,
 	declared map[string]string, rootDeclared map[string]bool, peers *[]bunPeer, unbound, required *[]string,
-	plainPeer func(string, []byte) bool, budget *recordBudget) (ok, modeled bool) {
+	peerRange func(string, []byte) (bunPeer, bool), budget *recordBudget) (ok, modeled bool) {
 	ok, modeled = true, true
 	// Bun 1.4.4 and later list under `unresolved` the optional dependencies an install did not
 	// resolve although the tree has another package of that name, so that its reader does not
@@ -1219,6 +1188,9 @@ func bunDeclarations(workspaceKey, name, prefix string, fields bunWorkspace, pac
 			return false, modeled
 		}
 	}
+	// own is how the root or a linked member lists each name in the groups before
+	// `peerDependencies`, which bunDependencyGroups has last. Its size is bounded by the name budget.
+	own := map[string]bunOwn{}
 	for index, group := range bunDependencyGroups {
 		names := fields.groups[index]
 		if names == nil {
@@ -1296,16 +1268,22 @@ func bunDeclarations(workspaceKey, name, prefix string, fields bunWorkspace, pac
 			}
 			if depType == dependencyTypePeer && !optionalPeers[dependency] {
 				// Bun binds a peer whose range starts with `workspace:` by the tree. A range
-				// plainPeer does not take can be an alias or a git source, which bunPeersBound does
-				// not check, so the file is not modeled.
+				// peerRange does not take can be an alias or a git source, which bunPeerCheck does
+				// not read, so the file is not modeled.
 				rangeText := value[1 : len(value)-1]
-				switch {
-				case bytes.HasPrefix(rangeText, []byte("workspace:")):
-				case !plainPeer(dependency, rangeText):
-					modeled = false
-				default:
-					*peers = append(*peers, bunPeer{name: dependency, key: key})
+				if !bytes.HasPrefix(rangeText, []byte("workspace:")) {
+					peer, plain := peerRange(dependency, rangeText)
+					modeled = modeled && plain
+					peer.key, peer.own = key, own[dependency] == bunOwnRegular
+					*peers = append(*peers, peer)
 				}
+			}
+			switch {
+			case workspaceKey != "" && strings.HasPrefix(prefix, "./"):
+			case depType == dependencyTypeOptional:
+				own[dependency] = bunOwnOptional
+			case depType != dependencyTypePeer && fields.groups[len(bunDependencyGroups)-1] != nil:
+				own[dependency] = max(own[dependency], bunOwnRegular)
 			}
 			declared[key] = declaredDependencyType(declared[key], depType)
 			rootDeclared[key] = rootDeclared[key] || workspaceKey == ""
@@ -1318,6 +1296,15 @@ func bunDeclarations(workspaceKey, name, prefix string, fields bunWorkspace, pac
 	}
 	return ok, modeled
 }
+
+// bunOwn is how a workspace lists a name it can also list as a peer, the one that decides first
+// highest.
+type bunOwn int
+
+const (
+	bunOwnRegular bunOwn = iota + 1
+	bunOwnOptional
+)
 
 // bunWorkspaceLink reports whether Bun's reader finds the member workspace named name, at path,
 // under the top-level `packages` key of its name, linked, and whether the entry there is in a form
@@ -1363,6 +1350,8 @@ func bunWorkspaceLink(packages map[string][]byte, identifiers map[string]string,
 type bunMember struct {
 	name   string
 	linked bool
+	// version is the member's version, empty when it has none.
+	version string
 	// required are the names of the dependencies and devDependencies of a member that is not
 	// linked, which Bun's reader binds from its `./<name>` entry.
 	required []string
