@@ -68,6 +68,11 @@ var (
 	// `<version>_meta.json` and not of a tarball (set_pkg_manifest_checksum in
 	// libs/resolver/lockfile.rs at v2.9.10).
 	denoSha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// denoLinkRe is the key of a linked npm package with a version Deno reads, which it has as its
+	// package.json writes it: spaces, an `=` and a `v` before the numbers, and a pre-release with or
+	// without its dash (parse_npm_version in npm.rs and qualifier in common.rs of deno_semver 0.10.2).
+	denoLinkRe = regexp.MustCompile(`^(npm:(?:@[^@/]+/)?[^@/]+@) *=? *v? *(` + denoNumber + `\.` + denoNumber + `\.` + denoNumber +
+		`)(?:-?(` + npmParts + `))?(\+` + npmParts + `)? *$`)
 )
 
 // denoPackage is one entry of a deno.lock's `npm` or `jsr` section. required and peers are the raw
@@ -101,7 +106,8 @@ type denoLock struct {
 	specifiers map[string]denoTarget
 	named      map[string]bool
 	// root and members are the requirements the project and its workspace members declare, and links
-	// the `npm:<name>@<version>` of each directory the project links in place of a package.
+	// the `npm:<name>@<version>` of each directory the project links in place of a package, with the
+	// version as Deno prints it.
 	root, members, links map[string]bool
 }
 
@@ -409,7 +415,7 @@ func (lock *denoLock) workspace() bool {
 		links := func() bool {
 			_, ok := scan.object(true, true, func(key []byte, _ int) bool {
 				if lock.budget.name() {
-					lock.links[string(key[1:len(key)-1])] = true
+					lock.links[denoLink(string(key[1:len(key)-1]))] = true
 				}
 				return lock.fields(linked)
 			})
@@ -418,6 +424,21 @@ func (lock *denoLock) workspace() bool {
 		readers["links"], readers["patches"] = links, links
 	}
 	return lock.fields(readers)
+}
+
+// denoLink returns a key of `links` with its version as Deno prints it, which is how the package's
+// own entry has it: `v1.0.0` is 1.0.0 and `1.0.0beta` is 1.0.0-beta. Deno links no package whose
+// version it can't read (pkg_json_to_version_info in libs/resolver/workspace.rs at v2.9.10), so any
+// other key is returned as it is and matches no entry.
+func denoLink(key string) string {
+	match := denoLinkRe.FindStringSubmatch(key)
+	if match == nil {
+		return key
+	}
+	if match[3] != "" {
+		match[3] = "-" + match[3]
+	}
+	return strings.Join(match[1:], "")
 }
 
 // declarations reads the requirements deno.json and package.json declare for one member, or for the

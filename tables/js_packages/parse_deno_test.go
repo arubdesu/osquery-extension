@@ -457,6 +457,23 @@ func TestDenoLockSpecifierGrammar(t *testing.T) {
 	}
 }
 
+// TestDenoLockLinkVersions: a linked directory whose package.json writes the version in another form
+// npm reads replaces the package at that version, and one at another version, or at one Deno does
+// not read, replaces none.
+func TestDenoLockLinkVersions(t *testing.T) {
+	for link, want := range map[string]string{
+		"1.0.0-beta.1": kindLocal, "v1.0.0-beta.1": kindLocal, "=v1.0.0-beta.1": kindLocal, " = v 1.0.0-beta.1 ": kindLocal,
+		"1.0.0beta.1": kindLocal, "1.0.0": kindRemote, "v1.0.0": kindRemote, "1.0.0-beta.2": kindRemote,
+		"1.0.0-beta.1+build": kindRemote, "vv1.0.0-beta.1": kindRemote, "1.0": kindRemote, "": kindRemote,
+	} {
+		result := parseDeno([]byte(`{"version": "5", "npm": {"@s/a@1.0.0-beta.1": {"integrity": "` + integrityA + `"}},
+			"workspace": {"links": {"npm:@s/a@` + link + `": {}}}}`))
+		if len(result.Entries) != 1 || result.Entries[0].Kind != want || result.Entries[0].Version != "1.0.0-beta.1" {
+			t.Errorf("linked at %q: %+v, want one %s entry", link, result, want)
+		}
+	}
+}
+
 // TestDenoLockVersion4Patches: Deno 2.2.12 records the directories a project patches packages with
 // in version 4, and a package one replaces at the same version is local.
 func TestDenoLockVersion4Patches(t *testing.T) {
