@@ -166,10 +166,10 @@ var ownWarnSentences = map[warnCode]string{
 	warnEntriesDropped: "entries in this lockfile, install record or package.json have a name " +
 		"or version " +
 		"outside the npm package grammar, longer than this table reports, containing a known " +
-		"credential format, or no semantic version, pin a package manager Corepack does not " +
-		"install, have a key or value with an unpaired UTF-16 surrogate escape, are not " +
-		"structured as the format writes an " +
-		"entry, or are nested deeper than this scan reads, and are not listed",
+		"credential format, or no semantic version, have a scheme before their version that this " +
+		"table does not list, pin a package manager Corepack does not install, have a key or " +
+		"value with an unpaired UTF-16 surrogate escape, are not structured as the format " +
+		"writes an entry, or are nested deeper than this scan reads, and are not listed",
 	warnValuesDropped: "values in this lockfile, install record or package.json, a package's " +
 		"resolved location or integrity record, are outside their grammar, longer than this table " +
 		"reports, or contain a known credential format, a query, a password or a user name " +

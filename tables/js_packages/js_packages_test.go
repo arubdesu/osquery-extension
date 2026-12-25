@@ -147,7 +147,7 @@ func TestListsPackagesFromARecordedProject(t *testing.T) {
 		byName[r["package_name"]] = r
 	}
 	for column, want := range map[string]string{
-		"package_name": "lodash", "version": "4.17.21", "relationship": "direct_root",
+		"package_name": "lodash", "version": "4.17.21", "ecosystem": "npm", "relationship": "direct_root",
 		"dependency_type": "prod", "source": "lockfile", "source_file": packageLockFile, "lockfile_version": "3", "resolved_kind": "remote",
 		"resolved_host": "registry.npmjs.org", "patched": "0", "has_install_script": "0",
 		"project_path": project, "user": "alice", "uid": wantUID,
@@ -660,10 +660,10 @@ func TestEveryWarningHasASentence(t *testing.T) {
 // TestPublicationRules covers each column rule that publish applies.
 func TestPublicationRules(t *testing.T) {
 	r := publish(row{UserID: "not-an-id", Entry: lockEntry{
-		Name: "bad name", Version: "v1", SourceFile: "../x", LockfileVersion: "latest",
+		Name: "bad name", Version: "v1", Ecosystem: ecosystemNPM, SourceFile: "../x", LockfileVersion: "latest",
 		Relationship: "maybe", DependencyType: "weird", Kind: "ftp", Host: "user:pw@host",
 		InstallScript: "true", Patched: "yes", Integrity: "sha512-short"}})
-	for _, column := range []string{"user_id", "package_name", "version", "relationship", "dependency_type",
+	for _, column := range []string{"user_id", "package_name", "version", "ecosystem", "relationship", "dependency_type",
 		"source", "source_file", "lockfile_version", "resolved_kind", "resolved_host", "patched",
 		"has_install_script", "integrity"} {
 		if r[column] != "" {
@@ -696,11 +696,15 @@ func TestPublicationRules(t *testing.T) {
 	if got := publish(row{Home: home, ProjectPath: filepath.Join(filepath.Dir(home), "bob", "x")})["project_path"]; got != "" {
 		t.Errorf("a project outside the home was reported as %q", got)
 	}
-	full := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", SourceFile: bunLockFile, LockfileVersion: "1",
+	if got := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", Ecosystem: "custom"}}); got["package_name"] != "a" ||
+		got["ecosystem"] != "" {
+		t.Errorf("an ecosystem outside the closed set was reported: %v", got)
+	}
+	full := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", Ecosystem: ecosystemCrate, SourceFile: bunLockFile, LockfileVersion: "1",
 		Relationship: relationshipDirectWorkspace, DependencyType: dependencyTypePeer, Kind: kindGit,
 		Host: "github.com:22", Patched: patchedYes, InstallScript: installScriptYes,
 		IntegrityRecorded: true, Integrity: integrityA}})
-	for column, want := range map[string]string{"package_name": "a", "version": "1.0.0", "source": "lockfile", "source_file": "bun.lock",
+	for column, want := range map[string]string{"package_name": "a", "version": "1.0.0", "ecosystem": "crate", "source": "lockfile", "source_file": "bun.lock",
 		"lockfile_version": "1", "relationship": "direct_workspace", "dependency_type": "peer",
 		"resolved_kind": "git",
 		"resolved_host": "github.com:22", "patched": "1", "has_install_script": "1",
@@ -749,7 +753,7 @@ func TestThePinnedPackageManagerIsAManifestRow(t *testing.T) {
 			manifest = r
 		}
 	}
-	for column, want := range map[string]string{"package_name": "pnpm", "version": "9.1.0",
+	for column, want := range map[string]string{"package_name": "pnpm", "version": "9.1.0", "ecosystem": "npm",
 		"relationship": "direct_root", "dependency_type": "package_manager", "source": "manifest",
 		"lockfile_version": "", "resolved_kind": "remote", "resolved_host": "", "patched": "0",
 		"has_install_script": "", "integrity_recorded": "1", "integrity": "", "project_path": project,
@@ -812,7 +816,7 @@ func TestCorepackDownloadsAreInstalledRows(t *testing.T) {
 			legacyWarnings = append(legacyWarnings, r["warning"])
 		}
 	}
-	for column, want := range map[string]string{"source": "installed", "source_file": corepackMarkerFile,
+	for column, want := range map[string]string{"ecosystem": "npm", "source": "installed", "source_file": corepackMarkerFile,
 		"project_path": current, "relationship": "", "dependency_type": "package_manager",
 		"resolved_kind": "remote", "integrity_recorded": "1", "integrity": "", "patched": "0",
 		"scan_complete": "1", "user": "alice"} {

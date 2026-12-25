@@ -1,0 +1,205 @@
+package js_packages
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/osquery/osquery-go/plugin/table"
+)
+
+// ecosystems are a result's entries as `<name>@<version> <ecosystem>`, each published.
+func ecosystems(result parseResult) []string {
+	var got []string
+	for _, entry := range result.Entries {
+		published := publish(row{Entry: entry})
+		got = append(got, published["package_name"]+"@"+published["version"]+" "+published["ecosystem"])
+	}
+	return got
+}
+
+// TestPnpmEcosystemOfEachKey: a package from npm, a named registry, git, a URL or a path is npm, a
+// tool from outside npm has the scheme of its key, and a scheme that is none of these is counted
+// and not listed, in pnpm-lock.yaml and lock.yaml at 9.0 and 13.0.
+func TestPnpmEcosystemOfEachKey(t *testing.T) {
+	registry := "    resolution: {integrity: " + integrityA + "}\n"
+	version := registry + "    version: 1.0.0\n"
+	for key, test := range map[string]struct{ body, want string }{
+		"tool@1.0.0":                      {registry, "npm"},
+		"'@scope/tool@1.0.0'":             {registry, "npm"},
+		"tool@work:1.0.0":                 {registry, "npm"},
+		"tool@https://example.com/t.tgz":  {version, "npm"},
+		"tool@http://example.com:80/t.gz": {version, "npm"},
+		"tool@file:t.tgz":                 {version, "npm"},
+		"tool@git+https://example.com/o/r.git#0123456789abcdef0123456789abcdef01234567": {version, "npm"},
+		"tool@git+ssh://git@example.com/o/r.git#0123456789abcdef":                       {version, "npm"},
+		"tool@ssh://git@example.com/o/r.git#0123456789abcdef":                           {version, "npm"},
+		"tool@git@example.com:o/r.git#0123456789abcdef":                                 {version, "npm"},
+		"tool@runtime:1.0.0":              {version, "runtime"},
+		"tool@tool:1.0.0":                 {version, "runtime"},
+		"tool@crate:1.0.0":                {registry, "crate"},
+		"tool@gh-release:Owner/r@1.0.0":   {version, "gh-release"},
+		"tool@aqua:owner/r/tool@1.0.0":    {version, "aqua"},
+		"tool@jsr:1.0.0":                  {registry, ""},
+		"tool@custom:1.0.0":               {registry, ""},
+		"tool@pkg:1.0.0":                  {registry, ""},
+		"tool@catalog:1.0.0":              {registry, ""},
+		"tool@new-place:owner/tool@1.0.0": {version, ""},
+		"tool@Crate:owner/tool@1.0.0":     {version, ""},
+	} {
+		for _, declared := range []string{"9.0", "13.0"} {
+			for name, parse := range map[string]func([]byte) parseResult{"pnpm-lock.yaml": parsePnpm,
+				"lock.yaml": parsePnpmInstalled} {
+				// A pnpm-lock.yaml at 13.0 is JSON, which TestPnpmNextEcosystem covers.
+				if declared == "13.0" && name == "pnpm-lock.yaml" {
+					continue
+				}
+				result := parse([]byte("lockfileVersion: '" + declared + "'\n\npackages:\n\n  " + key + ":\n" + test.body))
+				if test.want == "" {
+					if len(result.Entries) != 0 || result.Dropped != 1 {
+						t.Errorf("%s %s %s: %q, %d dropped, want one dropped", name, declared, key,
+							ecosystems(result), result.Dropped)
+					}
+					continue
+				}
+				if len(result.Entries) != 1 || result.Dropped != 0 {
+					t.Errorf("%s %s %s: %d entries, %d dropped", name, declared, key, len(result.Entries), result.Dropped)
+					continue
+				}
+				if got := publish(row{Entry: result.Entries[0]}); got["ecosystem"] != test.want ||
+					got["version"] != "1.0.0" {
+					t.Errorf("%s %s %s: ecosystem %q at %q, want %q", name, declared, key,
+						got["ecosystem"], got["version"], test.want)
+				}
+			}
+		}
+	}
+}
+
+// TestPnpmNextEcosystem: the JSON document of 13.0 gives each tool its scheme, `runtime` for the
+// `tool:` spelling pnpm 12.30 writes, and counts a scheme outside the set.
+func TestPnpmNextEcosystem(t *testing.T) {
+	result := parsePnpm([]byte(nextLock(`	"projects": {
+		".": {},
+	},
+
+	"packages": {
+		"kept@1.0.0": {
+			"integrity": "` + integrityA + `",
+		},
+
+		"kept@crate:1.0.0": {
+			"integrity": "` + integrityA + `",
+		},
+
+		"node@tool:24.0.0": {
+			"resolution": {
+				"type": "variations",
+				"variants": [
+					{
+						"integrity": "` + integrityB + `",
+						"resolution": {
+							"archive": "tarball",
+							"bin": {
+								"node": "bin/node",
+							},
+							"type": "binary",
+							"url": "https://nodejs.org/node.tar.gz",
+						},
+						"targets": [
+							{
+								"cpu": "arm64",
+								"os": "darwin",
+							},
+						],
+					},
+				],
+			},
+			"version": "24.0.0",
+			"hasBin": true,
+		},
+
+		"odd@jsr:1.0.0": {
+			"integrity": "` + integrityA + `",
+		},
+
+		"z3@gh-release:Z3Prover/z3@5.3.2": {
+			"integrity": "` + integrityA + `",
+			"version": "5.3.2",
+		},
+	},
+`)))
+	want := []string{"kept@1.0.0 npm", "kept@1.0.0 crate", "node@24.0.0 runtime", "z3@5.3.2 gh-release"}
+	if got := ecosystems(result); !sameSet(got, want) || result.Dropped != 1 {
+		t.Errorf("%q, %d dropped, %+v, want %q and one dropped", got, result.Dropped, result, want)
+	}
+}
+
+// TestOldPnpmKeysAreNPM: before version 9 a key can start with a host and a port, and pnpm wrote no
+// tools, so every package is npm.
+func TestOldPnpmKeysAreNPM(t *testing.T) {
+	result := parsePnpm([]byte("lockfileVersion: '6.0'\n\npackages:\n\n" +
+		"  /foo@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n    dev: false\n\n" +
+		"  registry.example.com:8080/bar@1.0.0:\n    resolution: {integrity: " + integrityB +
+		"}\n    name: bar\n    version: 1.0.0\n    dev: false\n"))
+	if got, want := ecosystems(result), []string{"bar@1.0.0 npm", "foo@1.0.0 npm"}; !reflect.DeepEqual(got, want) ||
+		result.Dropped != 0 {
+		t.Errorf("%q, %d dropped, want %q", got, result.Dropped, want)
+	}
+}
+
+// TestOneNameAndVersionInTwoEcosystemsIsTwoRows: the ecosystem is part of what makes an artifact,
+// so a tool and an npm package that are the same in every other value stay apart, in one order.
+func TestOneNameAndVersionInTwoEcosystemsIsTwoRows(t *testing.T) {
+	want := []string{"z3@5.3.2 gh-release", "z3@5.3.2 npm"}
+	for _, keys := range [][2]string{{"z3@5.3.2", "z3@gh-release:Z3Prover/z3@5.3.2"},
+		{"z3@gh-release:Z3Prover/z3@5.3.2", "z3@5.3.2"}} {
+		text := "lockfileVersion: '9.0'\n\npackages:\n"
+		for _, key := range keys {
+			text += "\n  " + key + ":\n    resolution: {integrity: " + integrityA + "}\n    version: 5.3.2\n"
+		}
+		if got := ecosystems(parsePnpm([]byte(text))); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %q, want %q", keys, got, want)
+		}
+	}
+}
+
+// TestEveryOtherFormatIsNPM: an npm, Yarn, Bun, install record, package.json or Corepack row is npm,
+// and a warning row has no ecosystem.
+func TestEveryOtherFormatIsNPM(t *testing.T) {
+	home, _ := projectWith(t, map[string]string{
+		packageLockFile: minimalLock("from-npm", "1.0.0"),
+		pnpmLockFile:    "lockfileVersion: '9.0'\npackages:\n  odd@jsr:1.0.0:\n    resolution: {integrity: " + integrityA + "}\n",
+		yarnLockFile:    "# yarn lockfile v1\n\nfrom-yarn@^1:\n  version \"1.0.0\"\n",
+		bunLockFile:     `{"lockfileVersion": 1, "workspaces": {"": {}}, "packages": {"from-bun": ["from-bun@1.0.0", "", {}, ""]}}`,
+		pnpmInstalledLockFile: "lockfileVersion: '9.0'\n\npackages:\n\n  from-pnpm@1.0.0:\n    resolution: {integrity: " +
+			integrityA + "}\n",
+		manifestFile: `{"packageManager": "pnpm@9.1.0"}`})
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	listed := map[string]bool{}
+	for _, published := range rows {
+		want := ""
+		if published["package_name"] != "" {
+			want, listed[published["source_file"]] = "npm", true
+		}
+		if published["ecosystem"] != want {
+			t.Errorf("ecosystem = %q, want %q: %v", published["ecosystem"], want, published)
+		}
+	}
+	if len(listed) != 5 || len(warnings(rows)) == 0 {
+		t.Errorf("rows of %v, warnings %q, want five files and a warning", listed, warnings(rows))
+	}
+}
+
+// sameSet reports whether two lists have the same members, each once.
+func sameSet(got, want []string) bool {
+	members := map[string]bool{}
+	for _, member := range got {
+		members[member] = true
+	}
+	for _, member := range want {
+		if !members[member] {
+			return false
+		}
+	}
+	return len(got) == len(want) && len(members) == len(got)
+}

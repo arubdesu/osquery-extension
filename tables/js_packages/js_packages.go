@@ -43,7 +43,7 @@ import (
 )
 
 // JSPackagesColumns returns the table schema. The columns run in the order go_modules
-// uses: the package, how the lockfile records the project's dependence on it, where it is fetched
+// uses: the package and the namespace of its name, how the lockfile records the project's dependence on it, where it is fetched
 // from, whether it was patched and whether it runs an install script, the kind of record and the
 // file it comes from, the project and user it was found for, what the lockfile records to verify
 // it, and whether the project's listing is complete.
@@ -56,6 +56,11 @@ func JSPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name", table.OptimizedColumn()),
 		table.TextColumn("version", table.OptimizedColumn()),
+		// The namespace package_name belongs to: npm, wherever the package is fetched from, or for
+		// a tool pnpm installs from outside npm the scheme its lockfile key has, runtime, aqua,
+		// gh-release or crate. An npm advisory is about a row with npm. Every package row has one
+		// and every diagnostic row is empty.
+		table.TextColumn("ecosystem", table.OptimizedColumn()),
 		// direct_root when the project root's manifest declares the package, direct_workspace
 		// when only a workspace member does, indirect when the lockfile records the
 		// declarations and it is neither, and empty when the file cannot say (npm version 1, Yarn
@@ -145,8 +150,9 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 }
 
 // The closed sets checked before a row is reported: the file a warning or a row is about, and the
-// relationship, dependency_type, resolved_kind, patched and has_install_script columns. Every value comes
-// from a constant in this package, and the check makes that a fact rather than a claim.
+// relationship, dependency_type, resolved_kind, patched and has_install_script columns. The set of
+// the ecosystem column is allowedEcosystems. Every value comes from a constant in this package, and
+// the check makes that a fact rather than a claim.
 var (
 	allowedLockfiles = map[string]struct{}{packageLockFile: {}, shrinkwrapFile: {},
 		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}}
@@ -192,9 +198,10 @@ func publish(r row) map[string]string {
 	// this kind shares follow the rules in projectscan.PublishBase.
 	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
 	entry := r.Entry
-	published["package_name"], published["version"] = "", ""
+	published["package_name"], published["version"], published["ecosystem"] = "", "", ""
 	if validName(entry.Name) && validVersion(entry.Version) {
 		published["package_name"], published["version"] = entry.Name, entry.Version
+		published["ecosystem"] = projectscan.ClosedValue(entry.Ecosystem, allowedEcosystems)
 	}
 	published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
 	published["dependency_type"] = projectscan.ClosedValue(entry.DependencyType,

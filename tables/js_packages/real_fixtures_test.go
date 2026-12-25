@@ -1,6 +1,7 @@
 package js_packages
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -223,11 +224,31 @@ var realLockfiles = []realFixture{
 	}, unknown: 1, unknownSpots: []realSpot{
 		{"scheduler", "0.23.2", relationshipIndirect, "", kindRemote, "", ""},
 	}},
+	// The tools pnpm's own repository installs from outside npm: ten from aqua, three crates and
+	// four GitHub releases, after a YAML setup document with the 17 npm packages of pnpm itself.
+	{dir: "pnpm-13.0/pnpm-tools", source: pnpmLockFile, entries: 34, spots: []realSpot{
+		{"just", "1.60.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"cargo-dylint", "6.7.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"taplo", "0.10.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"pnpm", "12.30.1", relationshipDirectRoot, dependencyTypePackageManager, kindRemote, "", ""},
+	}, check: func(t *testing.T, result parseResult) {
+		counts := map[string]int{}
+		for _, entry := range result.Entries {
+			counts[publish(row{Entry: entry})["ecosystem"]]++
+		}
+		if want := map[string]int{"aqua": 10, "crate": 3, "gh-release": 4, "npm": 17}; !maps.Equal(counts, want) {
+			t.Errorf("ecosystems = %v, want %v", counts, want)
+		}
+	}},
 	// 72 `packages` keys. Five are codeload.github.com tarballs keyed by URL, each recording a
 	// semantic version, and two of them are both mw-rando 1.0.0 from different commits.
 	// One record, the Node.js runtime `devEngines.runtime` pins, with 11 platform variants.
 	{dir: "pnpm-9.0/ai-prompts-node-runtime", source: pnpmLockFile, entries: 1, spots: []realSpot{
 		{"node", "24.15.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+	}, check: func(t *testing.T, result parseResult) {
+		if got := publish(row{Entry: result.Entries[0]})["ecosystem"]; got != "runtime" {
+			t.Errorf("ecosystem = %q, want runtime", got)
+		}
 	}},
 	{dir: "pnpm-9.0/ccmultiworld-url-deps", source: pnpmLockFile, entries: 72, spots: []realSpot{
 		{"ccmodmanager", "1.2.1", relationshipDirectRoot, dependencyTypeDev, kindRemote,

@@ -2074,7 +2074,9 @@ func yamlNodeRefused(text string) bool {
 // from, a git repository, a tarball URL or a directory, and whose entry records no semantic version
 // is skipped without a count. A registry-qualified key, `<name>@<registryName>:<version>`, which
 // pnpm 11.20 and later write for a package from a named registry, is a registry package at that
-// version, apart from the same version from another registry. directs are the declarations by name
+// version, apart from the same version from another registry. An entry whose key has a scheme that
+// is no tool's, source's or named registry's is counted and not listed, as pnpmEcosystem says.
+// directs are the declarations by name
 // and version, and byKey those by the package's key. An ordinary registry entry merges the two. An
 // entry from git or a directory, or with a colon in its key, which names a source or a named
 // registry, or before version 9 without a leading `/`, which names a host, matches only a
@@ -2087,6 +2089,9 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 	project, setup pnpmDeclarations, snapshots pnpmSnapshots) parseResult {
 	snapshotKeys := snapshots.keys
 	gathered := newCollector(declared)
+	// The rows are at most the entries, so the slice is allocated once, which keeps a file at the
+	// size cap within the parsers' memory limit.
+	gathered.result.Entries = slices.Grow(gathered.result.Entries, min(len(entries), maxEntriesPerFile))
 	// patchByBase is the patch hash of each version 9 `packages:` key's snapshots, found once per
 	// key, because entries that share a key share its snapshots. peerPatches is the hash of each
 	// key that a snapshot key names in a peer group, read once, for the first entry with no
@@ -2107,6 +2112,16 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		if entry.setup {
 			directs, byKey = setup.directs, setup.byKey
 			documentVersion, major = setup.declared, setup.major
+		}
+		// A tool from outside npm is keyed `<name>@<scheme>:<version>` from version 9. Before it a key
+		// can start with a host, and pnpm wrote no tools.
+		ecosystem := ecosystemNPM
+		if major >= 9 && (!slashed || entry.setup) {
+			known := false
+			if ecosystem, known = pnpmEcosystem(entry.key); !known {
+				gathered.drop()
+				continue
+			}
 		}
 		name, version := splitLockKey(entry.key)
 		// A package that is not from the registry, or from a registry other than the default one,
@@ -2149,7 +2164,7 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		if (local || (keyed && !qualified)) && !versionRe.MatchString(version) {
 			continue
 		}
-		found := candidate{name: name, version: version, kind: kindRemote,
+		found := candidate{name: name, version: version, ecosystem: ecosystem, kind: kindRemote,
 			identity: entry.resolution["commit"], lockfileVersion: documentVersion}
 		// Before version 9 a `packages:` key is a snapshot's dependency path, peer suffix included,
 		// and from version 9 an entry's snapshots are those whose key without its suffix is the

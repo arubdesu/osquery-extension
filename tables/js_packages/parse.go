@@ -29,6 +29,8 @@ import (
 type lockEntry struct {
 	Name    string
 	Version string
+	// Ecosystem is the namespace Name belongs to: one of the ecosystem constants.
+	Ecosystem string
 	// SourceFile is the lockfile or install record the entry came from, and LockfileVersion the
 	// format version it declares, such as "3" for npm, "9.0" for pnpm or "8" for Yarn Berry.
 	SourceFile      string
@@ -536,6 +538,9 @@ func locate(kind, host string, clean, urlRules bool) (resolution, bool) {
 // candidate is what a format's parser read for one entry, before any check.
 type candidate struct {
 	name, version string
+	// ecosystem is the namespace of name, as lockEntry.Ecosystem. Empty is npm, which every
+	// package is but the tools pnpm installs from outside it.
+	ecosystem string
 	// resolved is the fetch location as the lockfile writes it, and kind the kind to report
 	// when it does not say: remote for a package a registry serves by default.
 	resolved, kind string
@@ -609,8 +614,8 @@ func (gathered *collector) drop() {
 	}
 }
 
-// add checks a candidate and lists it. An entry is one artifact: the name, version, kind, host,
-// integrity record, identity and patch. A package at several places in one lockfile with the same
+// add checks a candidate and lists it. An entry is one artifact: the name, version, ecosystem,
+// kind, host, integrity record, identity and patch. A package at several places in one lockfile with the same
 // source and integrity, as npm writes a package once under each node_modules directory that has
 // it, is one entry: it takes the most direct relationship, the broadest dependency type and the
 // install-script mark if any place has it. The same name and version from another source, with
@@ -662,7 +667,11 @@ func (gathered *collector) add(found candidate) {
 		((kind == kindRemote || withheld) && integrity == "")) {
 		identity = locationIdentity(found.resolved)
 	}
-	key := strings.Join([]string{found.name, found.version, kind, resolved.Host, integrity,
+	ecosystem := found.ecosystem
+	if ecosystem == "" {
+		ecosystem = ecosystemNPM
+	}
+	key := strings.Join([]string{found.name, found.version, ecosystem, kind, resolved.Host, integrity,
 		strconv.FormatBool(recorded), identity, found.patch, patched}, "\x00")
 	index, seen := gathered.byKey[key]
 	// Checked after validity, so the cap reports truncation only when an entry that would have
@@ -675,7 +684,7 @@ func (gathered *collector) add(found candidate) {
 	if found.lockfileVersion != "" {
 		lockfileVersion = found.lockfileVersion
 	}
-	entry := lockEntry{Name: found.name, Version: found.version,
+	entry := lockEntry{Name: found.name, Version: found.version, Ecosystem: ecosystem,
 		LockfileVersion: lockfileVersion, Relationship: found.relationship,
 		DependencyType: found.dependencyType, Kind: kind, Host: resolved.Host,
 		IntegrityRecorded: recorded, Integrity: integrity, InstallScript: found.installScript,
@@ -746,8 +755,8 @@ var (
 	installScriptRank = map[string]int{"": 0, installScriptNo: 1, installScriptYes: 2}
 )
 
-// finish returns the result with its entries sorted by name, version, kind, host and integrity,
-// so the order depends on the file's content and not on map iteration.
+// finish returns the result with its entries sorted by name, version, kind, host, integrity
+// and ecosystem, so the order depends on the file's content and not on map iteration.
 func (gathered *collector) finish() parseResult {
 	entries := gathered.result.Entries
 	sort.SliceStable(entries, func(first, second int) bool {
@@ -764,7 +773,10 @@ func (gathered *collector) finish() parseResult {
 		if left.Host != right.Host {
 			return left.Host < right.Host
 		}
-		return left.Integrity < right.Integrity
+		if left.Integrity != right.Integrity {
+			return left.Integrity < right.Integrity
+		}
+		return left.Ecosystem < right.Ecosystem
 	})
 	return gathered.result
 }
