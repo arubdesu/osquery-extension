@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
@@ -42,6 +43,9 @@ const maxDenoCacheEntries = maxRecordsPerFile
 // host, each segment of its path, the package's scope and its name. A private registry's path has
 // up to about five segments, as in `/artifactory/api/npm/npm-virtual/`.
 const maxDenoCacheDepth = 12
+
+// maxDenoManifestSize bounds the read of one cached package.json.
+const maxDenoManifestSize = 1 << 20
 
 // denoCachePath returns the default npm folder of Deno's cache in a home, relative to it.
 func denoCachePath() string {
@@ -76,13 +80,13 @@ func homeRows(scope projectscan.HomeScope) []row {
 }
 
 // denoCacheRows lists one installed row per npm package version in Deno's default cache folder,
-// with that folder as project_path and denoCacheFolder as source_file. No file is read: the name
-// and the version are the names of the directories, and a version directory is opened only to see
-// that it has a package.json. The checks, the budget and the findings are
-// those of corepackRows: the folder and every directory below it that is listed is probed first,
-// one stored elsewhere is a finding and is not listed, the budget is checked before each probe and
-// listing, and a stop, a cap or a finding leaves every row incomplete. A folder a project_path
-// constraint does not name is not read.
+// with that folder as project_path and denoCacheFolder as source_file. The name and the version are
+// the names of the directories, and a version directory is opened only to see that it has a
+// package.json. The one file read is a package.json for the name of a package below a directory that
+// starts with `@` (scopedName). The checks, the budget and the findings are those of corepackRows: the folder and every directory below it that is listed is probed first,
+// one stored elsewhere is a finding and is not listed, the budget is checked before each probe,
+// listing and read, and a stop, a cap or a finding leaves every row incomplete. A folder a
+// project_path constraint does not name is not read.
 func denoCacheRows(scope projectscan.HomeScope) []row {
 	folder := denoCachePath()
 	path := filepath.Join(scope.Home, folder)
@@ -162,6 +166,7 @@ func (cache *denoCache) list(dir, name string, depth int) {
 	cache.full = cache.full || truncated
 	cache.room -= entries
 	versions := make(map[string]bool)
+	ambiguous := strings.HasPrefix(filepath.Base(filepath.Dir(dir)), "@")
 	for _, child := range children {
 		if cache.stopped || cache.gathered.result.Truncated {
 			return
@@ -197,6 +202,12 @@ func (cache *denoCache) list(dir, name string, depth int) {
 				// A copy is made from the version's own directory, which is not beside this one.
 				cache.dropped++
 			default:
+				if ambiguous {
+					if cache.stopped = !cache.scope.Continue(); cache.stopped {
+						return
+					}
+					name, ambiguous = cache.scopedName(path, name), false
+				}
 				versions[version] = true
 				cache.listed++
 				cache.gathered.add(candidate{name: name, version: version, kind: kindRemote})
@@ -296,6 +307,40 @@ func (cache *denoCache) unpacked(dir string) (unpacked, read bool) {
 	return denoManifestAt(cache.scope.Home, dir), true
 }
 
+// readDenoManifest reads a cached package.json, inside the home. Tests replace it.
+var readDenoManifest = fsscan.ReadProjectFile
+
+// scopedName returns the name of the package whose version directory is versionDir and whose own
+// directory is in one that starts with `@`. That one is the package's scope, or the last segment of
+// a registry's path: Deno puts chalk from `https://npm.pkg.github.com/@owner/` where it puts
+// @owner/chalk from `https://npm.pkg.github.com/` (get_registry_url in libs/npmrc/lib.rs, and
+// root_url_to_safe_local_dirname and package_name_folder in libs/cache_dir/npm.rs, at v2.9.10). The
+// `name` of the package.json tells them apart: scoped, the name with the scope, or the directory's
+// own. For any other name, or a file that is not read, the name is empty, which no row has, so the
+// collector counts each version.
+func (cache *denoCache) scopedName(versionDir, scoped string) string {
+	data, err := readDenoManifest(cache.scope.Home, versionDir, manifestFile,
+		seams.ReadOpts(maxDenoManifestSize, cache.scope.Owner))
+	if err != nil {
+		return ""
+	}
+	data = devclients.StripBOM(data)
+	if _, malformed := malformedJSON(data); malformed {
+		return ""
+	}
+	var name string
+	jsonMembers(data, func(key string, value []byte) bool {
+		if key == "name" && !jsonString(value, &name) {
+			name = ""
+		}
+		return true
+	})
+	if name == scoped || name == denoCacheName("", filepath.Base(filepath.Dir(versionDir))) {
+		return name
+	}
+	return ""
+}
+
 // denoManifestAt reports whether dir has a package.json that is a regular file. Nothing is read
 // from it, and one that is there and that a check refuses to open, such as a file a storage
 // provider placed or one this process may not open, counts. Tests replace it.
@@ -315,8 +360,8 @@ var denoManifestAt = func(home, dir string) bool {
 }
 
 // denoCacheName returns the name of the package a directory is the folder of, if it is one: the
-// scope and the directory for one in a scope's directory, the name a directory starting with an
-// underscore encodes, as Deno encodes a name with an upper-case letter so it is unique on a
+// scope and the directory for one in a scope's directory, which scopedName checks, the name a
+// directory starting with an underscore encodes, as Deno encodes a name with an upper-case letter so it is unique on a
 // filesystem that folds case, and otherwise the directory's own name
 // (package_name_folder and mixed_case_package_name_encode in libs/cache_dir/npm.rs). An encoding
 // Deno does not write gives the directory's name, which is outside the npm name grammar.

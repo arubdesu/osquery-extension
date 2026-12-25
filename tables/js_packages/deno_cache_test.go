@@ -3,6 +3,7 @@ package js_packages
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -16,8 +17,8 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
-// denoCached makes the directories of a Deno cache in a home, each with a package.json unless it
-// ends with a slash, and returns its npm folder.
+// denoCached makes the directories of a Deno cache in a home, each with a package.json that has the
+// name the directories give, unless it ends with a slash, and returns its npm folder.
 func denoCached(t *testing.T, home string, dirs ...string) string {
 	t.Helper()
 	folder := filepath.Join(home, denoCachePath())
@@ -26,7 +27,8 @@ func denoCached(t *testing.T, home string, dirs ...string) string {
 			t.Fatal(err)
 		}
 		if !strings.HasSuffix(dir, "/") {
-			testutil.WriteFile(t, filepath.Join(folder, filepath.FromSlash(dir), manifestFile), `{}`)
+			name := denoCacheName(path.Base(path.Dir(path.Dir(dir))), path.Base(path.Dir(dir)))
+			testutil.WriteFile(t, filepath.Join(folder, filepath.FromSlash(dir), manifestFile), `{"name": "`+name+`"}`)
 		}
 	}
 	return folder
@@ -255,6 +257,67 @@ func TestDenoCacheLinksAreRefused(t *testing.T) {
 	names, findings := cachedRows(denoCacheRows(denoScope(home)))
 	if want := []projectscan.Warning{{Code: projectscan.WarnSourceLinkRefused}}; !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || !reflect.DeepEqual(findings, want) {
 		t.Errorf("rows %q, findings %+v, want a@1.0.0 incomplete and %+v", names, findings, want)
+	}
+}
+
+// TestDenoCacheNamesBelowAnAtSign: a package in a directory that starts with `@` has the name its
+// package.json gives when that is the name with the scope or without it, as for a registry whose
+// path ends in such a segment. One file is read for it, whatever number of versions it has, and
+// none for any other package. Versions whose name is not settled are counted.
+func TestDenoCacheNamesBelowAnAtSign(t *testing.T) {
+	savedRead := readDenoManifest
+	t.Cleanup(func() { readDenoManifest = savedRead })
+	reads := 0
+	readDenoManifest = func(home, dir, file string, opts fsscan.ReadOpts) ([]byte, error) {
+		reads++
+		return savedRead(home, dir, file, opts)
+	}
+	mixed := "_" + denoNameEncoding.EncodeToString([]byte("JSONStream"))
+	for name, test := range map[string]struct {
+		dirs     []string
+		manifest string
+		want     []string
+		dropped  int
+		reads    int
+	}{
+		"a scoped package": {[]string{"@owner/pkg/1.0.0"}, `{"name": "@owner/pkg"}`, []string{"@owner/pkg@1.0.0 true"}, 0, 1},
+		"an unscoped package of an @ path": {[]string{"@owner/chalk/1.0.0", "@owner/chalk/2.0.0", "@owner/chalk/2.0.0_1"},
+			`{"name": "chalk"}`, []string{"chalk@1.0.0 true", "chalk@2.0.0 true"}, 0, 1},
+		"a scoped package of an @ path":     {[]string{"@owner/@owner/pkg/1.0.0"}, `{"name": "@owner/pkg"}`, []string{"@owner/pkg@1.0.0 true"}, 0, 1},
+		"an encoded name of an @ path":      {[]string{"@owner/" + mixed + "/1.0.0"}, `{"name": "JSONStream"}`, []string{"JSONStream@1.0.0 true"}, 0, 1},
+		"a path that goes on after the @":   {[]string{"@owner/npm/chalk/1.0.0"}, `{"name": "other"}`, []string{"chalk@1.0.0 true"}, 0, 0},
+		"no @":                              {[]string{"chalk/1.0.0"}, `{"name": "other"}`, []string{"chalk@1.0.0 true"}, 0, 0},
+		"a byte order mark and a last name": {[]string{"@owner/pkg/1.0.0"}, "\ufeff" + `{"name": "x", "name": "pkg"}`, []string{"pkg@1.0.0 true"}, 0, 1},
+		"another name":                      {[]string{"@owner/pkg/1.0.0", "@owner/pkg/2.0.0"}, `{"name": "@other/pkg"}`, nil, 2, 1},
+		"no name":                           {[]string{"@owner/pkg/1.0.0"}, `{}`, nil, 1, 1},
+		"a name that is not a string":       {[]string{"@owner/pkg/1.0.0"}, `{"name": "pkg", "name": ["pkg"]}`, nil, 1, 1},
+		"not JSON":                          {[]string{"@owner/pkg/1.0.0"}, `{"name": "pkg"`, nil, 1, 1},
+		"a file past the cap":               {[]string{"@owner/pkg/1.0.0"}, `{"name": "pkg"}` + strings.Repeat(" ", maxDenoManifestSize), nil, 1, 1},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		for _, dir := range test.dirs {
+			testutil.WriteFile(t, filepath.Join(home, denoCachePath(), "npm.pkg.github.com", filepath.FromSlash(dir), manifestFile), test.manifest)
+		}
+		reads = 0
+		names, findings := cachedRows(denoCacheRows(denoScope(home)))
+		var want []projectscan.Warning
+		if test.dropped > 0 {
+			want = []projectscan.Warning{{Code: warnEntriesDropped, Count: test.dropped}}
+		}
+		if !reflect.DeepEqual(names, test.want) || !reflect.DeepEqual(findings, want) || reads != test.reads {
+			t.Errorf("%s: rows %q, findings %+v, %d reads, want %q, %+v and %d", name, names, findings, reads,
+				test.want, want, test.reads)
+		}
+	}
+	// The budget is checked before the read: two checks for each of the npm folder, the registry,
+	// the scope, the package and its version, and one for the folder.
+	home, checks := filepath.Join(t.TempDir(), "alice"), 0
+	denoCached(t, home, "npm.example.com/@owner/pkg/1.0.0")
+	scope := denoScope(home)
+	scope.Continue = func() bool { checks++; return checks <= 11 }
+	reads = 0
+	if rows := denoCacheRows(scope); len(rows) != 0 || reads != 0 || checks != 12 {
+		t.Errorf("stopped before the read: rows %+v, %d reads, %d checks, want none, none and 12", rows, reads, checks)
 	}
 }
 
