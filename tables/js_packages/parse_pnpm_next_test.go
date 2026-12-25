@@ -412,6 +412,23 @@ func peakHeapInUse(work func()) uint64 {
 	return <-peak
 }
 
+// TestPnpmNextRepeatedResolutionField: a resolution that repeats a field after more fields than the
+// scanner checks for repeats is not modeled.
+func TestPnpmNextRepeatedResolutionField(t *testing.T) {
+	var fields strings.Builder
+	for index := range maxRecordsPerFile {
+		fmt.Fprintf(&fields, `"k%d": 1, `, index)
+	}
+	for _, repeat := range []int{2, 14} {
+		resolution := `{` + fields.String() + `"type": "custom"` + strings.Repeat(`, "tarball": "x"`, repeat) + `}`
+		result := parsePnpm([]byte(nextLock("\t\"packages\": {\n\"foo@1.0.0\": {\"resolution\": " + resolution + "},\n},\n")))
+		if !result.FormUnmodeled || len(result.Entries) != 0 {
+			t.Errorf("%d times: not modeled %v, %d entries, want not modeled and none", repeat, result.FormUnmodeled,
+				len(result.Entries))
+		}
+	}
+}
+
 // TestPnpmNextWorkIsBounded: a document at the size cap, whichever part of it repeats or is long,
 // allocates at most maxParseAllocation and has no more heap in use, and one past a cap is truncated
 // with that cap's limit.

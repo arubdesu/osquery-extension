@@ -1029,12 +1029,17 @@ func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 	var written [len(pnpmNextResolutionFields)]bool
 	start, other := scan.index, false
 	var kind []byte
-	_, ok := scan.object(true, true, func(key []byte, _ int) bool {
+	_, ok := scan.object(true, true, func(key []byte, at int) bool {
 		field := ""
 		for place, name := range pnpmNextResolutionFields {
-			if string(unquoted(key)) == name {
-				field, written[place] = name, true
+			if string(unquoted(key)) != name {
+				continue
 			}
+			// object checks no key for repeats after the first maxRecordsPerFile.
+			if written[place] {
+				return scan.fail(at)
+			}
+			field, written[place] = name, true
 		}
 		other = other || field == ""
 		if field == "variants" && scan.peek() == '[' {
