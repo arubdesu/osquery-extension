@@ -244,6 +244,32 @@ Only `user` and `project_path` narrow the scan. A constraint on any other column
 - Equality only, and all of it or none, as for `user`.
 - `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in the list adds a scan that reads every list.
 
+## Matching without regard to case
+
+`COLLATE NOCASE` and `COLLATE RTRIM` do not widen a `user` or `project_path` equality. osquery passes the table the value without the collation, so the table reads for exactly the text the query wrote, as for a plain `=`, and SQLite applies the collation only to the rows the table returns.
+
+- `user = 'Alice' COLLATE NOCASE` returns an `account_not_in_roster` row and none of the rows of the account `alice`. `user = 'alice ' COLLATE RTRIM` does the same.
+- `project_path = '/Users/Alice/code/infra' COLLATE NOCASE` returns a `project_path_outside_scanned_homes` row and none of the rows of a project in the home `/Users/alice`. A difference below the home depends on the disk: one that ignores case opens the directory and the rows have the query's spelling, and a case-sensitive one gives a `project_path_without_rows` row.
+- When an account or project has exactly the text the query wrote, only that one is listed, without any other that differs in case or trailing spaces.
+
+To match without regard to case, compare `lower()` of the column. For trailing spaces, use `rtrim()` in the same way. SQLite does not pass a comparison on a function of a column to the table, so the table reads every account and SQLite filters the rows:
+
+```sql
+SELECT * FROM terraform_providers
+WHERE lower(project_path) = lower('/Users/Alice/code/infra')
+  OR (warning != '' AND project_path = '');
+
+SELECT * FROM terraform_providers
+WHERE lower(user) = lower('Alice')
+  OR (warning != '' AND user = '');
+```
+
+- The second condition of each query keeps the warnings that explain a missing row. Without it, the first query drops every warning with an empty `project_path`, such as an unreadable project list or a cap or time budget that stopped the scan, and the second drops those with an empty `user`, such as a roster that could not be read. With it, the first query also returns such warnings about other accounts.
+- The table does not learn which name the query asks for, so a name that matches nothing gets no `account_not_in_roster`, `project_path_without_rows` or `project_path_outside_scanned_homes` row. An empty result can mean a misspelled name.
+- Only projects a client records are found. A project opened only from a terminal is listed only when a `project_path` equality names it.
+- The cost is one scan of every account. The time budget and the caps on rows and bytes cover all of them together, so another account's projects can use them up before the one the query wants.
+- `lower()` changes only the ASCII letters `A` to `Z`, as `COLLATE NOCASE` does, so `É` and `é` stay different.
+
 ## Joining with `users`
 
 Put this table first and join with `LEFT JOIN`. SQLite keeps the left side of a `LEFT JOIN` as the outer loop, so the table is scanned once, and every row of the table is kept, including the diagnostic rows about no single account, such as `accounts_home_unusable`, which have no `uid`:

@@ -515,6 +515,18 @@ The filter is applied to the roster *before* any filesystem call. Narrowing afte
 
 Diagnostics are attributed to the narrowest account they apply to, so a constrained query still receives the ones that concern it. A roster-level failure is repeated under every name the query asked about, rather than emitted once with an empty `user` that the constraint would discard.
 
+## Matching without regard to case
+
+`COLLATE NOCASE` and `COLLATE RTRIM` do not widen a `user` equality. osquery passes the table the value without the collation, so the table reads for exactly the name the query wrote. `user = 'Alice' COLLATE NOCASE` returns an `account_not_in_roster` row and none of the rows of the account `alice`. To match without regard to case, compare `lower()` of the column, and for trailing spaces use `rtrim()` in the same way:
+
+```sql
+SELECT * FROM mcp_servers
+WHERE lower(user) = lower('Alice')
+  OR (warning != '' AND user = '');
+```
+
+SQLite does not pass a comparison on a function of a column to the table, so this reads every account within one time budget, and a name that matches nothing gets no `account_not_in_roster` row. The second condition keeps the warnings with an empty `user`, such as a roster that could not be read. The rest is as in [go_modules](../go_modules/README.md#matching-without-regard-to-case), except that this table has no `project_path` filter and no caps on rows and bytes shared by the accounts.
+
 ## Joining with `users`
 
 Put this table first and join with `LEFT JOIN`. SQLite keeps the left side of a `LEFT JOIN` as the outer loop, so the table is scanned once, and every row of the table is kept, including the diagnostic rows about no single account, such as `accounts_home_unusable`, which have no `uid`:
