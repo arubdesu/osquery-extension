@@ -373,3 +373,16 @@ func TestDenoLockSpecifierGrammar(t *testing.T) {
 		t.Errorf("a workspace requirement Deno does not print: %+v, want not modeled", result)
 	}
 }
+
+// TestDenoLockVersion4Patches: Deno 2.2.12 records the directories a project patches packages with
+// in version 4, and a package one replaces at the same version is local.
+func TestDenoLockVersion4Patches(t *testing.T) {
+	result := parseDeno([]byte(`{"version": "4", "specifiers": {"npm:a@1": "1.0.0", "npm:b@1": "1.0.0"}, "npm": {
+		"a@1.0.0": {"integrity": "` + integrityA + `"}, "b@1.0.0": {"integrity": "` + integrityA + `"}},
+		"workspace": {"dependencies": ["npm:a@1"], "patches": {"npm:a@1.0.0": {"dependencies": ["npm:b@1"],
+		"peerDependencies": ["npm:b@1"], "peerDependenciesMeta": {"b": {"optional": true}}}}}}`))
+	want := []string{"a@1.0.0 direct_root local ", "b@1.0.0  remote "}
+	if got := denoRows(result); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, want %q", result, want)
+	}
+}

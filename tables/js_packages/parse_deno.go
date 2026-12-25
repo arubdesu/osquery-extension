@@ -374,7 +374,8 @@ func denoNPMKey(key string) (name, version string, ok bool) {
 }
 
 // workspace reads what the project, its workspace members and the directories it links declare.
-// Deno 2.3's writer names the linked directories `patches`, and later ones `links`.
+// The writers of Deno 2.2.12, in version 4, and 2.3 name the linked directories `patches`, and later
+// ones `links` (printer/v4.rs at deno_lockfile 0.26.1).
 func (lock *denoLock) workspace() bool {
 	scan := lock.scan
 	readers := lock.declarations(lock.root, true)
@@ -383,7 +384,7 @@ func (lock *denoLock) workspace() bool {
 		_, ok := scan.object(true, false, func([]byte, int) bool { return lock.fields(member) })
 		return ok
 	}
-	if lock.version == "5" {
+	if lock.version >= "4" {
 		// What a linked directory declares is not the project's declaration.
 		none := func() bool { return lock.requirements(nil) }
 		linked := map[string]func() bool{"dependencies": none, "optionalDependencies": none,
