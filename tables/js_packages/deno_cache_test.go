@@ -263,8 +263,8 @@ func TestDenoCacheLinksAreRefused(t *testing.T) {
 
 // TestDenoCacheNamesBelowAnAtSign: a package in a directory that starts with `@` has the name its
 // package.json gives when that is the name with the scope or without it, as for a registry whose
-// path ends in such a segment. One file is read for it, whatever number of versions it has, and
-// none for any other package. Versions whose name is not settled are counted.
+// path ends in such a segment. One file is read for each version, and none for any other package.
+// Versions whose name is not settled are counted.
 func TestDenoCacheNamesBelowAnAtSign(t *testing.T) {
 	savedRead := readDenoManifest
 	t.Cleanup(func() { readDenoManifest = savedRead })
@@ -283,13 +283,13 @@ func TestDenoCacheNamesBelowAnAtSign(t *testing.T) {
 	}{
 		"a scoped package": {[]string{"@owner/pkg/1.0.0"}, `{"name": "@owner/pkg"}`, []string{"@owner/pkg@1.0.0 true"}, 0, 1},
 		"an unscoped package of an @ path": {[]string{"@owner/chalk/1.0.0", "@owner/chalk/2.0.0", "@owner/chalk/2.0.0_1"},
-			`{"name": "chalk"}`, []string{"chalk@1.0.0 true", "chalk@2.0.0 true"}, 0, 1},
+			`{"name": "chalk"}`, []string{"chalk@1.0.0 true", "chalk@2.0.0 true"}, 0, 2},
 		"a scoped package of an @ path":     {[]string{"@owner/@owner/pkg/1.0.0"}, `{"name": "@owner/pkg"}`, []string{"@owner/pkg@1.0.0 true"}, 0, 1},
 		"an encoded name of an @ path":      {[]string{"@owner/" + mixed + "/1.0.0"}, `{"name": "JSONStream"}`, []string{"JSONStream@1.0.0 true"}, 0, 1},
 		"a path that goes on after the @":   {[]string{"@owner/npm/chalk/1.0.0"}, `{"name": "other"}`, []string{"chalk@1.0.0 true"}, 0, 0},
 		"no @":                              {[]string{"chalk/1.0.0"}, `{"name": "other"}`, []string{"chalk@1.0.0 true"}, 0, 0},
 		"a byte order mark and a last name": {[]string{"@owner/pkg/1.0.0"}, "\ufeff" + `{"name": "x", "name": "pkg"}`, []string{"pkg@1.0.0 true"}, 0, 1},
-		"another name":                      {[]string{"@owner/pkg/1.0.0", "@owner/pkg/2.0.0"}, `{"name": "@other/pkg"}`, nil, 2, 1},
+		"another name":                      {[]string{"@owner/pkg/1.0.0", "@owner/pkg/2.0.0"}, `{"name": "@other/pkg"}`, nil, 2, 2},
 		"no name":                           {[]string{"@owner/pkg/1.0.0"}, `{}`, nil, 1, 1},
 		"a name that is not a string":       {[]string{"@owner/pkg/1.0.0"}, `{"name": "pkg", "name": ["pkg"]}`, nil, 1, 1},
 		"not JSON":                          {[]string{"@owner/pkg/1.0.0"}, `{"name": "pkg"`, nil, 1, 1},
@@ -319,6 +319,39 @@ func TestDenoCacheNamesBelowAnAtSign(t *testing.T) {
 	reads = 0
 	if rows := denoCacheRows(scope); len(rows) != 0 || reads != 0 || checks != 12 {
 		t.Errorf("stopped before the read: rows %+v, %d reads, %d checks, want none, none and 12", rows, reads, checks)
+	}
+}
+
+// TestDenoCacheNamesEachVersion: `tool` from a registry whose path ends in `@owner` and
+// `@owner/tool` from the registry above it have one directory, so each version has the name of its
+// own package.json, and one that is not settled leaves the others listed.
+func TestDenoCacheNamesEachVersion(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := filepath.Join(home, denoCachePath(), "localhost_4873", "@owner", "tool")
+	for version, manifest := range map[string]string{"1.0.0": `{`, "1.1.0": `{"name": "tool"}`,
+		"2.0.0": `{"name": "@owner/tool"}`, "3.0.0": `{"name": "tool"}`} {
+		testutil.WriteFile(t, filepath.Join(folder, version, manifestFile), manifest)
+	}
+	want := []string{"@owner/tool@2.0.0 false", "tool@1.1.0 false", "tool@3.0.0 false"}
+	names, findings := cachedRows(denoCacheRows(denoScope(home)))
+	slices.Sort(names)
+	if !reflect.DeepEqual(names, want) ||
+		!reflect.DeepEqual(findings, []projectscan.Warning{{Code: warnEntriesDropped, Count: 1}}) {
+		t.Errorf("rows %q, findings %+v, want %q and one dropped", names, findings, want)
+	}
+}
+
+// TestDenoCacheOfARegistryAtAnAddress: Deno names no directory after an IP address, only after its
+// port, so a registry at one without a port has its packages in the npm folder itself
+// (root_url_to_safe_local_dirname in libs/cache_dir/npm.rs at v2.9.10).
+func TestDenoCacheOfARegistryAtAnAddress(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	denoCached(t, home, "chalk/5.0.0", "@owner/pkg/1.0.0", "4873/chalk/5.1.0")
+	want := []string{"@owner/pkg@1.0.0 true", "chalk@5.0.0 true", "chalk@5.1.0 true"}
+	names, findings := cachedRows(denoCacheRows(denoScope(home)))
+	slices.Sort(names)
+	if !reflect.DeepEqual(names, want) || len(findings) != 0 {
+		t.Errorf("rows %q, findings %+v, want %q", names, findings, want)
 	}
 }
 

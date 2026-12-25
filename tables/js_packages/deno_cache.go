@@ -82,8 +82,8 @@ func homeRows(scope projectscan.HomeScope) []row {
 // denoCacheRows lists one installed row per npm package version in Deno's default cache folder,
 // with that folder as project_path and denoCacheFolder as source_file. The name and the version are
 // the names of the directories, and a version directory is opened only to see that it has a
-// package.json. The one file read is a package.json for the name of a package below a directory that
-// starts with `@` (scopedName). The checks, the budget and the findings are those of corepackRows:
+// package.json. The one file read is the package.json of a version below a directory that starts with
+// `@`, for its name (scopedName). The checks, the budget and the findings are those of corepackRows:
 // the folder and every directory below it that is listed is probed first, one stored elsewhere is a
 // finding and is not listed, the budget is checked before each probe, listing and read, and a stop, a cap or a finding leaves every row incomplete. A folder a
 // project_path constraint does not name is not read.
@@ -202,15 +202,16 @@ func (cache *denoCache) list(dir, name string, depth int) {
 				// A copy is made from the version's own directory, which is not beside this one.
 				cache.dropped++
 			default:
+				named := name
 				if ambiguous {
 					if cache.stopped = !cache.scope.Continue(); cache.stopped {
 						return
 					}
-					name, ambiguous = cache.scopedName(path, name), false
+					named = cache.scopedName(path, name)
 				}
 				versions[version] = true
 				cache.listed++
-				cache.gathered.add(candidate{name: name, version: version, kind: kindRemote})
+				cache.gathered.add(candidate{name: named, version: version, kind: kindRemote})
 			}
 		}
 	}
@@ -316,8 +317,9 @@ var readDenoManifest = fsscan.ReadProjectFile
 // @owner/chalk from `https://npm.pkg.github.com/` (get_registry_url in libs/npmrc/lib.rs, and
 // root_url_to_safe_local_dirname and package_name_folder in libs/cache_dir/npm.rs, at v2.9.10). The
 // `name` of the package.json tells them apart: scoped, the name with the scope, or the directory's
-// own. For any other name, or a file that is not read, the name is empty, which no row has, so the
-// collector counts each version.
+// own. Each version is asked, because one directory can have versions of both packages. For any other
+// name, or a file that is not read, the name is empty, which no row has, so the collector counts the
+// version.
 //
 // A file with more than one link is read, as Deno links a version's files into each copy of it
 // (ensure_copy_package in libs/npm_cache/lib.rs) and, on Linux and Windows, into node_modules
