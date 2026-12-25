@@ -346,3 +346,30 @@ func TestRealDenoLockfiles(t *testing.T) {
 		})
 	}
 }
+
+// TestDenoLockSpecifierGrammar: a requirement in `specifiers` is read in every form Deno's npm
+// range parser reads, as versions 2 and 3 have it the way the project wrote it, and one in
+// `workspace` only in the form Deno prints, as Deno refuses the file otherwise.
+func TestDenoLockSpecifierGrammar(t *testing.T) {
+	lock := func(requirement, workspace string) []byte {
+		return []byte(`{"version": "3", "packages": {"specifiers": {"npm:lodash` + requirement +
+			`": "npm:lodash@4.17.21"}, "npm": {"lodash@4.17.21": {"integrity": "` + integrityA +
+			`", "dependencies": {}}}}, "remote": {}, "workspace": {"dependencies": [` + workspace + `]}}`)
+	}
+	for _, requirement := range []string{"", "@", "@4", "@^4.x", "@4.X || 5.x", "@4.0.0 - 4.17.21",
+		"@>= 4.0.0", "@^v4.0.0", "@v4.17.21", "@>=4.0.0, <5.0.0", "@>=4.0.0 && <5.0.0", "@~>4.17",
+		"@^=4.0.0", "@>= ^4.0.0", "@04.017.021", "@4.17.21beta.1", "@^4||^3", "@latest", "@>=4.0.0-rc.1 <5"} {
+		result := parseDeno(lock(requirement, ""))
+		if want := []string{"lodash@4.17.21  remote "}; result.FormUnmodeled || !reflect.DeepEqual(denoRows(result), want) {
+			t.Errorf("npm:lodash%s: %+v, want %q", requirement, result, want)
+		}
+	}
+	for _, requirement := range []string{"@^", "@>=4.0.0 -", "@4 beta", "@git+ssh:x", "@>>4", "@4.0.0 -5.0.0"} {
+		if result := parseDeno(lock(requirement, "")); !result.FormUnmodeled {
+			t.Errorf("npm:lodash%s: %+v, want not modeled", requirement, result)
+		}
+	}
+	if result := parseDeno(lock("@^4.x", `"npm:lodash@^4.x"`)); !result.FormUnmodeled {
+		t.Errorf("a workspace requirement Deno does not print: %+v, want not modeled", result)
+	}
+}

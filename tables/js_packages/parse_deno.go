@@ -36,11 +36,29 @@ const (
 	denoRange  = denoSimple + `(?: ` + denoSimple + `)*`
 )
 
+// The grammar of a version requirement as npm writes one, which Deno reads in `specifiers`
+// (parse_npm_version_req in npm.rs, and common.rs, of deno_semver 0.10.2): `x` for any number, a
+// `v` before a version, spaces after an operator, `~>`, a hyphen range, `,` or `&&` between
+// comparators, and an empty range. Deno wrote each requirement there as the project has it until
+// version 4 (the `specifiers` of lib.rs at deno_lockfile 0.21.2).
+const (
+	npmNumber    = `(?:[xX*]|[0-9]{1,19})`
+	npmParts     = `[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*`
+	npmPartial   = `v?` + npmNumber + `(?:\.` + npmNumber + `(?:\.` + npmNumber + `(?:` + npmParts + `)?(?:\+` + npmParts + `)?)?)?`
+	npmOperator  = `(?:>=|<=|<|>|=)`
+	npmSimple    = `(?:(?:` + npmOperator + ` +)?(?:~>|~|\^)=* *v? *|` + npmOperator + ` *)?` + npmPartial
+	npmRange     = `(?:` + npmPartial + ` +- +` + npmPartial + `|` + npmSimple + `(?:(?: *(?:&&|,) *| +)` + npmSimple + `)*)?`
+	npmRangeSet  = npmRange + `(?: *\|\| *` + npmRange + `)*`
+	denoReqStart = `^((?:@[^@/\s]+/)?[^@/\s]+)(?:@(?:`
+)
+
 var (
 	// denoReqRe is a package requirement after its scheme, a name and an optional version range set
 	// or tag, as PackageReq prints one (package.rs, range.rs and npm.rs of deno_semver 0.10.2).
-	denoReqRe = regexp.MustCompile(`^((?:@[^@/\s]+/)?[^@/\s]+)(?:@(?:` + denoRange + `(?: ?\|\| ?` + denoRange +
+	denoReqRe = regexp.MustCompile(denoReqStart + denoRange + `(?: ?\|\| ?` + denoRange +
 		`)*|[0-9A-Za-z._~-]+))?$`)
+	// denoSpecifierRe is a package requirement after its scheme in `specifiers`.
+	denoSpecifierRe = regexp.MustCompile(denoReqStart + npmRangeSet + `|[0-9A-Za-z._~-]+))?$`)
 	// denoVersionRe is a version as Version prints one (lib.rs of deno_semver 0.10.2).
 	denoVersionRe = regexp.MustCompile(`^` + denoNumber + `\.` + denoNumber + `\.` + denoNumber + denoQualifier + `$`)
 	// denoSha1Re is the hexadecimal SHA-1 `shasum` Deno records for a package whose registry gives
@@ -169,20 +187,22 @@ func (lock *denoLock) plain() (string, bool) {
 }
 
 // requirement splits a requirement such as `npm:chalk@^5.0.0` and returns its scheme and name,
-// `npm:chalk`, and its name, or false for a form Deno does not write.
-func requirement(text string) (schemeName, name string, ok bool) {
+// `npm:chalk`, and its name, or false for one form, the grammar after the scheme, does not match.
+func requirement(form *regexp.Regexp, text string) (schemeName, name string, ok bool) {
 	scheme, rest, found := strings.Cut(text, ":")
 	if !found || scheme != "npm" && scheme != "jsr" || len(text) > maxDenoReqLen {
 		return "", "", false
 	}
-	match := denoReqRe.FindStringSubmatch(rest)
+	match := form.FindStringSubmatch(rest)
 	if match == nil {
 		return "", "", false
 	}
 	return text[:len(scheme)+1+len(match[1])], match[1], true
 }
 
-// specifierMap reads the requirements the lockfile resolves. The value is the version, with the
+// specifierMap reads the requirements the lockfile resolves, in the grammar npm has for them, where
+// Deno reads those of `workspace` only as it prints them (from_str_loose in LockfileContent's
+// from_json, and the Deserialize of JsrDepPackageReq, which is from_str_normalized). The value is the version, with the
 // peer suffix of an npm key, from version 4, that after the scheme and the name in version 3, and
 // after the name in version 2, whose keys have no scheme either.
 func (lock *denoLock) specifierMap() bool {
@@ -195,7 +215,7 @@ func (lock *denoLock) specifierMap() bool {
 		if lock.version == "2" {
 			key = "npm:" + key
 		}
-		schemeName, name, read := requirement(key)
+		schemeName, name, read := requirement(denoSpecifierRe, key)
 		value, plain := lock.plain()
 		if !read || !plain {
 			return lock.scan.fail(at)
@@ -402,7 +422,7 @@ func (lock *denoLock) requirements(target map[string]bool) bool {
 			return ok
 		}
 		text, plain := lock.plain()
-		if _, _, read := requirement(text); !plain || !read {
+		if _, _, read := requirement(denoReqRe, text); !plain || !read {
 			return lock.scan.fail(at)
 		}
 		if target != nil {
@@ -573,7 +593,7 @@ func (lock *denoLock) relationships() func(denoPackage) string {
 	for _, declared := range []map[string]bool{lock.root, lock.members} {
 		for text := range declared {
 			if _, found := lock.specifiers[text]; !found && strings.HasPrefix(text, "npm:") {
-				_, name, _ := requirement(text)
+				_, name, _ := requirement(denoReqRe, text)
 				unresolved[name] = true
 			}
 		}
