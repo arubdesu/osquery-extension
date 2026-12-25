@@ -313,6 +313,9 @@ const pnpmInlineVersion = "5.4-inlineSpecifiers"
 // alpha.6 and alpha.7 start each key with a `/`, as 6.0 does.
 const pnpmPrereleaseVersion = "7.0"
 
+// pnpmPrereleaseKeyRe matches the start of a 9.0 key, a name and a version or a location's scheme.
+var pnpmPrereleaseKeyRe = regexp.MustCompile(`^` + npmNamePattern + `@(?:[0-9]+\.[0-9]+\.[0-9]+(?:[-+(]|$)|[a-z][a-z0-9+.-]*:)`)
+
 // pnpmNextVersion is the lockfileVersion pnpm 12.19 and later write with the experimental
 // `lockfile.format: v13` and pnpm 13's first prerelease by default (LockfileFormat in
 // next_format.rs at v12.30.1 and v13.0.0-alpha.0). Its `pnpm-lock.yaml` document is JSON, which
@@ -1630,11 +1633,11 @@ func parsePnpmLayout(data []byte, next bool, rest func(emit func(line string) bo
 		if major < 9 && !entry.setup && entry.optionalLine > 0 {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.optionalLine}
 		}
-		// The prereleases that key a package `name@version` write its snapshot too.
-		if declared == pnpmPrereleaseVersion && major < 9 && !entry.setup {
-			if name, version := splitLockKey(entry.key); !strings.HasPrefix(entry.key, "/") && version != "" && nameRe.MatchString(name) {
-				return parseResult{FormUnmodeled: true}
-			}
+		// The prereleases that key a package `name@version` write its snapshot too. A key without a
+		// slash first that names a git host, as `github.com/owner/repo/<commit>`, is the 6.0
+		// layout's (resolveGit in git-resolver at v9.0.0-alpha.6).
+		if declared == pnpmPrereleaseVersion && major < 9 && !entry.setup && pnpmPrereleaseKeyRe.MatchString(entry.key) {
+			return parseResult{FormUnmodeled: true}
 		}
 	}
 	pnpmSetupTypes(entries, setupRoots, setupEdges)

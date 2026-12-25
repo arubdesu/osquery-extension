@@ -214,6 +214,12 @@ var realLockfiles = []realFixture{
 		{"esbuild-sass-plugin", "3.2.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
 		{"@bufbuild/protobuf", "1.8.0", relationshipIndirect, "", kindRemote, "", ""},
 	}},
+	// The other layout of 7.0: 2 `packages:` keys, one of them a git host's, `github.com/<owner>/...`.
+	{dir: "pnpm-7.0/with-git-protocol-dep", source: pnpmLockFile, entries: 2, spots: []realSpot{
+		{"is-negative", "2.0.0", relationshipDirectRoot, dependencyTypeProd, kindRemote, "codeload.github.com",
+			installScriptNo},
+		{"is-positive", "3.1.0", relationshipIndirect, dependencyTypeProd, kindRemote, "", installScriptNo},
+	}},
 	// Pnpm's next format: 8 `packages` keys of the JSON document and 18 of the YAML setup document
 	// before it. The workspace member that patches scheduler 0.23.2 leaves it NULL, as in 9.0.
 	{dir: "pnpm-13.0/isolate-package", source: pnpmLockFile, entries: 26, spots: []realSpot{
