@@ -211,7 +211,7 @@ func publish(r row) map[string]string {
 		published["source"] = sourceManifest
 	}
 	published["lockfile_version"] = ""
-	if validLockfileVersion(entry.LockfileVersion) {
+	if validLockfileVersion(entry.LockfileVersion) || entry.LockfileVersion == pnpmInlineVersion {
 		published["lockfile_version"] = entry.LockfileVersion
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)

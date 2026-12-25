@@ -208,6 +208,11 @@ var realLockfiles = []realFixture{
 		{"csstype", "3.1.2", relationshipIndirect, dependencyTypeDev, kindRemote, "",
 			installScriptNo},
 	}},
+	// 79 `packages:` keys, with a `snapshots:` map, and seven root devDependencies.
+	{dir: "pnpm-7.0/crpaste", source: pnpmLockFile, entries: 79, spots: []realSpot{
+		{"esbuild-sass-plugin", "3.2.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"@bufbuild/protobuf", "1.8.0", relationshipIndirect, "", kindRemote, "", ""},
+	}},
 	// 72 `packages` keys. Five are codeload.github.com tarballs keyed by URL, each recording a
 	// semantic version, and two of them are both mw-rando 1.0.0 from different commits.
 	// One record, the Node.js runtime `devEngines.runtime` pins, with 11 platform variants.

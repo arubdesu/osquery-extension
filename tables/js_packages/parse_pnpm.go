@@ -2,6 +2,7 @@ package js_packages
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -292,13 +293,30 @@ type pnpmDeclarations struct {
 // supportedPnpmVersions are the lockfileVersion values pnpm's releases write, each read with the
 // layout below: 5 from pnpm 3.0 to 3.4, 5.1 from pnpm 3.5 to 5.9, 5.2 from pnpm 5.10 and later 5,
 // 5.3 from pnpm 6, 5.4 from pnpm 7, 6.0 from pnpm 8 and from pnpm 7 with use-lockfile-v6, 6.1 from
-// pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, and 9.0 from pnpm 9 and later
-// (LOCKFILE_VERSION in packages/constants at each release tag, and LockfileFormat in
-// crates/lockfile at v12.28.0). Any other value, such as the 7.0 of pnpm 9's prereleases, the
-// 5.4-inlineSpecifiers of pnpm 7's use-inline-specifiers-lockfile-format or the 13.0 of
-// pnpmJSONVersionRe, is not read.
+// pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, 7.0 from pnpm 9's prereleases from
+// 9.0.0-alpha.5 to 9.0.0-beta.3, and 9.0 from pnpm 9 and later (LOCKFILE_VERSION in
+// packages/constants at each release tag, and LockfileFormat in crates/lockfile at v12.28.0), and
+// pnpmInlineVersion. Any other value, such as the 13.0 of pnpmJSONVersionRe, is not read.
 var supportedPnpmVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true,
-	"5.4": true, "6.0": true, "6.1": true, "9.0": true}
+	"5.4": true, "6.0": true, "6.1": true, "7.0": true, "9.0": true, pnpmInlineVersion: true}
+
+// pnpmInlineVersion is the lockfileVersion pnpm 7 writes with the setting
+// use-inline-specifiers-lockfile-format: the 5.4 layout with each importer dependency a mapping of
+// its `specifier` and `version`, as 6.0 has it (convertToInlineSpecifiersFormat in
+// inlineSpecifiersLockfileConverters.ts at v7.33.7, whose LOCKFILE_VERSION is 5.4).
+const pnpmInlineVersion = "5.4-inlineSpecifiers"
+
+// pnpmPrereleaseVersion is the lockfileVersion of pnpm 9's prereleases, which has two layouts.
+// 9.0.0-alpha.5 writes the 6.0 layout, and 9.0.0-alpha.6 and later the 9.0 one, with a
+// `snapshots:` map (convertToLockfileFile in lockfileFormatConverters.ts at those tags), in which
+// alpha.6 and alpha.7 start each key with a `/`, as 6.0 does.
+const pnpmPrereleaseVersion = "7.0"
+
+// pnpmVersionWritten reports whether a lockfileVersion is in the grammar of the versions pnpm
+// writes.
+func pnpmVersionWritten(version string) bool {
+	return version == pnpmInlineVersion || validLockfileVersion(version)
+}
 
 // pnpmSortedVersions are the versions of the releases that write a document's top-level keys in
 // lexical order, pnpm 3 to 5 (`sortKeys: true` in lockfile-file's write.ts at v3.0.0 and v5.18.9),
@@ -319,14 +337,14 @@ var pnpmJSONVersionRe = regexp.MustCompile(`(?m)^\{\r?\n\t"lockfileVersion": "([
 var pnpmPlainVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true, "5.4": true}
 
 // pnpmReadMajor reports whether a lockfileVersion validLockfileVersion takes has an integer part
-// of 5, 6 or 9, a major version this table reads, after any leading zeros.
+// of 5, 6, 7 or 9, a major version this table reads, after any leading zeros.
 func pnpmReadMajor(version string) bool {
 	integer, _, _ := strings.Cut(version, ".")
 	major, err := strconv.Atoi(integer)
-	return err == nil && (major == 5 || major == 6 || major == 9)
+	return err == nil && (major == 5 || major == 6 || major == 7 || major == 9)
 }
 
-// parsePnpm reads the packages of a pnpm-lock.yaml, lockfileVersion 5, 6 and 9.
+// parsePnpm reads the packages of a pnpm-lock.yaml, lockfileVersion 5, 6, 7 and 9.
 //
 // The file is read by a line scanner over the layout pnpm writes, not a YAML parser: every
 // section has a fixed indentation, a package's key is at two spaces, and its fields at four. A
@@ -370,6 +388,8 @@ func parsePnpm(data []byte) parseResult {
 		budget                    recordBudget
 		// Whether the current document has an `importers:` key or a top-level dependency map.
 		sawImporters, sawTopLevelDeps bool
+		// sawSnapshots is whether the lockfile document has a `snapshots:` key.
+		sawSnapshots bool
 		// topRank is the highest pnpmTopLevelRank of the current document's keys so far, and
 		// beforeVersionLine the first top-level key of either document before its
 		// lockfileVersion, apart from one pnpmSortedVersions writes there, whose first line is
@@ -472,7 +492,8 @@ func parsePnpm(data []byte) parseResult {
 		if !sawVersion && !scalar && sortedMapping == 0 {
 			sortedMapping = line
 		}
-		if sawVersion && validLockfileVersion(declared) && pnpmLegacyVersion(declared) != scalar {
+		if sawVersion && pnpmVersionWritten(declared) &&
+			(pnpmLegacyVersion(declared) && declared != pnpmInlineVersion) != scalar {
 			markUnmodeled(line)
 		}
 	}
@@ -991,7 +1012,7 @@ func parsePnpm(data []byte) parseResult {
 					// Each document declares its own lockfileVersion, as pnpm writes the setup
 					// document's (createEnvLockfile in envLockfile.ts), and the setup document's is
 					// checked here, before the lockfile's is read.
-					if !sawVersion || !validLockfileVersion(declared) {
+					if !sawVersion || !pnpmVersionWritten(declared) {
 						malformedLine = number
 						return false
 					}
@@ -1048,6 +1069,7 @@ func parsePnpm(data []byte) parseResult {
 				unmodeledLine = number
 				return false
 			}
+			sawSnapshots = sawSnapshots || key == "snapshots" && !inSetup
 			sawImporters, sawTopLevelDeps = sawImporters || key == "importers", sawTopLevelDeps || topLevelDeps
 			switch {
 			case key == "lockfileVersion":
@@ -1061,8 +1083,9 @@ func parsePnpm(data []byte) parseResult {
 				_, raw, _ := splitKeyRaw(trimmed)
 				versionOpen = strings.TrimLeft(raw, " \t") == ""
 				// pnpm 7's use-inline-specifiers-lockfile-format adds a suffix to the version of
-				// the format it changes, `5.4-inlineSpecifiers`, which this table does not read.
-				if base, inline := strings.CutSuffix(value, "-inlineSpecifiers"); inline && validLockfileVersion(base) {
+				// the format it changes, which is 5.4, so another version with it is not read.
+				if base, inline := strings.CutSuffix(value, "-inlineSpecifiers"); inline &&
+					value != pnpmInlineVersion && validLockfileVersion(base) {
 					versionUnsupported = true
 					return false
 				}
@@ -1073,9 +1096,10 @@ func parsePnpm(data []byte) parseResult {
 				// with `6.` (isExperimentalInlineSpecifiersFormat at v8.15.9), which a plain `6.0`,
 				// the number 6, does not. pnpm writes 5 to 5.4 as plain decimals and every later
 				// version quoted, so any other plain version that is a number pnpm reads, with an
-				// integer part of 5, 6 or 9, is not modeled.
+				// integer part of 5, 6, 7 or 9, is not modeled.
 				if plain := strings.Trim(raw, " \t"); plain != "" && strings.IndexByte("+-.0123456789", plain[0]) >= 0 &&
-					(!validLockfileVersion(value) || !pnpmPlainVersions[value] && pnpmReadMajor(value)) {
+					(!pnpmVersionWritten(value) || validLockfileVersion(value) &&
+						!pnpmPlainVersions[value] && pnpmReadMajor(value)) {
 					unmodeledLine = number
 					return false
 				}
@@ -1510,7 +1534,7 @@ func parsePnpm(data []byte) parseResult {
 	}
 	// A key before its document's lockfileVersion is out of the writer's order once the document
 	// has a version, and a document with none, or with one outside the grammar, is malformed.
-	if beforeVersionLine > 0 && (sawVersion && validLockfileVersion(declared) || documents == 2 && !sawMainKey) {
+	if beforeVersionLine > 0 && (sawVersion && pnpmVersionWritten(declared) || documents == 2 && !sawMainKey) {
 		markUnmodeled(beforeVersionLine)
 	}
 	// The verdicts held to the file's end judge lines by the layout of a version this table reads,
@@ -1544,12 +1568,17 @@ func parsePnpm(data []byte) parseResult {
 	if documents == 2 && !sawMainKey {
 		declared, sawVersion = setupDeclared, true
 	}
-	if !sawVersion || !validLockfileVersion(declared) {
+	if !sawVersion || !pnpmVersionWritten(declared) {
 		return parseResult{Malformed: true}
 	}
 	major, _ := strconv.Atoi(strings.SplitN(declared, ".", 2)[0])
 	if !supportedPnpmVersions[declared] {
 		return parseResult{Unsupported: true}
+	}
+	if declared == pnpmPrereleaseVersion {
+		if major = 6; sawSnapshots {
+			major = 9
+		}
 	}
 	// An `optional` read as neither true nor false gives no dependency type before 9.0, and pnpm
 	// reads it, so the file is not modeled. The setup document is 9.0 or later.
@@ -1560,6 +1589,12 @@ func parsePnpm(data []byte) parseResult {
 		}
 		if major < 9 && !entry.setup && entry.optionalLine > 0 {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.optionalLine}
+		}
+		// The prereleases that key a package `name@version` write its snapshot too.
+		if declared == pnpmPrereleaseVersion && major < 9 && !entry.setup {
+			if name, version := splitLockKey(entry.key); !strings.HasPrefix(entry.key, "/") && version != "" && nameRe.MatchString(name) {
+				return parseResult{FormUnmodeled: true}
+			}
 		}
 	}
 	pnpmSetupTypes(entries, setupRoots, setupEdges)
@@ -2035,6 +2070,11 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 	// snapshot of its own.
 	patchByBase := make(map[string]string)
 	var peerPatches map[string]string
+	// slashed marks a prerelease's file whose keys start with a `/`, where a key without one names
+	// its host, as in 6.0.
+	slashed := declared == pnpmPrereleaseVersion && slices.ContainsFunc(entries, func(entry *pnpmEntry) bool {
+		return !entry.setup && strings.HasPrefix(entry.key, "/")
+	})
 	for _, entry := range entries {
 		directs, byKey := project.directs, project.byKey
 		// Each document is read with its own lockfileVersion and the rules that version has, as
@@ -2068,7 +2108,7 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		// Before version 9, a key without a leading `/` names its host, as
 		// `registry.npmmirror.com/foo/1.0.0` or `github.com/owner/repo/<commit>` do, for a package
 		// from somewhere other than the registry its scope is configured with.
-		keyed := strings.Contains(entry.key, ":") || (major < 9 && !strings.HasPrefix(entry.key, "/"))
+		keyed := strings.Contains(entry.key, ":") || ((major < 9 || slashed && !entry.setup) && !strings.HasPrefix(entry.key, "/"))
 		// pnpm writes a `resolution` in every entry (toLockfileDependency in updateLockfile.ts).
 		// An entry of `{}` has none: pnpm 9 and later throw for it, and pnpm 7 and 8 keep the
 		// package when it is already installed (lockfileToDepGraph.ts at v7.33.7 and v8.15.9), so
@@ -2096,7 +2136,12 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		key := strings.TrimPrefix(entry.key, "/")
 		switch snapshots := snapshotKeys[pnpmSkipKey(key)]; {
 		case major < 9:
-			found.pnpmKeys = []string{strings.Clone(pnpmSkippedPath(key, major))}
+			// pnpm 9.0.0-alpha.5 names a package in the skipped list by the key it writes.
+			skippedPath := key
+			if declared != pnpmPrereleaseVersion {
+				skippedPath = pnpmSkippedPath(key, major)
+			}
+			found.pnpmKeys = []string{strings.Clone(skippedPath)}
 		case len(snapshots) > 0:
 			found.pnpmSnapshotBases = []string{strings.Clone(pnpmSkipKey(key))}
 		default:

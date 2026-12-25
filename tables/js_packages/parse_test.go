@@ -1219,7 +1219,7 @@ func TestParsePnpmMalformedAndUnsupported(t *testing.T) {
 			}
 		})
 	}
-	for _, version := range []string{"'7.0'", "'10.0'", "4.0", "'12.0'"} {
+	for _, version := range []string{"'7.1'", "'10.0'", "4.0", "'12.0'"} {
 		if result := parsePnpm([]byte("lockfileVersion: " + version + "\n")); !result.Unsupported {
 			t.Errorf("lockfileVersion %s: %+v, want unsupported", version, result)
 		}
@@ -6458,12 +6458,12 @@ func TestPnpmReadsOnlyTheVersionsPnpmWrites(t *testing.T) {
 		return "lockfileVersion: " + version + "\n\npackages:\n\n  /foo@1.0.0:\n    resolution: {integrity: " +
 			integrityA + "}\n"
 	}
-	for _, version := range []string{"5", "5.1", "5.2", "5.3", "5.4", "'6.0'", "'6.1'", "'9.0'"} {
+	for _, version := range []string{"5", "5.1", "5.2", "5.3", "5.4", "5.4-inlineSpecifiers", "'6.0'", "'6.1'", "'7.0'", "'9.0'"} {
 		if result := parsePnpm([]byte(lock(version))); result.Unsupported || result.Malformed || result.FormUnmodeled {
 			t.Errorf("%s: %+v, want read", version, result)
 		}
 	}
-	for _, version := range []string{"'5.5'", "'5.0'", "'6.2'", "'7.0'", "7.0", "'9.1'", "'13.0'", "13.0"} {
+	for _, version := range []string{"'5.5'", "'5.0'", "'6.2'", "'7.1'", "5.3-inlineSpecifiers", "6.0-inlineSpecifiers", "'9.1'", "'13.0'", "13.0"} {
 		if result := parsePnpm([]byte(lock(version))); !result.Unsupported || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want unsupported with no entries", version, result)
 		}
@@ -6528,8 +6528,80 @@ func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
 			t.Errorf("%s: %+v, want unmodeled with no entries", name, result)
 		}
 	}
-	if result := parsePnpm([]byte("lockfileVersion: 5.4-inlineSpecifiers\npackages: {}\n")); !result.Unsupported {
-		t.Errorf("inline specifiers: %+v, want unsupported", result)
+}
+
+// TestPnpmInlineSpecifiers: pnpm 7 with use-inline-specifiers-lockfile-format writes the 5.4 layout
+// with each importer dependency as a mapping of its specifier and version
+// (inlineSpecifiersLockfileConverters.ts at v7.33.7), at the top level for one project and under
+// `importers:` for a workspace, so its rows are those of the same 5.4 file, and a dependency
+// written as a scalar there, or as a mapping in 5.4, is not modeled.
+func TestPnpmInlineSpecifiers(t *testing.T) {
+	packages := "\npackages:\n\n  /bar/2.0.0:\n    resolution: {integrity: " + integrityB + "}\n    dev: true\n\n" +
+		"  /foo/1.0.0_bar@2.0.0:\n    resolution: {integrity: " + integrityA + "}\n    requiresBuild: true\n    dev: false\n"
+	const root = "\ndependencies:\n  foo:\n    specifier: ^1.0.0\n    version: 1.0.0_bar@2.0.0\n"
+	const workspace = "\nimporters:\n\n  packages/a:\n    dependencies:\n      foo:\n        specifier: ^1.0.0\n" +
+		"        version: 1.0.0_bar@2.0.0\n"
+	for relationship, declared := range map[string]string{relationshipDirectRoot: root, relationshipDirectWorkspace: workspace} {
+		result := parsePnpm([]byte("lockfileVersion: 5.4-inlineSpecifiers\n" + declared + packages))
+		clean(t, result)
+		want := []string{"bar@2.0.0 indirect/dev remote - ++", "foo@1.0.0 " + relationship + "/prod remote - ++"}
+		if got := briefs(result); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, want %q", relationship, got, want)
+		}
+		for _, entry := range result.Entries {
+			if published := publish(row{Entry: entry}); published["lockfile_version"] != "5.4-inlineSpecifiers" {
+				t.Errorf("lockfile_version = %q", published["lockfile_version"])
+			}
+		}
+		if plain := parsePnpm([]byte("lockfileVersion: 5.4\n" + declared + packages)); !unmodeled(plain) {
+			t.Errorf("%s in 5.4: %+v, want not modeled", relationship, plain)
+		}
+	}
+	scalar := "lockfileVersion: 5.4-inlineSpecifiers\n\nspecifiers:\n  foo: ^1.0.0\n\ndependencies:\n  foo: 1.0.0_bar@2.0.0\n" + packages
+	if result := parsePnpm([]byte(scalar)); !unmodeled(result) {
+		t.Errorf("a scalar dependency: %+v, want not modeled", result)
+	}
+}
+
+// TestPnpmPrereleaseLayouts: pnpm 9.0.0-alpha.5 writes lockfileVersion 7.0 with the 6.0 layout, and
+// 9.0.0-alpha.6 to 9.0.0-beta.3 with a `snapshots:` map, whose keys start with a `/` in alpha.6 and
+// alpha.7 (lockfileFormatConverters.ts and updateLockfile.ts at those tags), so the first has the
+// dev flags and requiresBuild marks of 6.0, and the others neither, as 9.0 does.
+func TestPnpmPrereleaseLayouts(t *testing.T) {
+	const declared = "lockfileVersion: '7.0'\n\ndependencies:\n  foo:\n    specifier: ^1.0.0\n    version: 1.0.0(bar@2.0.0)\n\npackages:\n\n"
+	integrity := func(value string) string { return "    resolution: {integrity: " + value + "}\n" }
+	const host = "github.com/o/r/abc"
+	for name, test := range map[string]struct {
+		packages string
+		want     []string
+	}{
+		"alpha.5": {"  /bar@2.0.0:\n" + integrity(integrityB) + "    dev: true\n\n  /foo@1.0.0(bar@2.0.0):\n" +
+			integrity(integrityA) + "    dev: false\n",
+			[]string{"bar@2.0.0 indirect/dev remote - ++ 0", "foo@1.0.0 direct_root/prod remote - ++ 0"}},
+		"alpha.6": {"  /bar@2.0.0:\n" + integrity(integrityB) + "\n  /foo@1.0.0:\n" + integrity(integrityA) +
+			"\n  " + host + ":\n    resolution: {tarball: https://codeload.github.com/o/r/tar.gz/abc}\n    name: foo\n    version: 1.0.0\n" +
+			"\nsnapshots:\n\n  /bar@2.0.0:\n    dev: true\n\n  /foo@1.0.0(bar@2.0.0):\n    dev: false\n\n  " + host + ":\n    dev: false\n",
+			[]string{"bar@2.0.0 indirect/- remote - ++ ", "foo@1.0.0 direct_root/prod remote - ++ ",
+				"foo@1.0.0 indirect/- remote codeload.github.com - "}},
+		"beta": {"  bar@2.0.0:\n" + integrity(integrityB) + "\n  foo@1.0.0:\n" + integrity(integrityA) +
+			"\nsnapshots:\n\n  bar@2.0.0: {}\n\n  foo@1.0.0(bar@2.0.0): {}\n",
+			[]string{"bar@2.0.0 indirect/- remote - ++ ", "foo@1.0.0 direct_root/prod remote - ++ "}},
+	} {
+		result := parsePnpm([]byte(declared + test.packages))
+		clean(t, result)
+		got := briefs(result)
+		for index := range got {
+			got[index] += " " + result.Entries[index].InstallScript
+		}
+		if !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+	if result := parsePnpm([]byte(declared + "  foo@1.0.0:\n" + integrity(integrityA))); !unmodeled(result) {
+		t.Errorf("a 9.0 key with no snapshots: %+v, want not modeled", result)
+	}
+	if result := parsePnpm([]byte("lockfileVersion: 7.0\npackages: {}\n")); !unmodeled(result) || result.ErrorLine != 1 {
+		t.Errorf("a plain 7.0: %+v, want not modeled at line 1", result)
 	}
 }
 
