@@ -3,7 +3,6 @@ package fsscan
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path"
@@ -578,7 +577,7 @@ func ReadProjectFile(home, projRel, relFile string, opts ReadOpts) ([]byte, erro
 // configuration on the host is invisible -- and invisible silently, which is the failure mode
 // this package is written against.
 //
-// It is not a traversal and must not become one. One ReadDir, no descent, a cap on the
+// It is not a traversal and must not become one. One directory, no descent, a cap on the
 // names returned, and the directory itself opened with symlinks refused at every component
 // from base down. That bounds the work at a single directory read regardless of how much is
 // inside it, which is the property that makes it safe to do at query time.
@@ -599,11 +598,12 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("%w: not a directory", ErrNotRegular)
 	}
-	// maxEntries+1 so the caller can tell a directory that filled the cap from one that
-	// happened to hold exactly that many. A truncated listing is an incomplete answer and
-	// the caller has to be able to say so.
-	entries, err := dir.ReadDir(maxEntries + 1)
-	// io.EOF is end-of-directory, not a read failure. (*os.File).ReadDir is documented to
+	// readEntries reads one entry past maxEntries, so the caller can tell a directory that filled
+	// the cap from one that happened to hold exactly that many. A truncated listing is an
+	// incomplete answer and the caller has to be able to say so.
+	entries, truncated, err := readEntries(dir, maxEntries)
+	// io.EOF is end-of-directory, not a read failure, so readEntries returns no error for it.
+	// (*os.File).ReadDir is documented to
 	// return io.EOF when n is positive and there is nothing left, so an empty directory and a
 	// fully-consumed one produce the same signal -- and since the cap makes n positive here
 	// always, an empty directory always arrives as an error. Not defensive: a directory this
@@ -615,7 +615,7 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 	// flipped an otherwise healthy global server row to scan_complete=0 -- so the completeness
 	// filter discarded valid results on a perfectly benign layout. Every genuine read error is
 	// still returned.
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(entries))
@@ -623,8 +623,9 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 		names = append(names, entry.Name())
 	}
 	sort.Strings(names)
-	if len(names) > maxEntries {
-		return names[:maxEntries], fmt.Errorf("%w: more than %d entries", ErrTooLarge, maxEntries)
+	if truncated {
+		return names[:min(len(names), maxEntries)],
+			fmt.Errorf("%w: more than %d entries", ErrTooLarge, maxEntries)
 	}
 	return names, nil
 }
@@ -743,13 +744,11 @@ func listDirectories(base, rel string, readLimit int) (dirs []datedName, links i
 	if !info.IsDir() {
 		return nil, 0, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
 	}
-	entries, err := dir.ReadDir(readLimit + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
+	entries, truncated, err := readEntries(dir, readLimit)
+	if err != nil {
 		return nil, 0, false, err
 	}
-	if len(entries) > readLimit {
-		entries, truncated = entries[:readLimit], true
-	}
+	entries = entries[:min(len(entries), readLimit)]
 	dirs = make([]datedName, 0, len(entries))
 	for _, entry := range entries {
 		modified, kind, present := entryStat(dir, entry)

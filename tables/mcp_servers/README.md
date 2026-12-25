@@ -31,7 +31,7 @@ On Linux a snap or flatpak install redirects the configuration directory out of 
 
 ### Generated directory names, read with one bounded listing
 
-Two locations put a name the application generates between a fixed path and the configuration file, so no fixed path can reach them. Each is one `ReadDir`, no recursion, capped, with symlinks refused at every component. An absent directory, or one with a regular file partway down its path, is silent; one reached through a symlink is a `profile_directory_unreadable` row with `reason=refused_path`:
+Two locations put a name the application generates between a fixed path and the configuration file, so no fixed path can reach them. Each is one directory listing, no recursion, capped, with symlinks refused at every component. One read of a directory can return fewer entries than it asked for while more remain, when an entry is deleted during the read, so every directory this table lists is read until its end or its cap, in at most eight reads, and one still short of its end after that is reported as truncated. An absent directory, or one with a regular file partway down its path, is silent; one reached through a symlink is a `profile_directory_unreadable` row with `reason=refused_path`:
 
 - `<appsupport>/<fork>/User/profiles/<generated-id>/mcp.json` — a user with a work profile and a personal profile keeps a different server list in each, and neither is the user-scope file above.
 - `~/.codex/<profile>.config.toml` — Codex named profiles. The `.codex` parent is required rather than matching `config.toml` anywhere, because that basename is among the most common on a developer machine.
