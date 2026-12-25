@@ -453,9 +453,12 @@ FROM js_packages t LEFT JOIN users u USING (uid);
 On Windows, `uid` is the last component of the SID, which two accounts can share, so join on the whole SID, which `user_id` has and osquery's `users` table reports as `uuid`:
 
 ```sql
+WITH u AS MATERIALIZED (SELECT uuid, username, description FROM users)
 SELECT u.username, u.description, t.*
-FROM js_packages t LEFT JOIN users u ON u.uuid = t.user_id;
+FROM js_packages t LEFT JOIN u ON u.uuid = t.user_id;
 ```
+
+`MATERIALIZED` lists the accounts once. Without it, a system where osquery cannot look an account up by `uuid`, such as macOS, lists every account again for each row of this table. On macOS and Linux `user_id` is the uid, which matches no `uuid`, so use the first query there.
 
 A plain `JOIN users USING (uid)` also scans once, and drops the rows that have no `uid`: osquery indexes `uid` in `users` and not here, so SQLite reads this table first and looks up each row's account.
 
