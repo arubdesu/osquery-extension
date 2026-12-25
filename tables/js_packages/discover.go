@@ -200,8 +200,10 @@ func parseSource(file string, data []byte) parseResult {
 		return parseResult{FormUnmodeled: true, ErrorLine: line}
 	}
 	switch file {
-	case pnpmLockFile, pnpmInstalledLockFile:
+	case pnpmLockFile:
 		return parsePnpm(data)
+	case pnpmInstalledLockFile:
+		return parsePnpmInstalled(data)
 	case yarnLockFile:
 		return parseYarn(data)
 	case bunLockFile:

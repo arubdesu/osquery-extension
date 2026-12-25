@@ -6530,6 +6530,50 @@ func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
 	}
 }
 
+// TestPnpmInstalledLockfileOfTheNextFormat: pnpm 12 and 13 write lock.yaml in the 9.0 layout with
+// lockfileVersion 13.0 when their pnpm-lock.yaml is in the next format
+// (save_current_to_install_state_dir in save_lockfile.rs at v13.0.0-alpha.0), so its rows are those
+// of the same 9.0 file, a directory's `specifiers` map included, with its own version. The same
+// document in a pnpm-lock.yaml, a form 9.0 does not have, a plain 13.0 and a setup document of 13.0
+// are not read.
+func TestPnpmInstalledLockfileOfTheNextFormat(t *testing.T) {
+	layout := "settings:\n  autoInstallPeers: true\n\nimporters:\n\n  .:\n    dependencies:\n      foo:\n" +
+		"        specifier: ^1.0.0\n        version: 1.0.0(bar@2.0.0)\n\n  packages/a:\n    devDependencies:\n" +
+		"      bar:\n        specifier: 2.0.0\n        version: 2.0.0\n\npackages:\n\n" +
+		"  bar@2.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+		"  dir@file:packages/dir:\n    resolution: {directory: packages/dir, type: directory}\n" +
+		"    specifiers:\n      dependencies:\n        bar: ^2.0.0\n      injected:\n        - bar\n\n" +
+		"  foo@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n    peerDependencies:\n      bar: '*'\n\n" +
+		"snapshots:\n\n  bar@2.0.0: {}\n\n  dir@file:packages/dir:\n    dependencies:\n      bar: 2.0.0\n\n" +
+		"  foo@1.0.0(bar@2.0.0):\n    dependencies:\n      bar: 2.0.0\n"
+	want := []string{"bar@2.0.0 direct_workspace/dev remote - ++", "foo@1.0.0 direct_root/prod remote - ++"}
+	for _, version := range []string{"9.0", "13.0"} {
+		result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: '"+version+"'\n\n"+layout))
+		clean(t, result)
+		if got := briefs(result); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, want %q", version, got, want)
+		}
+		for _, entry := range result.Entries {
+			if published := publish(row{Entry: entry}); published["lockfile_version"] != version {
+				t.Errorf("lockfile_version = %q, want %s", published["lockfile_version"], version)
+			}
+		}
+	}
+	if result := parseSource(pnpmLockFile, []byte("lockfileVersion: '13.0'\n\n"+layout)); !result.Unsupported {
+		t.Errorf("in pnpm-lock.yaml: %+v, want unsupported", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: 13.0\n\n"+layout)); !unmodeled(result) {
+		t.Errorf("a plain 13.0: %+v, want not modeled", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: '13.0'\n\ndependencies: {}\n")); !unmodeled(result) {
+		t.Errorf("a top-level dependency map: %+v, want not modeled", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("---\nlockfileVersion: '13.0'\n\n"+layout+
+		"\n---\nlockfileVersion: '9.0'\n")); !result.Unsupported {
+		t.Errorf("a setup document: %+v, want unsupported", result)
+	}
+}
+
 // TestPnpmInlineSpecifiers: pnpm 7 with use-inline-specifiers-lockfile-format writes the 5.4 layout
 // with each importer dependency as a mapping of its specifier and version
 // (inlineSpecifiersLockfileConverters.ts at v7.33.7), at the top level for one project and under

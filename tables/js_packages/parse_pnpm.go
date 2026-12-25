@@ -296,7 +296,7 @@ type pnpmDeclarations struct {
 // pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, 7.0 from pnpm 9's prereleases from
 // 9.0.0-alpha.5 to 9.0.0-beta.3, and 9.0 from pnpm 9 and later (LOCKFILE_VERSION in
 // packages/constants at each release tag, and LockfileFormat in crates/lockfile at v12.28.0), and
-// pnpmInlineVersion. Any other value, such as the 13.0 of pnpmJSONVersionRe, is not read.
+// pnpmInlineVersion. pnpmNextVersion is read in lock.yaml only, and any other value is not read.
 var supportedPnpmVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true,
 	"5.4": true, "6.0": true, "6.1": true, "7.0": true, "9.0": true, pnpmInlineVersion: true}
 
@@ -312,6 +312,13 @@ const pnpmInlineVersion = "5.4-inlineSpecifiers"
 // alpha.6 and alpha.7 start each key with a `/`, as 6.0 does.
 const pnpmPrereleaseVersion = "7.0"
 
+// pnpmNextVersion is the lockfileVersion pnpm 12.19 and later write with the experimental
+// `lockfile.format: v13` and pnpm 13's first prerelease by default (LockfileFormat in
+// next_format.rs at v12.30.1 and v13.0.0-alpha.0). Its `pnpm-lock.yaml` document is JSON, which
+// pnpmJSONVersionRe matches, and node_modules/.pnpm/lock.yaml keeps the 9.0 layout, in YAML, with
+// this version (save_current_to_install_state_dir in save_lockfile.rs at both tags).
+const pnpmNextVersion = "13.0"
+
 // pnpmVersionWritten reports whether a lockfileVersion is in the grammar of the versions pnpm
 // writes.
 func pnpmVersionWritten(version string) bool {
@@ -324,10 +331,8 @@ func pnpmVersionWritten(version string) bool {
 // write lockfileVersion first (sortLockfileKeys.ts at v6.0.0).
 var pnpmSortedVersions = map[string]bool{"5": true, "5.1": true, "5.2": true}
 
-// pnpmJSONVersionRe matches the first two lines of a document in the 13.0 format, which pnpm 12.19
-// and later write with the experimental `lockfile.format: v13` and pnpm 13's first prerelease by
-// default (LockfileFormat in next_format.rs at v12.30.1 and v13.0.0-alpha.0): JSON indented with
-// tabs, a comma after each last entry, `lockfileVersion` first.
+// pnpmJSONVersionRe matches the first two lines of a document in the format of pnpmNextVersion:
+// JSON indented with tabs, a comma after each last entry, `lockfileVersion` first.
 var pnpmJSONVersionRe = regexp.MustCompile(`(?m)^\{\r?\n\t"lockfileVersion": "([0-9.]+)",\r?$`)
 
 // pnpmPlainVersions are the lockfileVersion values pnpm writes as plain YAML numbers: pnpm 3 to 7
@@ -344,7 +349,19 @@ func pnpmReadMajor(version string) bool {
 	return err == nil && (major == 5 || major == 6 || major == 7 || major == 9)
 }
 
-// parsePnpm reads the packages of a pnpm-lock.yaml, lockfileVersion 5, 6, 7 and 9.
+// parsePnpm reads the packages of a pnpm-lock.yaml.
+func parsePnpm(data []byte) parseResult {
+	return parsePnpmLayout(data, false)
+}
+
+// parsePnpmInstalled reads the packages of pnpm's lock.yaml, which has pnpmNextVersion in the 9.0
+// layout.
+func parsePnpmInstalled(data []byte) parseResult {
+	return parsePnpmLayout(data, true)
+}
+
+// parsePnpmLayout reads the packages of a lockfile pnpm writes in YAML, lockfileVersion 5, 6, 7 and
+// 9, and, when next is set, pnpmNextVersion in the 9.0 layout.
 //
 // The file is read by a line scanner over the layout pnpm writes, not a YAML parser: every
 // section has a fixed indentation, a package's key is at two spaces, and its fields at four. A
@@ -360,7 +377,7 @@ func pnpmReadMajor(version string) bool {
 // version 5, are the project root, and any other importer is a workspace member. Only version 5
 // and 6 entries have a dev flag and a requiresBuild mark, so an indirect package in a version 9
 // lockfile has no dependency type, and no package in one has an install-script mark.
-func parsePnpm(data []byte) parseResult {
+func parsePnpmLayout(data []byte, next bool) parseResult {
 	// pnpm removes a byte order mark before it reads the file.
 	data = devclients.StripBOM(data)
 	// js-yaml refuses a NUL anywhere in the file, a comment included, and a control character
@@ -1064,8 +1081,8 @@ func parsePnpm(data []byte) parseResult {
 			// them in a 9.0 file (convertToLockfileObject at v10.33.0), which pnpm never writes
 			// with them, so a file with both, or a 9.0 file with them, is not modeled.
 			topLevelDeps := pnpmDependencyTypes[key+":"] != ""
-			if key == "importers" && sawTopLevelDeps || topLevelDeps && (sawImporters || declared == "9.0") ||
-				key == "lockfileVersion" && value == "9.0" && sawTopLevelDeps {
+			if key == "importers" && sawTopLevelDeps || topLevelDeps && (sawImporters || pnpmSnapshotVersion(declared)) ||
+				key == "lockfileVersion" && pnpmSnapshotVersion(value) && sawTopLevelDeps {
 				unmodeledLine = number
 				return false
 			}
@@ -1099,14 +1116,14 @@ func parsePnpm(data []byte) parseResult {
 				// integer part of 5, 6, 7 or 9, is not modeled.
 				if plain := strings.Trim(raw, " \t"); plain != "" && strings.IndexByte("+-.0123456789", plain[0]) >= 0 &&
 					(!pnpmVersionWritten(value) || validLockfileVersion(value) &&
-						!pnpmPlainVersions[value] && pnpmReadMajor(value)) {
+						!pnpmPlainVersions[value] && (pnpmReadMajor(value) || next && value == pnpmNextVersion)) {
 					unmodeledLine = number
 					return false
 				}
-				// A version this table does not read, such as the 13.0 that pnpm 12 writes with
-				// its next format's layout, stops the scan, so no line after it is judged by the
-				// layout of a version that is read.
-				if validLockfileVersion(value) && !supportedPnpmVersions[value] {
+				// A version this table does not read, such as 13.0 in a YAML pnpm-lock.yaml, stops
+				// the scan, so no line after it is judged by the layout of a version that is read.
+				if validLockfileVersion(value) && !supportedPnpmVersions[value] &&
+					(!next || value != pnpmNextVersion || inSetup) {
 					versionUnsupported = true
 					return false
 				}
@@ -1572,7 +1589,7 @@ func parsePnpm(data []byte) parseResult {
 		return parseResult{Malformed: true}
 	}
 	major, _ := strconv.Atoi(strings.SplitN(declared, ".", 2)[0])
-	if !supportedPnpmVersions[declared] {
+	if !supportedPnpmVersions[declared] && (!next || declared != pnpmNextVersion) {
 		return parseResult{Unsupported: true}
 	}
 	if declared == pnpmPrereleaseVersion {
@@ -2583,6 +2600,12 @@ func pnpmTopLevelRank(key string) int {
 		return 3
 	}
 	return 0
+}
+
+// pnpmSnapshotVersion reports whether a lockfileVersion is one pnpm writes only in the layout of
+// 9.0, which has no top-level dependency maps.
+func pnpmSnapshotVersion(declared string) bool {
+	return declared == "9.0" || declared == pnpmNextVersion
 }
 
 // pnpmLegacyVersion reports whether a lockfileVersion is a 5.x one, whose peer suffix starts with
