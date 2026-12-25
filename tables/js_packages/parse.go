@@ -110,6 +110,8 @@ type parseResult struct {
 	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set
 	// only with Malformed.
 	ErrorLine int
+	// JSRPackages counts the JSR packages a deno.lock pins, which are not listed.
+	JSRPackages int
 	// EnginesUnchecked is set for a package.json whose devEngines.packageManager version is a range
 	// this table does not evaluate, where Corepack throws when the range is not met, so its pin is
 	// listed or left out as it would be were the range met, and the file is flagged.

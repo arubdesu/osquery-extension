@@ -10,8 +10,8 @@ import (
 )
 
 // Discovery reads the projects each client recorded for an account, then the known lockfiles in
-// each: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock and bun.lock at the
-// project root, then package.json for the package manager it pins, and the install records npm,
+// each: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock and deno.lock at
+// the project root, then package.json for the package manager it pins, and the install records npm,
 // pnpm and Yarn Berry write when they install. It never
 // walks a directory tree. See pkg/devclients for why the project lists replace a walk, and the
 // table README for what that costs. The scan itself is pkg/projectscan's, and this file supplies
@@ -28,6 +28,7 @@ const (
 	pnpmLockFile    = "pnpm-lock.yaml"
 	yarnLockFile    = "yarn.lock"
 	bunLockFile     = "bun.lock"
+	denoLockFile    = "deno.lock"
 	// bunBinaryFile is checked for presence only: the binary format is not parsed.
 	bunBinaryFile = "bun.lockb"
 )
@@ -56,7 +57,8 @@ const pnpmModulesFile = "node_modules/.modules.yaml"
 
 // lockfiles and installRecords are the files read in a project, in order.
 var (
-	lockfiles      = []string{packageLockFile, shrinkwrapFile, pnpmLockFile, yarnLockFile, bunLockFile}
+	lockfiles = []string{packageLockFile, shrinkwrapFile, pnpmLockFile, yarnLockFile, bunLockFile,
+		denoLockFile}
 	installRecords = []string{npmHiddenLockFile, pnpmInstalledLockFile, yarnStateFile, pnpDataFile,
 		pnpScriptFile}
 )
@@ -141,8 +143,12 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 			Findings: []projectscan.Warning{{Code: warnLockfileTabAmbiguous, Line: result.ErrorLine}}}
 	}
 	if result.FormUnmodeled {
+		code := warnLockfileFormUnmodeled
+		if file == denoLockFile {
+			code = warnDenoFormUnmodeled
+		}
 		return projectscan.Parsed[parseResult]{Unusable: true,
-			Findings: []projectscan.Warning{{Code: warnLockfileFormUnmodeled, Line: result.ErrorLine}}}
+			Findings: []projectscan.Warning{{Code: code, Line: result.ErrorLine}}}
 	}
 	if result.Unsupported {
 		return projectscan.Parsed[parseResult]{Unusable: true,
@@ -178,6 +184,9 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 		findings = append(findings,
 			projectscan.Warning{Code: warnCommentUnchecked, Count: result.CommentLines})
 	}
+	if result.JSRPackages > 0 {
+		findings = append(findings, projectscan.Warning{Code: warnJSRUnlisted, Count: result.JSRPackages})
+	}
 	if result.EnginesUnchecked {
 		findings = append(findings, projectscan.Warning{Code: warnEnginesUnchecked})
 	}
@@ -211,6 +220,8 @@ func parseSource(file string, data []byte) parseResult {
 		return parseYarn(data)
 	case bunLockFile:
 		return parseBun(data)
+	case denoLockFile:
+		return parseDeno(data)
 	case npmHiddenLockFile:
 		return parseNPMHidden(data)
 	case yarnStateFile:

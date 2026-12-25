@@ -405,7 +405,7 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 	got := warnings(rows)
 	// Checked against the words themselves, not the catalog that produced them.
 	if len(got) != 1 || got[0] != warnSentences[projectscan.WarnNamedPathNoRows] ||
-		!strings.Contains(got[0], "no package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock or install record") ||
+		!strings.Contains(got[0], "no package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock, deno.lock or install record") ||
 		!strings.Contains(got[0], "its lockfiles and install records list no packages or were not read") {
 		t.Errorf("warnings = %v, want one project_path_without_rows naming every lockfile", got)
 	}

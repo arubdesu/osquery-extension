@@ -27,6 +27,8 @@ const (
 	warnPnpScriptUnread       warnCode = "pnp_script_unread"
 	warnPnpDataMissing        warnCode = "pnp_data_missing"
 	warnCorepackElsewhere     warnCode = "corepack_folder_stored_elsewhere"
+	warnDenoFormUnmodeled     warnCode = "deno_lock_form_unmodeled"
+	warnJSRUnlisted           warnCode = "jsr_packages_not_listed"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages,
@@ -40,8 +42,8 @@ var warnVocabulary = projectscan.Vocabulary{
 	Items: "packages",
 	File:  "lockfile or install record",
 	Files: "lockfiles and install records",
-	Sources: "package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock or " +
-		"install record",
+	Sources: "package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock, " +
+		"deno.lock or install record",
 	Unread: "its lockfiles and install records list no packages or were not read",
 }
 
@@ -198,4 +200,10 @@ var ownWarnSentences = map[warnCode]string{
 		"it, is stored with a cloud storage provider, or on a network or userspace filesystem " +
 		"unlike this account's home, and that directory was not read, so the package manager " +
 		"versions in it are not listed",
+	warnDenoFormUnmodeled: "this deno.lock has a form Deno does not write, such as git's conflict " +
+		"markers, a key it does not write, a key repeated in an object, a dependency or specifier that " +
+		"names no entry of the file, or bytes that are not UTF-8, so which packages Deno reads from it " +
+		"cannot be established and none of its packages are listed",
+	warnJSRUnlisted: "this deno.lock pins packages from the JSR registry, which this table does not " +
+		"list, because no column tells a JSR package from an npm package of the same name",
 }

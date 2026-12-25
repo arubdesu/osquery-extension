@@ -15008,6 +15008,9 @@ func TestInvalidUTF8IsNotRead(t *testing.T) {
 			continue
 		}
 		want := []projectscan.Warning{{Code: warnLockfileFormUnmodeled, Line: 2}}
+		if file == denoLockFile {
+			want[0].Code = warnDenoFormUnmodeled
+		}
 		if parsed := parseFile(file, []byte("{\n\"\xed\xa0\x80\": 1}")); !parsed.Unusable ||
 			!reflect.DeepEqual(parsed.Findings, want) {
 			t.Errorf("%s with an encoded surrogate: %+v, want %+v", file, parsed.Findings, want)

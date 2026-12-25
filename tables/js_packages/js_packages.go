@@ -1,6 +1,6 @@
 // Package js_packages implements the js_packages table: one row per artifact a
-// project on this host pins in an npm, pnpm, Yarn or Bun lockfile at its root, one per package the
-// install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
+// project on this host pins in an npm, pnpm, Yarn, Bun or Deno lockfile at its root, one per package
+// the install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
 // the project's package.json pins for Corepack, and one per package manager version Corepack
 // downloaded into the account's home.
 //
@@ -64,7 +64,8 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// direct_root when the project root's manifest declares the package, direct_workspace
 		// when only a workspace member does, indirect when the lockfile records the
 		// declarations and it is neither, and empty when the file cannot say (npm version 1, Yarn
-		// Classic, npm's hidden lockfile, .yarn-state.yml).
+		// Classic, npm's hidden lockfile, .yarn-state.yml), or for a Deno package that only an
+		// import or a JSR package requires.
 		table.TextColumn("relationship", table.OptimizedColumn()),
 		// prod, dev, optional or peer where the file records it, config for a pnpm
 		// configDependencies package and package_manager for the pnpm version a project pins and
@@ -89,11 +90,12 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// a record cap stopping the read.
 		table.IntegerColumn("patched", table.OptimizedColumn()),
 		// 1 when the file marks the package as running an install script (npm version 2 to 4 and
-		// Bun's hasInstallScript, pnpm's requiresBuild before the `snapshots:` map), 0 when the
-		// format records that mark and the package lacks it, and NULL when the format does not
-		// record it (npm version 1, pnpm with a `snapshots:` map or 13.0, Yarn, Plug'n'Play): an
-		// INTEGER column osquery has no value for is NULL, never an empty string. A Bun package is
-		// 1 or NULL, because Bun 1.1.39 through 1.4.3 never write hasInstallScript.
+		// Bun's hasInstallScript, pnpm's requiresBuild before the `snapshots:` map, Deno 5's
+		// scripts), 0 when the format records that mark and the package lacks it, and NULL when the
+		// format does not record it (npm version 1, pnpm with a `snapshots:` map or 13.0, Yarn,
+		// Plug'n'Play): an INTEGER column osquery has no value for is NULL, never an empty string. A
+		// Bun package is 1 or NULL, because Bun 1.1.39 through 1.4.3 never write hasInstallScript,
+		// and so is a Deno one, because a deno.lock made from another lockfile lacks the mark.
 		table.IntegerColumn("has_install_script", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile, for a package a lockfile pins,
 		// installed, for a package an install record lists as installed by the last install of
@@ -156,7 +158,7 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 // the check makes that a fact rather than a claim.
 var (
 	allowedLockfiles = map[string]struct{}{packageLockFile: {}, shrinkwrapFile: {},
-		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}}
+		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}, denoLockFile: {}}
 	allowedInstallRecords = map[string]struct{}{npmHiddenLockFile: {}, pnpmInstalledLockFile: {},
 		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}}
 	allowedManifests = map[string]struct{}{manifestFile: {}}
