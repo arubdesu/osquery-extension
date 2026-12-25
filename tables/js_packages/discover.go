@@ -68,14 +68,14 @@ var (
 // from them, and maxEntriesPerFile the rows a file can produce.
 const maxLockfileSize = 16 << 20
 
-// maxRows bounds the package rows one query returns across every account, so a host where users
+// maxRows bounds the package rows one scan returns across every account, so a host where users
 // control many large lockfiles cannot grow the extension's memory without limit. A project with
 // a few thousand packages produces that many rows, so the cap covers a few dozen of them.
 // Reaching it is reported, and the package rows kept from the project it stops in are marked
 // incomplete.
 const maxRows = 100000
 
-// maxOutputBytes bounds the bytes of package rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of package rows one scan returns across every account, as
 // maxRows bounds their number. A row's size is bounded by Scanner.RowBytes. A row takes about
 // 600 bytes with a project path, so this is above the output at the row cap and binds only when
 // rows are unusually long, as a crafted lockfile can make them.
