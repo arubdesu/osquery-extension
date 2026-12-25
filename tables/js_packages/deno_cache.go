@@ -18,9 +18,10 @@ import (
 // whose deno_cache_dir crate is 0.54.0). It unpacks a package in a sibling directory and moves it
 // into place, so a version directory is a finished download (write_extracted_tarball in
 // libs/npm_cache/tarball_extract.rs), and it takes any version directory that is there as one
-// (create_setup_future in tarball.rs). Deno 1.28.0 unpacked in the version directory itself, with a
-// `.deno_sync_lock` file in it until it finished (cli/npm/cache.rs), so a download it did not finish
-// is listed too.
+// (create_setup_future in tarball.rs). Deno 1.28.0 to 1.43.0 unpacked in the version directory
+// itself, with a `.deno_sync_lock` file in it until they finished (with_folder_sync_lock in
+// cli/npm/cache.rs at v1.28.0), so a download they did not finish is listed too when its
+// package.json was unpacked.
 //
 // `<cache>/deno` is `$DENO_DIR`, or `deno` under `$XDG_CACHE_HOME` or the operating system's cache
 // folder (resolve_deno_dir in libs/cache_dir/deno_dir.rs). An environment variable is the
@@ -55,9 +56,14 @@ var (
 	// links for a package it resolves with several sets of peer dependencies (ensure_copy_package
 	// in libs/npm_cache/lib.rs).
 	denoCopyRe = regexp.MustCompile(`^(.+)_[1-9][0-9]{0,2}$`)
-	// denoPartialRe is the end of the name of a directory a package is unpacked in, before it is
-	// moved into place (get_atomic_path in deno_path_util 0.6.4).
-	denoPartialRe = regexp.MustCompile(`\.[0-9a-f]{8}\.tmp$`)
+	// denoPartialRe is the name of a directory a package is unpacked in, before it is moved into
+	// place: the version with what follows its last dot replaced by eight hexadecimal digits and
+	// `.tmp` (get_atomic_path in deno_path_util 0.6.4), such as `1.0.badc0de1.tmp` for 1.0.0 and
+	// `1.0.0-rc.badc0de1.tmp` for 1.0.0-rc.1.
+	denoPartialRe = regexp.MustCompile(`^` + denoNumber + `\.` + denoNumber + `(?:\.` + denoNumber + `[-+][0-9A-Za-z.+-]*)?\.[0-9a-f]{8}\.tmp$`)
+	// denoHiddenPartialRe is the name Deno 1.44 to 2.0 give it (get_atomic_dir_path in
+	// cli/util/path.rs at v1.44.0 and v2.0.0). No package name starts with a dot.
+	denoHiddenPartialRe = regexp.MustCompile(`^\.` + denoNumber + `\.` + denoNumber + `\.` + denoNumber + denoQualifier + `_[0-9a-f]{8}$`)
 )
 
 // homeRows lists the rows read once per home: Corepack's downloads, then Deno's cache.
@@ -67,7 +73,8 @@ func homeRows(scope projectscan.HomeScope) []row {
 
 // denoCacheRows lists one installed row per npm package version in Deno's default cache folder,
 // with that folder as project_path and denoCacheFolder as source_file. No file is read: the name
-// and the version are the names of the directories. The checks, the budget and the findings are
+// and the version are the names of the directories, and a version directory is opened only to see
+// that it has a package.json. The checks, the budget and the findings are
 // those of corepackRows: the folder and every directory below it that is listed is probed first,
 // one stored elsewhere is a finding and is not listed, the budget is checked before each probe and
 // listing, and a stop, a cap or a finding leaves every row incomplete. A folder a project_path
@@ -116,8 +123,9 @@ type denoCache struct {
 	// stopped when the budget ended it.
 	room          int
 	full, stopped bool
-	// dropped counts the directories of a version that are not listed.
-	dropped int
+	// listed counts the versions found, and dropped the directories with the name of a version, a
+	// copy or a download that give no row and are not known to be a copy or a download.
+	listed, dropped int
 }
 
 // find records a finding, once for each kind, so a cache of many links keeps one.
@@ -131,20 +139,12 @@ func (cache *denoCache) find(finding projectscan.Warning) {
 // is the package dir's place gives it, `chalk` or `@types/node`, or empty where no package is. A
 // directory below a registry can be a segment of the registry's path or a package, and only the
 // version directories in it tell them apart, so each is listed, and one with no version directory
-// gives no row.
+// gives no row. The name of a version, a copy or a download being unpacked is only a candidate,
+// as a package or a segment can have it, and unpacked decides. One that is not a directory Deno
+// unpacked in is listed as any other is, or counted when it could be a download that has no
+// package.json yet, and one with no package below it is counted.
 func (cache *denoCache) list(dir, name string, depth int) {
-	if cache.stopped = cache.stopped || !cache.scope.Continue(); cache.stopped {
-		return
-	}
-	if finding := corepackProbe(seams.ProbeProject(cache.scope.Home, dir), cache.scope.Storage); finding != nil {
-		if finding.Code == warnCorepackElsewhere {
-			finding.Code = warnDenoCacheElsewhere
-		}
-		cache.find(*finding)
-		return
-	}
-	// The probe can stall on a mount, so the budget is checked again before the listing.
-	if cache.stopped = !cache.scope.Continue(); cache.stopped {
+	if !cache.probe(dir) {
 		return
 	}
 	children, links, truncated, err := listSubdirNames(cache.scope.Home, dir, cache.room)
@@ -158,37 +158,102 @@ func (cache *denoCache) list(dir, name string, depth int) {
 	cache.full = cache.full || truncated
 	cache.room -= len(children)
 	versions := make(map[string]bool)
-	var copies, below []string
 	for _, child := range children {
-		copied := denoCopyRe.FindStringSubmatch(child)
-		switch {
-		case denoPartialRe.MatchString(child):
-		case denoVersionRe.MatchString(child):
-			versions[child] = true
-			cache.gathered.add(candidate{name: name, version: child, kind: kindRemote})
-		case copied != nil && denoVersionRe.MatchString(copied[1]):
-			copies = append(copies, copied[1])
-		default:
-			below = append(below, child)
-		}
-	}
-	// A copy is made from the version's own directory, which is beside it, so a copy alone is
-	// counted.
-	for _, version := range copies {
-		if !versions[version] {
-			cache.dropped++
-		}
-	}
-	for _, child := range below {
 		if cache.stopped || cache.gathered.result.Truncated {
 			return
 		}
-		if depth+1 >= maxDenoCacheDepth || cache.room <= 0 {
-			cache.full = true
-			return
+		version, partial := child, denoPartialRe.MatchString(child)
+		copied := denoCopyRe.FindStringSubmatch(child)
+		if copied != nil {
+			version = copied[1]
 		}
-		cache.list(filepath.Join(dir, child), denoCacheName(filepath.Base(dir), child), depth+1)
+		path := filepath.Join(dir, child)
+		switch versioned := denoVersionRe.MatchString(version); {
+		case denoHiddenPartialRe.MatchString(child):
+		case !partial && !versioned:
+			cache.below(path, denoCacheName(filepath.Base(dir), child), depth)
+		// The names are sorted, so a version is read before its copies.
+		case copied != nil && versions[version]:
+		default:
+			unpacked, read := cache.unpacked(path)
+			switch {
+			case !read:
+			case partial:
+				// `1.0.0-rc.badc0de1.tmp` can be a version too, and a directory with no package.json
+				// a package, so only `1.0.badc0de1.tmp` with one is known to be a download.
+				if !unpacked || versioned {
+					cache.dropped++
+				}
+			case !unpacked:
+				listed := cache.listed
+				if cache.below(path, denoCacheName(filepath.Base(dir), child), depth); cache.listed == listed {
+					cache.dropped++
+				}
+			case copied != nil:
+				// A copy is made from the version's own directory, which is not beside this one.
+				cache.dropped++
+			default:
+				versions[version] = true
+				cache.listed++
+				cache.gathered.add(candidate{name: name, version: version, kind: kindRemote})
+			}
+		}
 	}
+}
+
+// below lists a directory one level below depth, unless a cap is reached.
+func (cache *denoCache) below(dir, name string, depth int) {
+	if depth+1 >= maxDenoCacheDepth || cache.room <= 0 {
+		cache.full = true
+		return
+	}
+	cache.list(dir, name, depth+1)
+}
+
+// probe checks where a directory is stored before it is read, and reports whether it can be. The
+// probe can stall on a mount, so the budget is checked before it and after it.
+func (cache *denoCache) probe(dir string) bool {
+	if cache.stopped = cache.stopped || !cache.scope.Continue(); cache.stopped {
+		return false
+	}
+	if finding := corepackProbe(seams.ProbeProject(cache.scope.Home, dir), cache.scope.Storage); finding != nil {
+		if finding.Code == warnCorepackElsewhere {
+			finding.Code = warnDenoCacheElsewhere
+		}
+		cache.find(*finding)
+		return false
+	}
+	cache.stopped = !cache.scope.Continue()
+	return !cache.stopped
+}
+
+// unpacked reports whether dir, whose name is one Deno gives a directory it unpacks a package in,
+// is one: it has a package.json, which every npm package has and Deno writes in no other
+// directory of the cache. A package, or a segment of a registry's path, can have such a name too,
+// and has only directories and the package's registry.json. read is false when dir was not read.
+func (cache *denoCache) unpacked(dir string) (unpacked, read bool) {
+	if !cache.probe(dir) {
+		return false, false
+	}
+	return denoManifestAt(cache.scope.Home, dir), true
+}
+
+// denoManifestAt reports whether dir has a package.json that is a regular file. Nothing is read
+// from it, and one that is there and that a check refuses to open, such as a file a storage
+// provider placed or one this process may not open, counts. Tests replace it.
+var denoManifestAt = func(home, dir string) bool {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(dir, manifestFile))
+	switch class := fsscan.ClassifyError(err); {
+	case class == fsscan.ClassNone:
+	case class == fsscan.ClassAbsent, class == fsscan.ClassNotRegular, class == fsscan.ClassRefusedPath,
+		fsscan.IsNotDirectory(err):
+		return false
+	default:
+		return true
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	return err == nil && info.Mode().IsRegular()
 }
 
 // denoCacheName returns the name of the package a directory is the folder of, if it is one: the

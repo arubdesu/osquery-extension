@@ -13,15 +13,20 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
-// denoCached makes the directories of a Deno cache in a home and returns its npm folder.
+// denoCached makes the directories of a Deno cache in a home, each with a package.json unless it
+// ends with a slash, and returns its npm folder.
 func denoCached(t *testing.T, home string, dirs ...string) string {
 	t.Helper()
 	folder := filepath.Join(home, denoCachePath())
 	for _, dir := range dirs {
 		if err := os.MkdirAll(filepath.Join(folder, filepath.FromSlash(dir)), 0o700); err != nil {
 			t.Fatal(err)
+		}
+		if !strings.HasSuffix(dir, "/") {
+			testutil.WriteFile(t, filepath.Join(folder, filepath.FromSlash(dir), manifestFile), `{}`)
 		}
 	}
 	return folder
@@ -52,10 +57,11 @@ func cachedRows(rows []row) (names []string, findings []projectscan.Warning) {
 func TestDenoCachedPackagesAreInstalledRows(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	encoded := "_" + denoNameEncoding.EncodeToString([]byte("JSONStream"))
-	folder := denoCached(t, home, "registry.npmjs.org/chalk/5.4.1/source", "registry.npmjs.org/chalk/4.1.2",
+	folder := denoCached(t, home, "registry.npmjs.org/chalk/5.4.1", "registry.npmjs.org/chalk/5.4.1/vendor/2.0.0", "registry.npmjs.org/chalk/4.1.2",
 		"registry.npmjs.org/@types/node/22.0.0", "registry.npmjs.org/"+encoded+"/1.3.5",
 		"registry.npmjs.org/react-dom/19.1.0", "registry.npmjs.org/react-dom/19.1.0_1",
-		"registry.npmjs.org/react-dom/19.2.0-beta.0badc0de.tmp", "registry.npmjs.org/only-metadata",
+		"registry.npmjs.org/react-dom/19.2.0badc0de.tmp", "registry.npmjs.org/react-dom/.19.2.0-beta.1_0badc0de",
+		"registry.npmjs.org/only-metadata/",
 		"npm.example.com_8443/artifactory/api/npm/virtual/@example/tool/1.0.0-rc.1")
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
 	var got []string
@@ -120,12 +126,12 @@ func TestDenoCacheFollowsTheScope(t *testing.T) {
 	if rows := denoCacheRows(scope); len(rows) != 0 || probes != 0 || lists != 0 {
 		t.Errorf("not wanted: rows %+v, %d probes, %d lists, want none", rows, probes, lists)
 	}
-	// One check for the folder, then two for each of the npm folder, the registry and a.
+	// One check for the folder, then two for each of the npm folder, the registry, a and its version.
 	checks := 0
 	scope = denoScope(home)
-	scope.Continue = func() bool { checks++; return checks <= 7 }
+	scope.Continue = func() bool { checks++; return checks <= 9 }
 	names, findings := cachedRows(denoCacheRows(scope))
-	if !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || len(findings) != 0 || probes != 3 || lists != 3 {
+	if !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || len(findings) != 0 || probes != 4 || lists != 3 {
 		t.Errorf("stopped before b: rows %q, findings %+v, %d probes, %d lists", names, findings, probes, lists)
 	}
 	// A stop during a probe, which can stall on a mount, leaves the directory unlisted.
@@ -180,8 +186,9 @@ func TestDenoCacheStoredElsewhereIsNotListed(t *testing.T) {
 // TestDenoCacheCaps: a cache with more directories, levels or packages than are read is reported
 // with the cap it reached, and its rows are incomplete.
 func TestDenoCacheCaps(t *testing.T) {
-	savedList := listSubdirNames
-	t.Cleanup(func() { listSubdirNames = savedList })
+	savedList, savedManifest := listSubdirNames, denoManifestAt
+	t.Cleanup(func() { listSubdirNames, denoManifestAt = savedList, savedManifest })
+	denoManifestAt = func(string, string) bool { return true }
 	// The registry has the given number of packages, and each the given number of versions.
 	cache := func(packages, versions int) {
 		names := func(prefix string, count, limit int) ([]string, int, bool, error) {
@@ -226,7 +233,7 @@ func TestDenoCacheCaps(t *testing.T) {
 			t.Errorf("%d packages of %d versions: first row %q", test.packages, test.versions, names[0])
 		}
 	}
-	listSubdirNames = savedList
+	listSubdirNames, denoManifestAt = savedList, savedManifest
 	denoCached(t, home, "npm.example.com/a/1.0.0", "npm.example.com/"+strings.Repeat("path/", maxDenoCacheDepth)+"b/1.0.0")
 	names, findings := cachedRows(denoCacheRows(denoScope(home)))
 	if want := []projectscan.Warning{{Code: warnEntriesTruncated, Limit: maxDenoCacheFolders}}; !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || !reflect.DeepEqual(findings, want) {
@@ -248,5 +255,44 @@ func TestDenoCacheLinksAreRefused(t *testing.T) {
 	names, findings := cachedRows(denoCacheRows(denoScope(home)))
 	if want := []projectscan.Warning{{Code: projectscan.WarnSourceLinkRefused}}; !reflect.DeepEqual(names, []string{"a@1.0.0 false"}) || !reflect.DeepEqual(findings, want) {
 		t.Errorf("rows %q, findings %+v, want a@1.0.0 incomplete and %+v", names, findings, want)
+	}
+}
+
+// TestDenoCacheVersionShapedNames: a directory named as a version, a copy or a download being
+// unpacked is one only when it has a package.json. Without one it is a segment of a registry's path
+// or a package, and what is below it is listed. A name that can be either is counted.
+func TestDenoCacheVersionShapedNames(t *testing.T) {
+	for name, test := range map[string]struct {
+		dirs, want []string
+		dropped    int
+	}{
+		"a registry path with a version": {dirs: []string{"npm.example.com/npm/1.0.0/is-number/7.0.0"},
+			want: []string{"is-number@7.0.0 true"}},
+		"packages named as versions, copies and downloads": {dirs: []string{"npm.example.com/1.0.0/2.0.0",
+			"npm.example.com/1.0.0_1/3.0.0", "npm.example.com/tool.12345678.tmp/4.0.0", "npm.example.com/@types/1.2.3/5.0.0"},
+			want: []string{"1.0.0@2.0.0 true", "1.0.0_1@3.0.0 true", "@types/1.2.3@5.0.0 true", "tool.12345678.tmp@4.0.0 true"}},
+		"a prerelease being unpacked": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/1.0.0-rc.badc0de1.tmp",
+			"npm.example.com/a/1.0.0+build.badc0de1.tmp"}, want: []string{"a@1.0.0 false"}, dropped: 2},
+		"a download with no package.json yet": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/1.1.badc0de1.tmp/"},
+			want: []string{"a@1.0.0 false"}, dropped: 1},
+		"a version with no package.json": {dirs: []string{"npm.example.com/a/1.0.0", "npm.example.com/a/1.1.0/lib/"},
+			want: []string{"a@1.0.0 false"}, dropped: 1},
+	} {
+		home := filepath.Join(t.TempDir(), "alice")
+		denoCached(t, home, test.dirs...)
+		names, findings := cachedRows(denoCacheRows(denoScope(home)))
+		var want []projectscan.Warning
+		if test.dropped > 0 {
+			want = []projectscan.Warning{{Code: warnEntriesDropped, Count: test.dropped}}
+		}
+		if !reflect.DeepEqual(names, test.want) || !reflect.DeepEqual(findings, want) {
+			t.Errorf("%s: rows %q, findings %+v, want %q and %+v", name, names, findings, test.want, want)
+		}
+	}
+	// A directory named package.json is a package, not a manifest.
+	home := filepath.Join(t.TempDir(), "alice")
+	denoCached(t, home, "npm.example.com/1.0.0/package.json/2.0.0")
+	if names, _ := cachedRows(denoCacheRows(denoScope(home))); !reflect.DeepEqual(names, []string{"package.json@2.0.0 true"}) {
+		t.Errorf("rows %q, want package.json@2.0.0", names)
 	}
 }
