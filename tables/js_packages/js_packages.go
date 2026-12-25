@@ -203,7 +203,7 @@ func publish(r row) map[string]string {
 	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
 	entry := r.Entry
 	published["package_name"], published["version"], published["ecosystem"] = "", "", ""
-	if validName(entry.Name) && validVersion(entry.Version) {
+	if validName(entry.Name) && validEcosystemVersion(entry.Ecosystem, entry.Version) {
 		published["package_name"], published["version"] = entry.Name, entry.Version
 		published["ecosystem"] = projectscan.ClosedValue(entry.Ecosystem, allowedEcosystems)
 	}

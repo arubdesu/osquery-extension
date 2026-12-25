@@ -316,6 +316,28 @@ func validVersion(version string) bool {
 	return true
 }
 
+// toolVersionRe matches the version of a tool pnpm installs from the aqua registry or a GitHub
+// release. pnpm takes it from the release's tag, whether or not it is a semantic version, such as
+// `2026.03.17`, `1.7` or `nightly`, and refuses only a character a lockfile key gives a meaning: white
+// space, `@`, `/`, `\`, `:`, `(` and `)` (is_recordable in
+// crates/tool-registry-resolver/src/select.rs at v13.0.0-alpha.0). This admits the characters of a
+// semantic version, `_` and `~`, beginning with a letter or digit.
+var toolVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._~+-]*$`)
+
+// releaseTool reports whether an ecosystem's packages have a version toolVersionRe describes. A
+// runtime's and a crate's are semantic versions.
+func releaseTool(ecosystem string) bool {
+	return ecosystem == ecosystemAqua || ecosystem == ecosystemGitHubRelease
+}
+
+// validEcosystemVersion reports whether the version of a package of an ecosystem can be reported.
+func validEcosystemVersion(ecosystem, version string) bool {
+	if releaseTool(ecosystem) {
+		return len(version) <= maxVersionLen && toolVersionRe.MatchString(version) && credentialFree(version)
+	}
+	return validVersion(version)
+}
+
 // nodeSemverNumbers reports whether a valid version's three numbers are at most JavaScript's
 // Number.MAX_SAFE_INTEGER, past which node-semver, which npm, pnpm, Yarn and Corepack use,
 // refuses the version (classes/semver.js at v7.8.6). Bun reads them as unsigned 64-bit numbers
@@ -631,8 +653,8 @@ func (gathered *collector) add(found candidate) {
 	if gathered.result.Truncated {
 		return
 	}
-	if !validName(found.name) || !validVersion(found.version) ||
-		(!gathered.wideNumbers && !nodeSemverNumbers(found.version)) {
+	if !validName(found.name) || !validEcosystemVersion(found.ecosystem, found.version) ||
+		(!gathered.wideNumbers && !releaseTool(found.ecosystem) && !nodeSemverNumbers(found.version)) {
 		gathered.drop()
 		return
 	}

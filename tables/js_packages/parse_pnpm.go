@@ -2180,8 +2180,9 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		}
 		// pnpm writes a tarball's or a git repository's `version` only when its package.json has
 		// one (toLockfileDependency at v9.15.9 and v10.33.0, shouldRecordVersion at v11.29.0), so
-		// an entry with a resolution and no version is one pnpm writes, and is not counted.
-		if (local || (keyed && !qualified)) && !versionRe.MatchString(version) {
+		// an entry with a resolution and no version is one pnpm writes, and is not counted. A tool
+		// from outside npm always has a version, so one without a version this table reports is.
+		if ecosystem == ecosystemNPM && (local || (keyed && !qualified)) && !versionRe.MatchString(version) {
 			continue
 		}
 		found := candidate{name: name, version: version, ecosystem: ecosystem, kind: kindRemote,
@@ -2212,7 +2213,7 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		// of a GitHub release the alias it is installed under (package_name in
 		// crates/tool-registry-resolver/src/resolver/result.rs at v13.0.0-alpha.0), so only the
 		// repository in the key tells two tools of one name and version apart.
-		if ecosystem == ecosystemAqua || ecosystem == ecosystemGitHubRelease {
+		if releaseTool(ecosystem) {
 			_, tool := splitLockKey(pnpmWithoutSuffix(entry.key))
 			found.identity = locationIdentity(tool)
 		}

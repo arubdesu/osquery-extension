@@ -2,6 +2,7 @@ package js_packages
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/osquery/osquery-go/plugin/table"
@@ -173,6 +174,50 @@ func TestPnpmToolsOfTwoRepositoriesAreTwoRows(t *testing.T) {
 		if result := parsePnpm([]byte(text)); !reflect.DeepEqual(ecosystems(result), want) || result.Dropped != 0 {
 			t.Errorf("%s: %q, %d dropped, want %q", name, ecosystems(result), result.Dropped, want)
 		}
+	}
+}
+
+// TestPnpmToolVersions: a tool from the aqua registry or a GitHub release is listed at the version its
+// release has, semantic or not, and one outside the grammar, or a runtime or a crate with no semantic
+// version, is counted. An npm package's version is semantic whatever a tool's can be.
+func TestPnpmToolVersions(t *testing.T) {
+	for _, test := range []struct {
+		key, version, want string
+	}{
+		{"yt-dlp@aqua:yt-dlp/yt-dlp@", "2026.03.17", "yt-dlp@2026.03.17 aqua"},
+		{"jq@gh-release:jqlang/jq@", "1.7", "jq@1.7 gh-release"},
+		{"jq@gh-release:jqlang/jq@", "jq-1.7_rc~1+2", "jq@jq-1.7_rc~1+2 gh-release"},
+		{"tool@aqua:owner/tool@", "nightly", "tool@nightly aqua"},
+		{"tool@aqua:owner/tool@", "99999999999999999999.0.0", "tool@99999999999999999999.0.0 aqua"},
+		{"tool@aqua:owner/tool@", strings.Repeat("1", maxVersionLen), "tool@" + strings.Repeat("1", maxVersionLen) + " aqua"},
+		{"tool@aqua:owner/tool@", strings.Repeat("1", maxVersionLen+1), ""},
+		{"tool@aqua:owner/tool@", "ghp_" + strings.Repeat("a1B2", 9), ""},
+		{"tool@aqua:owner/tool@", "1.7=x", ""},
+		{"tool@aqua:owner/tool@", "..", ""},
+		{"node@runtime:", "24.0", ""},
+		{"tool@crate:", "1.7", ""},
+	} {
+		for name, text := range map[string]string{"9.0": toolLock([]string{test.key + test.version}, test.version),
+			"13.0": nextToolLock([]string{test.key + test.version}, test.version)} {
+			var want []string
+			if test.want != "" {
+				want = []string{test.want}
+			}
+			result := parsePnpm([]byte(text))
+			if got := ecosystems(result); !reflect.DeepEqual(got, want) || result.Dropped != 1-len(want) {
+				t.Errorf("%s %s%s: %q, %d dropped, %+v, want %q", name, test.key, test.version, got, result.Dropped, result, want)
+			}
+		}
+	}
+	if validEcosystemVersion(ecosystemNPM, "1.7") || validEcosystemVersion(ecosystemCrate, "1.7") {
+		t.Error("1.7 is a version of an npm package or a crate")
+	}
+	declared := toolLock([]string{"jq@gh-release:jqlang/jq@1.7"}, "1.7")
+	declared = strings.Replace(declared, "\npackages:", "\nimporters:\n\n  .:\n    devDependencies:\n      jq:\n"+
+		"        specifier: gh-release:jqlang/jq@1.7\n        version: gh-release:jqlang/jq@1.7\n\npackages:", 1)
+	if result := parsePnpm([]byte(declared)); len(result.Entries) != 1 ||
+		result.Entries[0].Relationship != relationshipDirectRoot || result.Entries[0].DependencyType != "dev" {
+		t.Errorf("a declared tool: %+v, want one direct dev row", result)
 	}
 }
 
