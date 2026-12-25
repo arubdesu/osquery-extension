@@ -180,8 +180,6 @@ func (cache *denoCache) list(dir, name string, depth int) {
 		switch versioned := denoVersionRe.MatchString(version); {
 		case !partial && !versioned:
 			cache.below(path, denoCacheName(filepath.Base(dir), child), depth)
-		// The names are sorted, so a version is read before its copies.
-		case copied != nil && versions[version]:
 		default:
 			unpacked, read := cache.unpacked(path)
 			switch {
@@ -200,8 +198,11 @@ func (cache *denoCache) list(dir, name string, depth int) {
 					cache.dropped++
 				}
 			case copied != nil:
-				// A copy is made from the version's own directory, which is not beside this one.
-				cache.dropped++
+				// A copy is made from the version's own directory, so one with no version beside it is
+				// counted. The names are sorted, so a version is read before its copies.
+				if !versions[version] {
+					cache.dropped++
+				}
 			default:
 				named := name
 				if ambiguous {
