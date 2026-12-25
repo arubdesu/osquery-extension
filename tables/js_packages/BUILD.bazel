@@ -6,6 +6,7 @@ go_library(
         "bun_peers.go",
         "bun_range.go",
         "corepack.go",
+        "deno_cache.go",
         "discover.go",
         "ecosystem.go",
         "js_packages.go",
@@ -40,6 +41,7 @@ go_library(
 go_test(
     name = "js_packages_test",
     srcs = [
+        "deno_cache_test.go",
         "ecosystem_test.go",
         "installed_table_test.go",
         "installed_test.go",

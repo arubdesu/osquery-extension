@@ -27,6 +27,7 @@ const (
 	warnPnpScriptUnread       warnCode = "pnp_script_unread"
 	warnPnpDataMissing        warnCode = "pnp_data_missing"
 	warnCorepackElsewhere     warnCode = "corepack_folder_stored_elsewhere"
+	warnDenoCacheElsewhere    warnCode = "deno_cache_stored_elsewhere"
 	warnDenoFormUnmodeled     warnCode = "deno_lock_form_unmodeled"
 	warnJSRUnlisted           warnCode = "jsr_packages_not_listed"
 )
@@ -200,6 +201,9 @@ var ownWarnSentences = map[warnCode]string{
 		"it, is stored with a cloud storage provider, or on a network or userspace filesystem " +
 		"unlike this account's home, and that directory was not read, so the package manager " +
 		"versions in it are not listed",
+	warnDenoCacheElsewhere: "this Deno cache folder, or a directory in it, is stored with a cloud " +
+		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
+		"that directory was not read, so the npm packages in it are not listed",
 	warnDenoFormUnmodeled: "this deno.lock has a form Deno does not write, such as git's conflict " +
 		"markers, a key it does not write, a key repeated in an object, a dependency or specifier that " +
 		"names no entry of the file, or bytes that are not UTF-8, so which packages Deno reads from it " +

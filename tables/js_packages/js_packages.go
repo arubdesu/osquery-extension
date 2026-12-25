@@ -2,7 +2,7 @@
 // project on this host pins in an npm, pnpm, Yarn, Bun or Deno lockfile at its root, one per package
 // the install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
 // the project's package.json pins for Corepack, and one per package manager version Corepack
-// downloaded into the account's home.
+// downloaded, and per npm package version Deno cached, in the account's home.
 //
 // It is an inventory of the dependency lockfiles and install records the JavaScript package
 // managers write. It does not resolve packages or contact a registry, and its integrity records
@@ -99,7 +99,8 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		table.IntegerColumn("has_install_script", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile, for a package a lockfile pins,
 		// installed, for a package an install record lists as installed by the last install of
-		// its package manager or a package manager version Corepack downloaded, or manifest, for the package manager a project's package.json pins
+		// its package manager, a package manager version Corepack downloaded or an npm package
+		// Deno cached, or manifest, for the package manager a project's package.json pins
 		// for Corepack. Every package row has one and every diagnostic row is empty.
 		table.TextColumn("source", table.OptimizedColumn()),
 		// The lockfile or install record the row came from, and the format version it declares.
@@ -160,7 +161,7 @@ var (
 	allowedLockfiles = map[string]struct{}{packageLockFile: {}, shrinkwrapFile: {},
 		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}, denoLockFile: {}}
 	allowedInstallRecords = map[string]struct{}{npmHiddenLockFile: {}, pnpmInstalledLockFile: {},
-		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}}
+		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}, denoCacheFolder: {}}
 	allowedManifests = map[string]struct{}{manifestFile: {}}
 	// pnpm's .modules.yaml lists no packages, and a finding about it names it.
 	allowedSourceFiles = unionOf(allowedLockfiles, allowedInstallRecords, allowedManifests,
