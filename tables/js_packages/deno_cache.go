@@ -216,7 +216,12 @@ func (cache *denoCache) probe(dir string) bool {
 	if cache.stopped = cache.stopped || !cache.scope.Continue(); cache.stopped {
 		return false
 	}
-	if finding := corepackProbe(seams.ProbeProject(cache.scope.Home, dir), cache.scope.Storage); finding != nil {
+	probe := seams.ProbeProject(cache.scope.Home, dir)
+	// A regular file where the npm folder or a directory was is no cache, as a missing one is.
+	if fsscan.IsNotDirectory(probe) {
+		return false
+	}
+	if finding := corepackProbe(probe, cache.scope.Storage); finding != nil {
 		if finding.Code == warnCorepackElsewhere {
 			finding.Code = warnDenoCacheElsewhere
 		}

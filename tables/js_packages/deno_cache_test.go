@@ -296,3 +296,15 @@ func TestDenoCacheVersionShapedNames(t *testing.T) {
 		t.Errorf("rows %q, want package.json@2.0.0", names)
 	}
 }
+
+// TestDenoCacheFolderThatIsAFile: a regular file at the npm folder's path, or at one above it, is
+// no cache, so it gives no row, as a missing folder does.
+func TestDenoCacheFolderThatIsAFile(t *testing.T) {
+	for _, file := range []string{denoCachePath(), filepath.Dir(denoCachePath())} {
+		home := filepath.Join(t.TempDir(), "alice")
+		testutil.WriteFile(t, filepath.Join(home, file), "x")
+		if rows := denoCacheRows(denoScope(home)); len(rows) != 0 {
+			t.Errorf("%s is a file: %+v, want no row", file, rows)
+		}
+	}
+}
