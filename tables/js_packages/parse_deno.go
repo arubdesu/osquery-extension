@@ -213,10 +213,8 @@ func requirement(form *regexp.Regexp, text string) (schemeName, name string, ok 
 	return text[:len(scheme)+1+len(match[1])], match[1], true
 }
 
-// specifierMap reads the requirements the lockfile resolves, in the grammar npm has for them, where
-// Deno reads those of `workspace` only as it prints them (from_str_loose in LockfileContent's
-// from_json, and the Deserialize of JsrDepPackageReq, which is from_str_normalized). The value is the version, with the
-// peer suffix of an npm key, from version 4, that after the scheme and the name in version 3, and
+// specifierMap reads the requirements the lockfile resolves, in the grammar npm has for them
+// (from_str_loose in LockfileContent's from_json). The value is the version, with the peer suffix of an npm key, from version 4, that after the scheme and the name in version 3, and
 // after the name in version 2, whose keys have no scheme either.
 func (lock *denoLock) specifierMap() bool {
 	_, ok := lock.scan.object(true, true, func(raw []byte, at int) bool {
@@ -433,6 +431,18 @@ func (lock *denoLock) declarations(target map[string]bool, root bool) map[string
 	return map[string]func() bool{"dependencies": read, "packageJson": func() bool { return lock.fields(manifest) }}
 }
 
+// declaredForm is the grammar of a requirement in `workspace`. Version 3 has each as the manifest
+// writes it, as in `specifiers` (pkg_json_deps and deno_json_deps in cli/args/lockfile.rs at
+// v1.46.3, and WorkspaceMemberConfigContent in lib.rs at deno_lockfile 0.21.2), and versions 4 and 5
+// as Deno prints it (SerializedJsrDepPackageReq in printer.rs from deno_lockfile 0.23.1). Version 2
+// has no `workspace`.
+func (lock *denoLock) declaredForm() *regexp.Regexp {
+	if lock.version == "3" {
+		return denoSpecifierRe
+	}
+	return denoReqRe
+}
+
 // requirements reads an array of requirements into target, unless it is nil.
 func (lock *denoLock) requirements(target map[string]bool) bool {
 	_, ok := lock.scan.array(func(int) bool {
@@ -442,7 +452,7 @@ func (lock *denoLock) requirements(target map[string]bool) bool {
 			return ok
 		}
 		text, plain := lock.plain()
-		if _, _, read := requirement(denoReqRe, text); !plain || !read {
+		if _, _, read := requirement(lock.declaredForm(), text); !plain || !read {
 			return lock.scan.fail(at)
 		}
 		if target != nil {
@@ -653,7 +663,7 @@ func (lock *denoLock) relationships() func(ecosystem string, found denoPackage) 
 	for _, declared := range []map[string]bool{lock.root, lock.members} {
 		for text := range declared {
 			if _, found := lock.specifiers[text]; !found && strings.HasPrefix(text, "npm:") {
-				_, name, _ := requirement(denoReqRe, text)
+				_, name, _ := requirement(lock.declaredForm(), text)
 				unresolved[name] = true
 			}
 		}

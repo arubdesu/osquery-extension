@@ -405,8 +405,9 @@ func TestRealDenoLockfiles(t *testing.T) {
 }
 
 // TestDenoLockSpecifierGrammar: a requirement in `specifiers` is read in every form Deno's npm
-// range parser reads, as versions 2 and 3 have it the way the project wrote it, and one in
-// `workspace` only in the form Deno prints, as Deno refuses the file otherwise.
+// range parser reads, as versions 2 and 3 have it the way the project wrote it. One in `workspace`
+// is read in every such form in version 3, whose writer keeps it, and only in the form Deno prints
+// in versions 4 and 5.
 func TestDenoLockSpecifierGrammar(t *testing.T) {
 	lock := func(requirement, workspace string) []byte {
 		return []byte(`{"version": "3", "packages": {"specifiers": {"npm:lodash` + requirement +
@@ -426,8 +427,33 @@ func TestDenoLockSpecifierGrammar(t *testing.T) {
 			t.Errorf("npm:lodash%s: %+v, want not modeled", requirement, result)
 		}
 	}
-	if result := parseDeno(lock("@^4.x", `"npm:lodash@^4.x"`)); !result.FormUnmodeled {
-		t.Errorf("a workspace requirement Deno does not print: %+v, want not modeled", result)
+	for _, requirement := range []string{"", "@^4.x", "@4.0.0 - 4.17.21", "@>= 4.0.0", "@~4", "@latest"} {
+		for declared, want := range map[string]string{
+			`"npm:lodash` + requirement + `"`: "lodash@4.17.21 direct_root remote ",
+			`"npm:lodash@5.x"`:                "lodash@4.17.21  remote ",
+		} {
+			result := parseDeno(lock(requirement, declared))
+			if got := denoRows(result); result.FormUnmodeled || !reflect.DeepEqual(got, []string{want}) {
+				t.Errorf("npm:lodash%s declared as %s: %+v, want %q", requirement, declared, result, want)
+			}
+		}
+	}
+	if result := parseDeno(lock("@4", `"npm:lodash@^"`)); !result.FormUnmodeled {
+		t.Errorf("a workspace requirement npm does not read: %+v, want not modeled", result)
+	}
+	// An npm package no requirement in specifiers resolves to has none when its name is declared with
+	// a requirement the file does not resolve.
+	result := parseDeno([]byte(`{"version": "3", "packages": {"npm": {"lodash@4.17.21": {"integrity": "` + integrityA +
+		`", "dependencies": {}}}}, "remote": {}, "workspace": {"dependencies": ["npm:lodash@^4.x"]}}`))
+	if want := []string{"lodash@4.17.21  remote "}; !reflect.DeepEqual(denoRows(result), want) {
+		t.Errorf("a declaration not resolved: %+v, want %q", result, want)
+	}
+	for _, version := range []string{"4", "5"} {
+		result := parseDeno([]byte(`{"version": "` + version + `", "specifiers": {"npm:lodash@^4.x": "4.17.21"},
+			"npm": {"lodash@4.17.21": {"integrity": "` + integrityA + `"}}, "workspace": {"dependencies": ["npm:lodash@^4.x"]}}`))
+		if !result.FormUnmodeled {
+			t.Errorf("a version %s workspace requirement Deno does not print: %+v, want not modeled", version, result)
+		}
 	}
 }
 
