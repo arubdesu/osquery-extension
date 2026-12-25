@@ -432,9 +432,12 @@ FROM precommit_hooks p LEFT JOIN users u USING (uid);
 On Windows, join on the whole SID, which `user_id` has and osquery's `users` table reports as `uuid`:
 
 ```sql
+WITH u AS MATERIALIZED (SELECT uuid, username, description FROM users WHERE uuid != '')
 SELECT u.username, u.description, p.*
-FROM precommit_hooks p LEFT JOIN users u ON u.uuid = p.user_id;
+FROM precommit_hooks p LEFT JOIN u ON u.uuid = p.user_id;
 ```
+
+`MATERIALIZED` lists the accounts once. Without it, a system where osquery cannot look an account up by `uuid`, such as macOS, lists every account again for each row of this table. The diagnostic rows about no single account have an empty `user_id`, and `WHERE uuid != ''` leaves out the accounts osquery reports with an empty `uuid`, each of which would repeat those rows: every account on Linux, and on macOS one that Open Directory lists and `getpwnam` does not find (`users.cpp` and `user_groups.mm` in osquery 5.24.0). Use the first query on macOS and Linux, because `user_id` is the uid there, and `uuid` is the account's UUID on macOS and empty on Linux.
 
 ## Joining with other tables
 
