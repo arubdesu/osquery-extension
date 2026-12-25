@@ -15681,6 +15681,30 @@ func TestBunPeerWorkIsBounded(t *testing.T) {
 	}
 }
 
+// TestBunPeersOfOneLongVersion: many different ranges are compared with a version as long as the file
+// allows, of a member or at the peers' key, and it is read once.
+func TestBunPeersOfOneLongVersion(t *testing.T) {
+	long := "1.0.0+" + strings.Repeat("a", 1<<20)
+	for name, check := range map[string]*bunPeerCheck{
+		"at the key": {packages: map[string][]byte{"x": []byte(`["x@` + long + `", "", {}, ""]`)}},
+		"a member":   {packages: map[string][]byte{"x": []byte(`["x@3.0.0", "", {}, ""]`)}, members: map[string]string{"x": long}},
+	} {
+		check.work, check.sorted, check.checked = 1<<20, map[string][]bunVersion{}, map[bunPeer]bool{}
+		check.copies = bunPeerCopies([]bunPeer{{name: "x"}})
+		check.copies.add("x", "3.0.0")
+		start := time.Now()
+		for index := range 1000 {
+			peer := bunPeer{name: "x", key: "x", rangeText: ">=4.0." + strconv.Itoa(index)}
+			if !check.bound(peer) {
+				t.Fatalf("%s: %+v is not bound", name, peer)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > hangLimit {
+			t.Errorf("%s: %v", name, elapsed)
+		}
+	}
+}
+
 // TestBunPeerBesideAnUnreadVersion: a peer of a name with a version whose number is past 64 bits is
 // undecided whatever order the versions come in, also beside the highest version Bun reads.
 func TestBunPeerBesideAnUnreadVersion(t *testing.T) {

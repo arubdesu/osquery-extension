@@ -45,7 +45,8 @@ func (copies bunCopies) add(name, version string) {
 // bunPeerCheck decides whether Bun binds each required peer to the package at the key the table
 // matches it to. The answers of one name's versions, sorted, and of each distinct peer are kept, so
 // many members with one peer cost one check, and work bounds the comparisons of ranges with
-// versions, past which a peer is undecided.
+// versions, past which a peer is undecided. A version can be as long as the file, so the one at each
+// key and each member's is read once too, whatever number of ranges it is compared with.
 type bunPeerCheck struct {
 	copies   bunCopies
 	packages map[string][]byte
@@ -54,6 +55,62 @@ type bunPeerCheck struct {
 	work    int64
 	sorted  map[string][]bunVersion
 	checked map[bunPeer]bool
+	placed  map[bunPlace]bunPlaced
+	linked  map[string]bunMemberVersion
+}
+
+// bunPlace is a peer's name and the key the tree gives it, and bunPlaced what is at that key: a
+// version of the package named so, or nothing, or a workspace, and whether it is the one version of
+// that name in the file.
+type bunPlace struct{ name, key string }
+
+type bunPlaced struct {
+	version          bunVersion
+	read, only       bool
+	empty, workspace bool
+}
+
+// bunMemberVersion is a member's version, and whether it has one and it is read.
+type bunMemberVersion struct {
+	version      bunVersion
+	given, known bool
+}
+
+// place reads what is at a peer's key.
+func (check *bunPeerCheck) place(peer bunPeer) bunPlaced {
+	key := bunPlace{peer.name, peer.key}
+	placed, done := check.placed[key]
+	if done {
+		return placed
+	}
+	name, spec := bunResolution(bunIdentifier(check.packages[peer.key]))
+	at, versions := string(spec), check.copies[peer.name]
+	placed = bunPlaced{empty: at == "", workspace: strings.HasPrefix(at, "workspace:")}
+	if string(name) == peer.name {
+		placed.only = len(versions) == 1 && versions[at]
+		placed.version, placed.read = parseBunVersion(at)
+	}
+	if check.placed == nil {
+		check.placed = make(map[bunPlace]bunPlaced)
+	}
+	check.placed[key] = placed
+	return placed
+}
+
+// member reads the version of the member of a name.
+func (check *bunPeerCheck) member(name string) bunMemberVersion {
+	member, done := check.linked[name]
+	if done {
+		return member
+	}
+	text := check.members[name]
+	member.given = text != ""
+	member.version, member.known = parseBunVersion(text)
+	if check.linked == nil {
+		check.linked = make(map[string]bunMemberVersion)
+	}
+	check.linked[name] = member
+	return member
 }
 
 // bound reports whether Bun binds the peer to the package at its key, or, when a member has its
@@ -82,15 +139,14 @@ func (check *bunPeerCheck) bound(peer bunPeer) bool {
 }
 
 func (check *bunPeerCheck) decide(peer bunPeer) bool {
-	name, spec := bunResolution(bunIdentifier(check.packages[peer.key]))
-	at, versions := string(spec), check.copies[peer.name]
-	memberVersion, isMember := check.members[peer.name]
+	placed, versions := check.place(peer), check.copies[peer.name]
+	_, isMember := check.members[peer.name]
 	// With no registry entry of the name, the peer binds to the member or to the key, and the two
 	// are one unless the entry at the key is an alias of another package or a source.
-	if len(versions) == 0 && (!isMember || at == "" || strings.HasPrefix(at, "workspace:")) {
+	if len(versions) == 0 && (!isMember || placed.empty || placed.workspace) {
 		return true
 	}
-	if !isMember && len(versions) == 1 && string(name) == peer.name && versions[at] {
+	if !isMember && placed.only {
 		return true
 	}
 	parsed, read := parseBunRange(peer.rangeText)
@@ -102,17 +158,15 @@ func (check *bunPeerCheck) decide(peer bunPeer) bool {
 	}
 	if isMember {
 		linked, known := parsed.star()
-		if version, versioned := parseBunVersion(memberVersion); !linked && known && memberVersion != "" {
-			if known = versioned; versioned {
-				linked, known = parsed.satisfiedBy(version)
+		if member := check.member(peer.name); !linked && known && member.given {
+			if known = member.known; known {
+				linked, known = parsed.satisfiedBy(member.version)
 			}
 		}
 		if linked || !known {
 			return false
 		}
 	}
-	atVersion, atRead := parseBunVersion(at)
-	atRead = atRead && string(name) == peer.name
 	for _, version := range check.versions(peer.name) {
 		if check.work -= int64(parsed.bounds) + 1; check.work < 0 {
 			return false
@@ -123,11 +177,11 @@ func (check *bunPeerCheck) decide(peer bunPeer) bool {
 			return false
 		case !satisfied:
 			continue
-		case atRead && version == atVersion:
+		case placed.read && version == placed.version:
 			return true
 		}
-		inRange, _ := parsed.satisfiedBy(atVersion)
-		return peer.own && atRead && inRange
+		inRange, _ := parsed.satisfiedBy(placed.version)
+		return peer.own && placed.read && inRange
 	}
 	return true
 }
