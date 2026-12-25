@@ -65,7 +65,8 @@ var (
 	// `1.0.0-rc.badc0de1.tmp` for 1.0.0-rc.1.
 	denoPartialRe = regexp.MustCompile(`^` + denoNumber + `\.` + denoNumber + `(?:\.` + denoNumber + `[-+][0-9A-Za-z.+-]*)?\.[0-9a-f]{8}\.tmp$`)
 	// denoHiddenPartialRe is the name Deno 1.44 to 2.0 give it (get_atomic_dir_path in
-	// cli/util/path.rs at v1.44.0 and v2.0.0). No package name starts with a dot.
+	// cli/util/path.rs at v1.44.0 and v2.0.0). No package name starts with a dot, but a segment of
+	// a registry's path can.
 	denoHiddenPartialRe = regexp.MustCompile(`^\.` + denoNumber + `\.` + denoNumber + `\.` + denoNumber + denoQualifier + `_[0-9a-f]{8}$`)
 )
 
@@ -165,14 +166,13 @@ func (cache *denoCache) list(dir, name string, depth int) {
 		if cache.stopped || cache.gathered.result.Truncated {
 			return
 		}
-		version, partial := child, denoPartialRe.MatchString(child)
+		version, partial := child, denoPartialRe.MatchString(child) || denoHiddenPartialRe.MatchString(child)
 		copied := denoCopyRe.FindStringSubmatch(child)
 		if copied != nil {
 			version = copied[1]
 		}
 		path := filepath.Join(dir, child)
 		switch versioned := denoVersionRe.MatchString(version); {
-		case denoHiddenPartialRe.MatchString(child):
 		case !partial && !versioned:
 			cache.below(path, denoCacheName(filepath.Base(dir), child), depth)
 		// The names are sorted, so a version is read before its copies.
@@ -183,7 +183,8 @@ func (cache *denoCache) list(dir, name string, depth int) {
 			case !read:
 			case partial:
 				// `1.0.0-rc.badc0de1.tmp` can be a version too, and a directory with no package.json
-				// a package, so only `1.0.badc0de1.tmp` with one is known to be a download.
+				// a package or a segment of a registry's path, so only `1.0.badc0de1.tmp` or
+				// `.1.0.0_badc0de1` with one is known to be a download.
 				if !unpacked || versioned {
 					cache.dropped++
 				}
