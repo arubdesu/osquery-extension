@@ -12,6 +12,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
@@ -126,6 +127,110 @@ func TestListsHooksFromARecordedProject(t *testing.T) {
 	}
 }
 
+// TestAtRepositoryRoot: a configuration row says whether the project's folder has an entry named
+// .git, whatever its type and with a link not followed. A cache row and a warning row have no
+// value.
+func TestAtRepositoryRoot(t *testing.T) {
+	link := func(target string) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			if err := os.Symlink(target, path); err != nil {
+				t.Skipf("no symbolic link: %v", err)
+			}
+		}
+	}
+	for name, testCase := range map[string]struct {
+		create func(t *testing.T, path string)
+		want   string
+	}{
+		"none": {nil, "0"},
+		"folder": {func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "1"},
+		"folder nobody may open": {func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+		}, "1"},
+		"file": {func(t *testing.T, path string) {
+			testutil.WriteFile(t, path, "gitdir: ../main/.git/worktrees/svc\n")
+		}, "1"},
+		"link to a folder": {link("."), "1"},
+		"dangling link":    {link("absent"), "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, project := projectWithConfig(t, basicConfig+"- repo: https://example.com/b\n  rev: ''\n  hooks: [{id: b}]\n")
+			writeClone(t, home, "repoabcdefgh", shallowFetchHead, commitA+"\n", "py_env-python3")
+			if testCase.create != nil {
+				testCase.create(t, filepath.Join(project, ".git"))
+			}
+			listed := map[string]int{}
+			for _, r := range run(t, roster(map[string]string{"alice": home}), table.QueryContext{}) {
+				listed[r["source"]]++
+				want := ""
+				if r["source"] == sourceConfig {
+					want = testCase.want
+				}
+				if got, ok := r["at_repository_root"]; !ok || got != want {
+					t.Errorf("at_repository_root = %q, want %q in %v", got, want, r)
+				}
+			}
+			if listed[sourceConfig] != 2 || listed[sourceCache] != 1 || listed[""] == 0 {
+				t.Errorf("rows by source = %v, want two hooks, one clone and a warning", listed)
+			}
+		})
+	}
+}
+
+// TestAnUndecidedRepositoryRootIsReported: when .git cannot be looked for, the hooks are listed
+// without at_repository_root and incomplete, with one warning row that has the reason.
+func TestAnUndecidedRepositoryRootIsReported(t *testing.T) {
+	file := configResult{Entries: make([]hookEntry, 2), RootFailure: fsscan.ClassDenied}
+	rows := buildRows(devclients.Project{}, []configResult{file})
+	if len(rows) != 3 {
+		t.Fatalf("rows = %+v, want two hooks and a warning", rows)
+	}
+	for _, r := range rows[:2] {
+		if r.Project.AtRepositoryRoot != "" || !r.Incomplete {
+			t.Errorf("row = %+v, want no at_repository_root and incomplete", r)
+		}
+	}
+	if got := rows[2].Warning; got.Code != warnRootUndecided || got.Class != fsscan.ClassDenied {
+		t.Errorf("warning = %+v, want %s, denied", got, warnRootUndecided)
+	}
+	// A folder that can be listed and not searched.
+	home, project := projectWithConfig(t, basicConfig)
+	if err := os.Chmod(project, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(project, 0o755) })
+	if _, err := os.Stat(filepath.Join(project, configFile)); err == nil {
+		t.Skip("this account can search a folder with no permission to")
+	}
+	if got, class := atRepositoryRoot(home, filepath.Base(project)); got != "" || class != fsscan.ClassDenied {
+		t.Errorf("atRepositoryRoot = %q, %q, want no value and denied", got, class)
+	}
+}
+
+// TestALinkedProjectFolderDoesNotDecideTheRepositoryRoot: a project's folder replaced by a link after
+// its configuration was read is refused before .git is looked for, so the refusal says nothing
+// about .git.
+func TestALinkedProjectFolderDoesNotDecideTheRepositoryRoot(t *testing.T) {
+	home, project := projectWithConfig(t, basicConfig)
+	moved := project + "-moved"
+	if err := os.Rename(project, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, project); err != nil {
+		t.Skipf("no symbolic link: %v", err)
+	}
+	if got, class := atRepositoryRoot(home, filepath.Base(project)); got != "" || class != fsscan.ClassRefusedPath {
+		t.Errorf("atRepositoryRoot = %q, %q, want no value and %q", got, class, fsscan.ClassRefusedPath)
+	}
+}
+
 // TestAMalformedConfigurationListsNothing: a configuration pre-commit refuses is one warning row
 // about the file, with its line, and no hooks.
 func TestAMalformedConfigurationListsNothing(t *testing.T) {
@@ -226,7 +331,8 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
-		warnValuesDropped, warnMergeOrder, warnUnreadableYAML, warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
+		warnValuesDropped, warnMergeOrder, warnUnreadableYAML, warnRootUndecided,
+		warnCacheUnreadable, warnCacheLinks, warnCacheTruncated,
 		warnCloneUnreadable, warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable,
 		warnGitFileMalformed, warnGitReftable,
 		projectscan.WarnSourceLinkRefused, projectscan.WarnSourceTooLarge} {
@@ -261,7 +367,7 @@ func TestTheReadmeGivesEachSentence(t *testing.T) {
 		}
 	}
 	for _, code := range []warnCode{warnConfigMalformed, warnEntriesTruncated, warnEntriesDropped,
-		warnValuesDropped, warnMergeOrder, warnByteOrderMark, warnUnreadableYAML,
+		warnValuesDropped, warnMergeOrder, warnByteOrderMark, warnUnreadableYAML, warnRootUndecided,
 		warnCacheUnreadable, warnCacheLinks, warnCacheTruncated, warnCloneUnreadable,
 		warnCloneIncomplete, warnGitFileMissing, warnGitFileUnreadable, warnGitFileMalformed,
 		warnGitReftable} {
@@ -276,9 +382,10 @@ func TestPublicationRules(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	published := publish(row{Home: home, UserID: "not-an-id", Entry: hookEntry{Source: "other",
 		HookID: "-x", RepoKind: "ftp", RepoHost: "UPPER.example.com", Rev: "a..b", Commit: "abc",
-		Language: "cobol", LanguageVersion: "/usr/bin/python", CachePath: filepath.Join(home, "x")}})
+		Language: "cobol", LanguageVersion: "/usr/bin/python", CachePath: filepath.Join(home, "x")},
+		Project: projectInfo{AtRepositoryRoot: "2"}})
 	for _, column := range []string{"user_id", "source", "hook_id", "repo_kind", "repo_host", "rev",
-		"commit_id", "language", "language_version", "cache_path"} {
+		"commit_id", "language", "language_version", "cache_path", "at_repository_root"} {
 		if published[column] != "" {
 			t.Errorf("%s = %q, a value outside its form was reported", column, published[column])
 		}

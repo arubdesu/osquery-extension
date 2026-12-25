@@ -316,3 +316,29 @@ func TestOpenBeneathDescriptorsAreCloseOnExec(t *testing.T) {
 			"out would hand this handle to its child")
 	}
 }
+
+// TestEntryExistsBeneath: an entry of any type is there, one nobody may read included, and a name
+// that is not there, a directory that is not, and a name that is a path are told apart.
+func TestEntryExistsBeneath(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "dir", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "dir", "closed"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"sub": true, "closed": true, "other": false} {
+		if got, err := EntryExistsBeneath(base, "dir", name); got != want || err != nil {
+			t.Errorf("%s: %v, %v, want %v and no error", name, got, err, want)
+		}
+	}
+	if got, err := EntryExistsBeneath(base, ".", "dir"); !got || err != nil {
+		t.Errorf("in the base itself: %v, %v, want true", got, err)
+	}
+	if got, err := EntryExistsBeneath(base, "absent", "x"); got || ClassifyError(err) != ClassAbsent {
+		t.Errorf("no directory: %v, %v, want absent", got, err)
+	}
+	if got, err := EntryExistsBeneath(base, "dir", "sub/x"); got || err == nil {
+		t.Errorf("a path: %v, %v, want an error", got, err)
+	}
+}

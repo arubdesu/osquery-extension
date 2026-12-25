@@ -18,6 +18,7 @@ const (
 	warnMergeOrder       warnCode = "precommit_merge_order_ambiguous"
 	warnByteOrderMark    warnCode = "precommit_config_byte_order_mark"
 	warnUnreadableYAML   warnCode = "precommit_config_unreadable_yaml"
+	warnRootUndecided    warnCode = "precommit_repository_root_undecided"
 
 	warnCacheUnreadable   warnCode = "precommit_cache_unreadable"
 	warnCacheLinks        warnCode = "precommit_cache_links"
@@ -51,14 +52,15 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"format, and are not listed",
 	warnValuesDropped: "values in this file or cached hook repository, a repository location, " +
 		"a revision or a language version, are outside their grammar, longer than this table " +
-		"reports, contain something that could be a credential, or are a repository location in " +
-		"a form whose host this table does not read, so they are not reported and the rows are " +
+		"reports, contain something that could be a credential, are a repository location in a " +
+		"form whose host this table does not read, or are a revision or location that git's files " +
+		"do not show this clone was checked out from, so they are not reported and the rows are " +
 		"listed without them",
-	warnMergeOrder: "this configuration takes a value from more than one mapping a YAML merge " +
-		"key (<<) names, and PyYAML 6.0.3 and 6.0.4 choose different ones, so a hook whose id, " +
-		"revision or hooks list depends on that is not listed, a language, language version or " +
-		"repository kind or host that depends on it is left out of the hook's row, and when one " +
-		"version loads the file and the other refuses it, no hook is listed",
+	warnMergeOrder: "PyYAML 6.0.3, 6.0.4 and 6.0.5 read this configuration differently, because " +
+		"of a YAML merge key (<<) or a base 60 integer of more than 1,000 places, so a hook whose " +
+		"id, revision or hooks list depends on the version is not listed, a language, language " +
+		"version or repository kind or host that depends on it is left out of the hook's row, and " +
+		"when one version loads the file and another refuses it, no hook is listed",
 	warnByteOrderMark: "this configuration has a byte order mark after its first character, " +
 		"which this table does not read, so none of its hooks are listed",
 	warnUnreadableYAML: "this configuration uses YAML that this table's parser reads " +
@@ -66,6 +68,8 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"whether PyYAML has libyaml, or a YAML tag, a directive other than one leading " +
 		"%YAML 1.1 or 1.2 line, or a tab outside a comment, quoted text or block text, which a " +
 		"pre-commit configuration does not need, so none of its hooks are listed",
+	warnRootUndecided: "whether this project's folder has an entry named .git could not be " +
+		"checked, so at_repository_root is NULL on its rows",
 	warnCacheUnreadable: "pre-commit's cache directory could not be listed, or is in a cloud " +
 		"storage provider's folder or on a network or userspace filesystem this account's home " +
 		"is not on, so the hook repositories it contains are not listed",

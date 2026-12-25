@@ -158,6 +158,17 @@ func readLinkAt(dir *os.File, name string) (string, error) {
 	return string(buf[:size]), nil
 }
 
+// entryExists reports whether the open directory dir has an entry called name, of any type and
+// whoever may read it, with fstatat relative to the directory's descriptor and symlinks not followed.
+func entryExists(dir *os.File, name string) (bool, error) {
+	var stat unix.Stat_t
+	err := unix.Fstatat(int(dir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // entryStat reads the modification time and file type of entry inside the open directory dir,
 // with fstatat relative to the directory's descriptor and symlinks not followed. DirEntry.Info
 // would stat the entry by its joined path, which resolves every component again. The type is

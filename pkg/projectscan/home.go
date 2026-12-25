@@ -2,9 +2,11 @@ package projectscan
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -118,7 +120,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	nearestDirs := map[string]*nearestDir[F]{}
 	for _, project := range projects {
 		// HomeRows lists this directory, so its rows and findings are not a project's too.
-		if scan.isHomeFolder(project.Rel) {
+		if scan.isHomeFolder(project.Rel, pathFilter != nil) {
 			continue
 		}
 		// The checks run in order of cost, each at the first point it can be answered. The
@@ -153,6 +155,11 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		case storage != fsscan.ClassNone && storage != fsscan.ClassNetworkFilesystem &&
 			storage != fsscan.ClassUserspaceFilesystem:
 			dirUnreadable[storage]++
+			continue
+		}
+		// The same directory as one of HomeFolders, recorded in another case, is HomeRows' too. A query
+		// that names it so is answered under that spelling, which HomeRows does not list.
+		if pathFilter == nil && scan.isRespelledHomeFolder(home, project.Rel) {
 			continue
 		}
 		files := make([]sourceFile[F], len(scan.Files))
@@ -379,10 +386,35 @@ func (scan Scanner[E, P, F]) readsProjects() bool {
 		scan.Expand != nil || scan.ProjectRows != nil
 }
 
-// isHomeFolder reports whether rel, a path relative to a home, is one of HomeFolders.
-func (scan Scanner[E, P, F]) isHomeFolder(rel string) bool {
+// isHomeFolder reports whether rel, a path relative to a home, is one of HomeFolders. One a client
+// recorded is compared as projects are, because Codex records every path in lowercase on Windows. One
+// a query named has to be spelled alike, since HomeRows lists no other spelling.
+func (scan Scanner[E, P, F]) isHomeFolder(rel string, named bool) bool {
 	return slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
-		return fsscan.SamePathKey(folder) == fsscan.SamePathKey(rel)
+		return folder == rel || !named && fsscan.SamePathKey(folder) == fsscan.SamePathKey(rel)
+	})
+}
+
+// isRespelledHomeFolder reports whether rel differs only in case from one of HomeFolders and is the
+// same directory, as it is on a disk that ignores case. On a disk that does not, it is another one.
+func (scan Scanner[E, P, F]) isRespelledHomeFolder(home, rel string) bool {
+	return slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
+		if folder == rel || !strings.EqualFold(folder, rel) {
+			return false
+		}
+		var found [2]os.FileInfo
+		for index, path := range []string{folder, rel} {
+			dir, err := fsscan.OpenBeneath(home, path)
+			if err != nil {
+				return false
+			}
+			found[index], err = dir.Stat()
+			_ = dir.Close()
+			if err != nil {
+				return false
+			}
+		}
+		return os.SameFile(found[0], found[1])
 	})
 }
 
@@ -398,8 +430,14 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 		_, named := pathFilter[dir]
 		return pathFilter == nil || named
 	}
+	named := make([]string, 0, len(pathFilter))
+	for path := range pathFilter {
+		named = append(named, path)
+	}
+	slices.Sort(named)
 	stopped := false
 	scope := HomeScope{Home: home, Owner: account.OwnerID(), Storage: homeStorage, Wanted: wanted,
+		Named: named,
 		Continue: func() bool {
 			stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
 			return !stopped

@@ -54,6 +54,8 @@ func readLinkAt(*os.File, string) (string, error) {
 	return "", errUnsupported
 }
 
+func entryExists(*os.File, string) (bool, error) { return false, errUnsupported }
+
 func entryStat(*os.File, os.DirEntry) (time.Time, os.FileMode, bool) {
 	return time.Time{}, 0, false
 }

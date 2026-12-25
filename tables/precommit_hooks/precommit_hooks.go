@@ -71,6 +71,11 @@ func PrecommitHooksColumns() []table.ColumnDefinition {
 		// Not OptimizedColumn: osquery 5.14 through 5.24.0 drops an optimized IN list when it
 		// rescans the table (osquery#9230), so rows about a value the query names would be missing.
 		table.TextColumn("project_path", table.IndexColumn()),
+		// 1 when the project's folder has an entry named .git, 0 when it has none, and NULL on a
+		// cache row, on a warning row and when that could not be checked: an INTEGER column osquery
+		// has no value for is NULL, never an empty string. pre-commit reads the configuration at the
+		// top of the git repository it runs in, unless --config names another.
+		table.IntegerColumn("at_repository_root", table.OptimizedColumn()),
 		table.TextColumn("user", table.IndexColumn()),
 		// Matches the uid of core osquery's per-user tables, so `JOIN users USING (uid)` works. On
 		// Windows osquery fills it with the last part of the SID, which two accounts can share, and
@@ -114,6 +119,7 @@ var (
 	allowedSources = map[string]struct{}{sourceConfig: {}, sourceCache: {}}
 	allowedKinds   = map[string]struct{}{kindRemote: {}, kindGit: {}, kindFile: {},
 		kindLocal: {}, kindMeta: {}}
+	allowedAtRepositoryRoot = map[string]struct{}{"0": {}, "1": {}}
 )
 
 // publish converts a row to the strings osquery receives, applying each column's rule.
@@ -143,6 +149,8 @@ func publish(r row) map[string]string {
 	published["repo_kind"] = projectscan.ClosedValue(entry.RepoKind, allowedKinds)
 	published["language"] = projectscan.ClosedValue(entry.Language, languages)
 	published["source"] = projectscan.ClosedValue(entry.Source, allowedSources)
+	published["at_repository_root"] = projectscan.ClosedValue(r.Project.AtRepositoryRoot,
+		allowedAtRepositoryRoot)
 	published["cache_path"] = publishedCachePath(entry.CachePath, r.Home)
 	return published
 }

@@ -2,6 +2,7 @@ package projectscan
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,6 +48,31 @@ func TestAHomeFolderIsNotAProject(t *testing.T) {
 	found = scan.DiscoverAll(context.Background(), roster, nil, map[string]struct{}{cache: {}})
 	if len(found) != 1 || found[0].Entry.Name != "cached" {
 		t.Errorf("named: rows = %+v, want the folder's own row alone", found)
+	}
+}
+
+// TestAHomeFolderInAnotherCaseIsNotAProject: where the disk ignores case, the folder recorded in
+// another case is the same one and is not a project. Where it does not, it is another folder and is.
+func TestAHomeFolderInAnotherCaseIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, ".cache", fixtureFile), "stray")
+	other := filepath.Join(home, ".Cache")
+	_, err := os.Stat(other)
+	want := 1
+	if err != nil {
+		testutil.WriteFile(t, filepath.Join(other, fixtureFile), "stray")
+		want = 2
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(other)+`:{}}}`)
+	found := cacheScanner().DiscoverAll(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if len(found) != want || found[len(found)-1].Entry.Name != "cached" {
+		t.Errorf("rows = %+v, want %d with the folder's own last", found, want)
+	}
+	named := cacheScanner().DiscoverAll(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, map[string]struct{}{other: {}})
+	if len(named) != 1 || named[0].Entry.Name != "stray" || named[0].ProjectPath != other {
+		t.Errorf("named in another case: rows = %+v, want the file in it under that spelling", named)
 	}
 }
 

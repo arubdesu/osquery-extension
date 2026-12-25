@@ -17,7 +17,9 @@ package fsscan
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -358,6 +360,25 @@ func IsCloudPlaceholder(file *os.File) (bool, error) {
 // so joining it to the link's directory would name the wrong file.
 func readLinkAt(*os.File, string) (string, error) {
 	return "", errUnsupported
+}
+
+// entryExists reports whether the open directory dir has an entry called name, of any type and
+// whoever may read it. The names come from the handle os.Root opened, so nothing is looked up by path.
+func entryExists(dir *os.File, name string) (bool, error) {
+	for {
+		names, err := dir.Readdirnames(256)
+		for _, found := range names {
+			if strings.EqualFold(found, name) {
+				return true, nil
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
 }
 
 // entryStat reads the modification time and file type of entry, which dir's ReadDir returned.

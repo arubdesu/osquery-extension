@@ -123,8 +123,8 @@ type Scanner[E Entry, P, F any] struct {
 	HomeRows func(scope HomeScope) []Row[E, P]
 	// HomeFolders are the directories HomeRows sets as ProjectPath, relative to the home and
 	// clean, when they are fixed. Each is HomeRows' alone: one a client records, or a project_path
-	// constraint names, is not read as a project too. A directory inside one can still be a
-	// project. A project_path constraint can name one longer than devclients.MaxProjectPathLen,
+	// constraint names, is not read as a project too. Nor is one a client records in another case,
+	// where the disk ignores case. A directory inside one can still be a project. A project_path constraint can name one longer than devclients.MaxProjectPathLen,
 	// since HomeRows' rows have no such limit.
 	HomeFolders []string
 	// Nearest, when set, is a file looked for in the nearest directory at or above each project
@@ -214,6 +214,9 @@ type HomeScope struct {
 	// Wanted reports whether the query asks about a directory, its absolute path, so HomeRows
 	// skips one a project_path constraint does not name before reading it.
 	Wanted func(dir string) bool
+	// Named are the paths a project_path constraint names, sorted, in this home or not, and empty
+	// with none, so HomeRows can answer for one it did not find in a listing.
+	Named []string
 	// Continue reports whether the time budget and the query allow another read. HomeRows calls
 	// it before each listing and file read, and once it returns false stops, marking the rows of
 	// the directory it was reading incomplete. The scan then reports the stop.

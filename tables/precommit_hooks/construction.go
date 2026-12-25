@@ -24,17 +24,17 @@ import (
 // again. A merge key's value is only flattened, never constructed. A file with an explicit tag is
 // withheld before it is constructed (disagree.go), so each node's tag is the one PyYAML resolves.
 //
-// PyYAML 6.0.3 and 6.0.4 differ only in flatten_mapping, and a construction follows one of them,
-// as dedupe says. parseConfig constructs a document that merges with both and compares them.
+// PyYAML 6.0.3, 6.0.4 and 6.0.5 differ only in flatten_mapping and in 6.0.5's limit on the places
+// of a base 60 integer, and a construction follows one of them. parseConfig constructs a document
+// that has a merge key or such an integer with each and compares them.
 type construction struct {
-	data []byte
-	// dedupe follows PyYAML 6.0.4's flatten_mapping, which keeps a merged pair only when no
-	// earlier merged pair of the same mapping has a key whose Python string is the same object,
-	// and does not reverse a merged sequence. Without it, the construction follows 6.0.3.
-	dedupe bool
-	// merged is set once flatten_mapping removed a merge key, which is when 6.0.3 and 6.0.4 can
-	// construct the document differently.
-	merged bool
+	data    []byte
+	version pyYAMLVersion
+	// differs is set once flatten_mapping removed a merge key or a base 60 integer has more places
+	// than 6.0.5 accepts, which is when the versions can construct the document differently.
+	differs bool
+	// flattened has the mappings 6.0.5 marks as flattened, which it does not flatten again.
+	flattened map[*yaml.Node]bool
 	// lineStarts has the offset of each line in data, built the first time a scalar's source is
 	// read.
 	lineStarts []int
@@ -63,11 +63,26 @@ type construction struct {
 	typings, checks int
 }
 
-// typedScalar is a scalar's resolved tag, an index into resolvedTags, and whether its
-// constructor accepted its text for that tag.
+// pyYAMLVersion is a PyYAML release whose construction differs from the others', and its index in
+// configReader.builds.
+type pyYAMLVersion uint8
+
+const (
+	pyYAML603 pyYAMLVersion = iota
+	pyYAML604
+	pyYAML605
+	pyYAMLVersions = iota
+)
+
+// maxBase60Places is the most colon-separated places PyYAML 6.0.5 accepts in a base 60 integer
+// (_max_base60_places in constructor.py). 6.0.3 and 6.0.4 have no limit.
+const maxBase60Places = 1000
+
+// typedScalar is a scalar's resolved tag, an index into resolvedTags, whether its constructor
+// accepted its text for that tag, and whether it is an integer of more than maxBase60Places.
 type typedScalar struct {
-	tag     uint8
-	checked bool
+	tag              uint8
+	checked, tooLong bool
 }
 
 // resolvedTags are the tags tagOf resolves a scalar with no explicit tag to.
@@ -149,6 +164,18 @@ func newConstruction(data []byte) *construction {
 	return &construction{data: data, pairs: map[*yaml.Node]*pairList{},
 		retagged: map[*yaml.Node]bool{}, constructed: map[*yaml.Node]bool{},
 		scalars: map[*yaml.Node]typedScalar{}}
+}
+
+// as returns a construction of the same document as another PyYAML version makes it. It shares
+// the typed scalars, whose tags and texts no version reads differently but for the limit
+// checkScalar applies.
+func (build *construction) as(version pyYAMLVersion) *construction {
+	other := newConstruction(build.data)
+	other.version, other.scalars = version, build.scalars
+	if version == pyYAML605 {
+		other.flattened = map[*yaml.Node]bool{}
+	}
+	return other
 }
 
 // sized gives the construction room for the scalars of a document whose typing is kept, so the
@@ -236,24 +263,25 @@ func (build *construction) construct(node *yaml.Node, isKey bool, queue *[]*yaml
 
 // checkScalar reports whether the constructor for a scalar's resolved tag accepts its text,
 // running it once for each scalar. A string or null constructor accepts any text. A refusal is not
-// kept, as it refuses the file.
+// kept, as it refuses the file. An integer of more than maxBase60Places is refused by 6.0.5 only.
 func (build *construction) checkScalar(node *yaml.Node, tag string) bool {
 	if tag == "!!str" || tag == "!!null" {
 		return true
 	}
 	typed, kept := build.scalars[node]
-	if kept && typed.checked {
-		return true
-	}
-	build.checks++
-	if !build.scalarConstructs(node.Value, tag) {
-		return false
-	}
-	if kept {
+	if !typed.checked {
+		build.checks++
+		if !build.scalarConstructs(node.Value, tag) {
+			return false
+		}
 		typed.checked = true
-		build.scalars[node] = typed
+		typed.tooLong = tag == "!!int" && strings.Count(node.Value, ":") >= maxBase60Places
+		if kept {
+			build.scalars[node] = typed
+		}
 	}
-	return true
+	build.differs = build.differs || typed.tooLong
+	return !typed.tooLong || build.version != pyYAML605
 }
 
 // fill resumes a container's constructor: a mapping's pairs after flatten_mapping, or a
@@ -316,19 +344,114 @@ func (build *construction) list(node *yaml.Node) *pairList {
 	return list
 }
 
-// flatten is SafeConstructor.flatten_mapping at PyYAML 6.0.3, or 6.0.4 with dedupe, step for
-// step: it walks the mapping's current list by index, deletes each merge key in place before
+// flatten is SafeConstructor.flatten_mapping at the construction's PyYAML version. Python follows
+// a merge by recursion, so a chain past this scan's depth is one it does not decide.
+func (build *construction) flatten(node *yaml.Node, depth int) error {
+	if depth > maxMergeDepth {
+		return errLimit{limit: maxMergeDepth}
+	}
+	if build.version == pyYAML605 {
+		return build.flattenOnce(node, depth)
+	}
+	return build.flattenInPlace(node, depth)
+}
+
+// flattenOnce is flatten_mapping at PyYAML 6.0.5, step for step: it does nothing for a mapping
+// flattened before, retags the `=` keys as strings, and removes every merge key but follows only
+// the last, as it keeps them in a dict by their text. It collects a sequence's mappings from the
+// last to the first, each as soon as it is flattened, and skips a pair whose key is the same node
+// as an earlier one's. So the first mapping wins, but for a key node that two of the mappings
+// share through an alias or a merge of their own, whose place is the one the later mapping gives it.
+func (build *construction) flattenOnce(node *yaml.Node, depth int) error {
+	if build.flattened[node] {
+		return nil
+	}
+	items := build.items(node)
+	if err := build.charge(len(items) / 2); err != nil {
+		return err
+	}
+	var mergeValue *yaml.Node
+	merges := 0
+	for index := 0; index+1 < len(items); index += 2 {
+		switch key := resolve(items[index]); build.tagOf(key) {
+		case valueTag:
+			build.retagged[key] = true
+		case mergeTag:
+			mergeValue = items[index+1]
+			merges++
+		}
+	}
+	if merges == 0 {
+		build.flattened[node] = true
+		return nil
+	}
+	build.differs = true
+	own := make([]*yaml.Node, 0, len(items)-2*merges)
+	for index := 0; index+1 < len(items); index += 2 {
+		if build.tagOf(resolve(items[index])) != mergeTag {
+			own = append(own, items[index], items[index+1])
+		}
+	}
+	build.pairs[node] = &pairList{items: own}
+	var merge []*yaml.Node
+	seen := map[*yaml.Node]struct{}{}
+	collect := func(source *yaml.Node) error {
+		if err := build.flatten(source, depth+1); err != nil {
+			return err
+		}
+		merged := build.items(source)
+		if err := build.charge(len(merged)); err != nil {
+			return err
+		}
+		merge = slices.Grow(merge, len(merged))
+		for index := 0; index+1 < len(merged); index += 2 {
+			key := resolve(merged[index])
+			if _, found := seen[key]; !found {
+				seen[key] = struct{}{}
+				merge = append(merge, merged[index], merged[index+1])
+			}
+		}
+		return nil
+	}
+	value := resolve(mergeValue)
+	switch {
+	case value == nil:
+		return errMalformed{}
+	case value.Kind == yaml.MappingNode:
+		if err := collect(value); err != nil {
+			return err
+		}
+	case value.Kind == yaml.SequenceNode:
+		if err := build.charge(len(value.Content)); err != nil {
+			return err
+		}
+		for _, item := range slices.Backward(value.Content) {
+			source := resolve(item)
+			if source == nil || source.Kind != yaml.MappingNode {
+				return malformedAt(item)
+			}
+			if err := collect(source); err != nil {
+				return err
+			}
+		}
+	default:
+		return malformedAt(value)
+	}
+	if len(merge) > 0 {
+		build.pairs[node] = &pairList{items: append(merge, build.items(node)...)}
+	}
+	build.flattened[node] = true
+	return nil
+}
+
+// flattenInPlace is flatten_mapping at PyYAML 6.0.3 and 6.0.4, step for step: it walks the mapping's current list by index, deletes each merge key in place before
 // following it, flattens the mappings it names and collects their pairs, retags a `=` key as a
 // string, and binds the mapping to the merged pairs followed by its own list as it then is. 6.0.3
 // collects a sequence's mappings in reverse, each as its list is once all are flattened, so the
 // first mapping's value wins. 6.0.4 collects each in order as soon as it is flattened, dropping a
 // pair whose key is the same Python object as an earlier one's (keyIdentity), so the first
-// wins only for such keys and the last for the others. Python follows a merge by recursion, so a
-// chain past this scan's depth is one it does not decide.
-func (build *construction) flatten(node *yaml.Node, depth int) error {
-	if depth > maxMergeDepth {
-		return errLimit{limit: maxMergeDepth}
-	}
+// wins only for such keys and the last for the others.
+func (build *construction) flattenInPlace(node *yaml.Node, depth int) error {
 	var merge []*yaml.Node
 	// seen has the key identities 6.0.4 has merged into this mapping.
 	var seen map[any]struct{}
@@ -342,7 +465,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 		keyNode, valueNode := resolve(list.at(index*2)), list.at(index*2+1)
 		switch build.tagOf(keyNode) {
 		case mergeTag:
-			build.merged = true
+			build.differs = true
 			build.list(node).remove(index * 2)
 			// Merged pairs are charged before they are collected, so a merge past the budget
 			// stops before it allocates.
@@ -372,7 +495,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 					if err := build.flatten(source, depth+1); err != nil {
 						return err
 					}
-					if build.dedupe {
+					if build.version == pyYAML604 {
 						items := build.items(source)
 						if err := build.charge(len(items)); err != nil {
 							return err
@@ -418,7 +541,7 @@ func (build *construction) flatten(node *yaml.Node, depth int) error {
 // whose key identity is in seen, and adds the others' to it.
 func (build *construction) collect(merge []*yaml.Node, seen map[any]struct{},
 	items []*yaml.Node) ([]*yaml.Node, map[any]struct{}) {
-	if !build.dedupe {
+	if build.version != pyYAML604 {
 		return append(merge, items...), seen
 	}
 	if seen == nil {

@@ -14,11 +14,11 @@ import (
 
 // maxBytesPerInputByte bounds what a parse allocates for each byte of a file at the size cap.
 // yaml.v3 builds a node for every scalar and two for each pair, and a pair can be two bytes, a key
-// with no value and its comma. A flow mapping of such keys measures about 290, and about 390 when
-// a merge key has it constructed for both PyYAML versions. The pairs merges collect come on top, up
-// to the work budget whatever the file's size, about 520 in all. A `\/` escape at the end of the file
-// has it parsed twice, about 750 in all, the costliest file measured.
-const maxBytesPerInputByte = 860
+// with no value and its comma. A flow mapping of such keys measures about 290, and about 440 when
+// a merge key has it constructed for all three PyYAML versions. The pairs merges collect come on top, up
+// to the work budget whatever the file's size, about 630 in all. A `\/` escape at the end of the file
+// has it parsed twice, about 860 in all, the costliest file measured.
+const maxBytesPerInputByte = 980
 
 // itemBytesPerInputByte is the closer bound of the forms with no such keys. A flow sequence of
 // one-digit items, the densest of them here, measures about 150.
@@ -77,7 +77,7 @@ func TestParseAllocationIsBounded(t *testing.T) {
 		"merge past the budget": {mergePastTheBudget(), func(result configResult) bool {
 			return result.Truncated && result.TruncatedLimit == maxKeysScanned
 		}},
-		// A file with a merge key is constructed for both PyYAML versions.
+		// A file with a merge key is constructed for all three PyYAML versions.
 		"merged sequences": {dense("x: {<<: [", "{a: b},", "{a: b}", "]}\nrepos: []\n"), listed},
 		"merged hooks": {dense("d: &d {language: python}\nrepos:\n- repo: https://example.com/a\n"+
 			"  rev: v1\n  hooks:\n", "  - {id: a, <<: [*d, *d]}\n", "", ""),
@@ -175,8 +175,8 @@ func mergePastTheBudget() string {
 }
 
 // hooksNamingOneLocation is 500 repos items, each an alias to one item with a 2 KiB location
-// whose hooks are 500 aliases to one hook with a merge key, so 250,000 hooks, read for both
-// PyYAML versions, name one location.
+// whose hooks are 500 aliases to one hook with a merge key, so 250,000 hooks, read for all
+// three PyYAML versions, name one location.
 func hooksNamingOneLocation() string {
 	aliases := func(name string) string {
 		return strings.TrimSuffix(strings.Repeat("*"+name+", ", 500), ", ")
@@ -217,7 +217,7 @@ func TestEmptyTaggedScalarsUnderMergeKeysAreWithheld(t *testing.T) {
 // aliasedTokenLikeHooks is 500 repos items, each an alias to one item whose hooks are 500 aliases
 // to one hook, so 250,000 hooks name one id, revision and language version. Each value starts
 // with `eyJ`, which makes the credential check run its full pattern. With merge, the hook takes
-// its values through a merge key, so the file is read for both PyYAML versions.
+// its values through a merge key, so the file is read for all three PyYAML versions.
 func aliasedTokenLikeHooks(merge bool) string {
 	aliases := func(name string) string {
 		return strings.TrimSuffix(strings.Repeat("*"+name+", ", 500), ", ")
@@ -336,8 +336,8 @@ func aliasedOversizedHooks(asID bool) string {
 
 // TestRefusalRewriteIsTwoParses: a file yaml.v3 refuses only for an escape and a `?` in a flow
 // plain scalar, which libyaml reads, or an escape and a `:` before `[`, which the pure-Python
-// loader reads, is parsed once more without the escape's backslash and once with both rewritten, so
-// it allocates within three times the bound of one parse.
+// loader reads, is parsed once with only the escape rewritten and once with both rewritten, so it
+// allocates within three times the bound of one parse.
 func TestRefusalRewriteIsTwoParses(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocation")

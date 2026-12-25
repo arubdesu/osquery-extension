@@ -2,7 +2,9 @@ package precommit_hooks
 
 import (
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/projectscan"
+	"path/filepath"
 )
 
 // Discovery reads the projects each client recorded for an account, then one known file in
@@ -13,15 +15,15 @@ import (
 //
 // Only the project root is read. pre-commit reads the configuration at the root of the git
 // repository it runs in (C.CONFIG_FILE in pre_commit/constants.py), unless --config names
-// another file.
+// another file. at_repository_root says whether the project's folder has a .git.
 
 // configFile is the source file read in each project.
 const configFile = ".pre-commit-config.yaml"
 
 // maxConfigFileSize bounds the read of one configuration. pre-commit's own is about 1 KiB and a
 // large monorepo's tens of KiB. The YAML parser builds a tree of the whole document, and a
-// crafted file at the cap has the parse allocate up to about 750 bytes for each of its bytes,
-// about 94 MiB, so the cap is lower than the lock file tables use, and maxEntriesPerFile bounds
+// crafted file at the cap has the parse allocate up to about 860 bytes for each of its bytes,
+// about 108 MiB, so the cap is lower than the lock file tables use, and maxEntriesPerFile bounds
 // the rows the bytes read can produce.
 const maxConfigFileSize = 128 << 10
 
@@ -55,6 +57,14 @@ type hookEntry struct {
 	CachePath string
 }
 
+// projectInfo is what a configuration row says about its project. A cache row and a warning row
+// have the zero value.
+type projectInfo struct {
+	// AtRepositoryRoot is "1" when the project's folder has an entry named .git, "0" when it has
+	// none, and empty when the lookup failed or did not run.
+	AtRepositoryRoot string
+}
+
 // Listed reports whether the entry describes a hook or a cached hook repository.
 func (entry hookEntry) Listed() bool { return entry.Source != "" }
 
@@ -64,11 +74,11 @@ var seams = projectscan.DefaultSeams()
 
 // row is one hook, or one diagnostic, before publish converts it. A diagnostic row about one file
 // sets it as SourceFile.
-type row = projectscan.Row[hookEntry, struct{}]
+type row = projectscan.Row[hookEntry, projectInfo]
 
 // scanner is the scan of .pre-commit-config.yaml at each recorded project's root, and of
 // pre-commit's cache in each home.
-var scanner = projectscan.Scanner[hookEntry, struct{}, configResult]{
+var scanner = projectscan.Scanner[hookEntry, projectInfo, configResult]{
 	Files:          []string{configFile},
 	MaxFileSize:    maxConfigFileSize,
 	MaxRows:        maxRows,
@@ -77,6 +87,7 @@ var scanner = projectscan.Scanner[hookEntry, struct{}, configResult]{
 	ReportRefusedLink: true,
 	Seams:             func() projectscan.Seams { return seams },
 	Parse:             parseFile,
+	Expand:            expandRepositoryRoot,
 	Build:             buildRows,
 	Publish:           publish,
 	HomeRows:          cacheRows,
@@ -122,11 +133,49 @@ func parseFile(_ string, data []byte) projectscan.Parsed[configResult] {
 	return projectscan.Parsed[configResult]{Value: result, Findings: findings}
 }
 
-// buildRows lists one row per hook in a project's configuration.
+// expandRepositoryRoot looks for .git in the folder of a project whose configuration lists hooks.
+func expandRepositoryRoot(scope projectscan.ProjectScope, files []configResult) []configResult {
+	if len(files[0].Entries) > 0 && scope.Continue() {
+		files[0].Project.AtRepositoryRoot, files[0].RootFailure = atRepositoryRoot(scope.Home, scope.Project.Rel)
+	}
+	return files
+}
+
+// atRepositoryRoot returns "1" when the folder at projectRel, relative to home, has an entry named
+// .git, "0" when it has none, and otherwise why that is not known. Each folder from the home down is
+// opened in the one before it with links refused. A .git that is not opened, such as a link or one
+// nobody may read, is looked for in the folder, which on Windows lists the folder's names.
+func atRepositoryRoot(home, projectRel string) (string, fsscan.ErrClass) {
+	entry, err := fsscan.OpenBeneath(home, filepath.Join(projectRel, ".git"))
+	if err == nil {
+		_ = entry.Close()
+		return "1", fsscan.ClassNone
+	}
+	if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		return "0", fsscan.ClassNone
+	}
+	found, err := fsscan.EntryExistsBeneath(home, projectRel, ".git")
+	switch {
+	case err != nil:
+		return "", fsscan.ClassifyError(err)
+	case found:
+		return "1", fsscan.ClassNone
+	}
+	return "0", fsscan.ClassNone
+}
+
+// buildRows lists one row per hook in a project's configuration, each with the project's
+// at_repository_root, and a warning row when that is not known because the lookup failed.
 func buildRows(_ devclients.Project, files []configResult) []row {
-	rows := make([]row, 0, len(files[0].Entries))
-	for _, entry := range files[0].Entries {
-		rows = append(rows, row{Entry: entry})
+	file := files[0]
+	rows := make([]row, 0, len(file.Entries)+1)
+	for _, entry := range file.Entries {
+		rows = append(rows, row{Entry: entry, Project: file.Project,
+			Incomplete: file.RootFailure != fsscan.ClassNone})
+	}
+	if file.RootFailure != fsscan.ClassNone {
+		rows = append(rows, row{Warning: projectscan.Warning{Code: warnRootUndecided,
+			Class: file.RootFailure}})
 	}
 	return rows
 }

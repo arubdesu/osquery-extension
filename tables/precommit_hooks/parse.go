@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math/bits"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 )
 
 // The parser reads .pre-commit-config.yaml as pre-commit 4.7.0 does: one YAML document loaded
@@ -89,9 +91,15 @@ var (
 		`:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$`)
 
 	// A hook id as hook repositories and local hooks name them, words with single spaces between
-	// them included, such as `go fmt`. pre-commit accepts any string, so an id outside this grammar
-	// is dropped and counted rather than reported.
-	hookIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(?: [A-Za-z0-9._+-]+)*$`)
+	// them included, such as `go fmt`. A `:` joins two parts of a word, as in `test:unit`, and never
+	// starts or ends one, so `token: x` is not an id. With no `/` or `@`, an id cannot contain a URL
+	// or user information before a host. pre-commit accepts any string, so an id outside this
+	// grammar is dropped and counted rather than reported.
+	hookIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*(?::+[A-Za-z0-9._+-]+)*` +
+		`(?: [A-Za-z0-9._+-]+(?::+[A-Za-z0-9._+-]+)*)*$`)
+	// A number of eight digits or more before a `:`, as in a Telegram bot token, `123456789:AA...`. A
+	// version or a step, as in `python:3:lint`, is shorter.
+	numberThenColonRe = regexp.MustCompile(`[0-9]{8}:`)
 	// A git revision as a configuration pins one: a tag, a branch or a commit. Git refuses a ref
 	// name with a space, `~`, `^`, `:`, `?`, `*`, `[`, a backslash or a control character
 	// (git-check-ref-format), and this grammar is narrower still.
@@ -127,8 +135,9 @@ type configResult struct {
 	// DroppedValues counts values not reported on a listed hook for the same reasons, and repo
 	// locations that contain something that could be a credential.
 	DroppedValues int
-	// Undecided is set when PyYAML 6.0.3 loads the file and 6.0.4 refuses it, or the reverse,
-	// because of the order merge keys are applied in, so the file lists nothing.
+	// Undecided is set when one of PyYAML 6.0.3, 6.0.4 and 6.0.5 loads the file and another refuses
+	// it, because of how each applies merge keys or of the limit 6.0.5 has on the places of a base
+	// 60 integer, so the file lists nothing.
 	Undecided bool
 	// ByteOrderMarks counts the byte order marks after a single leading one, and
 	// ByteOrderMarkLine is the line of the first, so the file lists nothing (bom.go).
@@ -137,12 +146,16 @@ type configResult struct {
 	// that PyYAML's two loaders read differently, and UnreadableYAMLLine is the first, so the file
 	// lists nothing (disagree.go).
 	UnreadableYAML, UnreadableYAMLLine int
+	// Project describes the project the file is in, and RootFailure is why its AtRepositoryRoot
+	// could not be decided. Both are set after the parse (expandRepositoryRoot).
+	Project     projectInfo
+	RootFailure fsscan.ErrClass
 	// seen counts the hooks offered to the listing, those past maxEntriesPerFile included, and
 	// digest hashes each of them in turn, so two listings that differ only past the cap differ.
 	seen   int
 	digest uint64
 	// Ambiguous counts hooks whose id, revision, language, language version or repository kind or
-	// host depends on which of several merged mappings wins, where 6.0.3 and 6.0.4 disagree. Such
+	// host depends on which of several merged mappings wins, where the PyYAML versions disagree. Such
 	// a hook is not listed when its id, its revision or whether it is listed is undecided, and is
 	// otherwise listed with the undecided values left out. A repository whose hooks list is
 	// undecided counts each hook of the longer list.
@@ -178,12 +191,7 @@ func parseConfig(data []byte) configResult {
 	if count, line := directiveLines(data); count > 0 {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
-	document, err := loadDocument(data)
-	if err != nil && limitOf(err) == 0 {
-		if text, loaded := withoutSlashEscapes(data); loaded != nil {
-			data, document, err = text, loaded, nil
-		}
-	}
+	data, document, err := loadSlashEscapes(data)
 	if limit := limitOf(err); limit > 0 {
 		return configResult{Truncated: true, TruncatedLimit: limit}
 	}
@@ -213,19 +221,20 @@ func parseConfig(data []byte) configResult {
 	if count, line := first.unreadable(document); count > 0 {
 		return configResult{UnreadableYAML: count, UnreadableYAMLLine: line}
 	}
-	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 does when it has a
-	// merge key, the only thing whose construction the two versions differ in.
+	// The document is constructed as PyYAML 6.0.3 does, and again as 6.0.4 and 6.0.5 do when it has
+	// something whose construction the versions differ in.
 	builds := []*construction{first.sized(document)}
 	reader := configReader{builds: builds}
 	errs := []error{builds[0].run(document)}
 	if limit := limitOf(errs[0]); limit > 0 {
 		return configResult{Truncated: true, TruncatedLimit: limit}
 	}
-	if builds[0].merged {
-		latest := newConstruction(data).sized(document)
-		latest.dedupe = true
-		reader.builds = append(reader.builds, latest)
-		errs = append(errs, latest.run(document))
+	if builds[0].differs {
+		for _, version := range []pyYAMLVersion{pyYAML604, pyYAML605} {
+			build := first.as(version)
+			reader.builds = append(reader.builds, build)
+			errs = append(errs, build.run(document))
+		}
 	}
 	for version, runErr := range errs {
 		if limit := limitOf(runErr); limit > 0 {
@@ -413,12 +422,12 @@ func plain(node *yaml.Node) bool {
 // configReader reads the constructed document, with the work budgets shared by every mapping it
 // visits.
 //
-// A document with a merge key is read once for each PyYAML version's construction, version 0 for
-// 6.0.3 and 1 for 6.0.4, a version's bit in a mask being 1 << version. Where both versions read
-// the same sequence of repositories or hooks, each item is read in both and the hook's values are
+// A document the versions can construct differently is read once for each PyYAML version's
+// construction, a version's bit in a mask being 1 << version. Where every version reads the same
+// sequence of repositories or hooks, each item is read in all of them and the hook's values are
 // compared. Where they read different sequences, each version's is read on its own and the hooks
 // each lists are compared. A version that refuses the file stops being read, and the file is
-// refused when both do.
+// refused when all do.
 type configReader struct {
 	result configResult
 	// builds has the construction of each version, and build the one being read.
@@ -426,7 +435,7 @@ type configReader struct {
 	build  *construction
 	// refused has the bit of each version that refused the file, and errs the refusal of each.
 	refused int
-	errs    [2]error
+	errs    [pyYAMLVersions]error
 	// capped is set once the file has more hooks than maxEntriesPerFile. The rest are still
 	// checked, because one of them can make pre-commit refuse the file. listedBefore counts the
 	// hooks listed before the sequence each version is reading on its own.
@@ -506,22 +515,19 @@ type readLocation struct {
 func (reader *configReader) all() int { return 1<<len(reader.builds) - 1 }
 
 // fail records that a version refuses the file. It returns a work limit at once, and a refusal
-// once every version has refused, with version 0's line when it has one.
+// once every version has refused, that of the first version.
 func (reader *configReader) fail(bit int, err error) error {
 	if limitOf(err) > 0 {
 		return err
 	}
 	reader.refused |= bit
-	if reader.errs[bit>>1] == nil {
-		reader.errs[bit>>1] = err
+	if version := firstOf(bit); reader.errs[version] == nil {
+		reader.errs[version] = err
 	}
 	if reader.refused != reader.all() {
 		return nil
 	}
-	if reader.errs[0] != nil {
-		return reader.errs[0]
-	}
-	return reader.errs[1]
+	return reader.errs[0]
 }
 
 // versions runs step for each version in mask that has not refused the file, with build set to
@@ -546,27 +552,44 @@ func (reader *configReader) versions(mask int, step func(version int) error) (in
 	return succeeded, nil
 }
 
-// both reports whether mask has two versions.
-func both(mask int) bool { return mask == 3 }
+// firstOf returns the first version in mask, which is not 0.
+func firstOf(mask int) int { return bits.TrailingZeros(uint(mask)) }
 
-// sameNode reports whether the versions in mask read the same node.
-func sameNode(mask int, nodes [2]*yaml.Node) bool {
-	return !both(mask) || resolve(nodes[0]) == resolve(nodes[1])
+// several reports whether mask has more than one version.
+func several(mask int) bool { return mask&(mask-1) != 0 }
+
+// sameNode reports whether the versions in mask, which is not 0, read the same node.
+func sameNode(mask int, nodes [pyYAMLVersions]*yaml.Node) bool {
+	first := resolve(nodes[firstOf(mask)])
+	for version, node := range nodes {
+		if mask&(1<<version) != 0 && resolve(node) != first {
+			return false
+		}
+	}
+	return true
 }
 
-// apart reads a sequence the two versions in mask disagree on, each version's on its own with
-// walk, and lists the hooks only when both list the same ones with the same counts. Otherwise
-// each hook of the longer sequence is counted as ambiguous, those past maxEntriesPerFile
-// included, none is listed, and the file is capped when either sequence reaches the cap. With one version in mask, walk lists
-// as usual.
+// sameListing reports whether two versions list the same hooks with the same counts, those past
+// maxEntriesPerFile included.
+func sameListing(first, second configResult) bool {
+	return slices.Equal(first.Entries, second.Entries) && first.Dropped == second.Dropped &&
+		first.DroppedValues == second.DroppedValues && first.seen == second.seen &&
+		first.digest == second.digest
+}
+
+// apart reads a sequence the versions in mask disagree on, each version's on its own with walk,
+// and lists the hooks only when every version lists the same ones with the same counts. Otherwise
+// each hook of the longest sequence is counted as ambiguous, those past maxEntriesPerFile
+// included, none is listed, and the file is capped when any sequence reaches the cap. With one
+// version in mask, walk lists as usual.
 func (reader *configReader) apart(mask int, walk func(version int) error) error {
-	if !both(mask) {
+	if !several(mask) {
 		_, err := reader.versions(mask, walk)
 		return err
 	}
 	saved, savedCapped := reader.result, reader.capped
-	var listings [2]configResult
-	var capped [2]bool
+	var listings [pyYAMLVersions]configResult
+	var capped [pyYAMLVersions]bool
 	succeeded, err := reader.versions(mask, func(version int) error {
 		reader.result, reader.capped, reader.listedBefore = configResult{}, false, len(saved.Entries)
 		walkErr := walk(version)
@@ -577,14 +600,19 @@ func (reader *configReader) apart(mask int, walk func(version int) error) error 
 	if err != nil || succeeded == 0 {
 		return err
 	}
-	// With one version left, the file is undecided whatever it lists, so its listing is kept.
-	kept := succeeded >> 1
-	first, second := listings[0], listings[1]
-	if both(succeeded) && (!slices.Equal(first.Entries, second.Entries) ||
-		first.Dropped != second.Dropped || first.DroppedValues != second.DroppedValues ||
-		capped[0] != capped[1] || first.seen != second.seen || first.digest != second.digest) {
-		reader.result.Ambiguous += max(first.seen, second.seen)
-		reader.capped = reader.capped || capped[0] || capped[1]
+	// Once a version has refused, the file is undecided whatever the others list.
+	kept := firstOf(succeeded)
+	same, longest, anyCapped := true, 0, false
+	for version, listing := range listings {
+		if succeeded&(1<<version) != 0 {
+			same = same && sameListing(listings[kept], listing) && capped[version] == capped[kept]
+			longest = max(longest, listing.seen)
+			anyCapped = anyCapped || capped[version]
+		}
+	}
+	if !same {
+		reader.result.Ambiguous += longest
+		reader.capped = reader.capped || anyCapped
 		return nil
 	}
 	reader.result.Entries = append(reader.result.Entries, listings[kept].Entries...)
@@ -713,7 +741,7 @@ func (reader *configReader) read(root *yaml.Node) error {
 		reader.builds = []*construction{reader.build}
 	}
 	root = resolve(root)
-	var repos [2]*yaml.Node
+	var repos [pyYAMLVersions]*yaml.Node
 	succeeded, err := reader.versions(reader.all(), func(version int) error {
 		if !reader.isMapping(root) {
 			return malformedAt(root)
@@ -740,7 +768,7 @@ func (reader *configReader) read(root *yaml.Node) error {
 		return nil
 	}
 	if sameNode(succeeded, repos) {
-		return walk(succeeded, resolve(repos[succeeded>>1]).Content)
+		return walk(succeeded, resolve(repos[firstOf(succeeded)]).Content)
 	}
 	return reader.apart(succeeded, func(version int) error {
 		return walk(1<<version, resolve(repos[version]).Content)
@@ -751,8 +779,8 @@ func (reader *configReader) read(root *yaml.Node) error {
 // lists its hooks. `rev` is required for a hook repository and refused for local and meta, and
 // `hooks` is required for every kind.
 func (reader *configReader) readRepo(repo *yaml.Node, mask int) error {
-	var locations, revs [2]string
-	var hooks [2]*yaml.Node
+	var locations, revs [pyYAMLVersions]string
+	var hooks [pyYAMLVersions]*yaml.Node
 	succeeded, err := reader.versions(mask, func(version int) error {
 		var err error
 		locations[version], revs[version], hooks[version], err = reader.repoValues(repo)
@@ -777,11 +805,11 @@ func (reader *configReader) readRepo(repo *yaml.Node, mask int) error {
 			return nil
 		})
 	}
-	for _, item := range resolve(hooks[succeeded>>1]).Content {
+	for _, item := range resolve(hooks[firstOf(succeeded)]).Content {
 		if err := reader.visit(); err != nil {
 			return err
 		}
-		var slots [2]hookSlot
+		var slots [pyYAMLVersions]hookSlot
 		listed, err := reader.versions(succeeded, func(version int) error {
 			hook, err := reader.readHook(resolve(item), locations[version])
 			hook.repo, hook.rev = locations[version], revs[version]
@@ -791,13 +819,16 @@ func (reader *configReader) readRepo(repo *yaml.Node, mask int) error {
 		if err != nil {
 			return err
 		}
-		switch listed {
-		case 0:
-		case 3:
-			reader.add(combine(slots[0], slots[1]))
-		default:
-			reader.add(slots[listed>>1])
+		if listed == 0 {
+			continue
 		}
+		slot := slots[firstOf(listed)]
+		for version := firstOf(listed) + 1; version < len(slots); version++ {
+			if listed&(1<<version) != 0 {
+				slot = combine(slot, slots[version])
+			}
+		}
+		reader.add(slot)
 	}
 	return nil
 }
@@ -894,7 +925,7 @@ type hookSlot struct {
 	entry                     hookEntry
 	listed                    bool
 	locationLeft, versionLeft bool
-	// ambiguous is set on a hook whose values the two versions disagree on.
+	// ambiguous is set on a hook whose values the versions disagree on.
 	ambiguous bool
 }
 
@@ -958,8 +989,9 @@ func (reader *configReader) slotOf(hook configHook) hookSlot {
 	return slot
 }
 
-// combine is the slot of a hook both versions read. Where they agree it is either one's. A hook
-// one version lists and the other does not, or whose id or revision they disagree on, is not
+// combine is the slot of a hook two versions read, either of which can be combined from others.
+// Where they agree it is either one's, and a disagreement found before stays one. A hook one
+// version lists and the other does not, or whose id or revision they disagree on, is not
 // listed. Otherwise each value they disagree on, a language version one leaves out included, is
 // left out, and a location either leaves out is counted.
 func combine(first, second hookSlot) hookSlot {
@@ -968,6 +1000,7 @@ func combine(first, second hookSlot) hookSlot {
 		return hookSlot{ambiguous: true}
 	}
 	combined := first
+	combined.ambiguous = first.ambiguous || second.ambiguous
 	combined.locationLeft = first.locationLeft || second.locationLeft
 	if first.entry.RepoKind != second.entry.RepoKind {
 		combined.entry.RepoKind, combined.ambiguous = "", true

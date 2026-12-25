@@ -2,6 +2,7 @@ package precommit_hooks
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -73,14 +74,12 @@ func TestParseConfigLists(t *testing.T) {
 	}
 }
 
-// TestParseConfigMergeOrder: where a value depends on which of several merged mappings wins, and
-// PyYAML 6.0.3 (the first of a merged sequence wins) and 6.0.4 (the last wins, except for keys
-// that are the same Python string object) disagree, the hook is not listed when its id, revision
-// or hooks list depends on it, the value is left out when it is a language, language version or
-// repository kind or host, and the file lists nothing when one version refuses it. Where both
-// agree the hook is listed as before. Each case's values in both versions are those of
-// pre-commit 4.7.0's load_config under PyYAML 6.0.4 with libyaml, and with 6.0.3's
-// flatten_mapping substituted.
+// TestParseConfigMergeOrder: where a value depends on how PyYAML 6.0.3, 6.0.4 or 6.0.5 applies
+// merge keys (flatten and flattenOnce), the hook is not listed when its id, revision or hooks list
+// depends on it, the value is left out when it is a language, language version or repository kind
+// or host, and the file lists nothing when one version refuses it and another does not. Where
+// every version agrees the hook is listed. Each case's values are those the three versions'
+// pure-Python loaders give.
 func TestParseConfigMergeOrder(t *testing.T) {
 	repo := "- repo: https://example.com/a\n  rev: v1\n  hooks:\n"
 	hook := func(id, language, languageVersion string) hookSpot {
@@ -88,7 +87,7 @@ func TestParseConfigMergeOrder(t *testing.T) {
 	}
 	for _, testCase := range []struct {
 		name, data string
-		// undecided is set when one version refuses the file, and refused when both do.
+		// undecided is set when only some versions refuse the file, and refused when all do.
 		undecided, refused bool
 		ambiguous          int
 		want               []hookSpot
@@ -140,7 +139,35 @@ func TestParseConfigMergeOrder(t *testing.T) {
 		{name: "two merge keys", data: "repos:\n" + repo + "  - {<<: {id: first}, <<: {id: second}}\n",
 			want: []hookSpot{hook("second", "", "")}},
 		{name: "one key node with two values", data: "x: &x {&k id: one}\ny: &y {*k : two}\n" +
-			"repos:\n" + repo + "  - <<: [*x, *y]\n", want: []hookSpot{hook("one", "", "")}},
+			"repos:\n" + repo + "  - <<: [*x, *y]\n", ambiguous: 1, want: []hookSpot{}},
+		// 6.0.5 follows only the last merge key of a mapping.
+		{name: "a key only the first merge key has", data: "repos:\n" + repo +
+			"  - {<<: {id: first, language: python}, <<: {id: second}}\n", ambiguous: 1,
+			want: []hookSpot{hook("second", "", "")}},
+		{name: "an id only the first merge key has", data: "repos:\n" + repo +
+			"  - {<<: {id: first}, <<: {language: python}}\n", undecided: true},
+		{name: "a first merge key that is not a mapping", data: "repos:\n" + repo +
+			"  - {<<: 1, <<: {id: a}}\n", undecided: true},
+		{name: "two merge keys and an own id", data: "repos:\n" + repo +
+			"  - {<<: {id: first}, id: own, <<: {id: second}}\n", want: []hookSpot{hook("own", "", "")}},
+		// The two mappings share the key node of the one both have, which 6.0.5 keeps at the
+		// place the later one gives it.
+		{name: "a base merged beside its override", data: "b: &b {id: a, language: python}\n" +
+			"n: &n {<<: *b, language: node}\nrepos:\n" + repo + "  - <<: [*b, *n]\n", ambiguous: 1,
+			want: []hookSpot{hook("a", "", "")}},
+		{name: "an override merged beside its base", data: "b: &b {id: a, language: python}\n" +
+			"n: &n {<<: *b, language: node}\nrepos:\n" + repo + "  - <<: [*n, *b]\n",
+			want: []hookSpot{hook("a", "node", "")}},
+		{name: "a mapping that merges itself", data: "a: &a {id: one, <<: {<<: *a, id: three}}\n" +
+			"repos:\n" + repo + "  - <<: *a\n", ambiguous: 1, want: []hookSpot{}},
+		{name: "base 60 at the limit", data: "x: 1" + strings.Repeat(":1", maxBase60Places-1) +
+			"\nrepos:\n" + repo + "  - id: a\n", want: []hookSpot{hook("a", "", "")}},
+		{name: "base 60 past the limit", data: "x: 1" + strings.Repeat(":1", maxBase60Places) +
+			"\nrepos:\n" + repo + "  - id: a\n", undecided: true},
+		{name: "quoted base 60 past the limit", data: "x: '1" + strings.Repeat(":1", maxBase60Places) +
+			"'\nrepos:\n" + repo + "  - id: a\n", want: []hookSpot{hook("a", "", "")}},
+		{name: "base 60 past the limit as an id", data: "repos:\n" + repo + "  - id: 1" +
+			strings.Repeat(":1", maxBase60Places) + "\n", refused: true},
 		{name: "one mapping twice", data: "d: &d {id: a, language: python}\nrepos:\n" + repo +
 			"  - <<: [*d, *d]\n", want: []hookSpot{hook("a", "python", "")}},
 		{name: "equal hooks lists", data: "repos:\n- repo: https://example.com/a\n  rev: v1\n" +
@@ -148,7 +175,8 @@ func TestParseConfigMergeOrder(t *testing.T) {
 		{name: "a key this table does not read", data: "repos:\n" + repo +
 			"  - id: a\n    <<: [{x: first}, {x: second}]\n", want: []hookSpot{hook("a", "", "")}},
 		// A key the table does not read is not compared: 6.0.3 gives types: [python] and
-		// not-a-real-tag, which pre-commit refuses, and 6.0.4 gives types: [text] and [file].
+		// not-a-real-tag, which pre-commit refuses, as 6.0.5 does, and 6.0.4 gives types: [text]
+		// and [file].
 		{name: "an unread key the versions differ on", data: "repos:\n" + repo +
 			"  - id: a\n    <<: [{types: [python]}, {types: [text]}]\n", want: []hookSpot{hook("a", "", "")}},
 		{name: "an unchecked key one version refuses", data: "repos:\n" + repo +
@@ -855,6 +883,44 @@ func TestSlashEscapesAreRead(t *testing.T) {
 		result.Entries[0].RepoHost != "example.com" || result.Entries[0].Rev != "refs/tags/v1" {
 		t.Errorf("result = %+v, want a at refs/tags/v1 from example.com", result)
 	}
+	// Only the escape in the double-quoted scalar loses its backslash. The one in the plain scalar
+	// is text, so its key is not the id.
+	result = parseConfig([]byte("repos:\n- repo: https://example.com/a\n  rev: \"a\\/b\"\n  hooks:\n" +
+		"  - {name: say \"x, id: 'a\\/b'}\n  - {name: say \"x, id: b}\n"))
+	if len(result.Entries) != 1 || result.Dropped != 1 || result.Entries[0].HookID != "b" ||
+		result.Entries[0].Rev != "a/b" {
+		t.Errorf("result = %+v, want b at a/b and one hook dropped", result)
+	}
+}
+
+// TestValidHookID: a `:` joins two parts of a word, and an id contains no URL, user information,
+// known credential format or value after a colon and a space.
+func TestValidHookID(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1", 18)
+	for id, want := range map[string]bool{
+		"check-yaml": true, "go fmt": true, "test:pre-commit:isort": true, "crate::lint": true,
+		"npm run lint:fix": true, "a:" + strings.Repeat("b", maxHookIDLen-2): true,
+		"a:" + strings.Repeat("b", maxHookIDLen-1):     false,
+		"123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw": false, "bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw": false,
+		"tg-12345678:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw": false, "a:1:b": true, "python:3:lint": true, "py3:lint": true,
+		":a": false, "a:": false, "a :b": false, "token: x": false, "a: b": false,
+		"https://user:pass@example.com/a": false, "https:user:pass@example.com": false,
+		"user:pass@example.com": false, "git@example.com:org/repo": false, "https://example.com": false,
+		"file:/etc": false, "a:b\n": false, "a:\tb": false, "a:%40b": false, "a:b=c": false,
+		"a:" + token: false, token + ":a": false, "a:sk-ant-" + strings.Repeat("a", 20): false,
+	} {
+		if got := validHookID(id); got != want {
+			t.Errorf("validHookID(%q) = %v, want %v", id, got, want)
+		}
+		data := "repos:\n- repo: https://example.com/a\n  rev: v1\n  hooks: [{id: " + strconv.Quote(id) + "}]\n"
+		if result := parseConfig([]byte(data)); (len(result.Entries) == 1) != want ||
+			(result.Dropped == 1) == want {
+			t.Errorf("id %q: result = %+v, want listed %v", id, result, want)
+		}
+		if got := publish(row{Entry: hookEntry{HookID: id}})["hook_id"]; (got == id) != want {
+			t.Errorf("hook_id %q was reported as %q, want reported %v", id, got, want)
+		}
+	}
 }
 
 // TestSecondByteOrderMark: a second byte order mark at the start is not dropped, so the file lists
@@ -890,8 +956,8 @@ func TestEmptyHookID(t *testing.T) {
 // TestDoubleQuotedEscapes: libyaml 0.2.5 refuses `\'` in a double-quoted scalar, which yaml.v3
 // reads as `'`, so such a file is refused wherever the scalar is, after any anchor, tag and
 // comments before its quote. A `\'` in a single-quoted or plain scalar, or after an escaped
-// backslash, is text. yaml.v3 refuses `\/`, which libyaml reads as `/`, so that file lists
-// nothing and is counted under UnreadableYAML.
+// backslash, is text. A surrogate escape, which libyaml refuses and the pure-Python loader reads,
+// leaves the file with nothing listed and is counted with its `\/` under UnreadableYAML.
 func TestDoubleQuotedEscapes(t *testing.T) {
 	local := "repos:\n- repo: local\n  hooks:\n  - id: a\n    name: a\n    language: system\n    entry: "
 	const listed, malformed, unreadable = "listed", "malformed", "unreadable"
@@ -947,30 +1013,26 @@ func TestUnreadableYAML(t *testing.T) {
 		data string
 		want want
 	}{
-		// The line could be a key longer than PyYAML's loaders read, and a quote inside a plain
-		// scalar makes the scan take the wrong text for a double-quoted one.
-		"escaped slash on a long line": {hook(`a`) + "    \"" + strings.Repeat("a", 1020) + "\\/\": 1\n", want{1, 6}},
-		"escaped slash after a quote":  {hook(`a`) + "    name: say \"x\n    files: \"\\/\"\n", want{1, 7}},
-		"surrogate escape":             {"extra: \"\\uD800\"\n" + local, want{1, 1}},
-		"long surrogate escape":        {"extra: \"\\U0000dfff\"\n" + local, want{1, 1}},
-		"surrogate pair":               {"extra: \"\\uD83D\\uDE00\"\n" + local, want{2, 1}},
-		"slash and surrogate":          {"extra: [\"\\/\", \"\\uDC00\"]\n" + local, want{2, 1}},
-		"NUL in a standard tag":        {hook("!!str%00suffix a"), want{1, 5}},
-		"NUL in a verbatim tag":        {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
-		"NUL in a mapping tag":         {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
-		"standard tag":                 {hook("!!str a"), want{1, 5}},
-		"verbatim tag":                 {hook("!<tag:yaml.org,2002:str> a"), want{1, 5}},
-		"non-specific then a scalar":   {"x: [! y]\n" + hook("a"), want{1, 1}},
-		"non-specific, a quoted key":   {hook("a") + "    ! 'name': a\n", want{1, 6}},
-		"comma after a tag":            {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
-		"tag after a quoted key":       {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
-		"tag after a NEL":              {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
-		"tag and a tab":                {hook("!!str\ta"), want{2, 5}},
-		"brace after a tag":            {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
-		"two tags and a tab":           {"x: [!, !\t]\n" + hook("a"), want{3, 1}},
-		"empty non-specific name":      {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
-		"empty non-specific key":       {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
-		"tagged id on the next line":   {"repos:\n- repo: https://example.com/a\n  rev: v1.0.0\n  hooks:\n  - id: !\n      check\n", want{1, 5}},
+		"surrogate escape":           {"extra: \"\\uD800\"\n" + local, want{1, 1}},
+		"long surrogate escape":      {"extra: \"\\U0000dfff\"\n" + local, want{1, 1}},
+		"surrogate pair":             {"extra: \"\\uD83D\\uDE00\"\n" + local, want{2, 1}},
+		"slash and surrogate":        {"extra: [\"\\/\", \"\\uDC00\"]\n" + local, want{2, 1}},
+		"NUL in a standard tag":      {hook("!!str%00suffix a"), want{1, 5}},
+		"NUL in a verbatim tag":      {hook("!<tag:yaml.org,2002:str%00x> a"), want{1, 5}},
+		"NUL in a mapping tag":       {"!!map%00x {repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a}]}]}\n", want{1, 1}},
+		"standard tag":               {hook("!!str a"), want{1, 5}},
+		"verbatim tag":               {hook("!<tag:yaml.org,2002:str> a"), want{1, 5}},
+		"non-specific then a scalar": {"x: [! y]\n" + hook("a"), want{1, 1}},
+		"non-specific, a quoted key": {hook("a") + "    ! 'name': a\n", want{1, 6}},
+		"comma after a tag":          {hook("a") + "    args: [!!str, ok]\n", want{1, 6}},
+		"tag after a quoted key":     {`{"repos": [{"repo": "https://example.com/a", "rev": "v1", "hooks": [{"id": "a", "x":!!str, "y": 1}]}]}` + "\n", want{1, 1}},
+		"tag after a NEL":            {"repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, x: \u0085!, y: 1}]}]\n", want{1, 2}},
+		"tag and a tab":              {hook("!!str\ta"), want{2, 5}},
+		"brace after a tag":          {"{repos: [{repo: https://example.com/a, rev: v1, hooks: [{id: a, name: !}]}]}\n", want{1, 1}},
+		"two tags and a tab":         {"x: [!, !\t]\n" + hook("a"), want{3, 1}},
+		"empty non-specific name":    {"repos:\n- repo: local\n  hooks:\n  - id: a\n    name: !\n    entry: e\n    language: system\n", want{1, 5}},
+		"empty non-specific key":     {"repos:\n- repo: local\n  ! : x\n  hooks: [{id: a, name: a, entry: a, language: system}]\n", want{1, 3}},
+		"tagged id on the next line": {"repos:\n- repo: https://example.com/a\n  rev: v1.0.0\n  hooks:\n  - id: !\n      check\n", want{1, 5}},
 		// Round 19: a `!` inside a quoted key hid the tags after it, and libyaml refused one
 		// flow sequence the pure-Python loader read.
 		"tag after a quoted verbatim tag text": {"repos:\n- repo: local\n  hooks:\n  - {id: h, entry: e, language: python, ' !<x':1,'name':! }\n", want{1, 4}},
@@ -1085,9 +1147,16 @@ func TestUnreadableYAML(t *testing.T) {
 		"gemini's comment of bangs":     {"# " + strings.Repeat("! ", 50) + "x\n" + local, listed},
 		"bang after a word in a block":  {strings.Replace(local, "entry: e", "entry: |\n      echo hi!", 1), listed},
 		// Both of PyYAML's loaders read `\/` in a double-quoted scalar as `/`.
-		"escaped slash":                       {hook(`a`) + "    files: \"^src\\/\"\n", listed},
-		"escaped slashes":                     {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), listed},
-		"escaped slash after a comment":       {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", listed},
+		"escaped slash":                     {hook(`a`) + "    files: \"^src\\/\"\n", listed},
+		"escaped slashes":                   {"x: [\"a\\/b\", \"c\\/d\"]\n" + hook("a"), listed},
+		"escaped slash after a comment":     {"# a\\/b\n" + hook("a") + "    files: \"^src\\/\"\n", listed},
+		"escaped slash after a quote":       {hook(`a`) + "    name: say \"x\n    files: \"\\/\"\n", listed},
+		"escaped slash after a flow quote":  {hook(`a`) + "    args: [a \"b, \"\\/\"]\n", listed},
+		"escaped slash in a long value":     {hook(`a`) + "    files: \"" + strings.Repeat("a", 2000) + "\\/\"\n", listed},
+		"escaped slash in a long flow line": {"x: {z: \"" + strings.Repeat("b", 900) + "\", \"\\/" + strings.Repeat("c", 200) + "\": 1}\n" + hook("a"), listed},
+		// The loaders read a key of at most 1,024 characters, the escape's two and the quotes
+		// included.
+		"escaped slash in the longest key":    {hook(`a`) + "    \"" + strings.Repeat("a", 1020) + "\\/\": 1\n", listed},
 		"escape after a quoted key's bracket": {strings.Replace(local, "language: python", "language: system\n    first: {\"d\":[1]}\n    second: \"b\\/c\"", 1), listed},
 		"JSON value with a query and escape":  {`{"repos":[{"repo":"local","hooks":[{"id":"h1","name":"n","entry":"https://example.com/?x=1\/2","language":"system"}]}]}` + "\n", listed},
 		"spaced quoted key before a bracket":  {strings.Replace(local, "language: python", "language: system\n    first: {\"d\" :[1]}\n    second: \"b\\/c\"", 1), listed},
@@ -1124,6 +1193,7 @@ func TestUnreadableYAML(t *testing.T) {
 		"comment after an anchored bracket":     {hooks("&h # c\n    [# !x\t\n    {id: a}]"), listed},
 		"comment after a quoted bracket":        {hooks("[{id: a, name: \"]\"},# !x\t\n    ]"), listed},
 		// Both of PyYAML's loaders refuse these, so they are refused whatever else they have.
+		"escaped slash in a longer key":   {hook(`a`) + "    \"" + strings.Repeat("a", 1021) + "\\/\": 1\n", malformed},
 		"another unknown escape":          {hook("a") + "    files: \"\\/\\q\"\n", malformed},
 		"slash and apostrophe escapes":    {hook("a") + "    files: \"\\/\"\n    name: \"don\\'t\"\n", malformed},
 		"tag comma and apostrophe escape": {hook("a") + "    name: \"don\\'t\"\n    args: [!!str, {x: 1}]\n", malformed},

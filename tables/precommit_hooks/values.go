@@ -107,7 +107,8 @@ var onWindows = runtime.GOOS == "windows"
 // validHookID reports whether a hook id can be reported. The length check runs first, so the
 // grammar and credential checks never scan an oversized value.
 func validHookID(id string) bool {
-	return len(id) <= maxHookIDLen && hookIDRe.MatchString(id) && valuecheck.CredentialFree(id)
+	return len(id) <= maxHookIDLen && hookIDRe.MatchString(id) && !numberThenColonRe.MatchString(id) &&
+		valuecheck.CredentialFree(id)
 }
 
 // validRev reports whether a revision can be reported. A `..` or `//` is refused as git refuses

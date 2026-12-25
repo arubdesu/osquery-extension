@@ -34,6 +34,7 @@ go_test(
         "bom_test.go",
         "bounds_test.go",
         "cache_test.go",
+        "fuzz_test.go",
         "norace_test.go",
         "owner_test.go",
         "parse_test.go",
@@ -44,6 +45,7 @@ go_test(
     data = glob(["testdata/**"]) + ["README.md"],
     embed = [":precommit_hooks"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",

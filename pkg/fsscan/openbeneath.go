@@ -437,20 +437,36 @@ func ReadLinkBeneath(base, relDir, name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return "", fmt.Errorf("%w: %q is not a single path component", ErrMalformedPath, name)
 	}
-	// The base itself, when the link sits directly in it, is opened the way ProbeProjectDir
-	// opens a home recorded as a project, because OpenBeneath needs at least one component.
-	var dir *os.File
-	var err error
-	if components, splitErr := splitSafeComponents(relDir); splitErr == nil && len(components) == 0 {
-		dir, err = openBaseDir(base)
-	} else {
-		dir, err = OpenBeneath(base, relDir)
-	}
+	dir, err := openDirBeneath(base, relDir)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = dir.Close() }()
 	return readLinkAt(dir, name)
+}
+
+// openDirBeneath opens the directory relDir beneath base, or base itself, as ProbeProjectDir opens a
+// home recorded as a project, because OpenBeneath needs at least one component.
+func openDirBeneath(base, relDir string) (*os.File, error) {
+	if components, err := splitSafeComponents(relDir); err == nil && len(components) == 0 {
+		return openBaseDir(base)
+	}
+	return OpenBeneath(base, relDir)
+}
+
+// EntryExistsBeneath reports whether the directory relDir, beneath base, has an entry called name,
+// for a file whose presence says something and that may not be readable. Every component of relDir
+// is opened with symlinks refused. The entry is not opened, and a symlink there is an entry.
+func EntryExistsBeneath(base, relDir, name string) (bool, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false, fmt.Errorf("%w: %q is not a single path component", ErrMalformedPath, name)
+	}
+	dir, err := openDirBeneath(base, relDir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	return entryExists(dir, name)
 }
 
 // LinkTargetBeneath resolves the symlink name inside relDir by one hop and returns the

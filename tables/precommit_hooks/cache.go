@@ -125,11 +125,10 @@ var anyVersion = map[string]bool{
 // store's directory. Under a project_path constraint that names a clone and not the store, the
 // link and listing cap findings have each named clone's directory instead, a link named as a clone
 // included. A store that is refused or cannot be listed gives its one finding at the store's
-// directory alone, which such a constraint drops, because scope does not give the names the
-// constraint has and the listing that would find them failed. The store is listed to learn the
+// directory, and at each clone's the constraint names. The store is listed to learn the
 // clones' names, which pre-commit chooses at random, and a clone a project_path constraint does
-// not name is not opened. The store, each
-// clone and each environment directory get the storage checks a project's directory gets before
+// not name is not opened. A named clone past the listing's cap is looked for by its name. The
+// store, each clone and each environment directory get the storage checks a project's directory gets before
 // anything in them is listed or read. It calls scope.Continue before each of those checks, and
 // again before the listing or read that follows, and once that returns false stops: the scan then
 // reports the stop. It stops reading once it has listed more rows than the table returns, the
@@ -146,9 +145,23 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 	}
 	home, owner := scope.Home, scope.Owner
 	store := filepath.Join(home, cacheRel)
+	// namedClones are the clones' names a project_path constraint has.
+	var namedClones []string
+	for _, path := range scope.Named {
+		if name := filepath.Base(path); filepath.Dir(path) == store && cloneNameRe.MatchString(name) {
+			namedClones = append(namedClones, name)
+		}
+	}
+	unreadable := func(class fsscan.ErrClass) []row {
+		finding := projectscan.Warning{Code: warnCacheUnreadable, Class: class}
+		rows := []row{{ProjectPath: store, Warning: finding}}
+		for _, name := range namedClones {
+			rows = append(rows, row{ProjectPath: filepath.Join(store, name), Warning: finding})
+		}
+		return rows
+	}
 	if class, skip := storedElsewhere(scope, cacheRel); skip {
-		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
-			Class: class}}}
+		return unreadable(class)
 	}
 	if !scope.Continue() {
 		return nil
@@ -156,8 +169,33 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 	names, linkNames, truncated, err := fsscan.ListSubdirNamesAndLinks(home, cacheRel,
 		maxCacheEntries)
 	if err != nil {
-		return []row{{ProjectPath: store, Warning: projectscan.Warning{Code: warnCacheUnreadable,
-			Class: fsscan.ClassifyError(err)}}}
+		return unreadable(fsscan.ClassifyError(err))
+	}
+	// halted is set when scope.Continue returned false.
+	halted := false
+	if truncated {
+		for _, name := range namedClones {
+			if slices.Contains(names, name) || slices.Contains(linkNames, name) {
+				continue
+			}
+			if !scope.Continue() {
+				halted = true
+				break // what the listing said is still reported, and no clone is read
+			}
+			cloneRel := filepath.Join(cacheRel, name)
+			if seams.UnderCloudStorage(cloneRel) {
+				names = append(names, name)
+				continue
+			}
+			probe := seams.ProbeProject(home, cloneRel)
+			switch class := fsscan.ClassifyError(probe); {
+			case class == fsscan.ClassAbsent, fsscan.IsNotDirectory(probe):
+			case class == fsscan.ClassRefusedPath:
+				linkNames = append(linkNames, name)
+			default:
+				names = append(names, name)
+			}
+		}
 	}
 	// Only a link named as a clone stands for one this scan does not read.
 	links := 0
@@ -200,6 +238,7 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 			continue
 		}
 		if !scope.Continue() {
+			halted = true
 			break
 		}
 		cloneRel := filepath.Join(cacheRel, name)
@@ -215,6 +254,7 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 			continue
 		}
 		if !scope.Continue() {
+			halted = true
 			break
 		}
 		cloned, stopped := cloneRows(scope, owner, cloneRel, room)
@@ -224,8 +264,21 @@ func cacheRowsWithin(scope projectscan.HomeScope, rowCap int) []row {
 			}
 		}
 		rows = append(rows, cloned...)
+		halted = halted || stopped
 		if stopped || room <= 0 {
 			break
+		}
+	}
+	if halted && !storeNamed {
+		// A named clone the stop came before still gets what the listing said.
+		for _, name := range namedClones {
+			path := filepath.Join(store, name)
+			if slices.ContainsFunc(rows, func(r row) bool { return r.ProjectPath == path }) {
+				continue
+			}
+			for _, warning := range storeWarnings {
+				rows = append(rows, row{ProjectPath: path, Warning: warning})
+			}
 		}
 	}
 	return rows
@@ -335,7 +388,11 @@ func cloneRows(scope projectscan.HomeScope, owner, cloneRel string, room int) (r
 		if !scope.Continue() {
 			return nil, true
 		}
-		missing := !isLocalRepo(home, cloneRel)
+		local, halted := isLocalRepo(home, cloneRel, scope.Continue)
+		if halted {
+			return nil, true
+		}
+		missing := !local
 		if !missing && hasGit {
 			if !scope.Continue() {
 				return nil, true
@@ -771,14 +828,34 @@ func modTime(home, rel string) (time.Time, bool) {
 }
 
 // isLocalRepo reports whether a clone directory with no .git has setup.py, which
-// _make_local_repo in pre_commit/store.py writes in the directory it makes for local hooks.
-func isLocalRepo(home, cloneRel string) bool {
-	file, err := fsscan.OpenBeneath(home, filepath.Join(cloneRel, localRepoMarker))
-	if err != nil {
-		return false
+// _make_local_repo in pre_commit/store.py writes in the directory it makes for local hooks. It does
+// not have to be readable. proceed and stopped are as in isThere.
+func isLocalRepo(home, cloneRel string, proceed func() bool) (local, stopped bool) {
+	there, _, stopped := isThere(home, cloneRel, localRepoMarker, proceed)
+	return there, stopped
+}
+
+// isThere reports whether a directory, relative to the home, has an entry called name that is not a
+// symbolic link, and known is false when that could not be decided. The entry is opened, and one
+// this process may not open is looked for in its directory, before which proceed is called. stopped
+// is set when proceed returned false.
+func isThere(home, dirRel, name string, proceed func() bool) (there, known, stopped bool) {
+	file, err := fsscan.OpenBeneath(home, filepath.Join(dirRel, name))
+	if err == nil {
+		_ = file.Close()
+		return true, true, false
 	}
-	_ = file.Close()
-	return true
+	switch fsscan.ClassifyError(err) {
+	case fsscan.ClassAbsent:
+		return false, true, false
+	case fsscan.ClassDenied, fsscan.ClassOther: // Other is a file another program has locked, on Windows
+		if !proceed() {
+			return false, false, true
+		}
+		there, err = fsscan.EntryExistsBeneath(home, dirRel, name)
+		return there, err == nil, false
+	}
+	return false, false, false
 }
 
 // hasLocalRemote reports whether a clone's .git/config has the remote pre-commit 2.x gave the
@@ -930,17 +1007,16 @@ func hasSubdirectory(home, dirRel string) bool {
 // reads .install_state_v1, which pre-commit 2.x and earlier wrote alone, with json.load, and
 // takes it only when it is {"additional_dependencies": [...]}, the hook's own list, which the
 // cache does not record. JSON of another form is never installed. A marker this scan refuses to
-// open, such as a symbolic link, or cannot read, and a v1 marker that is not UTF-8 or not JSON, on
-// which pre-commit's read raises, are ones it cannot decide. A v1 marker that is installed decides
-// the environment whatever .install_state_v2 is, as either one is enough. proceed is called
+// open, such as a symbolic link, and a v1 marker it cannot read or that is not UTF-8 or not JSON, on
+// which pre-commit's read raises, are ones it cannot decide. A v2 marker nobody may read is there. A
+// v1 marker that is installed decides the environment whatever .install_state_v2 is, as either one
+// is enough. proceed is called before .install_state_v2 is looked for in its directory (isThere) and
 // before .install_state_v1 is read, and stopped is set when it returned false.
 func installed(home, owner, envRel string, proceed func() bool) (isInstalled, known, stopped bool) {
-	file, err := fsscan.OpenBeneath(home, filepath.Join(envRel, installStateV2File))
-	if err == nil {
-		_ = file.Close()
-		return true, true, false
+	there, known, halted := isThere(home, envRel, installStateV2File, proceed)
+	if there || halted {
+		return there, known, halted
 	}
-	known = fsscan.ClassifyError(err) == fsscan.ClassAbsent
 	if !proceed() {
 		return false, false, true
 	}

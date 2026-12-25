@@ -2,9 +2,11 @@ package precommit_hooks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1603,6 +1605,165 @@ func TestAnUninitializedCloneIsNotLocal(t *testing.T) {
 	} {
 		if got := byPath[path]; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("%s: rows = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+}
+
+// rowsAt runs the table for one named path and returns its cache rows and warnings there.
+func rowsAt(t *testing.T, home, path string) []string {
+	t.Helper()
+	var got []string
+	for _, r := range run(t, roster(map[string]string{"alice": home}), onPath(path)) {
+		if r["project_path"] == path {
+			got = append(got, r["repo_kind"]+" "+r["language"]+" "+r["scan_complete"]+" "+r["warning"])
+		}
+	}
+	return got
+}
+
+// TestANamedCloneInACacheThatIsNotListed: a query that names a clone in a cache directory that is a
+// symbolic link, cannot be listed or is stored elsewhere gets the cache directory's finding at the
+// clone's path, not the sentence about a missing configuration.
+func TestANamedCloneInACacheThatIsNotListed(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	clone := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	check := func(reason string) {
+		t.Helper()
+		want := "  0 " + warnSentences[warnCacheUnreadable] + " [reason=" + reason + "]"
+		if got := rowsAt(t, home, clone); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: rows = %q, want one %q", reason, got, want)
+		}
+	}
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	seams.ProbeProject = func(base, rel string) error {
+		if strings.HasPrefix(rel, cacheRel) {
+			return fsscan.ErrNetworkFilesystem
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	check("network_filesystem")
+	seams = saved
+	if runtime.GOOS == "windows" {
+		return
+	}
+	store := filepath.Dir(clone)
+	if os.Getuid() != 0 {
+		t.Cleanup(func() { _ = os.Chmod(store, 0o700) })
+		if err := os.Chmod(store, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		check("denied")
+		if err := os.Chmod(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(store, filepath.Join(home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "moved"), store); err != nil {
+		t.Fatal(err)
+	}
+	check("refused_path")
+}
+
+// TestANamedClonePastTheListingCap: a clone the listing of the cache directory did not reach is
+// opened by its name when a query names it, and a link there gets the findings about links and the
+// cap. A name that is not there has no row of the cache.
+func TestANamedClonePastTheListingCap(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	store := filepath.Join(home, cacheRel)
+	all := map[string]bool{}
+	for index := range maxCacheEntries + 2 {
+		name := fmt.Sprintf("repo%08d", index)
+		all[name] = true
+		if err := os.MkdirAll(filepath.Join(store, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, _, truncated, err := fsscan.ListSubdirNamesAndLinks(home, cacheRel, maxCacheEntries)
+	if err != nil || !truncated {
+		t.Fatalf("truncated %v, error %v, want a cut listing", truncated, err)
+	}
+	for _, name := range listed {
+		delete(all, name)
+	}
+	if len(all) != 2 {
+		t.Fatalf("%d clones past the cap, want 2", len(all))
+	}
+	capped := "  0 " + warnSentences[warnCacheTruncated] + " [limit=" + strconv.Itoa(maxCacheEntries) + "]"
+	for name := range all {
+		clone := writeClone(t, home, name, shallowFetchHead, commitA+"\n", "py_env-python3")
+		got := rowsAt(t, home, clone)
+		sort.Strings(got)
+		if strings.Join(got, "|") != capped+"|remote python 1 " {
+			t.Errorf("past the cap: rows = %q, want the clone's row and the cap's", got)
+		}
+	}
+	// A stop before the clone is looked for, and one before it is read, both keep the cap's finding.
+	for name := range all {
+		clone := filepath.Join(store, name)
+		for allowed := 2; allowed <= 3; allowed++ {
+			calls := 0
+			rows := cacheRows(projectscan.HomeScope{Home: home, Storage: fsscan.ClassNone, Named: []string{clone},
+				Wanted:   func(path string) bool { return path == clone },
+				Continue: func() bool { calls++; return calls <= allowed }})
+			if !slices.ContainsFunc(rows, func(r row) bool {
+				return r.ProjectPath == clone && r.Warning.Code == warnCacheTruncated
+			}) {
+				t.Errorf("stopped after %d reads: rows = %+v, want the cap's finding at %s", allowed, rows, clone)
+			}
+		}
+	}
+	if runtime.GOOS != "windows" {
+		for name := range all {
+			link := filepath.Join(store, name)
+			if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			got := rowsAt(t, home, link)
+			if len(got) != 2 || !strings.HasPrefix(got[0], "  0 "+warnSentences[warnCacheLinks]) || got[1] != capped {
+				t.Errorf("a link past the cap: rows = %q, want the links' finding and the cap's", got)
+			}
+		}
+	}
+	absent := rowsAt(t, home, filepath.Join(store, "repozzzzzzzz"))
+	if want := "  0 " + warnSentences[projectscan.WarnNamedPathNoRows]; len(absent) != 1 || absent[0] != want {
+		t.Errorf("absent: rows = %q, want one %q", absent, want)
+	}
+}
+
+// TestFilesNobodyMayReadAreThere: pre-commit asks only whether .install_state_v2 exists, and the
+// scan whether setup.py does, so neither has to be readable.
+func TestFilesNobodyMayReadAreThere(t *testing.T) {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("root reads every file, and Windows has no mode bits")
+	}
+	home := filepath.Join(t.TempDir(), "alice")
+	installedClone := writeClone(t, home, "repoaaaaaaaa", shallowFetchHead, commitA+"\n", "py_env-python3")
+	local := writeClone(t, home, "repobbbbbbbb", "", "", "node_env-system")
+	// An environment that cannot be searched does not say whether the file is there.
+	closed := writeClone(t, home, "repocccccccc", shallowFetchHead, commitA+"\n", "py_env-python3")
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(closed, "py_env-python3"), 0o700) })
+	for path, mode := range map[string]os.FileMode{
+		filepath.Join(installedClone, "py_env-python3", installStateV2File): 0,
+		filepath.Join(local, localRepoMarker):                               0,
+		filepath.Join(closed, "py_env-python3"):                             0o400,
+	} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rowsAt(t, home, closed); len(got) != 2 || got[0] != "remote  0 " ||
+		got[1] != "  0 "+warnSentences[warnCloneIncomplete] {
+		t.Errorf("an environment nobody may search: rows = %q, want the clone incomplete", got)
+	}
+	for clone, want := range map[string]string{installedClone: "remote python 1 ", local: "local node 1 "} {
+		if got := rowsAt(t, home, clone); len(got) != 1 || got[0] != want {
+			t.Errorf("%s: rows = %q, want one %q", filepath.Base(clone), got, want)
 		}
 	}
 }
