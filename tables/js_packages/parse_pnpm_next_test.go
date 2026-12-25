@@ -279,6 +279,33 @@ func TestPnpmNextFormat(t *testing.T) {
 	}
 }
 
+// TestPnpmNextPatchOfAPrefixedVersion: a patch for an exact version is for a package from a named
+// registry and for a tool, whose keys have a name or a scheme before the version, so `patched` is
+// NULL for them as in the 9.0 file with their patch hash.
+func TestPnpmNextPatchOfAPrefixedVersion(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	for name, testCase := range map[string]struct{ key, selector, want string }{
+		"a named registry":     {"foo@work:1.0.0", "foo@1.0.0", ""},
+		"a crate":              {"foo@crate:1.0.0", "foo@1.0.0", ""},
+		"a runtime":            {"foo@tool:1.0.0", "foo@1.0.0", ""},
+		"no prefix":            {"foo@1.0.0", "foo@1.0.0", ""},
+		"another version":      {"foo@work:1.0.1", "foo@1.0.0", "0"},
+		"a scoped name":        {"@s/foo@work:1.0.0", "@s/foo@1.0.0", ""},
+		"another package name": {"foo@work:1.0.0", "bar@1.0.0", "0"},
+	} {
+		result := parsePnpm([]byte(nextLock("\t\"settings\": {\"patchedDependencies\": {\"" + testCase.selector + "\": \"" + hash +
+			"\"}},\n\t\"packages\": {\n" + nextPackage(testCase.key) + "\t},\n")))
+		clean(t, result)
+		if len(result.Entries) != 1 {
+			t.Errorf("%s: %d entries, want 1", name, len(result.Entries))
+			continue
+		}
+		if got := publish(row{Entry: result.Entries[0]})["patched"]; got != testCase.want {
+			t.Errorf("%s: patched = %q, want %q", name, got, testCase.want)
+		}
+	}
+}
+
 // nextPackage is a registry package's entry in pnpm's next format.
 func nextPackage(key string) string {
 	return "\t\t\"" + key + "\": {\"integrity\": \"" + integrityA + "\"},\n"

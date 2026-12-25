@@ -917,17 +917,23 @@ var pnpmNextVariants = [...]string{"    resolution:", "      type: variations", 
 
 // writeSnapshot writes the snapshot of a package, with the hash of the patch pnpm restores for its
 // name and version, an exact version's before a range's and that before one for every version
-// (get_patch_info in crates/patching-config). Which versions a range takes is not decided here, so
+// (get_patch_info in crates/patching-config). The version is the recorded one, or the key's without
+// the name of a registry or the scheme of a tool before it (name_version_from_package_key in
+// crates/lockfile/src/patched_dep_paths.rs). Which versions a range takes is not decided here, so
 // a package with one for a range and none for its version has two snapshots, one patched and one
 // not, which leaves its patch unknown, as does a hash that is not one pnpm writes.
 func (next *pnpmNext) writeSnapshot(entry pnpmNextEntry) bool {
 	next.entries++
-	exact := next.hash(entry.name, pnpmNextAt, entry.scheme, entry.rest)
+	_, version, _ := pnpmNextSplit(entry.rest)
 	if entry.recorded != nil {
-		exact = next.hash(entry.name, pnpmNextAt, unquoted(entry.recorded))
-	} else if entry.scheme == nil {
-		exact = next.hash(entry.rest)
+		version = unquoted(entry.recorded)
+	} else if entry.scheme != nil {
+		version = entry.rest
+	} else if scheme, rest, found := bytes.Cut(version, []byte(":")); found && versionRe.Match(rest) &&
+		pnpmRegistryNameRe.Match(scheme) && !pnpmSourceProtocols[string(scheme)] {
+		version = rest
 	}
+	exact := next.hash(entry.name, pnpmNextAt, version)
 	patches := next.patches[next.hash(entry.name)]
 	span, found := next.exact[exact]
 	unknown := false
