@@ -85,7 +85,7 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// 1 when the file marks the package as running an install script (npm version 2 to 4
 		// and Bun's hasInstallScript, pnpm's requiresBuild before lockfile version 9.0), 0 when the
 		// format records that mark and the package lacks it, and NULL when the format does not
-		// record it (npm version 1, pnpm 9.0, Yarn, Plug'n'Play): an INTEGER column osquery has no
+		// record it (npm version 1, pnpm 9.0 and 13.0, Yarn, Plug'n'Play): an INTEGER column osquery has no
 		// value for is NULL, never an empty string. A Bun package is 1 or NULL, because Bun 1.1.39
 		// through 1.4.3 never write hasInstallScript.
 		table.IntegerColumn("has_install_script", table.OptimizedColumn()),

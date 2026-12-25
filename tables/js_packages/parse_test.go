@@ -6502,12 +6502,12 @@ func TestPnpmUnsupportedVersionIsNotJudgedByAReadLayout(t *testing.T) {
 	}
 }
 
-// TestPnpmJSONDocumentIsAnUnsupportedVersion: pnpm 12's 13.0 document is JSON (next_format.rs at
-// v12.30.1), alone or after the YAML setup document, so it is an unsupported version and not a form
-// pnpm never writes. A document that declares a version this table reads, or that does not start
+// TestPnpmJSONDocumentIsAnUnsupportedVersion: pnpm's 13.0 document is JSON (next_format.rs at
+// v12.30.1), alone or after the YAML setup document, so such a document of a version this table does
+// not read is an unsupported version and not a form pnpm never writes. A document that declares a version this table reads, or that does not start
 // with the two lines pnpm writes, stays unmodeled.
 func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
-	document := "{\n\t\"lockfileVersion\": \"13.0\",\n\n\t\"settings\": {\n\t\t\"autoInstallPeers\": true,\n\t},\n\n" +
+	document := "{\n\t\"lockfileVersion\": \"14.0\",\n\n\t\"settings\": {\n\t\t\"autoInstallPeers\": true,\n\t},\n\n" +
 		"\t\"projects\": {\n\t\t\".\": {},\n\t},\n}\n"
 	setup := "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages: {}\n\nsnapshots: {}\n\n---\n"
 	for name, lock := range map[string]string{
@@ -6520,8 +6520,8 @@ func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
 		}
 	}
 	for name, lock := range map[string]string{
-		"a version that is read": strings.Replace(document, "13.0", "9.0", 1),
-		"on one line":            "{\"lockfileVersion\": \"13.0\"}\n",
+		"a version that is read": strings.Replace(document, "14.0", "9.0", 1),
+		"on one line":            "{\"lockfileVersion\": \"14.0\"}\n",
 		"after a key":            "lockfileVersion: '9.0'\n" + document,
 	} {
 		if result := parsePnpm([]byte(lock)); !unmodeled(result) || len(result.Entries) != 0 {

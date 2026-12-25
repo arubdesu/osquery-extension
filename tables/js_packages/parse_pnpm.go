@@ -296,7 +296,8 @@ type pnpmDeclarations struct {
 // pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, 7.0 from pnpm 9's prereleases from
 // 9.0.0-alpha.5 to 9.0.0-beta.3, and 9.0 from pnpm 9 and later (LOCKFILE_VERSION in
 // packages/constants at each release tag, and LockfileFormat in crates/lockfile at v12.28.0), and
-// pnpmInlineVersion. pnpmNextVersion is read in lock.yaml only, and any other value is not read.
+// pnpmInlineVersion. pnpmNextVersion is read in lock.yaml, and in pnpm-lock.yaml by parsePnpmNext,
+// and any other value is not read.
 var supportedPnpmVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true,
 	"5.4": true, "6.0": true, "6.1": true, "7.0": true, "9.0": true, pnpmInlineVersion: true}
 
@@ -351,6 +352,11 @@ func pnpmReadMajor(version string) bool {
 
 // parsePnpm reads the packages of a pnpm-lock.yaml.
 func parsePnpm(data []byte) parseResult {
+	// pnpm removes a byte order mark before it reads the file.
+	data = devclients.StripBOM(data)
+	if start := pnpmNextStart(data); start >= 0 {
+		return parsePnpmNext(data, start)
+	}
 	return parsePnpmLayout(data, false)
 }
 

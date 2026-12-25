@@ -6,7 +6,8 @@ import (
 	"unicode/utf8"
 )
 
-// formScan walks a JSON lockfile or a bun.lock that has been read as valid JSON, and finds the
+// formScan walks a JSON lockfile, a bun.lock or the JSON document of a pnpm-lock.yaml that has been
+// read as valid JSON, and finds the
 // first place where it differs from what the package manager's writer emits, so a parser reads
 // only those forms. Each reader consumes one value at index and reports false at the first
 // difference, whose offset at keeps. White space between tokens is not checked, and nor is the order
@@ -19,6 +20,9 @@ type formScan struct {
 	// bun reads a bun.lock: a comma may close an object or an array, as Bun's writer puts one after
 	// the last member of a multi-line one, and an escape is one Bun's writer emits.
 	bun bool
+	// pnpm reads the JSON document of a pnpm-lock.yaml: a comma may close an object or an array, as
+	// in a bun.lock, and an escape is one pnpm's writer emits.
+	pnpm bool
 	// keys has the hash of each key read in an open object with the object's serial, and inserted
 	// lists them in order, so an object's keys are deleted when it closes.
 	seed     maphash.Seed
@@ -45,7 +49,7 @@ func (scan *formScan) fail(offset int) bool {
 }
 
 // peek skips white space and returns the byte at index, or 0 at the end and at a comment, which
-// neither writer emits and which it records as a difference.
+// no writer emits and which it records as a difference.
 func (scan *formScan) peek() byte {
 	for ; scan.index < len(scan.data); scan.index++ {
 		switch char := scan.data[scan.index]; char {
@@ -63,7 +67,7 @@ func (scan *formScan) peek() byte {
 // next reads what follows the opening bracket or a member of a container: it reports more for
 // another member, after the comma before it, and false at the closing bracket, which it consumes.
 // The document is valid, so a member is followed by a comma or the closing bracket, and in a
-// bun.lock a comma may come before the closing bracket.
+// bun.lock or a pnpm-lock.yaml a comma may come before the closing bracket.
 func (scan *formScan) next(first bool, closing byte) (more, ok bool) {
 	char := scan.peek()
 	switch {
@@ -76,7 +80,7 @@ func (scan *formScan) next(first bool, closing byte) (more, ok bool) {
 		return true, true
 	}
 	scan.index++
-	if scan.bun && scan.peek() == closing {
+	if (scan.bun || scan.pnpm) && scan.peek() == closing {
 		scan.index++
 		return false, true
 	}
@@ -299,10 +303,17 @@ func (scan *formScan) text() ([]byte, bool) {
 // its character. Bun's writers escape the same control characters, with the digits in upper case
 // from 1.4.1 and in lower case at 1.4.0, and also U+2028, U+2029 and U+FEFF from 1.1.43, apart from
 // some values at 1.4.0 (write_pre_quoted_string in bun_core/string/mod.rs at bun-v1.4.5). Neither
-// escapes `/` or any other character.
+// escapes `/` or any other character. pnpm's writer escapes the same control characters as
+// JSON.stringify, `\b` and `\f` as `\u` and four digits, and no surrogate, which its strings never
+// have (push_string in yaml_emit/flow.rs at v13.0.0-alpha.0).
 func (scan *formScan) escape(index int) int {
 	switch scan.data[index+1] {
-	case '"', '\\', 'b', 'f', 'n', 'r', 't':
+	case 'b', 'f':
+		if scan.pnpm {
+			return 0
+		}
+		return 2
+	case '"', '\\', 'n', 'r', 't':
 		return 2
 	case 'u':
 	default:
@@ -310,7 +321,7 @@ func (scan *formScan) escape(index int) int {
 	}
 	unit := escapedUnit(scan.data, index)
 	switch {
-	case unit < 0, unit == '\b', unit == '\f', unit == '\n', unit == '\r', unit == '\t':
+	case unit < 0, unit == '\n', unit == '\r', unit == '\t', (unit == '\b' || unit == '\f') && !scan.pnpm:
 		return 0
 	case unit < 0x20 && scan.bun:
 		return 6
@@ -321,7 +332,7 @@ func (scan *formScan) escape(index int) int {
 		return 6
 	case scan.bun && (unit == 0x2028 || unit == 0x2029 || unit == 0xFEFF):
 		return 6
-	case !scan.bun && unit >= 0xD800 && unit <= 0xDFFF:
+	case !scan.bun && !scan.pnpm && unit >= 0xD800 && unit <= 0xDFFF:
 		next := escapedUnit(scan.data, index+6)
 		paired := unit <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF
 		if paired || bytes.ContainsAny(scan.data[index+2:index+6], "ABCDEF") {

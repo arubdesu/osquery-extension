@@ -213,6 +213,16 @@ var realLockfiles = []realFixture{
 		{"esbuild-sass-plugin", "3.2.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
 		{"@bufbuild/protobuf", "1.8.0", relationshipIndirect, "", kindRemote, "", ""},
 	}},
+	// Pnpm's next format: 8 `packages` keys of the JSON document and 18 of the YAML setup document
+	// before it. The workspace member that patches scheduler 0.23.2 leaves it NULL, as in 9.0.
+	{dir: "pnpm-13.0/isolate-package", source: pnpmLockFile, entries: 26, spots: []realSpot{
+		{"react", "18.3.1", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
+		{"react-dom", "19.2.0", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
+		{"scheduler", "0.27.0", relationshipIndirect, "", kindRemote, "", ""},
+		{"pnpm", "12.23.0", relationshipDirectRoot, dependencyTypePackageManager, kindRemote, "", ""},
+	}, unknown: 1, unknownSpots: []realSpot{
+		{"scheduler", "0.23.2", relationshipIndirect, "", kindRemote, "", ""},
+	}},
 	// 72 `packages` keys. Five are codeload.github.com tarballs keyed by URL, each recording a
 	// semantic version, and two of them are both mw-rando 1.0.0 from different commits.
 	// One record, the Node.js runtime `devEngines.runtime` pins, with 11 platform variants.
