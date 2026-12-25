@@ -1,7 +1,6 @@
 package js_packages
 
 import (
-	"math"
 	"slices"
 	"strings"
 )
@@ -143,11 +142,17 @@ func (check *bunPeerCheck) versions(name string) []bunVersion {
 	for text := range check.copies[name] {
 		version, read := parseBunVersion(text)
 		if !read {
-			version = bunVersion{numbers: bunNumbers{math.MaxUint64, math.MaxUint64, math.MaxUint64}, unread: true}
+			version = bunVersion{unread: true}
 		}
 		sorted = append(sorted, version)
 	}
 	slices.SortFunc(sorted, func(left, right bunVersion) int {
+		if left.unread != right.unread {
+			if left.unread {
+				return -1
+			}
+			return 1
+		}
 		if order := right.numbers.compare(left.numbers); order != 0 || left.pre == right.pre {
 			return order
 		}

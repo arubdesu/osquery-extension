@@ -15681,6 +15681,26 @@ func TestBunPeerWorkIsBounded(t *testing.T) {
 	}
 }
 
+// TestBunPeerBesideAnUnreadVersion: a peer of a name with a version whose number is past 64 bits is
+// undecided whatever order the versions come in, also beside the highest version Bun reads.
+func TestBunPeerBesideAnUnreadVersion(t *testing.T) {
+	const highest = "18446744073709551615.18446744073709551615.18446744073709551615"
+	peer := bunPeer{name: "x", key: "x", rangeText: "*"}
+	// The versions come from a map, whose order differs from one read to the next.
+	for range 200 {
+		check := bunPeerCheck{copies: bunPeerCopies([]bunPeer{peer}), work: 100, sorted: map[string][]bunVersion{},
+			packages: map[string][]byte{"x": []byte(`["x@` + highest + `"]`)}, checked: map[bunPeer]bool{}}
+		check.copies.add("x", highest)
+		check.copies.add("x", "18446744073709551616.0.0")
+		if sorted := check.versions("x"); !sorted[0].unread || sorted[1].unread {
+			t.Fatalf("versions = %+v, want the unread one first", sorted)
+		}
+		if check.bound(peer) {
+			t.Fatal("bound, want undecided")
+		}
+	}
+}
+
 // TestBunManyPeersOfOneLongEntryCompareItOnce: each distinct required peer is checked once, so 1,000
 // or 20,000 members that each declare a peer whose key has a 7 MiB entry cost one check of it, and a
 // file of 20,000 is read.
