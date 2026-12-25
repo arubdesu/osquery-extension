@@ -15533,6 +15533,10 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 		"a range not read": lock(`"peerDependencies": {"is-number": "6.0.0 - 7.0.0"}`, "", both),
 		"a pre-release of the range's numbers": lock(`"peerDependencies": {"is-number": ">=8.0.0-rc.1"}`, "",
 			both+`, "y/is-number": ["is-number@8.0.0-rc.2", "", {}, ""]`),
+		"a higher version in range past the safe integers": lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.9007199254740992.0", "", {}, ""]`),
+		"a version past 64 bits": lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.18446744073709551616.0", "", {}, ""]`),
 		"a member any version of which is taken": lock(`"peerDependencies": {"is-number": "*"}`,
 			`, "packages/n": {"name": "is-number"}`, `"app/is-number": `+seven+`, `+six),
 	} {

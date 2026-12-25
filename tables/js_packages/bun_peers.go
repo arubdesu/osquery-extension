@@ -1,6 +1,7 @@
 package js_packages
 
 import (
+	"math"
 	"slices"
 	"strings"
 )
@@ -119,7 +120,7 @@ func (check *bunPeerCheck) decide(peer bunPeer) bool {
 		}
 		satisfied, known := parsed.satisfiedBy(version)
 		switch {
-		case !known:
+		case !known || version.unread:
 			return false
 		case !satisfied:
 			continue
@@ -133,18 +134,16 @@ func (check *bunPeerCheck) decide(peer bunPeer) bool {
 }
 
 // versions returns the versions of the registry entries of a name, highest first, one with a
-// pre-release after the version of the same numbers.
+// pre-release after the version of the same numbers, and one that is not read first of all.
 func (check *bunPeerCheck) versions(name string) []bunVersion {
 	if sorted, done := check.sorted[name]; done {
 		return sorted
 	}
 	var sorted []bunVersion
 	for text := range check.copies[name] {
-		// A version past JavaScript's largest safe integer is listed by its text alone, so it
-		// stands for the highest version here, which leaves a peer that reaches it undecided.
 		version, read := parseBunVersion(text)
 		if !read {
-			version = bunVersion{numbers: bunNumbers{maxSafeInteger, 0, 0}}
+			version = bunVersion{numbers: bunNumbers{math.MaxUint64, math.MaxUint64, math.MaxUint64}, unread: true}
 		}
 		sorted = append(sorted, version)
 	}

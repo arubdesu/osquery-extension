@@ -42,13 +42,15 @@ type bunRange struct {
 	bounds  int
 }
 
-// bunVersion is a semantic version's numbers and whether it has a pre-release.
+// bunVersion is a semantic version's numbers and whether it has a pre-release. unread marks one
+// with a number past 64 bits, which no range is compared with.
 type bunVersion struct {
-	numbers bunNumbers
-	pre     bool
+	numbers     bunNumbers
+	pre, unread bool
 }
 
-// parseBunVersion reads a version versionRe matches whose numbers are safe integers.
+// parseBunVersion reads a version versionRe matches whose numbers are 64-bit integers, as Bun's are
+// (VersionType in Version.rs at bun-v1.4.5).
 func parseBunVersion(version string) (parsed bunVersion, ok bool) {
 	match := versionRe.FindStringSubmatch(version)
 	if match == nil {
@@ -58,7 +60,7 @@ func parseBunVersion(version string) (parsed bunVersion, ok bool) {
 	parsed.pre = strings.Contains(core, "-")
 	for part, text := range match[1:4] {
 		number, err := strconv.ParseUint(text, 10, 64)
-		if err != nil || number > maxSafeInteger {
+		if err != nil {
 			return parsed, false
 		}
 		parsed.numbers[part] = number
