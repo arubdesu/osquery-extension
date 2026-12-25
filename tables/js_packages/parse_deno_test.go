@@ -206,6 +206,7 @@ func TestDenoLockFormsNotRead(t *testing.T) {
 		"a lone surrogate":        {`{"version": "5", "remote": {"\ud800": "00"}}`, parseResult{Malformed: true}},
 		"128 levels":              {deep(128), parseResult{Malformed: true}},
 		"conflict markers":        {"{\n<<<<<<< HEAD\n\"version\": \"5\"}", parseResult{FormUnmodeled: true, ErrorLine: 2}},
+		"an escaped version key":  {`{"\u0076ersion": "6"}`, parseResult{FormUnmodeled: true}},
 		"an unknown section":      {"{\"version\": \"5\",\n\"extra\": {}}", parseResult{FormUnmodeled: true, ErrorLine: 2}},
 		"an unknown field":        {npm(`"a@1.0.0": {"hasBin": true}`), parseResult{FormUnmodeled: true, ErrorLine: 3}},
 		"a repeated key":          {npm("\"a@1.0.0\": " + plain + ",\n\"a@1.0.0\": " + plain), parseResult{FormUnmodeled: true, ErrorLine: 4}},

@@ -116,17 +116,23 @@ func parseDeno(data []byte) parseResult {
 		return result
 	}
 	var version []byte
-	allText := true
+	allText, escaped := true, false
 	if !jsonRawMembers(data, func(key, value []byte) bool {
 		allText = allText && value[0] == '"'
 		if string(key) == `"version"` {
 			version = value
+		} else if bytes.IndexByte(key, '\\') >= 0 {
+			// Deno decodes the key, and no writer escapes a letter.
+			decoded, _ := jsonKey(key)
+			escaped = escaped || decoded == "version"
 		}
 		return true
 	}) {
 		return parseResult{Malformed: true}
 	}
 	switch {
+	case escaped:
+		return parseResult{FormUnmodeled: true}
 	case version == nil || version[0] != '"':
 		return parseResult{Malformed: !allText}
 	case bytes.IndexByte(version, '\\') >= 0:
