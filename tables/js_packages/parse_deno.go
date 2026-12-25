@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Deno writes deno.lock as JSON, printed by serde_json, and names its format version in `version`,
@@ -68,11 +70,6 @@ var (
 	// `<version>_meta.json` and not of a tarball (set_pkg_manifest_checksum in
 	// libs/resolver/lockfile.rs at v2.9.10).
 	denoSha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	// denoLinkRe is the key of a linked npm package with a version Deno reads, which it has as its
-	// package.json writes it: spaces, an `=` and a `v` before the numbers, and a pre-release with or
-	// without its dash (parse_npm_version in npm.rs and qualifier in common.rs of deno_semver 0.10.2).
-	denoLinkRe = regexp.MustCompile(`^(npm:(?:@[^@/]+/)?[^@/]+@) *=? *v? *(` + denoNumber + `\.` + denoNumber + `\.` + denoNumber +
-		`)(?:-?(` + npmParts + `))?(\+` + npmParts + `)? *$`)
 )
 
 // denoPackage is one entry of a deno.lock's `npm` or `jsr` section. required and peers are the raw
@@ -421,7 +418,9 @@ func (lock *denoLock) workspace() bool {
 		links := func() bool {
 			_, ok := scan.object(true, true, func(key []byte, _ int) bool {
 				if lock.budget.name() {
-					lock.links[denoLink(string(key[1:len(key)-1]))] = true
+					if name, version, read := denoLink(key); read {
+						lock.links["npm:"+name+"@"+version] = true
+					}
 				}
 				return lock.fields(linked)
 			})
@@ -432,19 +431,79 @@ func (lock *denoLock) workspace() bool {
 	return lock.fields(readers)
 }
 
-// denoLink returns a key of `links` with its version as Deno prints it, which is how the package's
-// own entry has it: `v1.0.0` is 1.0.0 and `1.0.0beta` is 1.0.0-beta. Deno links no package whose
-// version it can't read (pkg_json_to_version_info in libs/resolver/workspace.rs at v2.9.10), so any
-// other key is returned as it is and matches no entry.
-func denoLink(key string) string {
-	match := denoLinkRe.FindStringSubmatch(key)
-	if match == nil {
-		return key
+// denoLink returns the name and the version, as Deno prints it, that a key of `links` or `patches`
+// gives a linked npm package. The key is `npm:<name>@<version>` with both as the directory's
+// package.json has them (libs/resolver/lockfile.rs at v2.9.10). A key without a version, or with
+// one Deno can't read, is not a link to it: Deno warns that it ignores the directory and takes the
+// package from the registry (pkg_json_to_version_info in libs/resolver/workspace.rs).
+func denoLink(raw []byte) (name, version string, read bool) {
+	key, _ := jsonKey(raw)
+	key, found := strings.CutPrefix(key, "npm:")
+	if !found || key == "" {
+		return "", "", false
 	}
-	if match[3] != "" {
-		match[3] = "-" + match[3]
+	// The name's own `@`, a scope's, is its first character.
+	at := strings.IndexByte(key[1:], '@') + 1
+	if at == 0 {
+		return "", "", false
 	}
-	return strings.Join(match[1:], "")
+	version, read = denoVersion(key[at+1:])
+	return key[:at], version, read
+}
+
+// denoVersion reads a version as parse_npm_version in npm.rs of deno_semver 0.10.2 does, with the
+// combinators of monch 0.6.0, and returns it as Version in lib.rs prints it: white space around it, an
+// `=` and a `v`, each with white space after it, three numbers of 64 bits with any leading zeros, a
+// pre-release with or without its dash, and build metadata, where a dot may end either. The parts
+// of a print are the version's fields, so two prints are equal when Version's derived equality
+// holds. That compares the pre-release and the build as text, so 1.0.0+a is neither 1.0.0 nor
+// 1.0.0+b, and 1.0.0-01 is not 1.0.0-1, although Version's order, which ranges use, takes no account
+// of a build.
+func denoVersion(text string) (printed string, read bool) {
+	text = strings.TrimSpace(text)
+	text = strings.TrimLeftFunc(strings.TrimPrefix(text, "="), unicode.IsSpace)
+	text = strings.TrimLeftFunc(strings.TrimPrefix(text, "v"), unicode.IsSpace)
+	var numbers [3]string
+	for place := range numbers {
+		if place > 0 {
+			if text, read = strings.CutPrefix(text, "."); !read {
+				return "", false
+			}
+		}
+		rest := strings.TrimLeft(text, "0123456789")
+		number, err := strconv.ParseUint(text[:len(text)-len(rest)], 10, 64)
+		if err != nil {
+			return "", false
+		}
+		numbers[place], text = strconv.FormatUint(number, 10), rest
+	}
+	printed = strings.Join(numbers[:], ".")
+	if pre, rest := denoVersionParts(strings.TrimPrefix(text, "-")); pre != "" {
+		printed, text = printed+"-"+pre, rest
+	}
+	if after, found := strings.CutPrefix(text, "+"); found {
+		if build, rest := denoVersionParts(after); build != "" {
+			printed, text = printed+"+"+build, rest
+		}
+	}
+	return printed, text == ""
+}
+
+// denoVersionParts returns the identifiers text starts with, joined by dots, and what follows them
+// and a dot after the last (parts in common.rs of deno_semver 0.10.2, and separated_fold in monch
+// 0.6.0, which keeps a separator it read before a part it can't).
+func denoVersionParts(text string) (parts, rest string) {
+	rest = text
+	for {
+		after := strings.TrimLeft(rest, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-")
+		if len(after) == len(rest) {
+			return strings.TrimSuffix(text[:len(text)-len(rest)], "."), rest
+		}
+		var dot bool
+		if rest, dot = strings.CutPrefix(after, "."); !dot {
+			return text[:len(text)-len(rest)], rest
+		}
+	}
 }
 
 // declarations reads the requirements deno.json and package.json declare for one member, or for the
@@ -609,8 +668,8 @@ func (lock *denoLock) list() parseResult {
 		if found.scripts {
 			entry.installScript = installScriptYes
 		}
-		// Deno takes a linked directory in place of the package only when the versions are equal
-		// (link_package_nvs in snapshot_from_lockfile), and writes the package without a location.
+		// Deno takes a linked directory in place of the package only when the versions are equal, build
+		// metadata included (link_package_nvs in snapshot_from_lockfile), and writes the package without a location.
 		if lock.links["npm:"+found.name+"@"+found.version] {
 			entry.kind, entry.resolved = kindLocal, ""
 		}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -476,12 +477,49 @@ func TestDenoLockLinkVersions(t *testing.T) {
 		"1.0.0-beta.1": kindLocal, "v1.0.0-beta.1": kindLocal, "=v1.0.0-beta.1": kindLocal, " = v 1.0.0-beta.1 ": kindLocal,
 		"1.0.0beta.1": kindLocal, "1.0.0": kindRemote, "v1.0.0": kindRemote, "1.0.0-beta.2": kindRemote,
 		"1.0.0-beta.1+build": kindRemote, "vv1.0.0-beta.1": kindRemote, "1.0": kindRemote, "": kindRemote,
+		"01.00.0-beta.1": kindLocal, "1.0.00beta.1": kindLocal, "1.0.0-beta.1.": kindLocal, `\t1.0.0-beta.1\n`: kindLocal,
+		"1.0.0-beta.01": kindRemote, "1.0.01-beta.1": kindRemote, "1.0.0 -beta.1": kindRemote,
 	} {
 		result := parseDeno([]byte(`{"version": "5", "npm": {"@s/a@1.0.0-beta.1": {"integrity": "` + integrityA + `"}},
 			"workspace": {"links": {"npm:@s/a@` + link + `": {}}}}`))
 		if len(result.Entries) != 1 || result.Entries[0].Kind != want || result.Entries[0].Version != "1.0.0-beta.1" {
 			t.Errorf("linked at %q: %+v, want one %s entry", link, result, want)
 		}
+	}
+}
+
+// TestDenoVersion: a version is read and printed as deno_semver does. The first cases are the forms
+// of its own tests of parse_npm_version.
+func TestDenoVersion(t *testing.T) {
+	for text, want := range map[string]string{
+		"1.2.3": "1.2.3", " v1.2.3-0": "1.2.3-0", "v1.2.3-beta": "1.2.3-beta", "  v1.2.3+build": "1.2.3+build",
+		"01.02.03": "1.2.3", "1.0": "", "1": "", "": "", "1.0.~": "",
+		"2026.03.01": "2026.3.1", "1.0.01": "1.0.1", "1.0.0-01": "1.0.0-01", "= v 1.0.0": "1.0.0", "=v=1.0.0": "",
+		"v=1.0.0": "", "==1.0.0": "", "V1.0.0": "", "1.0.0beta.2": "1.0.0-beta.2", "1.0.0--a": "1.0.0--a",
+		"1.0.0-": "", "1.0.0+": "", "1.0.0-+a": "", "1.0.0-a.": "1.0.0-a", "1.0.0-a.+b.": "1.0.0-a+b",
+		"1.0.0-a..b": "", "1.0.0-.a": "", "1.0.0-a+b+c": "", "1.0.0+a-b.c": "1.0.0+a-b.c", "1.0.0.0": "",
+		"1.0.0-a_b": "", "1. 0.0": "", "1.0.0 beta": "", "\u00a01.0.0\u2003": "1.0.0", "-1.0.0": "", ".1.0": "",
+		"1.0.18446744073709551615": "1.0.18446744073709551615", "1.0.18446744073709551616": "",
+	} {
+		if got, read := denoVersion(text); read != (want != "") || read && got != want {
+			t.Errorf("%q: %q, %v, want %q", text, got, read, want)
+		}
+	}
+}
+
+// TestDenoLockLinkedBuild: build metadata is part of a version Deno compares a link with, so of two
+// entries that differ only in it the one linked is local.
+func TestDenoLockLinkedBuild(t *testing.T) {
+	result := parseDeno([]byte(`{"version": "5", "npm": {"a@1.0.0": {"integrity": "` + integrityA + `"}, "a@1.0.0+one": {},
+		"a@1.0.0+two": {"integrity": "` + integrityB + `"}, "a@1.0.1": {}, "a@1.0.0-1": {"integrity": "` + integrityA + `"}},
+		"workspace": {"links": {"npm:a@v1.0.0+one": {}, "npm:a@1.0.01": {}}}}`))
+	want := []string{"a@1.0.0 indirect remote ", "a@1.0.0+one indirect local ", "a@1.0.0+two indirect remote ",
+		"a@1.0.0-1 indirect remote ", "a@1.0.1 indirect local "}
+	got := denoRows(result)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 
