@@ -177,6 +177,54 @@ func TestPnpmToolsOfTwoRepositoriesAreTwoRows(t *testing.T) {
 	}
 }
 
+// TestPnpmBinaryResolution: a package whose resolution is one download, which a custom resolver can
+// give, has the host of its url, in 9.0 and 13.0. A url with a password is counted, and
+// only its host is reported.
+func TestPnpmBinaryResolution(t *testing.T) {
+	lock := map[string]func(url string) string{
+		"9.0": func(url string) string {
+			return "lockfileVersion: '9.0'\n\npackages:\n\n  jq@gh-release:jqlang/jq@1.7.1:\n    resolution: {archive: tarball, bin: jq, integrity: " +
+				integrityA + ", type: binary, url: '" + url + "'}\n    version: 1.7.1\n"
+		},
+		"13.0": func(url string) string {
+			return nextLock(`	"projects": {
+		".": {},
+	},
+
+	"packages": {
+		"jq@gh-release:jqlang/jq@1.7.1": {
+			"resolution": {
+				"archive": "tarball",
+				"bin": {
+					"jq": "jq",
+				},
+				"type": "binary",
+				"url": "` + url + `",
+			},
+			"integrity": "` + integrityA + `",
+			"version": "1.7.1",
+		},
+	},
+`)
+		},
+	}
+	for version, text := range lock {
+		for url, want := range map[string]struct {
+			host    string
+			dropped int
+		}{
+			"https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq.tar.gz": {"github.com", 0},
+			"https://user:pw@downloads.example.com/jq.tar.gz":                   {"downloads.example.com", 1},
+		} {
+			result := parsePnpm([]byte(text(url)))
+			if len(result.Entries) != 1 || result.Entries[0].Host != want.host || result.Entries[0].Kind != kindRemote ||
+				result.Entries[0].Integrity != integrityA || result.DroppedValues != want.dropped {
+				t.Errorf("%s %s: %+v, want host %q and %d values dropped", version, url, result, want.host, want.dropped)
+			}
+		}
+	}
+}
+
 // TestPnpmToolVersions: a tool from the aqua registry or a GitHub release is listed at the version its
 // release has, semantic or not, and one outside the grammar, or a runtime or a crate with no semantic
 // version, is counted. An npm package's version is semantic whatever a tool's can be.

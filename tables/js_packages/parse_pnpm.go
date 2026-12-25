@@ -2266,6 +2266,11 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 			found.resolved, found.kind = entry.resolution["repo"], kindGit
 		case entry.resolution["directory"] != "":
 			found.resolved, found.kind = "file:"+entry.resolution["directory"], kindLocal
+		case entry.resolution["type"] == "binary":
+			// A download for every platform, which pnpm's own resolvers write only as a variant and a
+			// custom resolver can give a package alone. It always has a `url` (BinaryResolution in
+			// lockfile/types at v10.33.0 and crates/lockfile/src/resolution.rs at v13.0.0-alpha.0).
+			found.resolved = entry.resolution["url"]
 		default:
 			found.resolved = entry.resolution["tarball"]
 			// pnpm 11.0.0 to 11.0.2 wrote a `file:` tarball's resolution with no `tarball`, and
@@ -2755,7 +2760,7 @@ func quoteEnd(line string) int {
 // pnpmResolutionKeys are the resolution fields pnpmResult reads. No other field is kept, so a
 // resolution's size does not grow with what a file writes into it.
 var pnpmResolutionKeys = map[string]bool{"integrity": true, "tarball": true, "type": true,
-	"repo": true, "directory": true, "commit": true, "path": true}
+	"repo": true, "directory": true, "commit": true, "path": true, "url": true}
 
 // flowMap reads `{key: value, key: value}` into into, which is how pnpm writes a resolution, and
 // keeps the fields pnpmResolutionKeys names. A quoted value, such as a local tarball path
