@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -318,6 +319,34 @@ func TestDenoCacheNamesBelowAnAtSign(t *testing.T) {
 	reads = 0
 	if rows := denoCacheRows(scope); len(rows) != 0 || reads != 0 || checks != 12 {
 		t.Errorf("stopped before the read: rows %+v, %d reads, %d checks, want none, none and 12", rows, reads, checks)
+	}
+}
+
+// TestDenoCacheReadsAHardLinkedManifest: Deno links a version's files into each copy of it, and into
+// a project's node_modules on Linux and Windows, so the package.json read for a name can have more
+// than one link. A symbolic link is refused still.
+func TestDenoCacheReadsAHardLinkedManifest(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	folder := denoCached(t, home, "registry.npmjs.org/@owner/pkg/1.0.0", "registry.npmjs.org/@owner/pkg/2.0.0",
+		"registry.npmjs.org/@owner/pkg/1.0.0_1/")
+	version := filepath.Join(folder, "registry.npmjs.org", "@owner", "pkg", "1.0.0", manifestFile)
+	if err := os.Link(version, filepath.Join(filepath.Dir(version)+"_1", manifestFile)); err != nil {
+		t.Skipf("hard links unavailable here: %v", err)
+	}
+	want := []string{"@owner/pkg@1.0.0 true", "@owner/pkg@2.0.0 true"}
+	if names, findings := cachedRows(denoCacheRows(denoScope(home))); !reflect.DeepEqual(names, want) || len(findings) != 0 {
+		t.Errorf("rows %q, findings %+v, want %q", names, findings, want)
+	}
+	outside := filepath.Join(t.TempDir(), manifestFile)
+	testutil.WriteFile(t, outside, `{"name": "@owner/pkg"}`)
+	if err := os.Remove(version); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, version); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	if names, _ := cachedRows(denoCacheRows(denoScope(home))); slices.Contains(names, "@owner/pkg@1.0.0 false") {
+		t.Errorf("rows %q, want none for a version with a linked package.json", names)
 	}
 }
 

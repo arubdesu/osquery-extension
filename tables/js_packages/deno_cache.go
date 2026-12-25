@@ -83,9 +83,9 @@ func homeRows(scope projectscan.HomeScope) []row {
 // with that folder as project_path and denoCacheFolder as source_file. The name and the version are
 // the names of the directories, and a version directory is opened only to see that it has a
 // package.json. The one file read is a package.json for the name of a package below a directory that
-// starts with `@` (scopedName). The checks, the budget and the findings are those of corepackRows: the folder and every directory below it that is listed is probed first,
-// one stored elsewhere is a finding and is not listed, the budget is checked before each probe,
-// listing and read, and a stop, a cap or a finding leaves every row incomplete. A folder a
+// starts with `@` (scopedName). The checks, the budget and the findings are those of corepackRows:
+// the folder and every directory below it that is listed is probed first, one stored elsewhere is a
+// finding and is not listed, the budget is checked before each probe, listing and read, and a stop, a cap or a finding leaves every row incomplete. A folder a
 // project_path constraint does not name is not read.
 func denoCacheRows(scope projectscan.HomeScope) []row {
 	folder := denoCachePath()
@@ -318,9 +318,15 @@ var readDenoManifest = fsscan.ReadProjectFile
 // `name` of the package.json tells them apart: scoped, the name with the scope, or the directory's
 // own. For any other name, or a file that is not read, the name is empty, which no row has, so the
 // collector counts each version.
+//
+// A file with more than one link is read, as Deno links a version's files into each copy of it
+// (ensure_copy_package in libs/npm_cache/lib.rs) and, on Linux and Windows, into node_modules
+// (clone_dir_recursive in libs/npm_installer/fs.rs). A link can be to any file its maker can read,
+// so nothing of the file is reported: the name returned is one the directories give.
 func (cache *denoCache) scopedName(versionDir, scoped string) string {
-	data, err := readDenoManifest(cache.scope.Home, versionDir, manifestFile,
-		seams.ReadOpts(maxDenoManifestSize, cache.scope.Owner))
+	opts := seams.ReadOpts(maxDenoManifestSize, cache.scope.Owner)
+	opts.RefuseHardLinks = false
+	data, err := readDenoManifest(cache.scope.Home, versionDir, manifestFile, opts)
 	if err != nil {
 		return ""
 	}
@@ -335,8 +341,10 @@ func (cache *denoCache) scopedName(versionDir, scoped string) string {
 		}
 		return true
 	})
-	if name == scoped || name == denoCacheName("", filepath.Base(filepath.Dir(versionDir))) {
-		return name
+	for _, given := range []string{scoped, denoCacheName("", filepath.Base(filepath.Dir(versionDir)))} {
+		if name == given {
+			return given
+		}
 	}
 	return ""
 }
@@ -361,8 +369,8 @@ var denoManifestAt = func(home, dir string) bool {
 
 // denoCacheName returns the name of the package a directory is the folder of, if it is one: the
 // scope and the directory for one in a scope's directory, which scopedName checks, the name a
-// directory starting with an underscore encodes, as Deno encodes a name with an upper-case letter so it is unique on a
-// filesystem that folds case, and otherwise the directory's own name
+// directory starting with an underscore encodes, as Deno encodes a name with an upper-case letter so
+// it is unique on a filesystem that folds case, and otherwise the directory's own name
 // (package_name_folder and mixed_case_package_name_encode in libs/cache_dir/npm.rs). An encoding
 // Deno does not write gives the directory's name, which is outside the npm name grammar.
 func denoCacheName(parent, dir string) string {
