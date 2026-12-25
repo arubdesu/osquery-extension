@@ -524,11 +524,14 @@ SELECT u.username, u.description, t.*
 FROM mcp_servers t LEFT JOIN users u USING (uid);
 ```
 
-On Windows, `uid` is the last component of the SID, which two accounts can share, so join on the whole SID, which `user_id` holds and osquery's `users` table reports as `uuid`:
+On Windows, `uid` is the last component of the SID, which two accounts can share, so join on the whole SID, which `user_id` has and osquery's `users` table reports as `uuid`:
 
 ```sql
+WITH u AS MATERIALIZED (SELECT uuid, username, description FROM users WHERE uuid != '')
 SELECT u.username, u.description, t.*
-FROM mcp_servers t LEFT JOIN users u ON u.uuid = t.user_id;
+FROM mcp_servers t LEFT JOIN u ON u.uuid = t.user_id;
 ```
+
+`MATERIALIZED` lists the accounts once. Without it, a system where osquery cannot look an account up by `uuid`, such as macOS, lists every account again for each row of this table. The diagnostic rows about no single account have an empty `user_id`, and `WHERE uuid != ''` leaves out the accounts osquery reports with an empty `uuid`, each of which would repeat those rows: every account on Linux, and on macOS one that Open Directory lists and `getpwnam` does not find (`users.cpp` and `user_groups.mm` in osquery 5.24.0). Use the first query on macOS and Linux, because `user_id` is the uid there, and `uuid` is the account's UUID on macOS and empty on Linux.
 
 A plain `JOIN users USING (uid)` also scans once, and drops the rows that have no `uid`: osquery indexes `uid` in `users` and not here, so SQLite reads this table first and looks up each row's account, as measured in [go_modules](../go_modules/README.md#joining-with-users). Joining on `user` is different: `user` is indexed, so each `users` row the join reaches is a scan constrained to that name, and every service account among them gets a row saying it was not inspected.
