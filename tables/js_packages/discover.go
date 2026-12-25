@@ -185,9 +185,6 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 		findings = append(findings,
 			projectscan.Warning{Code: warnCommentUnchecked, Count: result.CommentLines})
 	}
-	if result.JSRPackages > 0 {
-		findings = append(findings, projectscan.Warning{Code: warnJSRUnlisted, Count: result.JSRPackages})
-	}
 	if result.EnginesUnchecked {
 		findings = append(findings, projectscan.Warning{Code: warnEnginesUnchecked})
 	}

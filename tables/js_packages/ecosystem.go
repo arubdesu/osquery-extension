@@ -7,11 +7,12 @@ import (
 
 // The values of the ecosystem column: which registry or tool catalog a package's name belongs to.
 // npm is a name of the npm registry's namespace, wherever the package is fetched from: npm's
-// registry, another registry, git, a URL or a local path. The others are the tools pnpm installs
-// from outside npm, each spelled as the version in its lockfile key starts, where the name is one
+// registry, another registry, git, a URL or a local path. jsr is a name of the JSR registry's, in a
+// deno.lock. The others are the tools pnpm installs from outside npm, each spelled as the version in its lockfile key starts, where the name is one
 // the project chose, or for runtime the name of a program pnpm downloads from its own releases.
 const (
 	ecosystemNPM           = "npm"
+	ecosystemJSR           = "jsr"
 	ecosystemRuntime       = "runtime"
 	ecosystemAqua          = "aqua"
 	ecosystemGitHubRelease = "gh-release"
@@ -20,8 +21,8 @@ const (
 
 // allowedEcosystems is the closed set publish checks the ecosystem column against. A format whose
 // packages have names of another namespace adds its value here and sets candidate.ecosystem.
-var allowedEcosystems = map[string]struct{}{ecosystemNPM: {}, ecosystemRuntime: {},
-	ecosystemAqua: {}, ecosystemGitHubRelease: {}, ecosystemCrate: {}}
+var allowedEcosystems = map[string]struct{}{ecosystemNPM: {}, ecosystemJSR: {},
+	ecosystemRuntime: {}, ecosystemAqua: {}, ecosystemGitHubRelease: {}, ecosystemCrate: {}}
 
 // pnpmToolSchemes are the schemes pnpm writes before the version of a package from outside npm
 // (Prefix in crates/lockfile/src/pkg_ver_peer.rs at v12.30.1 and v13.0.0-alpha.0). tool is another

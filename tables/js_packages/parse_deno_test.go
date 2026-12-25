@@ -9,8 +9,6 @@ import (
 	"testing"
 
 	"github.com/osquery/osquery-go/plugin/table"
-
-	"github.com/macadmins/osquery-extension/pkg/projectscan"
 )
 
 // denoLock5 is a version 5 deno.lock in the form Deno 2.9.10 writes: a package the project's
@@ -86,18 +84,23 @@ var denoLock5 = `{
 }
 `
 
-// denoRows renders each entry of a result as its name, version, relationship, kind and host.
+// denoRows renders each entry of a result as its name, version, relationship, kind and host, after
+// `jsr:` when it is a JSR package.
 func denoRows(result parseResult) []string {
 	var rows []string
 	for _, entry := range result.Entries {
-		rows = append(rows, strings.Join([]string{entry.Name + "@" + entry.Version, entry.Relationship,
+		scheme := ""
+		if entry.Ecosystem != ecosystemNPM {
+			scheme = entry.Ecosystem + ":"
+		}
+		rows = append(rows, strings.Join([]string{scheme + entry.Name + "@" + entry.Version, entry.Relationship,
 			entry.Kind, entry.Host}, " "))
 	}
 	return rows
 }
 
-// TestADenoLockIsListed: a deno.lock at a recorded project's root gives one lockfile row for each
-// npm package, and its JSR packages are counted in a warning that leaves the rows incomplete.
+// TestADenoLockIsListed: a deno.lock at a recorded project's root gives one complete lockfile row
+// for each npm and each JSR package, with its ecosystem.
 func TestADenoLockIsListed(t *testing.T) {
 	home, project := projectWith(t, map[string]string{denoLockFile: denoLock5})
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
@@ -108,40 +111,77 @@ func TestADenoLockIsListed(t *testing.T) {
 		}
 		got[r["package_name"]+"@"+r["version"]] = r
 		if r["project_path"] != project || r["source"] != "lockfile" || r["source_file"] != "deno.lock" ||
-			r["lockfile_version"] != "5" || r["integrity"] != integrityA || r["integrity_recorded"] != "1" ||
-			r["patched"] != "0" || r["dependency_type"] != "" || r["scan_complete"] != "0" {
+			r["lockfile_version"] != "5" || r["integrity_recorded"] != "1" ||
+			r["patched"] != "0" || r["dependency_type"] != "" || r["scan_complete"] != "1" {
 			t.Errorf("row = %v", r)
 		}
 	}
-	for id, want := range map[string][4]string{
-		"chalk@5.4.1":      {relationshipDirectRoot, kindRemote, "", ""},
-		"react-dom@19.1.0": {relationshipDirectRoot, kindRemote, "", ""},
-		"react@19.1.0":     {relationshipDirectWorkspace, kindRemote, "", ""},
-		"esbuild@0.25.0":   {relationshipIndirect, kindRemote, "", "1"},
-		"scheduler@0.26.0": {relationshipIndirect, kindRemote, "npm.example.com", ""},
-		"zod@3.25.0":       {"", kindRemote, "", ""},
+	for id, want := range map[string][6]string{
+		"chalk@5.4.1":        {"npm", relationshipDirectRoot, kindRemote, "", "", integrityA},
+		"react-dom@19.1.0":   {"npm", relationshipDirectRoot, kindRemote, "", "", integrityA},
+		"react@19.1.0":       {"npm", relationshipDirectWorkspace, kindRemote, "", "", integrityA},
+		"esbuild@0.25.0":     {"npm", relationshipIndirect, kindRemote, "", "1", integrityA},
+		"scheduler@0.26.0":   {"npm", relationshipIndirect, kindRemote, "npm.example.com", "", integrityA},
+		"zod@3.25.0":         {"npm", "", kindRemote, "", "", integrityA},
+		"@std/assert@1.0.13": {"jsr", relationshipDirectRoot, kindRemote, "", "", ""},
 	} {
 		r := got[id]
-		if found := [4]string{r["relationship"], r["resolved_kind"], r["resolved_host"], r["has_install_script"]}; found != want {
+		if found := [6]string{r["ecosystem"], r["relationship"], r["resolved_kind"], r["resolved_host"],
+			r["has_install_script"], r["integrity"]}; found != want {
 			t.Errorf("%s = %q, want %q", id, found, want)
 		}
 	}
-	if len(got) != 6 {
-		t.Errorf("%d packages, want 6", len(got))
+	if len(got) != 7 || len(warnings(rows)) != 0 {
+		t.Errorf("%d packages, warnings %q, want 7 and none", len(got), warnings(rows))
 	}
-	want := []string{"deno.lock: " + warnSentences[warnJSRUnlisted] + " [count=1]"}
-	if found := warnings(rows); !reflect.DeepEqual(found, want) {
-		t.Errorf("warnings = %q, want %q", found, want)
-	}
+}
 
-	npmOnly := strings.Replace(strings.Replace(denoLock5, `    "jsr:@std/assert@1": "1.0.13",
-`, "", 1), denoLock5[strings.Index(denoLock5, `  "jsr": {`):strings.Index(denoLock5, `  "npm": {`)], "", 1)
-	npmOnly = strings.Replace(npmOnly, `      "jsr:@std/assert@1",
-`, "", 1)
-	home, _ = projectWith(t, map[string]string{denoLockFile: npmOnly})
-	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if len(rows) != 6 || len(warnings(rows)) != 0 || rows[0]["scan_complete"] != "1" {
-		t.Errorf("with no JSR package: %v, want six complete rows", rows)
+// TestDenoLockJSRPackages: a JSR package is direct when a manifest declares a requirement that
+// resolves to it, and has no relationship otherwise, as an npm package only a JSR package requires
+// has none, because a module can import the same requirement. A package of one name and version on
+// both registries is two rows, one that only `specifiers` pins is listed with no integrity, a digest
+// in another form than Deno's is checked as an npm one, and a name JSR has none of is counted.
+func TestDenoLockJSRPackages(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	jsr := `"jsr": {
+		"@std/assert@1.0.0": {"integrity": "` + digest + `", "dependencies": ["jsr:@std/internal", "npm:chalk@5"]},
+		"@std/fs@1.0.0": {"integrity": "` + digest + `"},
+		"@std/internal@1.0.0": {"integrity": "` + digest + `"},
+		"@std/url@1.0.0": {"integrity": "abc"},
+		"_odd@1.0.0": {"integrity": "` + digest + `"}},
+		"npm": {"@std/assert@1.0.0": ` + `{"integrity": "` + integrityA + `"}, "chalk@5.0.0": {"integrity": "` + integrityA + `"}}`
+	workspace := `"workspace": {"dependencies": ["jsr:@std/assert@1", "npm:@std/assert@1"],
+		"members": {"web": {"dependencies": ["jsr:@std/fs@1"]}}}`
+	// name maps a version to what `specifiers` has before it.
+	specifiers := func(prefix func(string) string) string {
+		var lines []string
+		for _, requirement := range []string{"jsr:@std/assert@1", "jsr:@std/fs@1", "jsr:@std/internal@1",
+			"jsr:@std/path@1", "npm:@std/assert@1"} {
+			lines = append(lines, `"`+requirement+`": "`+prefix(strings.TrimSuffix(requirement, "1"))+`1.0.0"`)
+		}
+		return `"specifiers": {` + strings.Join(lines, ", ") + `, "npm:chalk@5": "` + prefix("npm:chalk@") + `5.0.0"}`
+	}
+	short := specifiers(func(string) string { return "" })
+	want := []string{"jsr:@std/assert@1.0.0 direct_root remote ", "@std/assert@1.0.0 direct_root remote ",
+		"jsr:@std/fs@1.0.0 direct_workspace remote ", "jsr:@std/internal@1.0.0  remote ",
+		"jsr:@std/path@1.0.0  remote ", "jsr:@std/url@1.0.0  remote ", "chalk@5.0.0  remote "}
+	for version, data := range map[string]string{
+		"3": `{"version": "3", "packages": {` + specifiers(func(prefix string) string { return prefix }) + `, ` + jsr + `}, "remote": {}, ` + workspace + `}`,
+		"4": `{"version": "4", ` + short + `, ` + jsr + `, ` + workspace + `}`,
+		"5": `{"version": "5", ` + short + `, ` + jsr + `, ` + workspace + `}`,
+	} {
+		result := parseDeno([]byte(data))
+		if got := denoRows(result); !reflect.DeepEqual(got, want) || result.Dropped != 1 || result.DroppedValues != 1 {
+			t.Errorf("version %s: %q, %d dropped, %d values, want %q, 1 and 1", version, got, result.Dropped,
+				result.DroppedValues, want)
+			continue
+		}
+		for _, entry := range result.Entries {
+			if entry.Ecosystem == ecosystemJSR && (entry.Integrity != "" || entry.InstallScript != "" ||
+				entry.IntegrityRecorded != (entry.Name != "@std/path")) {
+				t.Errorf("version %s: %+v, want an integrity record that is not reported", version, entry)
+			}
+		}
 	}
 }
 
@@ -152,7 +192,6 @@ func TestDenoLockVersions(t *testing.T) {
 	for name, test := range map[string]struct {
 		data string
 		want []string
-		jsr  int
 	}{
 		"2": {data: `{"version": "2", "remote": {"https://example.com/mod.ts": "00"}, "npm": {
 			"specifiers": {"chalk@4": "chalk@4.1.2", "kleur": "kleur@4.1.5"},
@@ -161,11 +200,11 @@ func TestDenoLockVersions(t *testing.T) {
 			want: []string{"ansi-styles@4.3.0 indirect remote ", "chalk@4.1.2  remote ", "kleur@4.1.5  remote "}},
 		"3": {data: `{"version": "3", "packages": {
 			"specifiers": {"npm:chalk@4": "npm:chalk@4.1.2", "jsr:@std/fs@1": "jsr:@std/fs@1.0.0"},
-			"jsr": {"@std/fs@1.0.0": {"integrity": "00"}},
+			"jsr": {"@std/fs@1.0.0": {"integrity": "` + strings.Repeat("0", 64) + `"}},
 			"npm": {"chalk@4.1.2": ` + entry + `{"ansi-styles": "ansi-styles@4.3.0"}},
 			"ansi-styles@4.3.0": ` + entry + `{}}}}, "redirects": {}, "remote": {},
 			"workspace": {"dependencies": ["npm:chalk@4"]}}`,
-			want: []string{"ansi-styles@4.3.0 indirect remote ", "chalk@4.1.2 direct_root remote "}, jsr: 1},
+			want: []string{"jsr:@std/fs@1.0.0  remote ", "ansi-styles@4.3.0 indirect remote ", "chalk@4.1.2 direct_root remote "}},
 		"4": {data: `{"version": "4", "specifiers": {"npm:chalk@4": "4.1.2"},
 			"npm": {"chalk@4.1.2": ` + entry + `["ansi-styles"]}, "ansi-styles@4.3.0": {"integrity": "` + integrityA + `"}},
 			"workspace": {"packageJson": {"dependencies": ["npm:chalk@4"]}}}`,
@@ -174,7 +213,7 @@ func TestDenoLockVersions(t *testing.T) {
 		"first":   {data: `{"https://example.com/mod.ts": "00"}`},
 	} {
 		result := parseDeno([]byte(test.data))
-		if result.Malformed || result.Unsupported || result.FormUnmodeled || result.JSRPackages != test.jsr ||
+		if result.Malformed || result.Unsupported || result.FormUnmodeled || result.DroppedValues != 0 ||
 			!reflect.DeepEqual(denoRows(result), test.want) {
 			t.Errorf("version %s: %+v, want %q", name, result, test.want)
 		}
@@ -221,7 +260,8 @@ func TestDenoLockFormsNotRead(t *testing.T) {
 		"another scheme":          {`{"version": "5", "specifiers": {"file:a@1": "1.0.0"}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
 		"a JSR requirement no specifier has": {"{\"version\": \"5\", \"jsr\": {\"@a/b@1.0.0\": {\"integrity\": \"00\",\n\"dependencies\": [\"jsr:@a/c\"]}}}",
 			parseResult{FormUnmodeled: true, ErrorLine: 2}},
-		"a version 5 field in version 4": {`{"version": "4", "npm": {"a@1.0.0": {"scripts": true}}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
+		"a JSR specifier with no version": {`{"version": "5", "specifiers": {"jsr:@a/b@1": "latest"}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
+		"a version 5 field in version 4":  {`{"version": "4", "npm": {"a@1.0.0": {"scripts": true}}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
 	} {
 		if result := parseDeno([]byte(test.data)); !reflect.DeepEqual(result, test.want) {
 			t.Errorf("%s: %+v, want %+v", name, result, test.want)
@@ -264,37 +304,43 @@ func TestDenoLockEntries(t *testing.T) {
 // TestDenoLockCaps: a deno.lock with more records than one file is read for is truncated, and what
 // parsing one allocates does not grow with the records past the cap.
 func TestDenoLockCaps(t *testing.T) {
-	lock := func(count int) []byte {
+	lock := func(section string, count int) []byte {
 		var data strings.Builder
-		data.WriteString(`{"version": "5", "npm": {"a@0.0.0": {}`)
+		data.WriteString(`{"version": "5", "specifiers": {"jsr:a@0.0.0": "0.0.0", "jsr:b@1": "1.0.0"}, "` +
+			section + `": {"a@0.0.0": {}`)
 		for number := 1; number < count; number++ {
-			fmt.Fprintf(&data, `, "a@0.0.%d": {"dependencies": ["a@0.0.0"]}`, number)
+			fmt.Fprintf(&data, `, "a@0.0.%d": {"dependencies": ["%sa@0.0.0"]}`, number,
+				map[string]string{"jsr": "jsr:"}[section])
 		}
 		data.WriteString(`}}`)
 		return []byte(data.String())
 	}
-	if result := parseDeno(lock(maxEntriesPerFile)); result.Truncated || len(result.Entries) != maxEntriesPerFile {
-		t.Errorf("at the cap: truncated = %v, %d entries", result.Truncated, len(result.Entries))
-	}
-	capped := lock(maxRecordsPerFile + 1)
-	result, atCap := allocatedBy(parseDeno, capped)
-	if !result.Truncated || len(result.Entries) != maxEntriesPerFile {
-		t.Errorf("past the cap: truncated = %v, %d entries", result.Truncated, len(result.Entries))
-	}
-	if raceEnabled {
-		return
-	}
-	if _, past := allocatedBy(parseDeno, lock(4*maxRecordsPerFile)); past > atCap+atCap/2 {
-		t.Errorf("four times the records allocate %d bytes, and the cap %d", past, atCap)
+	// The two JSR packages of `specifiers` are listed too: one is an entry of `jsr`.
+	for section, more := range map[string]int{"npm": 2, "jsr": 1} {
+		if result := parseDeno(lock(section, maxEntriesPerFile-more)); result.Truncated || len(result.Entries) != maxEntriesPerFile {
+			t.Errorf("%s at the cap: truncated = %v, %d entries", section, result.Truncated, len(result.Entries))
+		}
+		capped := lock(section, maxRecordsPerFile+1)
+		result, atCap := allocatedBy(parseDeno, capped)
+		if !result.Truncated || len(result.Entries) != maxEntriesPerFile {
+			t.Errorf("%s past the cap: truncated = %v, %d entries", section, result.Truncated, len(result.Entries))
+		}
+		if raceEnabled {
+			continue
+		}
+		if _, past := allocatedBy(parseDeno, lock(section, 4*maxRecordsPerFile)); past > atCap+atCap/2 {
+			t.Errorf("%s: four times the records allocate %d bytes, and the cap %d", section, past, atCap)
+		}
 	}
 }
 
-// TestRealDenoLockfiles: each real deno.lock lists its npm packages, one for each name and version,
-// and counts its JSR packages.
+// TestRealDenoLockfiles: each real deno.lock lists its npm and its JSR packages, one for each name
+// and version, with jsr the number of the latter and direct those a manifest declares.
 func TestRealDenoLockfiles(t *testing.T) {
 	for _, fixture := range []struct {
 		realFixture
-		jsr int
+		jsr    int
+		direct []string
 	}{
 		// 41 records. Version 2 records no declarations, so what a requirement resolves to has no
 		// relationship.
@@ -303,43 +349,53 @@ func TestRealDenoLockfiles(t *testing.T) {
 			{"aws-cdk-lib", "2.95.1", "", "", kindRemote, "", ""},
 			{"constructs", "10.2.70", relationshipIndirect, "", kindRemote, "", ""},
 		}}},
-		// 11 records. The project's deno.json declares only JSR packages, and one of them requires
+		// 11 npm and 4 JSR records. The project's deno.json declares only JSR packages, and one of them requires
 		// chalk.
-		{realFixture: realFixture{dir: "deno-v3/crayon", entries: 11, spots: []realSpot{
+		{realFixture: realFixture{dir: "deno-v3/crayon", entries: 15, spots: []realSpot{
 			{"chalk", "5.3.0", "", "", kindRemote, "", ""},
 			{"supports-color", "7.2.0", relationshipIndirect, "", kindRemote, "", ""},
-		}}, jsr: 4},
+		}}, jsr: 4, direct: []string{"@beast/compat@0.2.5 direct_root",
+			"@crayon/literal@1.0.0-alpha.4 direct_root", "@std/assert@0.221.0 direct_root"}},
 		{realFixture: realFixture{dir: "deno-v4/package-json-peers", entries: 23, spots: []realSpot{
 			{"@rollup/plugin-commonjs", "28.0.6", relationshipDirectRoot, "", kindRemote, "", ""},
 			{"rollup", "3.29.5", relationshipDirectRoot, "", kindRemote, "", ""},
 			{"picomatch", "4.0.2", relationshipIndirect, "", kindRemote, "", ""},
 		}}},
 		// The member `apps/web` declares vite in its package.json.
-		{realFixture: realFixture{dir: "deno-v5/workspace-scripts-tarballs", entries: 46, spots: []realSpot{
+		{realFixture: realFixture{dir: "deno-v5/workspace-scripts-tarballs", entries: 48, spots: []realSpot{
 			{"vite", "8.2.2", relationshipDirectWorkspace, "", kindRemote, "", ""},
 			{"fsevents", "2.3.3", relationshipIndirect, "", kindRemote, "", installScriptYes},
 			{"@jsr/deno__loader", "0.5.0", relationshipIndirect, "", kindRemote, "npm.jsr.io", ""},
-		}}, jsr: 2},
+		}}, jsr: 2, direct: []string{"@std/assert@1.0.19 direct_root"}},
 		// Only a linked directory declares valibot.
-		{realFixture: realFixture{dir: "deno-v5/links", entries: 4, spots: []realSpot{
+		{realFixture: realFixture{dir: "deno-v5/links", entries: 8, spots: []realSpot{
 			{"assemblyscript", "0.28.20", relationshipDirectRoot, "", kindRemote, "", ""},
 			{"valibot", "1.5.0", "", "", kindRemote, "", ""},
-		}}, jsr: 4},
+		}}, jsr: 4, direct: []string{"@std/assert@1.0.19 direct_root", "@std/path@1.1.6 direct_root",
+			"@std/semver@1.0.8 direct_root"}},
 	} {
 		t.Run(fixture.dir, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata", "real", filepath.FromSlash(fixture.dir), denoLockFile))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var want []projectscan.Warning
-			if fixture.jsr > 0 {
-				want = []projectscan.Warning{{Code: warnJSRUnlisted, Count: fixture.jsr}}
-			}
 			parsed := parseFile(denoLockFile, data)
-			if parsed.Unusable || len(parsed.Value.Entries) != fixture.entries ||
-				!reflect.DeepEqual(parsed.Findings, want) {
-				t.Fatalf("unusable = %v, %d entries, findings = %+v, want %d and %+v", parsed.Unusable,
-					len(parsed.Value.Entries), parsed.Findings, fixture.entries, want)
+			if parsed.Unusable || len(parsed.Value.Entries) != fixture.entries || len(parsed.Findings) != 0 {
+				t.Fatalf("unusable = %v, %d entries, findings = %+v, want %d and none", parsed.Unusable,
+					len(parsed.Value.Entries), parsed.Findings, fixture.entries)
+			}
+			jsr, direct := 0, []string(nil)
+			for _, entry := range parsed.Value.Entries {
+				if entry.Ecosystem != ecosystemJSR {
+					continue
+				}
+				jsr++
+				if entry.Relationship != "" {
+					direct = append(direct, entry.Name+"@"+entry.Version+" "+entry.Relationship)
+				}
+			}
+			if jsr != fixture.jsr || !reflect.DeepEqual(direct, fixture.direct) {
+				t.Errorf("%d JSR packages, direct %q, want %d and %q", jsr, direct, fixture.jsr, fixture.direct)
 			}
 			for _, spot := range fixture.spots {
 				checkRealSpot(t, parsed.Value.Entries, spot, patchedNo)

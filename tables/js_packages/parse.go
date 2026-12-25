@@ -110,8 +110,6 @@ type parseResult struct {
 	// ErrorLine is the line of the first syntax error, or 0 when it is not known. It is set
 	// only with Malformed.
 	ErrorLine int
-	// JSRPackages counts the JSR packages a deno.lock pins, which are not listed.
-	JSRPackages int
 	// EnginesUnchecked is set for a package.json whose devEngines.packageManager version is a range
 	// this table does not evaluate, where Corepack throws when the range is not met, so its pin is
 	// listed or left out as it would be were the range met, and the file is flagged.
@@ -544,7 +542,7 @@ func locate(kind, host string, clean, urlRules bool) (resolution, bool) {
 type candidate struct {
 	name, version string
 	// ecosystem is the namespace of name, as lockEntry.Ecosystem. Empty is npm, which every
-	// package is but the tools pnpm installs from outside it.
+	// package is but the JSR packages of a deno.lock and the tools pnpm installs from outside npm.
 	ecosystem string
 	// resolved is the fetch location as the lockfile writes it, and kind the kind to report
 	// when it does not say: remote for a package a registry serves by default.

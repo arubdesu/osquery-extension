@@ -56,10 +56,10 @@ func JSPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name", table.OptimizedColumn()),
 		table.TextColumn("version", table.OptimizedColumn()),
-		// The namespace package_name belongs to: npm, wherever the package is fetched from, or for
-		// a tool pnpm installs from outside npm the scheme its lockfile key has, runtime, aqua,
-		// gh-release or crate. An npm advisory is about a row with npm. Every package row has one
-		// and every diagnostic row is empty.
+		// The namespace package_name belongs to: npm, wherever the package is fetched from, jsr for
+		// a JSR package of a deno.lock, or for a tool pnpm installs from outside npm the scheme its
+		// lockfile key has, runtime, aqua, gh-release or crate. An npm advisory is about a row with
+		// npm. Every package row has one and every diagnostic row is empty.
 		table.TextColumn("ecosystem", table.OptimizedColumn()),
 		// direct_root when the project root's manifest declares the package, direct_workspace
 		// when only a workspace member does, indirect when the lockfile records the

@@ -70,7 +70,7 @@ func TestDenoCachedPackagesAreInstalledRows(t *testing.T) {
 		if r["project_path"] != folder || r["source"] != sourceInstalled || r["source_file"] != "deno/npm" ||
 			r["scan_complete"] != "1" || r["resolved_kind"] != kindRemote || r["resolved_host"] != "" ||
 			r["relationship"] != "" || r["dependency_type"] != "" || r["has_install_script"] != "" ||
-			r["integrity_recorded"] != "0" || r["patched"] != "0" || r["lockfile_version"] != "" {
+			r["integrity_recorded"] != "0" || r["patched"] != "0" || r["ecosystem"] != "npm" || r["lockfile_version"] != "" {
 			t.Errorf("row = %v", r)
 		}
 	}

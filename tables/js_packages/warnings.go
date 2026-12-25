@@ -29,7 +29,6 @@ const (
 	warnCorepackElsewhere     warnCode = "corepack_folder_stored_elsewhere"
 	warnDenoCacheElsewhere    warnCode = "deno_cache_stored_elsewhere"
 	warnDenoFormUnmodeled     warnCode = "deno_lock_form_unmodeled"
-	warnJSRUnlisted           warnCode = "jsr_packages_not_listed"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages,
@@ -208,6 +207,4 @@ var ownWarnSentences = map[warnCode]string{
 		"markers, a key it does not write, a key repeated in an object, a dependency or specifier that " +
 		"names no entry of the file, or bytes that are not UTF-8, so which packages Deno reads from it " +
 		"cannot be established and none of its packages are listed",
-	warnJSRUnlisted: "this deno.lock pins packages from the JSR registry, which this table does not " +
-		"list, because no column tells a JSR package from an npm package of the same name",
 }
