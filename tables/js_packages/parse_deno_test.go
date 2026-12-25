@@ -261,6 +261,7 @@ func TestDenoLockFormsNotRead(t *testing.T) {
 		"a JSR requirement no specifier has": {"{\"version\": \"5\", \"jsr\": {\"@a/b@1.0.0\": {\"integrity\": \"00\",\n\"dependencies\": [\"jsr:@a/c\"]}}}",
 			parseResult{FormUnmodeled: true, ErrorLine: 2}},
 		"a JSR specifier with no version": {`{"version": "5", "specifiers": {"jsr:@a/b@1": "latest"}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
+		"a JSR package with no integrity": {"{\"version\": \"5\", \"jsr\": {\n\"@a/b@1.0.0\": {}}}", parseResult{FormUnmodeled: true, ErrorLine: 2}},
 		"a version 5 field in version 4":  {`{"version": "4", "npm": {"a@1.0.0": {"scripts": true}}}`, parseResult{FormUnmodeled: true, ErrorLine: 1}},
 	} {
 		if result := parseDeno([]byte(test.data)); !reflect.DeepEqual(result, test.want) {
@@ -301,15 +302,25 @@ func TestDenoLockEntries(t *testing.T) {
 	}
 }
 
+// TestDenoLockJSRWithNoIntegrity: Deno 1.40 wrote a JSR package in version 3 with no integrity.
+func TestDenoLockJSRWithNoIntegrity(t *testing.T) {
+	result := parseDeno([]byte(`{"version": "3", "packages": {"specifiers": {"jsr:@std/fs@1": "jsr:@std/fs@1.0.0"},
+		"jsr": {"@std/fs@1.0.0": {}}}, "remote": {}}`))
+	if len(result.Entries) != 1 || result.Entries[0].Ecosystem != ecosystemJSR ||
+		result.Entries[0].IntegrityRecorded || result.Dropped != 0 {
+		t.Errorf("%+v, want one JSR package with no integrity recorded", result)
+	}
+}
+
 // TestDenoLockCaps: a deno.lock with more records than one file is read for is truncated, and what
 // parsing one allocates does not grow with the records past the cap.
 func TestDenoLockCaps(t *testing.T) {
 	lock := func(section string, count int) []byte {
 		var data strings.Builder
 		data.WriteString(`{"version": "5", "specifiers": {"jsr:a@0.0.0": "0.0.0", "jsr:b@1": "1.0.0"}, "` +
-			section + `": {"a@0.0.0": {}`)
+			section + `": {"a@0.0.0": {"integrity": "00"}`)
 		for number := 1; number < count; number++ {
-			fmt.Fprintf(&data, `, "a@0.0.%d": {"dependencies": ["%sa@0.0.0"]}`, number,
+			fmt.Fprintf(&data, `, "a@0.0.%d": {"integrity": "00", "dependencies": ["%sa@0.0.0"]}`, number,
 				map[string]string{"jsr": "jsr:"}[section])
 		}
 		data.WriteString(`}}`)

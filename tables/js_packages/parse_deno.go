@@ -260,11 +260,14 @@ func (lock *denoLock) specifierMap() bool {
 	return ok
 }
 
-// jsrPackages reads the JSR packages, keyed by name and version.
+// jsrPackages reads the JSR packages, keyed by name and version. Each has an integrity, which Deno
+// requires (RawJsrPackageInfo in libs/lockfile/lib.rs at v2.9.10), except in version 3, where Deno
+// 1.40 wrote none (JsrPackageInfo at deno_lockfile 0.18.0 and 0.18.2).
 func (lock *denoLock) jsrPackages() bool {
 	var found denoPackage
+	var recorded bool
 	readers := map[string]func() bool{
-		"integrity": func() (ok bool) { found.integrity, ok = lock.plain(); return ok },
+		"integrity": func() (ok bool) { found.integrity, ok = lock.plain(); recorded = true; return ok },
 		"dependencies": func() bool {
 			start := lock.scan.index
 			if !lock.scan.texts(false) {
@@ -275,9 +278,9 @@ func (lock *denoLock) jsrPackages() bool {
 		},
 	}
 	_, ok := lock.scan.object(true, true, func(raw []byte, at int) bool {
-		found = denoPackage{at: at}
+		found, recorded = denoPackage{at: at}, lock.version == "3"
 		if !lock.budget.record() {
-			return lock.fields(readers)
+			return lock.fields(readers) && (recorded || lock.scan.fail(at))
 		}
 		var read bool
 		found.name, found.version, read = splitDescriptor(string(raw[1 : len(raw)-1]))
@@ -286,6 +289,9 @@ func (lock *denoLock) jsrPackages() bool {
 		}
 		if !lock.fields(readers) {
 			return false
+		}
+		if !recorded {
+			return lock.scan.fail(at)
 		}
 		lock.jsr = append(lock.jsr, found)
 		return true
