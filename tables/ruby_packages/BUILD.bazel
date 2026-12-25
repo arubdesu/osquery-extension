@@ -35,6 +35,7 @@ go_library(
 go_test(
     name = "ruby_packages_test",
     srcs = [
+        "fuzz_test.go",
         "installed_test.go",
         "listing_test.go",
         "norace_test.go",
