@@ -78,21 +78,22 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// 1 when the package manager applied a patch to the package after fetching it, one the
 		// install stops for when it fails, so the code on disk can differ: a Yarn Berry `patch:`
 		// locator, a pnpm `(patch_hash=...)` or `patched: true`, or an entry of Bun's
-		// patchedDependencies. resolved_kind and resolved_host still name where the unpatched
-		// bytes came from. 0 when the file records no patch for the package, and NULL when it
-		// cannot say: any npm `patched` record, since no npm file shows it applied, any pnpm 9.0
-		// hash, a Yarn patch whose every patch file is optional, as Yarn's builtin compatibility
-		// patches are, which Yarn skips when it fails to apply, or whose files the Yarn majors
-		// that may have written the file read differently, a pnpm package whose snapshots or peer
-		// groups name different hashes, a pnpm 9.0 package with no snapshot of its own and no peer
-		// group in another snapshot key naming its hash, or a record cap stopping the read.
+		// patchedDependencies. resolved_kind and resolved_host still name where the unpatched bytes
+		// came from. 0 when the file records no patch for the package, and NULL when it cannot say:
+		// any npm `patched` record, since no npm file shows it applied, any pnpm 9.0 or 13.0 hash,
+		// and any in a 7.0 file with a `snapshots:` map, a Yarn patch whose every patch file is
+		// optional, as Yarn's builtin compatibility patches are, which Yarn skips when it fails to
+		// apply, or whose files the Yarn majors that may have written the file read differently, a
+		// pnpm package whose snapshots or peer groups name different hashes, a pnpm 9.0 package
+		// with no snapshot of its own and no peer group in another snapshot key naming its hash, or
+		// a record cap stopping the read.
 		table.IntegerColumn("patched", table.OptimizedColumn()),
-		// 1 when the file marks the package as running an install script (npm version 2 to 4
-		// and Bun's hasInstallScript, pnpm's requiresBuild before lockfile version 9.0), 0 when the
+		// 1 when the file marks the package as running an install script (npm version 2 to 4 and
+		// Bun's hasInstallScript, pnpm's requiresBuild before the `snapshots:` map), 0 when the
 		// format records that mark and the package lacks it, and NULL when the format does not
-		// record it (npm version 1, pnpm 9.0 and 13.0, Yarn, Plug'n'Play): an INTEGER column osquery has no
-		// value for is NULL, never an empty string. A Bun package is 1 or NULL, because Bun 1.1.39
-		// through 1.4.3 never write hasInstallScript.
+		// record it (npm version 1, pnpm with a `snapshots:` map or 13.0, Yarn, Plug'n'Play): an
+		// INTEGER column osquery has no value for is NULL, never an empty string. A Bun package is
+		// 1 or NULL, because Bun 1.1.39 through 1.4.3 never write hasInstallScript.
 		table.IntegerColumn("has_install_script", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile, for a package a lockfile pins,
 		// installed, for a package an install record lists as installed by the last install of
