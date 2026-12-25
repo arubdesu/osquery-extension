@@ -3883,6 +3883,38 @@ func TestParseNPMNodeModulesIsAWholeComponent(t *testing.T) {
 	}
 }
 
+// TestNPMLinkedDirectoryInsideAPackageWithoutAVersion: npm records a `file:` dependency on a
+// directory inside an installed package under that directory's path, with the version of its
+// package.json, if any. One with no semantic version is skipped without a count, as a linked
+// directory outside node_modules is. A package npm installed, and a target whose entry says where
+// it came from, is still counted.
+func TestNPMLinkedDirectoryInsideAPackageWithoutAVersion(t *testing.T) {
+	lock := func(target, entry string) string {
+		return `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"foo": "1.0.0", "sub": "file:` + target + `"}},
+		  "node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
+		  "node_modules/sub": {"resolved": "` + target + `", "link": true}, "` + target + `": ` + entry + `}}`
+	}
+	for _, test := range []struct {
+		target, entry string
+		dropped       int
+	}{
+		{"node_modules/foo/lib/sub", `{}`, 0},
+		{"node_modules/foo/@s/sub", `{"name": "sub", "dev": true}`, 0},
+		{"node_modules/foo/lib/sub", `{"version": "1.0.7dev"}`, 0},
+		{"lib/sub", `{}`, 0},
+		{"node_modules/foo/lib/sub", `{"integrity": "sha512-x"}`, 1},
+		{"node_modules/foo/lib/sub", `{"inBundle": true}`, 1},
+		{"node_modules/bar", `{}`, 1},
+		{"node_modules/foo/node_modules/@s/bar", `{}`, 1},
+	} {
+		result := parseNPM([]byte(lock(test.target, test.entry)))
+		if got := briefs(result); result.FormUnmodeled || result.Dropped != test.dropped ||
+			!reflect.DeepEqual(got, []string{"foo@1.0.0 direct_root/prod remote registry.npmjs.org -"}) {
+			t.Errorf("%s %s: %q, dropped %d, want foo and %d dropped", test.target, test.entry, got, result.Dropped, test.dropped)
+		}
+	}
+}
+
 // TestParseNPMUnversionedNonRegistryIsSkipped: a git or path package npm recorded with no version
 // is skipped without a count, a versioned file: package is listed as local, and a registry package
 // with no version is counted.
@@ -17015,17 +17047,22 @@ func TestNPMLinkTargetsByPlaceAndRecord(t *testing.T) {
 			}
 		}
 	}
-	// A target in the tree that cannot be listed is counted once, however many links it has.
+	// A target in the tree that cannot be listed is counted once, however many links it has, apart
+	// from a directory inside an installed package that records nothing.
 	for _, record := range []string{`{}`, `{"version": 1}`, `{"version": "1.0.0", "name": 1}`} {
 		for _, target := range []string{"node_modules/foo", "node_modules/p/lib/foo", "packages/ws/node_modules/foo"} {
 			entries := `"node_modules/a": {"resolved": "` + target + `", "link": true}, "node_modules/b": {"resolved": "` +
 				target + `", "link": true}, "` + target + `": ` + record + `}}`
+			want := 1
+			if record == `{}` && target == "node_modules/p/lib/foo" {
+				want = 0
+			}
 			for file, result := range map[string]parseResult{
 				"regular": parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"": {}, ` + entries)),
 				"hidden":  parseNPMHidden([]byte(`{"lockfileVersion": 3, "packages": {` + entries)),
 			} {
-				if result.FormUnmodeled || len(result.Entries) != 0 || result.Dropped != 1 {
-					t.Errorf("%s, %s %s: %q, %d dropped, want one dropped", file, target, record, briefs(result), result.Dropped)
+				if result.FormUnmodeled || len(result.Entries) != 0 || result.Dropped != want {
+					t.Errorf("%s, %s %s: %q, %d dropped, want %d dropped", file, target, record, briefs(result), result.Dropped, want)
 				}
 			}
 		}
