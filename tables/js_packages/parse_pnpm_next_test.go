@@ -325,7 +325,6 @@ func TestPnpmNextFormsNotModeled(t *testing.T) {
 	}{
 		"a top-level key pnpm does not write": {"\t\"snapshots\": {},\n", 4},
 		"packages before projects":            {"\t\"packages\": {},\n\t\"projects\": {},\n", 5},
-		"a comment":                           {"\t// note\n", 4},
 		"an escaped slash":                    {packages("\"a\\/b@1.0.0\": {},\n"), 5},
 		"a short escape pnpm does not write":  {packages("\"a\\b@1.0.0\": {},\n"), 5},
 		"a range":                             {project("\"foo\": \"^1.0.0\""), 5},
@@ -374,6 +373,8 @@ func TestPnpmNextFormsNotModeled(t *testing.T) {
 		"a missing colon":        "\t\"packages\" {},\n",
 		"an unclosed document":   "\t\"packages\": {\n",
 		"an empty element":       "\t\"packages\": {,},\n",
+		"a line comment":         "\t// note\n",
+		"a block comment":        "\t/* note */\n",
 		"text after the closing": "}\n{\n",
 	} {
 		if result := parsePnpm([]byte(setup + nextLock(members))); !result.Malformed || len(result.Entries) != 0 {

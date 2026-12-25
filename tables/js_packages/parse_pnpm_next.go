@@ -86,8 +86,22 @@ func parsePnpmNext(data []byte, start int) parseResult {
 	return result
 }
 
-// pnpmNextRefused is refusedJSON for a document with a comma after each last entry.
+// pnpmNextRefused is refusedJSON for a document with a comma after each last entry. pnpm removes
+// those and no comment before it reads the document as JSON (blank_trailing_commas in
+// crates/lockfile/src/json_document.rs at v13.0.0-alpha.0), so a `/` outside a string, which starts
+// one, is malformed.
 func pnpmNextRefused(document []byte) (parseResult, bool) {
+	inString := false
+	for index := 0; index < len(document); index++ {
+		switch letter := document[index]; {
+		case letter == '"':
+			inString = !inString
+		case letter == '\\' && inString:
+			index++
+		case letter == '/' && !inString:
+			return parseResult{Malformed: true, ErrorLine: lineAt(document, int64(index))}, true
+		}
+	}
 	_, emptyElement := jsoncForms(document)
 	stripped, terminated := devclients.StripJSONC(document)
 	if emptyElement || !terminated {
