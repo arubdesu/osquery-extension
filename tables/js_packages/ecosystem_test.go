@@ -186,6 +186,10 @@ func TestPnpmBinaryResolution(t *testing.T) {
 			return "lockfileVersion: '9.0'\n\npackages:\n\n  jq@gh-release:jqlang/jq@1.7.1:\n    resolution: {archive: tarball, bin: jq, integrity: " +
 				integrityA + ", type: binary, url: '" + url + "'}\n    version: 1.7.1\n"
 		},
+		"9.0 block": func(url string) string {
+			return "lockfileVersion: '9.0'\n\npackages:\n\n  jq@gh-release:jqlang/jq@1.7.1:\n    resolution:\n      archive: tarball\n" +
+				"      bin: jq\n      integrity: " + integrityA + "\n      type: binary\n      url: '" + url + "'\n    version: 1.7.1\n"
+		},
 		"13.0": func(url string) string {
 			return nextLock(`	"projects": {
 		".": {},
