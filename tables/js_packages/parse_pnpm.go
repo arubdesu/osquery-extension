@@ -44,6 +44,10 @@ type pnpmEntry struct {
 	// resolutionLine is the line of a `resolution:` key with no value on its line, which opens a
 	// block resolution.
 	resolutionLine int
+	// typedLine is the first line of a resolution's field in pnpmResolutionKeys whose value js-yaml
+	// reads as no string, or 0. Only a custom resolver's can have one, which pnpmCustomResolution
+	// tells once the whole resolution is read, as its `type` can come last.
+	typedLine int
 	// variantsLine is the line of the `variants:` key of a block resolution whose type is
 	// variations, whose lines pnpmVariantLine reads, -1 once it has read the first, and 0 past the last.
 	// variantAt is the block of the variant the next line can be in, and variantOpen is set while
@@ -1630,6 +1634,9 @@ func parsePnpmLayout(data []byte, next bool, rest func(emit func(line string) bo
 		if entry.variantLine > 0 && !entry.variantWhole() {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.variantLine}
 		}
+		if entry.typedLine > 0 && !pnpmCustomResolution(entry.resolution["type"]) {
+			return parseResult{FormUnmodeled: true, ErrorLine: entry.typedLine}
+		}
 		if major < 9 && !entry.setup && entry.optionalLine > 0 {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.optionalLine}
 		}
@@ -1851,6 +1858,8 @@ func pnpmPackageLine(current **pnpmEntry, inResolution *bool, explicitLine *int,
 				*inResolution, (*current).resolutionLine = true, number
 			} else if verdict := flowMap(value, (*current).resolution, flowKeys, budget); verdict != yamlNestingRead {
 				return verdict
+			} else if (*current).resolution[pnpmTypedField] != "" {
+				(*current).typedLine = number
 			}
 		case "dev", "requiresBuild", "patched":
 			// pnpm tests these for truth, so a value that is not a YAML boolean or null, such as
@@ -1967,11 +1976,11 @@ func pnpmPackageLine(current **pnpmEntry, inResolution *bool, explicitLine *int,
 		(*current).resolutionStarted = true
 		// js-yaml reads a plain `null`, `~`, a boolean or a number as no string, which pnpm
 		// tests for truth, so `repo: null` names no git source.
-		if pnpmResolutionKeys[key] && !yamlScalarItem(raw) {
+		if pnpmResolutionKeys[key] && !pnpmKeepField((*current).resolution, key, raw) {
 			return yamlNestingUnmodeled
 		}
-		if pnpmResolutionKeys[key] {
-			(*current).resolution[key] = unquote(raw)
+		if (*current).resolution[pnpmTypedField] != "" && (*current).typedLine == 0 {
+			(*current).typedLine = number
 		}
 	}
 	return yamlNestingRead
@@ -2762,6 +2771,35 @@ func quoteEnd(line string) int {
 var pnpmResolutionKeys = map[string]bool{"integrity": true, "tarball": true, "type": true,
 	"repo": true, "directory": true, "commit": true, "path": true, "url": true}
 
+// pnpmTypedField is set in a resolution that has a field of pnpmResolutionKeys js-yaml reads as no
+// string. It is none of those keys, so no field of a file sets it.
+const pnpmTypedField = "\x00typed"
+
+// pnpmKeepField keeps a resolution's field and reports whether it can be modeled. A value js-yaml
+// reads as null, a boolean or a number, such as `repo: null`, is one pnpm tests for truth
+// (pkgSnapshotToResolution), so it is marked with pnpmTypedField and not read as its text. A `type`
+// with such a value is not modeled. An `integrity` that is not null is kept as written, which is
+// outside the integrity grammar, so the row says one is recorded and gives none.
+func pnpmKeepField(into map[string]string, key, raw string) bool {
+	if raw == "" || yamlScalarItem(raw) {
+		into[key] = unquote(raw)
+		return true
+	}
+	into[pnpmTypedField] = "true"
+	if key == "integrity" && !yamlNullScalar(raw) {
+		into[key] = raw
+	}
+	return key != "type"
+}
+
+// pnpmCustomResolution reports whether a resolution's type is a custom resolver's: any but those pnpm
+// has (CustomResolutionType in crates/lockfile/src/resolution.rs at v13.0.0-alpha.0). pnpm hands its
+// other fields to the resolver's own fetcher and reads none of them.
+func pnpmCustomResolution(kind string) bool {
+	_, known := pnpmNextResolutions[kind]
+	return !known
+}
+
 // flowMap reads `{key: value, key: value}` into into, which is how pnpm writes a resolution, and
 // keeps the fields pnpmResolutionKeys names. A quoted value, such as a local tarball path
 // containing ", ", is one value. It reports yamlNestingRefused for what js-yaml refuses: a
@@ -2807,16 +2845,11 @@ func flowMap(text string, into map[string]string, seen *pnpmFlowKeys, budget *re
 		if seen.repeated(key, budget) {
 			return yamlNestingMalformed
 		}
-		// A resolution field that js-yaml reads as null, a boolean or a number, such as
-		// `repo: null`, is one pnpm tests for truth (pkgSnapshotToResolution), so it is not
-		// modeled rather than read as its text. A key with no value is read as empty, which is
-		// no value here either. A mapping read only for its checks keeps no field, so a key of
-		// that name in it, as in `engines: {type: true}`, is any other key there.
-		if into != nil && pnpmResolutionKeys[key] && raw != "" && !yamlScalarItem(raw) {
+		// A key with no value is read as empty, which is no value here either. A mapping read only
+		// for its checks keeps no field, so a key of that name in it, as in `engines: {type: true}`,
+		// is any other key there.
+		if into != nil && pnpmResolutionKeys[key] && !pnpmKeepField(into, key, raw) {
 			return yamlNestingUnmodeled
-		}
-		if into != nil && pnpmResolutionKeys[key] {
-			into[key] = unquote(raw)
 		}
 		if !comma {
 			return yamlNestingRead

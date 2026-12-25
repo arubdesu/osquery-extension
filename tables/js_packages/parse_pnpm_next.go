@@ -1042,6 +1042,8 @@ func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 	// written marks the pnpmNextResolutionFields the resolution has, and other a field that is none.
 	var written [len(pnpmNextResolutionFields)]bool
 	start, other := scan.index, false
+	// typed is where the first field pnpmKeepField would mark starts, or -1.
+	typed := -1
 	var kind []byte
 	_, ok := scan.object(true, true, func(key []byte, at int) bool {
 		field := ""
@@ -1065,6 +1067,16 @@ func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 		if !pnpmResolutionKeys[field] {
 			return scan.anyValue()
 		}
+		if first := scan.peek(); field != "type" && first != '"' {
+			if typed < 0 {
+				typed = scan.index
+			}
+			if field == "integrity" && first != 'n' {
+				// Any value outside the integrity grammar gives the row of a record that is dropped.
+				resolution.add(field, []byte("false"))
+			}
+			return scan.anyValue()
+		}
 		raw, ok := scan.text()
 		if field == "type" && ok {
 			kind = unquoted(raw)
@@ -1076,6 +1088,9 @@ func (next *pnpmNext) resolution() (pnpmNextResolution, bool) {
 		return resolution, false
 	}
 	fields, known := pnpmNextResolutions[string(kind)]
+	if known && typed >= 0 {
+		return resolution, scan.fail(typed)
+	}
 	for place, name := range pnpmNextResolutionFields {
 		if always, has := fields[name]; known && !has && written[place] || always && !written[place] {
 			return resolution, scan.fail(start)

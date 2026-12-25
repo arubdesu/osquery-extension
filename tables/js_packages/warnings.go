@@ -97,8 +97,8 @@ var ownWarnSentences = map[warnCode]string{
 		"string, a plain lockfileVersion that starts like a number and is outside the lockfile " +
 		"version grammar or, other than the 5 to 5.4 pnpm writes plain, has a major of 5, 6, " +
 		"7, 9 or 13, a plain mapping key js-yaml can read as a number, a boolean, a null or " +
-		"a timestamp, or the merge key <<, a package entry's name or version or a resolution " +
-		"field whose value js-yaml reads as null, a boolean, a number or a timestamp, such as " +
+		"a timestamp, or the merge key <<, a package entry's name or version or a field of " +
+		"a resolution of one of pnpm's own types whose value js-yaml reads as null, a boolean, a number or a timestamp, such as " +
 		"name: null or repo: null, which pnpm passes over or tests for truth, " +
 		"a package or snapshot key whose parentheses do not " +
 		"balance, a --- with content after it, or a dev, requiresBuild or " +

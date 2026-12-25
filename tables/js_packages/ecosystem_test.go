@@ -225,6 +225,52 @@ func TestPnpmBinaryResolution(t *testing.T) {
 	}
 }
 
+// TestPnpmCustomResolutionValues: a custom resolver's resolution can have a value of any type, which
+// pnpm hands to the resolver's fetcher, so the package is listed, with an integrity that is no
+// string recorded and dropped. The same value in a resolution of a type pnpm has withholds the file.
+func TestPnpmCustomResolutionValues(t *testing.T) {
+	for _, test := range []struct {
+		fields   string
+		recorded bool
+		listed   bool
+	}{
+		{`"type": "custom:store", "url": null`, false, true},
+		{`"url": 5, "type": "custom:store"`, false, true},
+		{`"repo": false, "directory": null, "tarball": 1, "commit": 2, "path": true, "type": "custom:store"`, false, true},
+		{`"integrity": null, "type": "custom:store"`, false, true},
+		{`"integrity": 12, "type": "custom:store"`, true, true},
+		{`"url": null, "type": 5`, false, false},
+		{`"url": null, "type": ""`, false, false},
+		{`"url": null, "tarball": "https://example.com/a.tgz"`, false, false},
+		{`"url": 5, "type": "binary", "archive": "zip", "bin": "a"`, false, false},
+		{`"repo": null, "type": "git", "commit": "abc"`, false, false},
+	} {
+		block := "      " + strings.ReplaceAll(test.fields, ", ", "\n      ")
+		for name, text := range map[string]string{
+			"9.0":       "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {" + test.fields + "}\n",
+			"9.0 block": "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution:\n" + block + "\n",
+			"13.0": nextLock("\t\"projects\": {\n\t\t\".\": {},\n\t},\n\n\t\"packages\": {\n\t\t\"a@1.0.0\": {\n\t\t\t\"resolution\": {" +
+				test.fields + "},\n\t\t},\n\t},\n"),
+		} {
+			result := parsePnpm([]byte(text))
+			if !test.listed {
+				if !result.FormUnmodeled || len(result.Entries) != 0 {
+					t.Errorf("%s {%s}: %+v, want the file withheld", name, test.fields, result)
+				}
+				continue
+			}
+			dropped := 0
+			if test.recorded {
+				dropped = 1
+			}
+			if len(result.Entries) != 1 || result.Entries[0].IntegrityRecorded != test.recorded ||
+				result.Entries[0].Integrity != "" || result.Entries[0].Host != "" || result.DroppedValues != dropped {
+				t.Errorf("%s {%s}: %+v, want a row with integrity recorded %t", name, test.fields, result, test.recorded)
+			}
+		}
+	}
+}
+
 // TestPnpmToolVersions: a tool from the aqua registry or a GitHub release is listed at the version its
 // release has, semantic or not, and one outside the grammar, or a runtime or a crate with no semantic
 // version, is counted. An npm package's version is semantic whatever a tool's can be.
