@@ -622,9 +622,9 @@ func (gathered *collector) drop() {
 // source and integrity, as npm writes a package once under each node_modules directory that has
 // it, is one entry: it takes the most direct relationship, the broadest dependency type and the
 // install-script mark if any place has it. The same name and version from another source, with
-// another integrity, at another git revision, from another local location or, with no integrity
-// record that passes its check, from another URL, or with another patch or none, is another
-// entry. An integrity record that fails its check keys by its URL, so two invalid ones at one URL
+// another integrity, at another git revision, from another local location, a tool of another
+// repository or, with no integrity record that passes its check, from another URL, or with another
+// patch or none, is another entry. An integrity record that fails its check keys by its URL, so two invalid ones at one URL
 // are one entry. A dropped value is counted only for a listed entry, once. Past the per-file cap
 // nothing is listed, merged or counted.
 func (gathered *collector) add(found candidate) {

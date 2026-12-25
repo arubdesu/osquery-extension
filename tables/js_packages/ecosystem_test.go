@@ -163,6 +163,66 @@ func TestOneNameAndVersionInTwoEcosystemsIsTwoRows(t *testing.T) {
 	}
 }
 
+// TestPnpmToolsOfTwoRepositoriesAreTwoRows: a tool is named after the last segment of its aqua
+// registry name, or its alias, so two repositories can give one name and version.
+func TestPnpmToolsOfTwoRepositoriesAreTwoRows(t *testing.T) {
+	keys := []string{"linter@gh-release:org-a/linter@1.0.0", "linter@gh-release:org-b/linter@1.0.0",
+		"tool@aqua:org-a/tool@1.0.0", "tool@aqua:org-b/tool@1.0.0"}
+	want := []string{"linter@1.0.0 gh-release", "linter@1.0.0 gh-release", "tool@1.0.0 aqua", "tool@1.0.0 aqua"}
+	for name, text := range map[string]string{"9.0": toolLock(keys, "1.0.0"), "13.0": nextToolLock(keys, "1.0.0")} {
+		if result := parsePnpm([]byte(text)); !reflect.DeepEqual(ecosystems(result), want) || result.Dropped != 0 {
+			t.Errorf("%s: %q, %d dropped, want %q", name, ecosystems(result), result.Dropped, want)
+		}
+	}
+}
+
+// toolLock is a 9.0 lockfile with a tool of one download for each key.
+func toolLock(keys []string, version string) string {
+	text := "lockfileVersion: '9.0'\n\npackages:\n"
+	for _, key := range keys {
+		text += "\n  " + key + ":\n    resolution:\n      type: variations\n      variants:\n" +
+			"        - resolution:\n            archive: tarball\n            bin: tool\n" +
+			"            integrity: " + integrityA + "\n            type: binary\n" +
+			"            url: https://example.com/tool.tar.gz\n" +
+			"          targets:\n            - cpu: arm64\n              os: darwin\n" +
+			"    version: '" + version + "'\n    hasBin: true\n"
+	}
+	return text
+}
+
+// nextToolLock is toolLock in the 13.0 format.
+func nextToolLock(keys []string, version string) string {
+	text := "\t\"projects\": {\n\t\t\".\": {},\n\t},\n\n\t\"packages\": {\n"
+	for _, key := range keys {
+		text += `		"` + key + `": {
+			"resolution": {
+				"type": "variations",
+				"variants": [
+					{
+						"integrity": "` + integrityA + `",
+						"resolution": {
+							"archive": "tarball",
+							"bin": "tool",
+							"type": "binary",
+							"url": "https://example.com/tool.tar.gz",
+						},
+						"targets": [
+							{
+								"cpu": "arm64",
+								"os": "darwin",
+							},
+						],
+					},
+				],
+			},
+			"version": "` + version + `",
+			"hasBin": true,
+		},
+`
+	}
+	return nextLock(text + "\t},\n")
+}
+
 // TestEveryOtherFormatIsNPM: an npm, Yarn, Bun, install record, package.json or Corepack row is npm,
 // and a warning row has no ecosystem.
 func TestEveryOtherFormatIsNPM(t *testing.T) {

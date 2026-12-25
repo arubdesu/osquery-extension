@@ -2208,6 +2208,14 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		if qualified && !local {
 			found.identity = "registry:" + registryName
 		}
+		// The name of a tool from the aqua registry is the last segment of its registry name, and that
+		// of a GitHub release the alias it is installed under (package_name in
+		// crates/tool-registry-resolver/src/resolver/result.rs at v13.0.0-alpha.0), so only the
+		// repository in the key tells two tools of one name and version apart.
+		if ecosystem == ecosystemAqua || ecosystem == ecosystemGitHubRelease {
+			_, tool := splitLockKey(pnpmWithoutSuffix(entry.key))
+			found.identity = locationIdentity(tool)
+		}
 		if major >= 9 && !entry.setup && peerPatches == nil &&
 			len(snapshotKeys[pnpmSkipKey(key)]) == 0 {
 			peerPatches = pnpmPeerPatches(snapshotKeys)
