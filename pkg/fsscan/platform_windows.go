@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"syscall"
 	"time"
 
@@ -216,7 +217,7 @@ func lstatNoReparse(root *os.Root, name string, index int, relPath string) (os.F
 		if data, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
 			attributes = data.FileAttributes
 		}
-		if providerReparsePoint(info.Mode(), attributes) {
+		if providerReparsePoint(info.Mode(), attributes, reparseTag(info)) {
 			return nil, fmt.Errorf("openbeneath: %w: %q (component %d of %q) is a provider's "+
 				"reparse point", ErrCloudPlaceholder, name, index, relPath)
 		}
@@ -224,6 +225,24 @@ func lstatNoReparse(root *os.Root, name string, index int, relPath string) (os.F
 			reparsePointRefused, name, index, relPath)
 	}
 	return info, nil
+}
+
+// reparseTag is the reparse tag of info, which os.Root.Lstat or a directory listing returned, or 0
+// for one without it. Go keeps the tag in the ReparseTag field of the os.FileInfo both return,
+// from the handle Lstat opened or the listing's own record (os/types_windows.go at go1.27.5). Sys
+// leaves it out and no exported method returns it, so it is read by reflection rather than by a
+// second lookup by path. Without the field, every reparse point that only its tag shows to be a
+// provider's file is refused as a link.
+func reparseTag(info os.FileInfo) uint32 {
+	value := reflect.ValueOf(info)
+	if value.Kind() != reflect.Pointer || value.IsNil() || value.Elem().Kind() != reflect.Struct {
+		return 0
+	}
+	field := value.Elem().FieldByName("ReparseTag")
+	if !field.IsValid() || field.Kind() != reflect.Uint32 {
+		return 0
+	}
+	return uint32(field.Uint())
 }
 
 // isRefusedOrNotDirectory reports whether err is a refusal to follow a reparse point or a
@@ -364,7 +383,7 @@ func readLinkAt(*os.File, string) (string, error) {
 // On Windows the directory listing carries each entry's times and attributes, so DirEntry.Info
 // answers from the handle os.Root opened rather than by a second lookup by path. Go reports a
 // junction as os.ModeIrregular without os.ModeDir, and a symlink as os.ModeSymlink; listedKind
-// reports a provider's reparse point that is not a directory as a file.
+// reports a Cloud Files or WOF-compressed file as a file.
 func entryStat(_ *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
 	info, err := entry.Info()
 	if err != nil {
@@ -374,5 +393,5 @@ func entryStat(_ *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
 	if data, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
 		attributes = data.FileAttributes
 	}
-	return info.ModTime(), listedKind(info.Mode(), attributes), true
+	return info.ModTime(), listedKind(info.Mode(), attributes, reparseTag(info)), true
 }

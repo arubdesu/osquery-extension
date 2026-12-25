@@ -346,44 +346,61 @@ func isPathSeparator(r rune) bool {
 	return r < 0x80 && os.IsPathSeparator(byte(r))
 }
 
-// The Windows file attributes providerReparsePoint reads, written out rather than taken from
-// golang.org/x/sys/windows so the rule is tested on every host.
+// The Windows file attributes and reparse tags providerReparsePoint and listedKind read, written
+// out rather than taken from golang.org/x/sys/windows so the rule is tested on every host. The
+// tags are the winnt.h values, which that package does not define.
 const (
 	fileAttributeDirectory          = 0x10     // FILE_ATTRIBUTE_DIRECTORY
 	fileAttributeOffline            = 0x1000   // FILE_ATTRIBUTE_OFFLINE
 	fileAttributeRecallOnOpen       = 0x40000  // FILE_ATTRIBUTE_RECALL_ON_OPEN
 	fileAttributeRecallOnDataAccess = 0x400000 // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
+	reparseTagWOF       = 0x80000017 // IO_REPARSE_TAG_WOF
+	reparseTagCloud     = 0x9000001A // IO_REPARSE_TAG_CLOUD
+	reparseTagCloudMask = 0x0000F000 // IO_REPARSE_TAG_CLOUD_MASK
 )
 
+// providerFileTag reports whether tag is one a reparse point that is not a directory has when it
+// is an ordinary file a storage provider placed: IO_REPARSE_TAG_WOF, a file WOF compressed, or a
+// Cloud Files tag, IO_REPARSE_TAG_CLOUD with any value in IO_REPARSE_TAG_CLOUD_MASK. The attributes
+// cannot say so, because a WSL symbolic link (IO_REPARSE_TAG_LX_SYMLINK) has no directory
+// attribute either.
+func providerFileTag(tag uint32) bool {
+	return tag == reparseTagWOF || tag&^reparseTagCloudMask == reparseTagCloud
+}
+
 // providerReparsePoint reports whether a path component Windows reports as a reparse point was
-// placed by a storage provider rather than being a link, from the mode and attributes
+// placed by a storage provider rather than being a link, from the mode, attributes and reparse tag
 // os.Root.Lstat returned for it, without opening it. Both are refused; a provider's is reported
 // as stored with a cloud provider, and a link stays a silent refusal.
 //
 // Go gives every reparse point other than a symbolic link, a socket or a deduplicated file
 // os.ModeIrregular, and sets os.ModeDir on one only when its tag is not a name surrogate. A
-// junction is a name surrogate and always a directory, so a reparse point that has ModeDir, or
-// that is not a directory, is a provider's: a Cloud Files placeholder or synced file, a ProjFS
-// file, a file an HSM moved offline, or a file WOF compressed, which is reported the same way.
-// A recall or offline attribute says the content is not local whatever the component's shape.
-func providerReparsePoint(mode os.FileMode, attributes uint32) bool {
+// junction is a name surrogate and always a directory, so a reparse point that has ModeDir is a
+// provider's directory, such as a Cloud Files or ProjFS one. One that is not a directory is a
+// provider's only by its tag: a Cloud Files placeholder or synced file, or a file WOF compressed,
+// which is reported the same way. Any other tag without a directory is refused as a link, such as
+// a WSL symbolic link, FIFO or device, or an app execution alias. A recall or offline attribute
+// says the content is not local whatever the component's shape or tag, as for a file an HSM moved
+// offline.
+func providerReparsePoint(mode os.FileMode, attributes, tag uint32) bool {
 	if mode&os.ModeSymlink != 0 || mode&os.ModeIrregular == 0 {
 		return false
 	}
 	if attributes&(fileAttributeRecallOnOpen|fileAttributeRecallOnDataAccess|fileAttributeOffline) != 0 {
 		return true
 	}
-	return mode.IsDir() || attributes&fileAttributeDirectory == 0
+	return mode.IsDir() || (attributes&fileAttributeDirectory == 0 && providerFileTag(tag))
 }
 
 // listedKind is the type a directory listing gives an entry, from the mode Go derives and the
-// Windows attributes. A provider's reparse point that is not a directory, such as a Cloud Files
-// or WOF-compressed file, is the file it holds, so the listing skips it as a file rather than
-// counting it as a refused link; a junction, a symbolic link and a provider's directory keep
-// their type.
-func listedKind(mode os.FileMode, attributes uint32) os.FileMode {
+// Windows attributes and reparse tag. A Cloud Files or WOF-compressed file is the file it holds, so
+// the listing skips it as a file rather than counting it as a refused link. A junction, a symbolic
+// link, WSL's included, a provider's directory and a reparse point with any other tag keep their
+// type, whatever recall or offline attribute they have.
+func listedKind(mode os.FileMode, attributes, tag uint32) os.FileMode {
 	kind := mode.Type()
-	if providerReparsePoint(mode, attributes) && attributes&fileAttributeDirectory == 0 {
+	if mode&os.ModeSymlink == 0 && attributes&fileAttributeDirectory == 0 && providerFileTag(tag) {
 		kind &^= os.ModeIrregular
 	}
 	return kind

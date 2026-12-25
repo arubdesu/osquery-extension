@@ -3,6 +3,7 @@
 package fsscan
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -164,6 +165,90 @@ func TestReparseAttributesMatchWindows(t *testing.T) {
 		if tc.got != tc.want {
 			t.Errorf("%s = %#x, want %#x", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+// wslSymlink makes path a WSL symbolic link to target in the version 1 form WSL's own tests write:
+// a file whose content is the target and whose reparse point has IO_REPARSE_TAG_LX_SYMLINK and the
+// version as its data (test/windows/wsl/DrvFsTests.cpp in microsoft/WSL). The test is skipped where
+// the volume or the account cannot set one.
+func wslSymlink(t *testing.T, path, target string) {
+	t.Helper()
+	testutil.WriteFile(t, path, target)
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	// REPARSE_DATA_BUFFER: the tag, the data's length, two reserved bytes, then the data.
+	buffer := binary.LittleEndian.AppendUint32(nil, tagLXSymlink)
+	buffer = binary.LittleEndian.AppendUint16(buffer, 4)
+	buffer = binary.LittleEndian.AppendUint16(buffer, 0)
+	buffer = binary.LittleEndian.AppendUint32(buffer, 1)
+	var returned uint32
+	if err := windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &buffer[0],
+		uint32(len(buffer)), nil, 0, &returned, nil); err != nil {
+		t.Skipf("setting a WSL symbolic link's reparse point failed: %v", err)
+	}
+}
+
+// TestAWSLSymlinkIsALink: a WSL symbolic link, which has no directory attribute, is refused as a
+// link rather than reported as stored with a cloud provider, at a middle or final component, and a
+// listing counts it as a link rather than skipping it as a file.
+func TestAWSLSymlinkIsALink(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, "d", "real", "go.mod"), "module x\n")
+	wslSymlink(t, filepath.Join(home, "d", "linked"), "real")
+
+	for _, rel := range []string{filepath.Join("d", "linked"), filepath.Join("d", "linked", "go.mod")} {
+		file, err := OpenBeneath(home, rel)
+		if err == nil {
+			_ = file.Close()
+		}
+		if class := ClassifyError(err); class != ClassRefusedPath {
+			t.Errorf("OpenBeneath(%q) = %v (%s), want refused_path", rel, err, class)
+		}
+	}
+	names, links, truncated, err := ListSubdirNames(home, "d", 10)
+	if err != nil || truncated || links != 1 || len(names) != 1 || names[0] != "real" {
+		t.Errorf("ListSubdirNames = %v, %d links, %v, %v, want real and 1 link", names, links,
+			truncated, err)
+	}
+}
+
+// TestReparseTagIsReadFromLstatAndAListing: the os.FileInfo os.Root.Lstat and a directory listing
+// return for a junction has the ReparseTag field reparseTag reads, so a Go release without it
+// fails here rather than refusing every provider's file as a link.
+func TestReparseTagIsReadFromLstatAndAListing(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, "real", "file"), "x")
+	testutil.Junction(t, filepath.Join(home, "d", "linked"), filepath.Join(home, "real"))
+	root, err := os.OpenRoot(filepath.Join(home, "d"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat("linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag := reparseTag(info); tag != tagMountPoint {
+		t.Errorf("Lstat: reparseTag(%T) = %#x, want %#x", info, tag, uint32(tagMountPoint))
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "d"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ReadDir = %d entries, %v", len(entries), err)
+	}
+	if info, err = entries[0].Info(); err != nil {
+		t.Fatal(err)
+	}
+	if tag := reparseTag(info); tag != tagMountPoint {
+		t.Errorf("ReadDir: reparseTag(%T) = %#x, want %#x", info, tag, uint32(tagMountPoint))
 	}
 }
 
