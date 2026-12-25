@@ -458,10 +458,7 @@ func parseYarn(data []byte) parseResult {
 		return true
 	}
 	comments := 0
-	// stopped is the last line read, which is the unmodeled one when the scan stops at one.
-	stopped := ""
 	forEachLine(data, func(number int, line string) bool {
-		stopped = line
 		// A line at column 0 ends the `__metadata` section, whatever its form.
 		if line != "" && strings.IndexByte(" \t#", line[0]) < 0 {
 			inMetadata = false
@@ -1076,10 +1073,11 @@ func parseYarn(data []byte) parseResult {
 			return parseResult{Undecided: true, ErrorLine: tabLine}
 		}
 		// Yarn writes `__metadata` first, so a form after it that the scan does not read can be the
-		// layout of the version the section declares. A line of the section itself, or one that can
-		// be another `__metadata`, whose version Yarn reads instead, leaves the version undecided.
-		if versionUnsupported && !inMetadata && !strings.Contains(stopped, "metadata") &&
-			strings.IndexByte(stopped, '\\') < 0 {
+		// layout of the version the section declares. A line of the section itself leaves the version
+		// undecided, and so does a second `__metadata` anywhere in the file, whose version Yarn reads
+		// instead, or a backslash, which can spell one.
+		if versionUnsupported && !inMetadata && bytes.Count(data, []byte("__metadata")) == 1 &&
+			bytes.IndexByte(data, '\\') < 0 {
 			return parseResult{Unsupported: true}
 		}
 		return parseResult{FormUnmodeled: true, ErrorLine: unmodeledLine}
