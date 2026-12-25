@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,10 +169,43 @@ func TestReparseAttributesMatchWindows(t *testing.T) {
 	}
 }
 
+// skipUnlessNTFS ends a test whose reparse point could not be made at path. It fails the test on
+// NTFS, which has reparse points, and in GitHub Actions, whose go test output does not show a skip.
+// It skips the test on any other filesystem.
+func skipUnlessNTFS(t *testing.T, path, format string, args ...any) {
+	t.Helper()
+	filesystem, err := volumeFilesystem(path)
+	if err != nil {
+		t.Logf("reading the filesystem name of the volume: %v", err)
+	}
+	if strings.EqualFold(filesystem, "NTFS") || os.Getenv("GITHUB_ACTIONS") != "" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+// volumeFilesystem returns the name of the filesystem on the volume path is on, such as NTFS.
+func volumeFilesystem(path string) (string, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	root := make([]uint16, windows.MAX_LONG_PATH)
+	if err := windows.GetVolumePathName(name, &root[0], uint32(len(root))); err != nil {
+		return "", err
+	}
+	filesystem := make([]uint16, windows.MAX_PATH+1)
+	if err := windows.GetVolumeInformation(&root[0], nil, 0, nil, nil, nil, &filesystem[0],
+		uint32(len(filesystem))); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(filesystem), nil
+}
+
 // wslSymlink makes path a WSL symbolic link to target in the version 1 form WSL's own tests write:
 // a file whose content is the target and whose reparse point has IO_REPARSE_TAG_LX_SYMLINK and the
-// version as its data (test/windows/wsl/DrvFsTests.cpp in microsoft/WSL). The test is skipped where
-// the volume or the account cannot set one.
+// version as its data (test/windows/wsl/DrvFsTests.cpp in microsoft/WSL). Where it cannot be
+// set, skipUnlessNTFS decides whether the test fails or is skipped.
 func wslSymlink(t *testing.T, path, target string) {
 	t.Helper()
 	testutil.WriteFile(t, path, target)
@@ -193,7 +227,7 @@ func wslSymlink(t *testing.T, path, target string) {
 	var returned uint32
 	if err := windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &buffer[0],
 		uint32(len(buffer)), nil, 0, &returned, nil); err != nil {
-		t.Skipf("setting a WSL symbolic link's reparse point failed: %v", err)
+		skipUnlessNTFS(t, path, "setting a WSL symbolic link's reparse point failed: %v", err)
 	}
 }
 
@@ -227,7 +261,15 @@ func TestAWSLSymlinkIsALink(t *testing.T) {
 func TestReparseTagIsReadFromLstatAndAListing(t *testing.T) {
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, "real", "file"), "x")
-	testutil.Junction(t, filepath.Join(home, "d", "linked"), filepath.Join(home, "real"))
+	if err := os.Mkdir(filepath.Join(home, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Not testutil.Junction, which skips the test wherever mklink fails.
+	link := filepath.Join(home, "d", "linked")
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", link,
+		filepath.Join(home, "real")).CombinedOutput(); err != nil {
+		skipUnlessNTFS(t, home, "mklink /J failed: %v: %s", err, output)
+	}
 	root, err := os.OpenRoot(filepath.Join(home, "d"))
 	if err != nil {
 		t.Fatal(err)
