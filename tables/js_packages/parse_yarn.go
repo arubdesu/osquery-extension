@@ -458,7 +458,14 @@ func parseYarn(data []byte) parseResult {
 		return true
 	}
 	comments := 0
+	// stopped is the last line read, which is the unmodeled one when the scan stops at one.
+	stopped := ""
 	forEachLine(data, func(number int, line string) bool {
+		stopped = line
+		// A line at column 0 ends the `__metadata` section, whatever its form.
+		if line != "" && strings.IndexByte(" \t#", line[0]) < 0 {
+			inMetadata = false
+		}
 		// js-yaml's white space is a space or a tab only (is_WHITE_SPACE), so a line with only a
 		// no-break or other Unicode space is content, not a blank line.
 		trimmed := strings.Trim(line, " \t")
@@ -1067,6 +1074,13 @@ func parseYarn(data []byte) parseResult {
 		// the warning.
 		if tabLine > 0 && tabLine <= unmodeledLine && yarnBerryVersions[declared] {
 			return parseResult{Undecided: true, ErrorLine: tabLine}
+		}
+		// Yarn writes `__metadata` first, so a form after it that the scan does not read can be the
+		// layout of the version the section declares. A line of the section itself, or one that can
+		// be another `__metadata`, whose version Yarn reads instead, leaves the version undecided.
+		if versionUnsupported && !inMetadata && !strings.Contains(stopped, "metadata") &&
+			strings.IndexByte(stopped, '\\') < 0 {
+			return parseResult{Unsupported: true}
 		}
 		return parseResult{FormUnmodeled: true, ErrorLine: unmodeledLine}
 	}

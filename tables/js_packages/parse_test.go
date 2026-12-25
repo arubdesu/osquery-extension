@@ -14671,6 +14671,39 @@ func TestBerryUnsupportedVersionOverAHeldVerdict(t *testing.T) {
 	}
 }
 
+// TestBerryUnsupportedVersionOverAFormNotRead: a form after `__metadata` that the scan stops at can
+// be the layout of a newer version, so a file whose `__metadata` declares one the table does not
+// read reports js_lockfile_version_unsupported. A form in the section itself, or a line that can be
+// another `__metadata`, leaves the version undecided, and the file is not modeled.
+func TestBerryUnsupportedVersionOverAFormNotRead(t *testing.T) {
+	metadata := "__metadata:\n  version: 11\n  cacheKey: 11\n\n"
+	entry := "\"foo@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"foo@npm:1.0.0\"\n"
+	for name, body := range map[string]string{
+		"a sequence in an entry":       entry + "  conditions:\n    - os=darwin\n",
+		"a block scalar":               entry + "  notes: |\n    text\n",
+		"an anchor on a header":        "\"foo@npm:1.0.0\": &foo\n  version: 1.0.0\n",
+		"a line at column 0, no colon": "foo\n",
+		"a document end":               entry + "...\n",
+	} {
+		result := parseYarn([]byte(metadata + body))
+		if !result.Unsupported || result.FormUnmodeled || result.ErrorLine != 0 || len(result.Entries) != 0 {
+			t.Errorf("%s, version 11: %+v, want unsupported", name, result)
+		}
+		if result := parseYarn([]byte(strings.Replace(metadata, "11\n", "8\n", 1) + body)); !unmodeled(result) {
+			t.Errorf("%s, version 8: %+v, want not modeled", name, result)
+		}
+	}
+	for name, data := range map[string]string{
+		"a second version":            "__metadata:\n  version: 11\n  version: 8\n\n" + entry,
+		"a sequence in the section":   "__metadata:\n  version: 11\n  - 8\n\n" + entry,
+		"a second section, an anchor": metadata + entry + "__metadata: &m\n  version: 8\n",
+	} {
+		if result := parseYarn([]byte(data)); !unmodeled(result) {
+			t.Errorf("%s: %+v, want not modeled", name, result)
+		}
+	}
+}
+
 // TestBerryExplicitHeaderVerdictIsAHeadersVerdict: an explicit `? header` with its `:` line is
 // read in full, so a header outside the forms the scan reads is held with its mapping as the same
 // header on its own line is: js_lockfile_form_unmodeled at the `?` line in a version the table
