@@ -1084,7 +1084,8 @@ func localFileURL(location string) bool {
 	return isFile && localPath(path)
 }
 
-// The tools conda-meta/history can name as linking a package, the linked_by column's values.
+// The tools a conda-meta/history revision can name. linked_by reports only linkedByMamba, since
+// parseHistory establishes no tool for a revision conda wrote.
 const (
 	linkedByConda = "conda"
 	linkedByMamba = "mamba"

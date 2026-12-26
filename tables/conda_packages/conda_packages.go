@@ -3,16 +3,18 @@
 // wrote into the environment's conda-meta directory when it linked the package.
 //
 // A conda environment contains executable code of any language: Python and R packages, and
-// compilers, CUDA, OpenSSL and other native libraries, each with link scripts that ran when it
-// was installed. Core osquery's python_packages reads the .dist-info and .egg-info metadata of the
-// Python packages in a site-packages directory, so it lists the Python packages of some conda
-// environments and none of their other packages. This table lists every package an environment's
-// records state, whatever its language, and never runs conda or any other tool.
+// compilers, CUDA, OpenSSL and other native libraries. A package can include link scripts, and a
+// row does not establish that one ran. Core osquery's python_packages reads the .dist-info and
+// .egg-info metadata of the Python packages in a site-packages directory, so it lists the Python
+// packages of some conda environments and none of their other packages. This table lists every
+// package an environment's records state, whatever its language, and never runs conda or any other
+// tool.
 //
 // A row establishes what the environment's record states was linked into it, as conda reads it,
 // which is what conda list reports. A package removed by hand, or changed by a tool that does
 // not write conda-meta, such as pip, leaves the record as it was, so a row is a candidate for a
-// package advisory, to confirm in the environment, rather than proof that the version is in use.
+// package advisory, rather than proof that the version is in use. Confirm it by reading the
+// environment's files, as running a program from the environment runs the environment's own code.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
 // against the conda package name, version, build, subdir, channel, host or digest grammar, the
@@ -234,7 +236,7 @@ var (
 	allowedSources = map[string]struct{}{sourceEnvironmentsList: {}, sourceHomeLocation: {},
 		sourceProject: {}, sourceSystemLocation: {}}
 	allowedKinds    = map[string]struct{}{kindRemote: {}, kindLocal: {}}
-	allowedLinkedBy = map[string]struct{}{linkedByConda: {}, linkedByMamba: {}}
+	allowedLinkedBy = map[string]struct{}{linkedByMamba: {}}
 	// allowedLinkScripts is has_link_scripts' values, see linkScripts.
 	allowedLinkScripts = map[string]struct{}{"0": {}, "1": {}}
 )

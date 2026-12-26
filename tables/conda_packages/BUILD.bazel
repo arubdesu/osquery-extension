@@ -45,6 +45,7 @@ go_test(
         "conda_packages_test.go",
         "discover_test.go",
         "finalpath_test.go",
+        "fuzz_test.go",
         "identity_windows_test.go",
         "norace_test.go",
         "parse_test.go",
