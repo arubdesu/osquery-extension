@@ -11,8 +11,9 @@
 //
 // A row establishes what a lock file states, not what is installed: a lock file can lag
 // pyproject.toml or the Pipfile, a project can be installed from another lock file, and a package
-// can be pinned and not present. A row is therefore a candidate for a package advisory, to
-// confirm with the project manager in that project, rather than proof that the version is in use.
+// can be pinned and not present. A row is therefore a candidate for a package advisory, rather than
+// proof that the version is in use. Confirm it by reading the lock file, as Poetry and pipenv can
+// run code from the project.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
 // against the Python package name, version, group, host or hash grammar, the account's name and
