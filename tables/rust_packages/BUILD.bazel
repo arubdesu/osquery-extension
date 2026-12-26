@@ -36,6 +36,7 @@ go_test(
     name = "rust_packages_test",
     srcs = [
         "buildscript_test.go",
+        "fuzz_test.go",
         "installed_test.go",
         "manifest_test.go",
         "norace_test.go",
@@ -52,6 +53,7 @@ go_test(
     data = glob(["testdata/**"]) + ["README.md"],
     embed = [":rust_packages"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",

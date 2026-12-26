@@ -10,10 +10,10 @@
 //
 // A lock file row establishes what a lock file states, not what is built: a lock file can lag
 // Cargo.toml, a project can be built from another lock file, and a package can be pinned for a
-// target or feature that is never built. A row is therefore a candidate for a package advisory, to
-// confirm with Cargo in that project, rather than proof that the version is in use. An installed
-// row establishes what Cargo recorded it installed, not that the executables are still on disk
-// unchanged.
+// target or feature that is never built. A row is therefore a candidate for a package advisory,
+// rather than proof that the version is in use. Confirm it by reading the lock file, as a Cargo
+// command can run a program the project chooses. An installed row establishes what Cargo recorded
+// it installed, not that the executables are still on disk unchanged.
 //
 // Credential handling. Every column has a value from a closed set, an integer, a value checked
 // against the Rust package name, version, host, checksum, executable, profile, target or
