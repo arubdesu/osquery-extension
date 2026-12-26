@@ -29,6 +29,7 @@ go_test(
     srcs = [
         "cache_test.go",
         "cache_unix_test.go",
+        "fuzz_test.go",
         "java_packages_test.go",
         "norace_test.go",
         "parse_test.go",

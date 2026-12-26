@@ -6,8 +6,8 @@
 // never contacts a repository and never opens or hashes a cached file, so a cache row's SHA-1 is
 // what Gradle computed when it downloaded the file, not a verification. Core osquery has no table
 // for Java dependencies. The name says java rather than gradle because the rows are Maven
-// coordinates, as js_packages and rust_packages name the language, and Maven's local repository
-// can be a later source.
+// coordinates, as js_packages names the language, and Maven's local repository can be a later
+// source.
 //
 // A lock file row establishes what a lock file states, not what a build resolved: Gradle uses a
 // lock file only for configurations the build locks, and a lock file can lag the build scripts. A
@@ -39,7 +39,7 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
 
-// JavaPackagesColumns returns the table schema. The columns run in the order rust_packages uses:
+// JavaPackagesColumns returns the table schema. The columns run in this order:
 // the package, how the lock file records the project's dependence on it, the kind of record and
 // the file it comes from, whether it runs at build, what identifies the downloaded file, the
 // project and user it was found for, and whether the listing is complete.
