@@ -5,8 +5,9 @@
 //
 // It is an inventory of the files Composer writes. It never runs Composer or PHP, does not
 // resolve packages or contact a repository, and its checksums are what the file states, not a
-// verification of installed content. A row is a candidate for a package advisory, to confirm
-// with Composer in that project, rather than proof that the version is in use.
+// verification of installed content. A row is a candidate for a package advisory, rather than
+// proof that the version is in use. Confirm it by reading the file it names, or by the SHA-256 of
+// a composer.phar, as a Composer command can run code the project chooses.
 //
 // A package of type composer-plugin or composer-installer is PHP code Composer loads and runs on
 // every Composer command once it is installed and allowed (PluginManager::registerPackage in
