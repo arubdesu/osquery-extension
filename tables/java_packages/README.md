@@ -2,7 +2,7 @@
 
 One row per module that a project on this host locks in a Gradle lock file at its root, and one per file Gradle downloaded into an account's Gradle cache, with the SHA-1 Gradle names the file's folder after. It is an inventory of the files Gradle writes: which module, at which version, locked for which configurations, and which file Gradle downloaded at which SHA-1. It never runs Gradle, Java or a build script, never contacts a repository, and never opens or hashes a cached file. Security uses it to find which computers downloaded a module an advisory names, such as a compromised plugin release or a vulnerable library version, and which projects lock it. Plugins and build script modules run inside the build with the developer's credentials, and `runs_at_build` marks the rows that establish one.
 
-Core osquery has no table for Java dependencies. The name says java rather than gradle because the rows are Maven coordinates, as `js_packages` and `rust_packages` name the language, and Maven's local repository can be a later `source` value.
+Core osquery has no table for Java dependencies. The name says java rather than gradle because the rows are Maven coordinates, as `js_packages` names the language, and Maven's local repository can be a later `source` value.
 
 ## What a row establishes
 
@@ -112,7 +112,7 @@ A storage check is made on `files-2.1` only, not on each folder below it, so a n
 
 ### Column order
 
-The columns run in the order `rust_packages` uses: the module a hunt filters on, its version, how the project depends on it, the kind of record and the file it comes from, whether it runs at build, what identifies the downloaded file, the project and user it was found for, and whether the listing is complete.
+The columns run in this order: the module a hunt filters on, its version, how the project depends on it, the kind of record and the file it comes from, whether it runs at build, what identifies the downloaded file, the project and user it was found for, and whether the listing is complete.
 
 ### What `scan_complete` means
 
