@@ -75,12 +75,20 @@ var (
 // A recorded project can be the home itself, which ContainProjectPath reports as ".". That has
 // no component for OpenBeneath to open, so the home is opened directly, with the same refusal
 // of a symlinked or redirected base, and still reaches the network-filesystem check.
+//
+// The kernel's mount table is asked first, and a directory it places on a network or userspace
+// mount inside the home is refused without being opened; see refusedByMount.
 func ProbeProjectDir(home, projRel string) error {
 	var dir *os.File
 	var err error
 	if components, splitErr := splitSafeComponents(projRel); splitErr == nil && len(components) == 0 {
 		dir, err = openBaseDir(home)
 	} else {
+		if splitErr == nil {
+			if refused := refusedByMount(home, projRel); refused != nil {
+				return refused
+			}
+		}
 		dir, err = OpenBeneath(home, projRel)
 	}
 	if err != nil {

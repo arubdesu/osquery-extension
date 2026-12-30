@@ -216,7 +216,7 @@ The caps bound the extension's work; they are not set to fit a log pipeline. `ha
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. One that blocks holds the query until it returns. On macOS and Linux, a project's directory on a network or userspace filesystem this table does not read is recognized from the kernel's mount table and is not opened, so a server that is gone does not block it. These can still block: a home that is itself on such a filesystem, a folder in the home where a client keeps its project list, and a local filesystem mounted below a network one, which is reached through it. So can an automount with nothing mounted on it yet, and on Linux a mount of a type that is not recognized, such as 9p.
 
 ## Accounts that share a home
 
