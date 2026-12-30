@@ -138,7 +138,7 @@ type homeState struct {
 	global        recordCheck
 }
 
-// keptRead is one read of a file below a Composer home, as readBelow returns it.
+// keptRead is one read of a file below a Composer home, as readRecord returns it.
 type keptRead struct {
 	data    []byte
 	finding *projectscan.Warning
@@ -158,7 +158,10 @@ func (state *homeState) homeRead(home, owner string, storage fsscan.ErrClass, di
 		if kept, found := state.reads[key]; found {
 			return kept.data, kept.finding, kept.present, false
 		}
-		data, finding, present := readBelow(home, owner, storage, dirRel, rel, maxLockfileSize)
+		data, finding, present, stopped := readRecord(home, owner, storage, dirRel, rel, continueReads)
+		if stopped {
+			return nil, nil, false, true
+		}
 		if state.reads == nil {
 			state.reads = map[string]keptRead{}
 		}
@@ -765,6 +768,61 @@ func readBelowLinked(home, owner string, storage fsscan.ErrClass, dirRel, file s
 		return nil, &warning, true, linked
 	}
 	return nil, nil, false, false
+}
+
+// readRecord reads an install record, at a path below a project or Composer home whose own directory
+// was probed, as readBelow does. Each directory on the way, such as vendor and vendor/composer, can
+// be a mount of its own, so it gets the storage checks that directory got, topmost first, before
+// anything in it is opened, and nothing below the first one not read is looked at. continueReads is
+// checked before each probe and again before the read, because a probe can stall on a mount, and
+// stopped is set when it stopped the read.
+//
+// A directory on a network or userspace filesystem is read when the home is on that kind of
+// filesystem too, as a project is. Below a directory that is absent or is not a directory, the
+// record is absent. Nothing is opened in one that is a symbolic link, or whose probe failed for
+// another reason, which leaves its storage undecided.
+func readRecord(home, owner string, storage fsscan.ErrClass, dirRel, file string,
+	continueReads func() bool) (data []byte, finding *projectscan.Warning, present, stopped bool) {
+	for index := range len(file) {
+		if !os.IsPathSeparator(file[index]) {
+			continue
+		}
+		if !continueReads() {
+			return nil, nil, false, true
+		}
+		// A vendor-dir can name a cloud storage provider's folder, which is refused by its path.
+		dir, probe := filepath.Join(dirRel, file[:index]), fsscan.ErrCloudPlaceholder
+		if !seams.UnderCloudStorage(dir) {
+			probe = seams.ProbeProject(home, dir)
+		}
+		class := fsscan.ClassifyError(probe)
+		if class == fsscan.ClassAbsent || fsscan.IsNotDirectory(probe) {
+			return nil, nil, false, false
+		}
+		if class != fsscan.ClassNone && class != storage {
+			return nil, unreadDirFinding(probe), true, false
+		}
+	}
+	if !continueReads() {
+		return nil, nil, false, true
+	}
+	data, finding, present = readBelow(home, owner, storage, dirRel, file, maxLockfileSize)
+	return data, finding, present, false
+}
+
+// unreadDirFinding is the finding about an install record below a directory readRecord does not
+// read, for the error its probe gave.
+func unreadDirFinding(probe error) *projectscan.Warning {
+	switch class := fsscan.ClassifyError(probe); class {
+	case fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
+		return &projectscan.Warning{Code: warnSourceDirElsewhere, Class: class}
+	case fsscan.ClassCloudPlaceholder:
+		return &projectscan.Warning{Code: projectscan.WarnSourceCloudPlaceholder}
+	case fsscan.ClassRefusedPath:
+		return &projectscan.Warning{Code: projectscan.WarnSourceLinkRefused}
+	}
+	finding, _ := projectscan.ReadFailure(probe, maxLockfileSize)
+	return &finding
 }
 
 // homeRows lists the global install of each Composer home Composer can use that exists, with the

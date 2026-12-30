@@ -28,6 +28,10 @@ const (
 	warnEntriesDropped          warnCode = "entries_dropped"
 	warnValuesDropped           warnCode = "values_dropped"
 	warnEntriesTruncated        warnCode = "entries_truncated"
+	// warnSourceDirElsewhere is about an install record below a directory in the project or Composer
+	// home that is a mount on a network or userspace filesystem the account's home is not on.
+	// Nothing below that directory is opened, so whether the record is there is not known.
+	warnSourceDirElsewhere warnCode = "source_directory_stored_elsewhere"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages,
@@ -114,4 +118,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 		"without them",
 	warnEntriesTruncated: "this Composer file lists more packages than this scan reads, so " +
 		"packages past the limit are not listed",
+	warnSourceDirElsewhere: "the directory of this Composer file is on a network or userspace " +
+		"filesystem, unlike this account's home, and was not read, so whether the file is there is " +
+		"not known, and anything it records is missing from this project's rows",
 })

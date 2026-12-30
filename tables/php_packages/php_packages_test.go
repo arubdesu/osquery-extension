@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1187,6 +1188,300 @@ func TestAVendorDirIsFollowedOrWithheld(t *testing.T) {
 					warnings(rows), testCase.wantFile, testCase.wantComplete)
 			}
 		})
+	}
+}
+
+// recordedHome writes a recorded project with a lock file, an install record in recordDir and the
+// composer.json manifest, and a Composer home with a global install, and returns the home. Every
+// package row of the scan is complete, and there is no warning.
+func recordedHome(t *testing.T, manifest, recordDir string) string {
+	t.Helper()
+	home, _ := projectWith(t, map[string]string{manifestFile: manifest, lockFile: lockWith(monologEntry),
+		recordDir + "/composer/installed.json": installedWith(nil, monologEntry)})
+	composerHome := filepath.Join(home, composerHomeRel())
+	testutil.WriteFile(t, filepath.Join(composerHome, manifestFile), allowInstallers)
+	testutil.WriteFile(t, filepath.Join(composerHome, filepath.FromSlash(installedDefaultFile)),
+		installedWith(nil, installersEntry))
+	return home
+}
+
+// filesBelow records the files below dir, and returns a function that gives the path of an open file
+// that is one of them, or "". It matches by identity, because os.Root on Windows names a file it
+// opens by its last component.
+func filesBelow(t *testing.T, dir string) func(file *os.File) string {
+	t.Helper()
+	files := map[string]os.FileInfo{}
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() {
+			files[path], err = entry.Info()
+		}
+		return err
+	})
+	return func(file *os.File) string {
+		opened, err := file.Stat()
+		if err != nil {
+			t.Error(err)
+			return ""
+		}
+		for path, info := range files {
+			if os.SameFile(opened, info) {
+				return path
+			}
+		}
+		return ""
+	}
+}
+
+// mountAt substitutes the storage check for one test: probe answers for the directory mount,
+// relative to the home, and every other directory is checked as usual. A file opened or a directory
+// probed below mount fails the test. It returns how often each directory was probed.
+func mountAt(t *testing.T, home, mount string, probe func() error) map[string]int {
+	t.Helper()
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probes := map[string]int{}
+	seams.ProbeProject = func(base, rel string) error {
+		probes[rel]++
+		if strings.HasPrefix(rel, mount+string(filepath.Separator)) {
+			t.Errorf("%s was probed", rel)
+		}
+		if rel == mount {
+			return probe()
+		}
+		return saved.ProbeProject(base, rel)
+	}
+	// The placeholder check runs on each file a read opens, so it sees every one.
+	onMount := filesBelow(t, filepath.Join(home, mount))
+	seams.CloudPlaceholder = func(file *os.File) (bool, error) {
+		if path := onMount(file); path != "" {
+			t.Errorf("%s was opened", path)
+		}
+		return false, nil
+	}
+	return probes
+}
+
+// TestAnInstallRecordStoredElsewhereIsNotRead: a directory between a project's root or a Composer
+// home and its install record that is on a network or userspace filesystem the account's home is
+// not on, or whose probe fails, is probed once and nothing below it is opened or probed. The record
+// is one finding, not an absent file, so the lock file's rows, which depend on it, are incomplete,
+// and the other install record's stay complete.
+func TestAnInstallRecordStoredElsewhereIsNotRead(t *testing.T) {
+	const locked, inProject = "monolog/monolog@3.9.0 composer.lock plugin=0/ complete=0",
+		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=1"
+	const inHome = "composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1"
+	elsewhere := func(class fsscan.ErrClass) string {
+		return warnSentences[warnSourceDirElsewhere] + " [reason=" + string(class) + "]"
+	}
+	for name, testCase := range map[string]struct {
+		vendorDir string // the project's vendor-dir setting, when it is not the default
+		global    bool   // the mount is in the Composer home, not the project
+		mount     string // relative to the project or the Composer home
+		probe     error
+		file      string
+		warning   string
+		packages  []string
+	}{
+		"vendor on a network mount": {mount: "vendor", probe: fsscan.ErrNetworkFilesystem,
+			warning: elsewhere(fsscan.ClassNetworkFilesystem), packages: []string{inHome, locked}},
+		"vendor/composer on a network mount": {mount: "vendor/composer", probe: fsscan.ErrNetworkFilesystem,
+			warning: elsewhere(fsscan.ClassNetworkFilesystem), packages: []string{inHome, locked}},
+		"vendor on a userspace mount": {mount: "vendor", probe: fsscan.ErrUserspaceFilesystem,
+			warning: elsewhere(fsscan.ClassUserspaceFilesystem), packages: []string{inHome, locked}},
+		"above another vendor-dir": {vendorDir: "lib/deps", mount: "lib", probe: fsscan.ErrNetworkFilesystem,
+			file: installedOtherFile, warning: elsewhere(fsscan.ClassNetworkFilesystem),
+			packages: []string{inHome, locked}},
+		"vendor denied": {mount: "vendor", probe: os.ErrPermission,
+			warning:  warnSentences[projectscan.WarnSourceUnreadable] + " [reason=" + string(fsscan.ClassDenied) + "]",
+			packages: []string{inHome, locked}},
+		"vendor held by a cloud provider": {mount: "vendor", probe: fsscan.ErrCloudPlaceholder,
+			warning: warnSentences[projectscan.WarnSourceCloudPlaceholder], packages: []string{inHome, locked}},
+		"the global vendor on a network mount": {global: true, mount: "vendor", probe: fsscan.ErrNetworkFilesystem,
+			warning: elsewhere(fsscan.ClassNetworkFilesystem), packages: []string{locked, inProject}},
+		"the global vendor/composer on a network mount": {global: true, mount: "vendor/composer",
+			probe: fsscan.ErrNetworkFilesystem, warning: elsewhere(fsscan.ClassNetworkFilesystem),
+			packages: []string{locked, inProject}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifest, recordDir := `{}`, "vendor"
+			if testCase.vendorDir != "" {
+				manifest, recordDir = `{"config":{"vendor-dir":"`+testCase.vendorDir+`"}}`, testCase.vendorDir
+			}
+			home := recordedHome(t, manifest, recordDir)
+			directory, file := "site", installedDefaultFile
+			if testCase.global {
+				directory = composerHomeRel()
+			}
+			if testCase.file != "" {
+				file = testCase.file
+			}
+			mount := filepath.Join(directory, filepath.FromSlash(testCase.mount))
+			probes := mountAt(t, home, mount, func() error { return testCase.probe })
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			if got := packages(rows); !reflect.DeepEqual(got, testCase.packages) {
+				t.Errorf("packages = %v, want %v", got, testCase.packages)
+			}
+			found := map[string]string{}
+			for _, r := range rows {
+				if r["warning"] != "" {
+					found[r["warning"]] = r["project_path"]
+				}
+			}
+			want := map[string]string{file + ": " + testCase.warning: filepath.Join(home, directory),
+				lockFile + ": " + warnSentences[warnLockfileRecordUnchecked]: filepath.Join(home, "site")}
+			if !reflect.DeepEqual(found, want) || len(warnings(rows)) != len(want) {
+				t.Errorf("warnings = %v, want %v", found, want)
+			}
+			if probes[mount] != 1 {
+				t.Errorf("the directory was probed %d times, want once", probes[mount])
+			}
+		})
+	}
+}
+
+// TestAnAbsentVendorIsNotLookedForTwice: when the probe finds no vendor directory, or something
+// there that is not a directory, the install record is absent and no file below it is opened. The
+// record is there in this test, so an open after the probe fails it.
+func TestAnAbsentVendorIsNotLookedForTwice(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	testutil.WriteFile(t, file, "")
+	notDirectory := fsscan.ProbeProjectDir(filepath.Dir(file), "file")
+	if !fsscan.IsNotDirectory(notDirectory) {
+		t.Fatalf("probing a regular file: %v, want not a directory", notDirectory)
+	}
+	for name, probe := range map[string]error{"absent": os.ErrNotExist, "a regular file": notDirectory} {
+		t.Run(name, func(t *testing.T) {
+			home := recordedHome(t, `{}`, "vendor")
+			mountAt(t, home, filepath.Join("site", "vendor"), func() error { return probe })
+			rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+			want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+				"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1"}
+			if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+				t.Errorf("packages = %v, warnings = %v, want %v and none", got, warnings(rows), want)
+			}
+		})
+	}
+}
+
+// TestAMountedVendorWithNoComposerFilesIsAFinding: whether a project with no composer.json or
+// composer.lock has an install record on a mount is not known, so it reports the directory, and
+// nothing else.
+func TestAMountedVendorWithNoComposerFilesIsAFinding(t *testing.T) {
+	home, project := projectWith(t, map[string]string{"go.mod": "module example.com/app\n",
+		"vendor/modules.txt": ""})
+	mountAt(t, home, filepath.Join("site", "vendor"), func() error { return fsscan.ErrNetworkFilesystem })
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if len(rows) != 1 || rows[0]["project_path"] != project ||
+		!hasWarning(rows, installedDefaultFile, warnSourceDirElsewhere) {
+		t.Errorf("rows = %v", rows)
+	}
+}
+
+// TestAnInstallRecordOnTheHomesFilesystemIsRead: with the account's home and everything in it on one
+// kind of network or userspace filesystem, the install records' directories are entered, as the
+// project's is.
+func TestAnInstallRecordOnTheHomesFilesystemIsRead(t *testing.T) {
+	home := recordedHome(t, `{}`, "vendor")
+	saved := seams
+	t.Cleanup(func() { seams = saved })
+	probes := map[string]int{}
+	seams.ProbeProject = func(base, rel string) error {
+		probes[rel]++
+		if err := saved.ProbeProject(base, rel); err != nil {
+			return err
+		}
+		return fsscan.ErrNetworkFilesystem
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	want := []string{"composer/installers@v2.3.0 vendor/composer/installed.json plugin=1/1 complete=1",
+		"monolog/monolog@3.9.0 composer.lock plugin=0/ complete=1",
+		"monolog/monolog@3.9.0 vendor/composer/installed.json plugin=0/ complete=1"}
+	if got := packages(rows); !reflect.DeepEqual(got, want) || len(warnings(rows)) != 0 {
+		t.Errorf("packages = %v, warnings = %v, want %v and no warning", got, warnings(rows), want)
+	}
+	for _, directory := range []string{"site", composerHomeRel()} {
+		for _, below := range []string{"vendor", filepath.Join("vendor", "composer")} {
+			if rel := filepath.Join(directory, below); probes[rel] != 1 {
+				t.Errorf("%s was probed %d times, want once", rel, probes[rel])
+			}
+		}
+	}
+}
+
+// TestAStopDuringARecordDirectoryProbeReadsNothingBelowIt: a probe can stall on a mount, so a query
+// cancelled during one opens nothing below that directory, and the project's rows are incomplete
+// beside the scan's own row for the stop.
+func TestAStopDuringARecordDirectoryProbeReadsNothingBelowIt(t *testing.T) {
+	for _, mount := range []string{"site/vendor", "site/vendor/composer",
+		filepath.ToSlash(composerHomeRel()) + "/vendor"} {
+		t.Run(mount, func(t *testing.T) {
+			home := recordedHome(t, `{}`, "vendor")
+			withSystemXDG(t, false)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			probes := mountAt(t, home, filepath.FromSlash(mount), func() error { cancel(); return nil })
+			rows, err := generate(ctx, table.QueryContext{}, roster(map[string]string{"alice": home}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probes[filepath.FromSlash(mount)] != 1 || !hasWarning(rows, "", projectscan.WarnCancelledInHome) {
+				t.Errorf("probes = %v, warnings = %v", probes, warnings(rows))
+			}
+			for _, r := range rows {
+				if r["scan_complete"] != "0" {
+					t.Errorf("a complete row after the stop: %v", r)
+				}
+			}
+		})
+	}
+}
+
+// TestAVendorDirInACloudFolderIsNotProbed: a vendor-dir a project recorded at the home itself puts
+// in a cloud storage provider's folder is refused by its path, so nothing in that folder is opened,
+// the directory included.
+func TestAVendorDirInACloudFolderIsNotProbed(t *testing.T) {
+	home := recordedHome(t, `{}`, "vendor")
+	testutil.WriteFile(t, filepath.Join(home, manifestFile), `{"config":{"vendor-dir":"synced/deps"}}`)
+	testutil.WriteFile(t, filepath.Join(home, "synced", "deps", "composer", "installed.json"),
+		installedWith(nil, monologEntry))
+	probes := mountAt(t, home, "synced", func() error { return nil })
+	seams.UnderCloudStorage = func(rel string) bool {
+		return rel == "synced" || strings.HasPrefix(rel, "synced"+string(filepath.Separator))
+	}
+	rows := run(t, roster(map[string]string{"alice": home}), onPath(home))
+	if got := packages(rows); len(got) != 0 ||
+		!hasWarning(rows, installedOtherFile, projectscan.WarnSourceCloudPlaceholder) {
+		t.Errorf("packages = %v, warnings = %v", got, warnings(rows))
+	}
+	if probes["synced"] != 0 {
+		t.Errorf("probes = %v, want none in the cloud folder", probes)
+	}
+}
+
+// TestAVendorThatIsNoDirectoryIsLeftToTheRead: a regular file named vendor means there is no install
+// record, so the lock file's rows are complete, and a vendor that is a symbolic link is refused, as
+// the read of the record reports it.
+func TestAVendorThatIsNoDirectoryIsLeftToTheRead(t *testing.T) {
+	files := map[string]string{manifestFile: `{}`, lockFile: lockWith(monologEntry)}
+	home, project := projectWith(t, files)
+	testutil.WriteFile(t, filepath.Join(project, "vendor"), "")
+	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.HasSuffix(got[0], "complete=1") || len(warnings(rows)) != 0 {
+		t.Errorf("a file: packages = %v, warnings = %v", got, warnings(rows))
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	home, project = projectWith(t, files)
+	testutil.WriteFile(t, filepath.Join(home, "shared", "composer", "installed.json"),
+		installedWith(nil, monologEntry))
+	if err := os.Symlink(filepath.Join(home, "shared"), filepath.Join(project, "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	rows = run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
+	if got := packages(rows); len(got) != 1 || !strings.HasSuffix(got[0], "complete=0") ||
+		!hasWarning(rows, installedDefaultFile, projectscan.WarnSourceLinkRefused) {
+		t.Errorf("a link: packages = %v, warnings = %v", got, warnings(rows))
 	}
 }
 
@@ -2432,7 +2727,7 @@ func TestEveryWarningHasASentence(t *testing.T) {
 		warnHomeUndecided, warnHomeUnread, warnHomeUndetermined, warnEntriesDropped,
 		warnValuesDropped, warnEntriesTruncated, warnHomeAuthUnread, warnLockfileNoDevList,
 		warnLockfileDisabled, warnSettingsChanged, warnProjectAuthUnread, warnLockfileRecordUnchecked,
-		projectscan.WarnSourceLinkRefused} {
+		projectscan.WarnSourceLinkRefused, warnSourceDirElsewhere} {
 		if warnSentences[code] == "" {
 			t.Errorf("%s has no sentence", code)
 		}

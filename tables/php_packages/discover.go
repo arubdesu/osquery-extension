@@ -245,12 +245,8 @@ func projectRows(states *homeStates, homeListed func(dir string) bool,
 			}
 		}
 		read := func(rel string) ([]byte, *projectscan.Warning, bool, bool) {
-			if !scope.Continue() {
-				return nil, nil, false, true
-			}
-			data, finding, present := readBelow(scope.Home, scope.Owner, scope.Storage,
-				scope.Project.Rel, rel, maxLockfileSize)
-			return data, finding, present, false
+			return readRecord(scope.Home, scope.Owner, scope.Storage, scope.Project.Rel, rel,
+				scope.Continue)
 		}
 		// A composer.json the scan reported as not read, and the home's own config.json finding
 		// when the lock file's rows reported that finding, are not reported again beside the
@@ -566,7 +562,7 @@ func (report *reporter) installedPluginBlocks() {
 // vendorDirRel accepts, is not followed: php_vendor_dir_unread says so, beside the finding about
 // the settings file that made it unknown or a values_dropped row about the one that set it,
 // unless quiet is set, for a project with no composer.json or composer.lock, which reports only
-// an install record it found. Its recordCheck is sure when the install record was fully read,
+// an install record it found or could not read. Its recordCheck is sure when the record was fully read,
 // absent or read with no entry dropped and none past the limit, below a vendor-dir no unread
 // settings file can move, and every plugin it lists has a plugin_allowed of 1 or 0, the
 // composer-plugin-api requirement pluginRegistrable confirms and, unless plugin_allowed is 0, the
