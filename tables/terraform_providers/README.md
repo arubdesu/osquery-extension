@@ -6,7 +6,7 @@ Core osquery has no Terraform reader.
 
 ## What a row establishes
 
-A row records what a file states, not what a plan or apply ran. Treat it as a candidate to confirm, and confirm it with `terraform providers` or `terraform version` in that project.
+A row records what a file states, not what a plan or apply ran. Treat it as a candidate to confirm. `terraform version` in that project lists the provider versions the lock file selects, and `terraform providers` lists the providers the configuration and the state require. Neither starts a provider (`version.go` and `providers.go` in `internal/command` at v1.17.3), but `terraform providers` reads the state from the backend the configuration names, which can be a host the project chose.
 
 - A lock file is written by `terraform init` and `terraform providers lock`. It can lag the configuration: a provider added to the configuration, or one whose constraints changed, appears only after the next init.
 - `version` is the version Terraform selected and will install again from this lock file. `constraints` is the version constraint the configuration had when the lock was written, empty when the configuration had none. Neither says a provider was installed on this host.

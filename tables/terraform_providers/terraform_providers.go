@@ -8,7 +8,7 @@
 // A row establishes what a lock file states, not what a plan or apply ran: the lock file is
 // written by `terraform init`, can lag the configuration, and a project can use a different
 // lock file in another directory. A row is therefore a candidate for a provider advisory, to
-// confirm with terraform in that project, rather than proof that the version is in use.
+// confirm with `terraform version` in that project, rather than proof that the version is in use.
 //
 // Core osquery has no Terraform reader.
 //

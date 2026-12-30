@@ -47,9 +47,10 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 		TrustDialogAccepted: true, Approval: claudeApproval{Known: true}}}
 
 	// The checks that pass before the cancellation: the project and its .mcp.json probe (2), then
-	// the user settings file (3) and the project's settings.json (4), so the cancellation lands
-	// before the user settings, the project's settings.json and its settings.local.json.
-	for _, passing := range []int{2, 3, 4} {
+	// the user settings file (3), the probe of the project's .claude directory (4) and its
+	// settings.json (5), so the cancellation lands before the user settings, that probe, the
+	// project's settings.json and its settings.local.json.
+	for _, passing := range []int{2, 3, 4, 5} {
 		ctx := &cancelAfterChecks{Context: context.Background(), checks: passing}
 		rows, stopped := probeProjects(ctx, home, ownerID(), fsscan.ClassNone, "alice",
 			time.Now().Add(time.Minute), map[string]struct{}{}, projects, nil)
@@ -57,13 +58,13 @@ func TestApprovalSettingsAreNotReadAfterCancellation(t *testing.T) {
 			t.Errorf("%d checks passing: stopped = false, want true", passing)
 		}
 		// The user settings file, which rejects off, was read once three checks pass, and the
-		// project's settings.json, which rejects proj, once four pass. settings.local.json, which
+		// project's settings.json, which rejects proj, once five pass. settings.local.json, which
 		// rejects srv, is never read.
 		wantOff, wantProj := approvalUnknown, approvalUnknown
 		if passing >= 3 {
 			wantOff = approvalDisabled
 		}
-		if passing >= 4 {
+		if passing >= 5 {
 			wantProj = approvalDisabled
 		}
 		got := map[string]Server{}
@@ -115,9 +116,9 @@ func TestDiagnosticsFromFilesReadSurviveCancellation(t *testing.T) {
 	projects := []projectRef{{Rel: "proj", Abs: filepath.Join(home, "proj"), Origins: claude,
 		TrustDialogAccepted: true, Approval: claudeApproval{Known: true}}}
 
-	// Four checks pass: the project, its .mcp.json, the user settings and the project's
-	// settings.json, so the cancellation lands before settings.local.json.
-	ctx := &cancelAfterChecks{Context: context.Background(), checks: 4}
+	// Five checks pass: the project, its .mcp.json, the user settings, the project's .claude
+	// directory and its settings.json, so the cancellation lands before settings.local.json.
+	ctx := &cancelAfterChecks{Context: context.Background(), checks: 5}
 	rows, stopped := probeProjects(ctx, home, ownerID(), fsscan.ClassNone, "alice",
 		time.Now().Add(time.Minute), map[string]struct{}{}, projects, nil)
 	if !stopped {

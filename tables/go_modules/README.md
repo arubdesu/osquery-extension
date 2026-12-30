@@ -6,7 +6,7 @@ Core osquery has no Go module reader. Fleet orbit's `go_binaries` reads the buil
 
 ## What a row establishes
 
-A row records what a file states, not which version a build uses. Treat it as a candidate to confirm, and confirm it with the go command in that project, such as `go list -m all` or `govulncheck`.
+A row records what a file states, not which version a build uses. Treat it as a candidate to confirm. `go list -m all` in that project lists the version of each module a build uses. It runs no program the project names, though it downloads and runs the Go release a `go` or `toolchain` line in `go.mod` asks for when that is newer than the one installed, which `GOTOOLCHAIN=local` prevents. `govulncheck` says whether a build reaches the vulnerable code, and it loads the project's packages to do so. Loading them runs `git` in the project, whose own git configuration can name a program for `git` to run, such as `core.fsmonitor`, so don't run it in a project you do not trust.
 
 - A `go.mod` requirement declares a minimum version. Minimal version selection can choose a higher one when another module requires it, so a requirement can name a version older than the one compiled in.
 - At `go 1.17` and higher, `go.mod` holds an explicit requirement for every module that provides a package to the build. Below `go 1.17`, an indirect dependency appears only when it would otherwise be selected at a different version, so a module the build uses can be absent from `go.mod` and present only in `go.sum`.

@@ -257,8 +257,9 @@ var homeProbes = buildHomeProbes()
 
 // projectProbes lists every config found at a deterministic path inside a project directory.
 //
-// Each is probed at most once per recorded project, which bounds the work at (projects x 4)
-// component-wise opens rather than at the size of the user's disk, and makes the result a
+// Each is probed at most once per recorded project, as are the project's root and the directory
+// of each file below it, which bounds the work at (projects x 8) component-wise opens, before the
+// approval settings, rather than at the size of the user's disk, and makes the result a
 // function of the project lists rather than of how far a shared budget got.
 //
 // Four entries, one per client that keeps project-scoped MCP configuration.
@@ -680,6 +681,10 @@ var roamingAppDataFor = fsscan.RoamingAppDataFor
 // project is probed. Tests substitute it to observe whether the probe runs.
 var probeRedirectedDir = fsscan.ProbeProjectDir
 
+// probeProjectDir probes the home, and a recorded project's root and the directories below it, to
+// find out where each is stored. Tests substitute it, because a test cannot mount a filesystem.
+var probeProjectDir = fsscan.ProbeProjectDir
+
 func roamingRootFor(ctx context.Context, account fsscan.UserHome,
 	deadline time.Time) (root string, note warning, stopped bool) {
 	if runtime.GOOS != "windows" {
@@ -799,7 +804,7 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// symlinks refused. A home on a network or userspace filesystem is still read: it is where
 	// the account's configuration lives. Where the home is stored is also what a symlinked
 	// configuration file's target may share; see fsscan.FollowLink.
-	homeStorage := fsscan.ClassifyError(fsscan.ProbeProjectDir(home, "."))
+	homeStorage := fsscan.ClassifyError(probeProjectDir(home, "."))
 	switch homeStorage {
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
@@ -1228,6 +1233,11 @@ const maxProfileDirs = 200
 // comparison that happened earlier -- a project directory that was inside the home when it
 // was checked and is a symlink by the time it is opened fails the open.
 //
+// The project's root, and then the directory of each file below it, is probed once before
+// anything in it is opened. Each can be a mount on a network or userspace filesystem, and one the
+// home is not on is not read. The budget is checked before each probe and again before the read,
+// because a probe can stall on a mount.
+//
 // stored holds the counts of .code-workspace files stored somewhere other than this machine's
 // disk, which are reported in the same rows as the projects stored that way.
 func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.ErrClass,
@@ -1281,6 +1291,28 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 		// A file in this project that a storage check refused, so the project is counted
 		// once however many of its files the check refuses.
 		storedElsewhere := map[warnCode]bool{}
+		// refuse counts a file, or a directory, of this project that is not read.
+		refuse := func(err error, maxSize int64) {
+			// Absence is silent and everything else is counted. A recorded project that
+			// was deleted, or one with no MCP configuration, is the overwhelming
+			// majority -- three of this machine's thirty recorded projects no longer
+			// exist -- and a row each would be most of this table's output.
+			refusal, report := projectRefusalWarning(err, maxSize)
+			switch {
+			case !report:
+			case refusal.Code == warnProjectCloudPlaceholder || refusal.Code == warnProjectUserspaceFS:
+				if !storedElsewhere[refusal.Code] {
+					storedElsewhere[refusal.Code] = true
+					count(refusal)
+				}
+			default:
+				count(refusal)
+			}
+		}
+		if unread := probeProjectDirStorage(home, project.Rel, homeStorage); unread != nil {
+			refuse(unread, MaxFileSize)
+			continue
+		}
 		approvalRead := false
 		for _, src := range probes {
 			// Between individual probes as well as between projects. A project contributes
@@ -1294,6 +1326,23 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			if _, dup := seen[path]; dup {
 				continue
 			}
+			// One directory per file: every path in projectProbes is a file in the root or in a
+			// directory directly below it. Below one that is absent, is not a directory or is a
+			// symbolic link, the file is not looked for, and refuse says nothing, as for the read.
+			if dir := filepath.Dir(relPath); dir != "." {
+				unread := probeProjectDirStorage(home, filepath.Join(project.Rel, dir), homeStorage)
+				if unread != nil {
+					if class := fsscan.ClassifyError(unread); onOtherFilesystem(class) {
+						count(warning{Code: warnSourceDirElsewhere, Class: class, Count: 1})
+					} else {
+						refuse(unread, src.cap())
+					}
+					continue
+				}
+				if !fsscan.BudgetRemains(ctx, deadline) {
+					return append(out, aggregatedRefusals(user, home, refusals)...), true
+				}
+			}
 			data, readErr := fsscan.ReadProjectFile(home, project.Rel, relPath,
 				src.readOpts(owner))
 			// A linked project config is followed one hop, as a home config is.
@@ -1303,21 +1352,7 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 					linkChecks(nil), readErr)
 			}
 			if readErr != nil {
-				// Absence is silent and everything else is counted. A recorded project that
-				// was deleted, or one with no MCP configuration, is the overwhelming
-				// majority -- three of this machine's thirty recorded projects no longer
-				// exist -- and a row each would be most of this table's output.
-				w, report := projectRefusalWarning(readErr, src.cap())
-				switch {
-				case !report:
-				case w.Code == warnProjectCloudPlaceholder || w.Code == warnProjectUserspaceFS:
-					if !storedElsewhere[w.Code] {
-						storedElsewhere[w.Code] = true
-						count(w)
-					}
-				default:
-					count(w)
-				}
+				refuse(readErr, src.cap())
 				continue
 			}
 			rows := finishProcessing(home, data, nil, path, user, src.client, src.jsonc,
@@ -1354,8 +1389,8 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 							out = append(out, diagnosticRow(user, home, "", w))
 						}
 					}
-					evidence, settingsWarnings, stopped := projectApprovalSettings(
-						home, owner, project.Rel, project.TrustDialogAccepted, budgetRemains)
+					evidence, settingsWarnings, stopped := projectApprovalSettings(home, owner,
+						homeStorage, project.Rel, project.TrustDialogAccepted, budgetRemains)
 					stopAfterThis = stopped
 					project.Approval = userSettings.merge(project.Approval).overlay(evidence)
 					for _, w := range settingsWarnings {

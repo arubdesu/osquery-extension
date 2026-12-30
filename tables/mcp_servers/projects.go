@@ -511,6 +511,26 @@ func mergeProjects(groups ...[]projectRef) ([]projectRef, []warning) {
 	return out, nil
 }
 
+// probeProjectDirStorage probes rel, a directory relative to the home, before a file in it is
+// opened, and returns why nothing in it is read, or nil. rel is a recorded project's root or a
+// directory below it, such as .vscode, because each can be a mount of its own.
+//
+// A directory stored the same way as the home is read. Any other failure to open one leaves its
+// storage unknown, so it is returned too, and the caller reports it as the read would have.
+func probeProjectDirStorage(home, rel string, homeStorage fsscan.ErrClass) error {
+	err := probeProjectDir(home, rel)
+	if fsscan.ClassifyError(err) == homeStorage {
+		return nil
+	}
+	return err
+}
+
+// onOtherFilesystem reports whether class, from a probe probeProjectDirStorage returned, says the
+// directory is on a network or userspace filesystem, rather than that it could not be opened.
+func onOtherFilesystem(class fsscan.ErrClass) bool {
+	return class == fsscan.ClassNetworkFilesystem || class == fsscan.ClassUserspaceFilesystem
+}
+
 // projectRefusalWarning classifies a project-probe read failure, or reports that there is
 // nothing to say.
 //
@@ -528,6 +548,9 @@ func projectRefusalWarning(err error, maxSize int64) (warning, bool) {
 		return warning{Code: warnProjectCloudPlaceholder, Count: 1}, true
 	case fsscan.ClassUserspaceFilesystem:
 		return warning{Code: warnProjectUserspaceFS, Count: 1}, true
+	// Only the probe of a project's root reports this. A file read does not check for it.
+	case fsscan.ClassNetworkFilesystem:
+		return warning{Code: warnProjectOnNetworkFS, Count: 1}, true
 	case fsscan.ClassHardLink, fsscan.ClassOwnerMismatch:
 		return warning{Code: warnProjectRefused, Class: class}, true
 	case fsscan.ClassTooLarge:

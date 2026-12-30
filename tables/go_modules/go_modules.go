@@ -8,7 +8,7 @@
 // A row establishes what a manifest states, not which version a build uses. A go.mod
 // requirement is a minimum, and minimal version selection can choose a higher version; a
 // go.sum can record versions a build no longer needs. A row is therefore a candidate for a
-// vulnerable-module advisory, to confirm with the go command in that project, rather than
+// vulnerable-module advisory, to confirm with `go list -m all` in that project, rather than
 // proof that the version is compiled in.
 //
 // Core osquery has no Go module reader. Fleet orbit's go_binaries reads the build information

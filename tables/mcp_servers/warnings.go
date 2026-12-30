@@ -73,10 +73,14 @@ const (
 	warnProjectUserspaceFS      warnCode = "project_userspace_filesystem"
 	warnProjectOnNetworkFS      warnCode = "project_on_network_filesystem"
 	warnProjectRefused          warnCode = "project_read_refused"
+	warnSourceDirElsewhere      warnCode = "source_directory_stored_elsewhere"
 	warnProjectUntrusted        warnCode = "project_untrusted"
 	warnProjectTrustUnknown     warnCode = "project_trust_unknown"
 	// A settings file bearing approval evidence that exists and could not be used.
 	warnApprovalSettingsUnreadable warnCode = "approval_settings_unreadable"
+	// A project's .claude directory that is not read because of where it is stored, so whether it
+	// has a settings file is not known.
+	warnApprovalSettingsElsewhere warnCode = "approval_settings_stored_elsewhere"
 
 	// The VS Code workspace lists, kept separate from the per-profile directory codes so an
 	// administrator can tell which evidence failed. Both used warnProfileListUnreadable
@@ -329,6 +333,9 @@ var warnSentences = map[warnCode]string{
 		"account's home, and were not read, so nothing was read over the network",
 	warnProjectRefused: "a project configuration file was refused by a safety check " +
 		"rather than being absent, so it exists and was deliberately not read",
+	warnSourceDirElsewhere: "the directory of a project configuration file is on a network or " +
+		"userspace filesystem, unlike this account's home, and was not read, so whether the file " +
+		"is there is not known, and any servers it declares are not listed",
 	warnProjectUntrusted: "recorded projects are marked untrusted by their client, which " +
 		"does not load project-scoped configuration for them, so any servers they declare " +
 		"are not listed",
@@ -338,6 +345,10 @@ var warnSentences = map[warnCode]string{
 	warnApprovalSettingsUnreadable: "recorded project servers that a settings file governs " +
 		"are reported with an unknown approval state rather than a guessed one, because the " +
 		"settings file exists and could not be used",
+	warnApprovalSettingsElsewhere: "recorded project servers with no recorded rejection are " +
+		"reported with an unknown approval state rather than a guessed one, because the project's " +
+		".claude directory is on a network or userspace filesystem, unlike this account's home, " +
+		"and was not read",
 
 	warnWorkspaceListUnreadable: "an editor's workspace list could not be read, so the " +
 		"projects it records and any configuration in them are not listed",
@@ -446,7 +457,7 @@ func (c warnCode) scope() warnScope {
 		warnBudgetExhaustedOpening, warnBudgetExhaustedInHome, warnCancelledInHome,
 		warnAppDataUndetermined, warnAppDataRedirectedOut, warnProfileListUnreadable,
 		warnProjectListUnreadable, warnProjectListTruncated, warnProjectRefused,
-		warnProjectTrustUnknown,
+		warnSourceDirElsewhere, warnProjectTrustUnknown,
 		warnWorkspaceListUnreadable, warnWorkspaceListTruncated,
 		warnWorkspaceRecordUnreadable, warnWorkspaceRecordMalformed,
 		warnPluginListUnreadable, warnPluginListTruncated, warnPluginSettingsUnreadable,
@@ -471,7 +482,7 @@ func (c warnCode) scope() warnScope {
 	case warnProjectOutsideHome, warnProjectRemoteOrigin, warnProjectMalformed,
 		warnProjectCloudPlaceholder, warnProjectUserspaceFS, warnProjectOnNetworkFS,
 		warnWorkspaceRecordsOlder,
-		warnProjectUntrusted, warnApprovalSettingsUnreadable,
+		warnProjectUntrusted, warnApprovalSettingsUnreadable, warnApprovalSettingsElsewhere,
 		warnPluginSuperseded, warnPluginSelectionUnknown:
 		return scopeDescriptive
 	case warnCommandBasenameDropped, warnServerNameUnrepresentable,

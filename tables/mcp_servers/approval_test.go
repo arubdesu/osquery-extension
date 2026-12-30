@@ -441,7 +441,7 @@ func TestWorkspaceTrustGatesCommittedApprovals(t *testing.T) {
 				testutil.WriteFile(t,
 					filepath.Join(home, projRel, ".claude", "settings.local.json"), tc.local)
 			}
-			evidence, warnings, _ := projectApprovalSettings(home, ownerID(), projRel, tc.trusted, alwaysRemains)
+			evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, tc.trusted, alwaysRemains)
 			if len(warnings) != 0 {
 				t.Errorf("unexpected warnings: %v", warnings)
 			}
@@ -473,7 +473,7 @@ func TestProjectApprovalSettingsRespectCloudRefusal(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"disabledMcpjsonServers":["srv"]}`)
 
-	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), projRel, true, alwaysRemains)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	// The refusal is reported rather than silent, and the rejection the file carries does
 	// not reach the result -- the file was never read.
 	if evidence.stateFor("srv") == approvalDisabled {
@@ -507,7 +507,7 @@ func TestProjectApprovalSettingsReadOrdinaryDirectoriesElsewhere(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"disabledMcpjsonServers":["srv"]}`)
 
-	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), projRel, true, alwaysRemains)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if len(warnings) != 0 {
 		t.Errorf("an ordinary directory produced warnings: %v", warnings)
 	}
@@ -530,7 +530,7 @@ func TestUnusableApprovalSettingsAreDiagnosed(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"enabledMcpjsonServers":123}`)
 
-	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), projRel, true, alwaysRemains)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if got := evidence.stateFor("srv"); got != approvalUnknown {
 		t.Errorf("stateFor = %q, want %q", got, approvalUnknown)
 	}
@@ -719,7 +719,7 @@ func TestSimultaneousSettingsFailuresAreDistinguishable(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"enabledMcpjsonServers":123}`)
 
-	_, warnings, _ := projectApprovalSettings(home, ownerID(), projRel, true, alwaysRemains)
+	_, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if len(warnings) != 2 {
 		t.Fatalf("got %d warnings, want one per failing file: %+v", len(warnings), warnings)
 	}
@@ -998,7 +998,7 @@ func TestANullApprovalSettingsFileIsDiagnosed(t *testing.T) {
 	const projRel = "code/repo"
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"), "null")
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), "\xEF\xBB\xBFnull\n")
-	project, projectWarnings, _ := projectApprovalSettings(home, ownerID(), projRel, true, alwaysRemains)
+	project, projectWarnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	user, userWarnings := userApprovalSettings(home, ownerID())
 	for name, testCase := range map[string]struct {
 		evidence claudeApproval
