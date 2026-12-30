@@ -1,6 +1,7 @@
 package projectscan
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,13 @@ const (
 	WarnCancelledPreHome       Code = "cancelled_before_home"
 	WarnBudgetExhaustedInHome  Code = "budget_exhausted_during_home"
 	WarnCancelledInHome        Code = "cancelled_during_home"
+
+	// The same stops reached after the homes and before Scanner.SharedRows's directory was
+	// listed, which say only that the account's rows from that directory are missing.
+	WarnBudgetExhaustedPreShared Code = "budget_exhausted_before_shared_directory"
+	WarnCancelledPreShared       Code = "cancelled_before_shared_directory"
+	WarnRowLimitPreShared        Code = "row_limit_reached_before_shared_directory"
+	WarnOutputSizePreShared      Code = "output_size_reached_before_shared_directory"
 )
 
 // The findings about where projects come from and where they are stored.
@@ -105,8 +113,8 @@ var sentenceTemplates = map[Code]string{
 		"could not be attributed or inspected and this account may be it",
 	WarnAccountNotInspected: "this account was not inspected; the reason gives the roster's " +
 		"explanation",
-	WarnHomeUnreadable: "this account's home directory could not be opened, so none of its " +
-		"projects are listed",
+	WarnHomeUnreadable: "this account's home directory could not be read or was refused, " +
+		"so none of its projects are listed",
 	WarnAccountsHomeUnusable: "accounts with no usable home directory were not inspected; " +
 		"query a specific user to see which",
 	WarnAccountNotInRoster: "no account of this name is in the roster osquery returned, " +
@@ -139,10 +147,20 @@ var sentenceTemplates = map[Code]string{
 		"account, so some of its projects may not be listed",
 	WarnCancelledInHome: "the query was cancelled part way through this account, so some " +
 		"of its projects may not be listed",
+	WarnBudgetExhaustedPreShared: "the query budget was exhausted before the directory " +
+		"outside every home was listed, so this account's {items} there are not listed",
+	WarnCancelledPreShared: "the query was cancelled before the directory outside every " +
+		"home was listed, so this account's {items} there are not listed",
+	WarnRowLimitPreShared: "the query reached the number of {rows} this table returns " +
+		"before the directory outside every home was listed, so this account's {items} there " +
+		"are not listed",
+	WarnOutputSizePreShared: "the query reached the number of bytes this table returns " +
+		"before the directory outside every home was listed, so this account's {items} there " +
+		"are not listed",
 
 	WarnAppDataUndetermined: "the roaming application data location could not be " +
-		"determined for this account, so projects its editors record may not be listed; " +
-		"the conventional location was inspected instead",
+		"determined or was refused for this account, so the conventional location is used " +
+		"in its place, and projects its editors record may not be listed",
 	WarnAppDataRedirectedOut: "roaming application data for this account is redirected " +
 		"outside the profile, which is not inspected, so projects its editors record are " +
 		"not listed",
@@ -207,9 +225,7 @@ func Catalogue(vocabulary Vocabulary, own map[Code]string) map[Code]string {
 	for code, template := range sentenceTemplates {
 		sentences[code] = replacer.Replace(template)
 	}
-	for code, sentence := range own {
-		sentences[code] = sentence
-	}
+	maps.Copy(sentences, own)
 	return sentences
 }
 
@@ -222,6 +238,9 @@ type Warning struct {
 	Class  fsscan.ErrClass       // which refusal, from fsscan's closed set
 	Reason fsscan.OmissionReason // why the roster skipped an account, from fsscan's closed set
 	Source devclients.Origin     // which client's project list, from devclients' closed set
+	// Dropped counts the values a table dropped by their grammar on a row whose warning is about
+	// something else, so the count is not lost to the row's one warning.
+	Dropped int
 }
 
 // Empty reports whether the warning is the zero value, which renders as no warning.
@@ -255,6 +274,9 @@ func (w Warning) Render(sentences map[Code]string) string {
 	}
 	if w.Source != "" {
 		details = append(details, "source="+string(w.Source))
+	}
+	if w.Dropped > 0 {
+		details = append(details, "dropped="+strconv.Itoa(w.Dropped))
 	}
 	if len(details) == 0 {
 		return sentence

@@ -2,6 +2,7 @@ package js_packages
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,10 @@ type pnpmEntry struct {
 	// resolutionLine is the line of a `resolution:` key with no value on its line, which opens a
 	// block resolution.
 	resolutionLine int
+	// typedLine is the first line of a resolution's field in pnpmResolutionKeys whose value js-yaml
+	// reads as no string, or 0. Only a custom resolver's can have one, which pnpmCustomResolution
+	// tells once the whole resolution is read, as its `type` can come last.
+	typedLine int
 	// variantsLine is the line of the `variants:` key of a block resolution whose type is
 	// variations, whose lines pnpmVariantLine reads, -1 once it has read the first, and 0 past the last.
 	// variantAt is the block of the variant the next line can be in, and variantOpen is set while
@@ -292,13 +297,41 @@ type pnpmDeclarations struct {
 // supportedPnpmVersions are the lockfileVersion values pnpm's releases write, each read with the
 // layout below: 5 from pnpm 3.0 to 3.4, 5.1 from pnpm 3.5 to 5.9, 5.2 from pnpm 5.10 and later 5,
 // 5.3 from pnpm 6, 5.4 from pnpm 7, 6.0 from pnpm 8 and from pnpm 7 with use-lockfile-v6, 6.1 from
-// pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, and 9.0 from pnpm 9 and later
-// (LOCKFILE_VERSION in packages/constants at each release tag, and LockfileFormat in
-// crates/lockfile at v12.28.0). Any other value, such as the 7.0 of pnpm 9's prereleases, the
-// 5.4-inlineSpecifiers of pnpm 7's use-inline-specifiers-lockfile-format or the 13.0 of
-// pnpmJSONVersionRe, is not read.
+// pnpm 8.6.0 and 8.6.1 and from 7.33.0 with use-lockfile-v6, 7.0 from pnpm 9's prereleases from
+// 9.0.0-alpha.5 to 9.0.0-beta.3, and 9.0 from pnpm 9 and later (LOCKFILE_VERSION in
+// packages/constants at each release tag, and LockfileFormat in crates/lockfile at v12.28.0), and
+// pnpmInlineVersion. pnpmNextVersion is read in lock.yaml, and in pnpm-lock.yaml by parsePnpmNext,
+// and any other value is not read.
 var supportedPnpmVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true,
-	"5.4": true, "6.0": true, "6.1": true, "9.0": true}
+	"5.4": true, "6.0": true, "6.1": true, "7.0": true, "9.0": true, pnpmInlineVersion: true}
+
+// pnpmInlineVersion is the lockfileVersion pnpm 7 writes with the setting
+// use-inline-specifiers-lockfile-format: the 5.4 layout with each importer dependency a mapping of
+// its `specifier` and `version`, as 6.0 has it (convertToInlineSpecifiersFormat in
+// inlineSpecifiersLockfileConverters.ts at v7.33.7, whose LOCKFILE_VERSION is 5.4).
+const pnpmInlineVersion = "5.4-inlineSpecifiers"
+
+// pnpmPrereleaseVersion is the lockfileVersion of pnpm 9's prereleases, which has two layouts.
+// 9.0.0-alpha.5 writes the 6.0 layout, and 9.0.0-alpha.6 and later the 9.0 one, with a
+// `snapshots:` map (convertToLockfileFile in lockfileFormatConverters.ts at those tags), in which
+// alpha.6 and alpha.7 start each key with a `/`, as 6.0 does.
+const pnpmPrereleaseVersion = "7.0"
+
+// pnpmPrereleaseKeyRe matches the start of a 9.0 key, a name and a version or a location's scheme.
+var pnpmPrereleaseKeyRe = regexp.MustCompile(`^` + npmNamePattern + `@(?:[0-9]+\.[0-9]+\.[0-9]+(?:[-+(]|$)|[a-z][a-z0-9+.-]*:)`)
+
+// pnpmNextVersion is the lockfileVersion pnpm 12.19 and later write with the experimental
+// `lockfile.format: v13` and pnpm 13's first prerelease by default (LockfileFormat in
+// next_format.rs at v12.30.1 and v13.0.0-alpha.0). Its `pnpm-lock.yaml` document is JSON, which
+// pnpmJSONVersionRe matches, and node_modules/.pnpm/lock.yaml keeps the 9.0 layout, in YAML, with
+// this version (save_current_to_install_state_dir in save_lockfile.rs at both tags).
+const pnpmNextVersion = "13.0"
+
+// pnpmVersionWritten reports whether a lockfileVersion is in the grammar of the versions pnpm
+// writes.
+func pnpmVersionWritten(version string) bool {
+	return version == pnpmInlineVersion || validLockfileVersion(version)
+}
 
 // pnpmSortedVersions are the versions of the releases that write a document's top-level keys in
 // lexical order, pnpm 3 to 5 (`sortKeys: true` in lockfile-file's write.ts at v3.0.0 and v5.18.9),
@@ -306,10 +339,8 @@ var supportedPnpmVersions = map[string]bool{"5": true, "5.1": true, "5.2": true,
 // write lockfileVersion first (sortLockfileKeys.ts at v6.0.0).
 var pnpmSortedVersions = map[string]bool{"5": true, "5.1": true, "5.2": true}
 
-// pnpmJSONVersionRe matches the first two lines of a document in the 13.0 format, which pnpm 12.19
-// and later write with the experimental `lockfile.format: v13` and pnpm 13's first prerelease by
-// default (LockfileFormat in next_format.rs at v12.30.1 and v13.0.0-alpha.0): JSON indented with
-// tabs, a comma after each last entry, `lockfileVersion` first.
+// pnpmJSONVersionRe matches the first two lines of a document in the format of pnpmNextVersion:
+// JSON indented with tabs, a comma after each last entry, `lockfileVersion` first.
 var pnpmJSONVersionRe = regexp.MustCompile(`(?m)^\{\r?\n\t"lockfileVersion": "([0-9.]+)",\r?$`)
 
 // pnpmPlainVersions are the lockfileVersion values pnpm writes as plain YAML numbers: pnpm 3 to 7
@@ -319,14 +350,31 @@ var pnpmJSONVersionRe = regexp.MustCompile(`(?m)^\{\r?\n\t"lockfileVersion": "([
 var pnpmPlainVersions = map[string]bool{"5": true, "5.1": true, "5.2": true, "5.3": true, "5.4": true}
 
 // pnpmReadMajor reports whether a lockfileVersion validLockfileVersion takes has an integer part
-// of 5, 6 or 9, a major version this table reads, after any leading zeros.
+// of 5, 6, 7 or 9, a major version this table reads, after any leading zeros.
 func pnpmReadMajor(version string) bool {
 	integer, _, _ := strings.Cut(version, ".")
 	major, err := strconv.Atoi(integer)
-	return err == nil && (major == 5 || major == 6 || major == 9)
+	return err == nil && (major == 5 || major == 6 || major == 7 || major == 9)
 }
 
-// parsePnpm reads the packages of a pnpm-lock.yaml, lockfileVersion 5, 6 and 9.
+// parsePnpm reads the packages of a pnpm-lock.yaml.
+func parsePnpm(data []byte) parseResult {
+	// pnpm removes a byte order mark before it reads the file.
+	data = devclients.StripBOM(data)
+	if start := pnpmNextStart(data); start >= 0 {
+		return parsePnpmNext(data, start)
+	}
+	return parsePnpmLayout(data, false, nil)
+}
+
+// parsePnpmInstalled reads the packages of pnpm's lock.yaml, which has pnpmNextVersion in the 9.0
+// layout.
+func parsePnpmInstalled(data []byte) parseResult {
+	return parsePnpmLayout(data, true, nil)
+}
+
+// parsePnpmLayout reads the packages of a lockfile pnpm writes in YAML, lockfileVersion 5, 6, 7 and
+// 9, and, when next is set, pnpmNextVersion in the 9.0 layout.
 //
 // The file is read by a line scanner over the layout pnpm writes, not a YAML parser: every
 // section has a fixed indentation, a package's key is at two spaces, and its fields at four. A
@@ -342,7 +390,10 @@ func pnpmReadMajor(version string) bool {
 // version 5, are the project root, and any other importer is a workspace member. Only version 5
 // and 6 entries have a dev flag and a requiresBuild mark, so an indirect package in a version 9
 // lockfile has no dependency type, and no package in one has an install-script mark.
-func parsePnpm(data []byte) parseResult {
+//
+// rest, when it is not nil, gives emit the lines after data, until emit returns false, for a
+// document that parsePnpmNext writes in this layout, so no text of it is kept.
+func parsePnpmLayout(data []byte, next bool, rest func(emit func(line string) bool)) parseResult {
 	// pnpm removes a byte order mark before it reads the file.
 	data = devclients.StripBOM(data)
 	// js-yaml refuses a NUL anywhere in the file, a comment included, and a control character
@@ -370,6 +421,8 @@ func parsePnpm(data []byte) parseResult {
 		budget                    recordBudget
 		// Whether the current document has an `importers:` key or a top-level dependency map.
 		sawImporters, sawTopLevelDeps bool
+		// sawSnapshots is whether the lockfile document has a `snapshots:` key.
+		sawSnapshots bool
 		// topRank is the highest pnpmTopLevelRank of the current document's keys so far, and
 		// beforeVersionLine the first top-level key of either document before its
 		// lockfileVersion, apart from one pnpmSortedVersions writes there, whose first line is
@@ -472,7 +525,8 @@ func parsePnpm(data []byte) parseResult {
 		if !sawVersion && !scalar && sortedMapping == 0 {
 			sortedMapping = line
 		}
-		if sawVersion && validLockfileVersion(declared) && pnpmLegacyVersion(declared) != scalar {
+		if sawVersion && pnpmVersionWritten(declared) &&
+			(pnpmLegacyVersion(declared) && declared != pnpmInlineVersion) != scalar {
 			markUnmodeled(line)
 		}
 	}
@@ -615,7 +669,8 @@ func parsePnpm(data []byte) parseResult {
 	// (envOnlyDocument in yamlDocuments.ts at v11.29.0).
 	envOnly, rootImporter := false, false
 	// js-yaml takes `---#` as a marker only at the file's start, and a later `---` only before
-	// white space or the line's end (testDocumentSeparator).
+	// white space or the line's end (testDocumentSeparator). The lines of rest are of the document
+	// after the setup one, so they have no marker.
 	forEachLine(data, func(number int, line string) bool {
 		envOnly = envOnly || rootImporter && strings.HasPrefix(line, "    configDependencies:")
 		rootImporter = number > 1 && line == "  .:"
@@ -630,7 +685,20 @@ func parsePnpm(data []byte) parseResult {
 	// blockKey is the indentation of the key whose block scalar is open, or -1, and blockText its
 	// content's indentation once known.
 	blockKey, blockText := -1, 0
-	forEachLine(data, func(number int, line string) bool {
+	eachLine := func(visit func(number int, line string) bool) {
+		number, reading := 0, true
+		forEachLine(data, func(at int, line string) bool {
+			number, reading = at, visit(at, line)
+			return reading
+		})
+		if reading && rest != nil {
+			rest(func(line string) bool {
+				number++
+				return visit(number, line)
+			})
+		}
+	}
+	eachLine(func(number int, line string) bool {
 		// A block scalar's content lines are text, a `#` in them included.
 		switch content, refused := yamlBlockContent(line, &blockKey, &blockText); {
 		case refused:
@@ -991,7 +1059,7 @@ func parsePnpm(data []byte) parseResult {
 					// Each document declares its own lockfileVersion, as pnpm writes the setup
 					// document's (createEnvLockfile in envLockfile.ts), and the setup document's is
 					// checked here, before the lockfile's is read.
-					if !sawVersion || !validLockfileVersion(declared) {
+					if !sawVersion || !pnpmVersionWritten(declared) {
 						malformedLine = number
 						return false
 					}
@@ -1043,11 +1111,12 @@ func parsePnpm(data []byte) parseResult {
 			// them in a 9.0 file (convertToLockfileObject at v10.33.0), which pnpm never writes
 			// with them, so a file with both, or a 9.0 file with them, is not modeled.
 			topLevelDeps := pnpmDependencyTypes[key+":"] != ""
-			if key == "importers" && sawTopLevelDeps || topLevelDeps && (sawImporters || declared == "9.0") ||
-				key == "lockfileVersion" && value == "9.0" && sawTopLevelDeps {
+			if key == "importers" && sawTopLevelDeps || topLevelDeps && (sawImporters || pnpmSnapshotVersion(declared)) ||
+				key == "lockfileVersion" && pnpmSnapshotVersion(value) && sawTopLevelDeps {
 				unmodeledLine = number
 				return false
 			}
+			sawSnapshots = sawSnapshots || key == "snapshots" && !inSetup
 			sawImporters, sawTopLevelDeps = sawImporters || key == "importers", sawTopLevelDeps || topLevelDeps
 			switch {
 			case key == "lockfileVersion":
@@ -1061,8 +1130,9 @@ func parsePnpm(data []byte) parseResult {
 				_, raw, _ := splitKeyRaw(trimmed)
 				versionOpen = strings.TrimLeft(raw, " \t") == ""
 				// pnpm 7's use-inline-specifiers-lockfile-format adds a suffix to the version of
-				// the format it changes, `5.4-inlineSpecifiers`, which this table does not read.
-				if base, inline := strings.CutSuffix(value, "-inlineSpecifiers"); inline && validLockfileVersion(base) {
+				// the format it changes, which is 5.4, so another version with it is not read.
+				if base, inline := strings.CutSuffix(value, "-inlineSpecifiers"); inline &&
+					value != pnpmInlineVersion && validLockfileVersion(base) {
 					versionUnsupported = true
 					return false
 				}
@@ -1073,16 +1143,17 @@ func parsePnpm(data []byte) parseResult {
 				// with `6.` (isExperimentalInlineSpecifiersFormat at v8.15.9), which a plain `6.0`,
 				// the number 6, does not. pnpm writes 5 to 5.4 as plain decimals and every later
 				// version quoted, so any other plain version that is a number pnpm reads, with an
-				// integer part of 5, 6 or 9, is not modeled.
+				// integer part of 5, 6, 7 or 9, is not modeled.
 				if plain := strings.Trim(raw, " \t"); plain != "" && strings.IndexByte("+-.0123456789", plain[0]) >= 0 &&
-					(!validLockfileVersion(value) || !pnpmPlainVersions[value] && pnpmReadMajor(value)) {
+					(!pnpmVersionWritten(value) || validLockfileVersion(value) &&
+						!pnpmPlainVersions[value] && (pnpmReadMajor(value) || next && value == pnpmNextVersion)) {
 					unmodeledLine = number
 					return false
 				}
-				// A version this table does not read, such as the 13.0 that pnpm 12 writes with
-				// its next format's layout, stops the scan, so no line after it is judged by the
-				// layout of a version that is read.
-				if validLockfileVersion(value) && !supportedPnpmVersions[value] {
+				// A version this table does not read, such as 13.0 in a YAML pnpm-lock.yaml, stops
+				// the scan, so no line after it is judged by the layout of a version that is read.
+				if validLockfileVersion(value) && !supportedPnpmVersions[value] &&
+					(!next || value != pnpmNextVersion || inSetup) {
 					versionUnsupported = true
 					return false
 				}
@@ -1510,7 +1581,7 @@ func parsePnpm(data []byte) parseResult {
 	}
 	// A key before its document's lockfileVersion is out of the writer's order once the document
 	// has a version, and a document with none, or with one outside the grammar, is malformed.
-	if beforeVersionLine > 0 && (sawVersion && validLockfileVersion(declared) || documents == 2 && !sawMainKey) {
+	if beforeVersionLine > 0 && (sawVersion && pnpmVersionWritten(declared) || documents == 2 && !sawMainKey) {
 		markUnmodeled(beforeVersionLine)
 	}
 	// The verdicts held to the file's end judge lines by the layout of a version this table reads,
@@ -1544,12 +1615,17 @@ func parsePnpm(data []byte) parseResult {
 	if documents == 2 && !sawMainKey {
 		declared, sawVersion = setupDeclared, true
 	}
-	if !sawVersion || !validLockfileVersion(declared) {
+	if !sawVersion || !pnpmVersionWritten(declared) {
 		return parseResult{Malformed: true}
 	}
 	major, _ := strconv.Atoi(strings.SplitN(declared, ".", 2)[0])
-	if !supportedPnpmVersions[declared] {
+	if !supportedPnpmVersions[declared] && (!next || declared != pnpmNextVersion) {
 		return parseResult{Unsupported: true}
+	}
+	if declared == pnpmPrereleaseVersion {
+		if major = 6; sawSnapshots {
+			major = 9
+		}
 	}
 	// An `optional` read as neither true nor false gives no dependency type before 9.0, and pnpm
 	// reads it, so the file is not modeled. The setup document is 9.0 or later.
@@ -1558,8 +1634,17 @@ func parsePnpm(data []byte) parseResult {
 		if entry.variantLine > 0 && !entry.variantWhole() {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.variantLine}
 		}
+		if entry.typedLine > 0 && !pnpmCustomResolution(entry.resolution["type"]) {
+			return parseResult{FormUnmodeled: true, ErrorLine: entry.typedLine}
+		}
 		if major < 9 && !entry.setup && entry.optionalLine > 0 {
 			return parseResult{FormUnmodeled: true, ErrorLine: entry.optionalLine}
+		}
+		// The prereleases that key a package `name@version` write its snapshot too. A key without a
+		// slash first that names a git host, as `github.com/owner/repo/<commit>`, is the 6.0
+		// layout's (resolveGit in git-resolver at v9.0.0-alpha.6).
+		if declared == pnpmPrereleaseVersion && major < 9 && !entry.setup && pnpmPrereleaseKeyRe.MatchString(entry.key) {
+			return parseResult{FormUnmodeled: true}
 		}
 	}
 	pnpmSetupTypes(entries, setupRoots, setupEdges)
@@ -1773,6 +1858,8 @@ func pnpmPackageLine(current **pnpmEntry, inResolution *bool, explicitLine *int,
 				*inResolution, (*current).resolutionLine = true, number
 			} else if verdict := flowMap(value, (*current).resolution, flowKeys, budget); verdict != yamlNestingRead {
 				return verdict
+			} else if (*current).resolution[pnpmTypedField] != "" {
+				(*current).typedLine = number
 			}
 		case "dev", "requiresBuild", "patched":
 			// pnpm tests these for truth, so a value that is not a YAML boolean or null, such as
@@ -1889,11 +1976,11 @@ func pnpmPackageLine(current **pnpmEntry, inResolution *bool, explicitLine *int,
 		(*current).resolutionStarted = true
 		// js-yaml reads a plain `null`, `~`, a boolean or a number as no string, which pnpm
 		// tests for truth, so `repo: null` names no git source.
-		if pnpmResolutionKeys[key] && !yamlScalarItem(raw) {
+		if pnpmResolutionKeys[key] && !pnpmKeepField((*current).resolution, key, raw) {
 			return yamlNestingUnmodeled
 		}
-		if pnpmResolutionKeys[key] {
-			(*current).resolution[key] = unquote(raw)
+		if (*current).resolution[pnpmTypedField] != "" && (*current).typedLine == 0 {
+			(*current).typedLine = number
 		}
 	}
 	return yamlNestingRead
@@ -2016,7 +2103,9 @@ func yamlNodeRefused(text string) bool {
 // from, a git repository, a tarball URL or a directory, and whose entry records no semantic version
 // is skipped without a count. A registry-qualified key, `<name>@<registryName>:<version>`, which
 // pnpm 11.20 and later write for a package from a named registry, is a registry package at that
-// version, apart from the same version from another registry. directs are the declarations by name
+// version, apart from the same version from another registry. An entry whose key has a scheme that
+// is no tool's, source's or named registry's is counted and not listed, as pnpmEcosystem says.
+// directs are the declarations by name
 // and version, and byKey those by the package's key. An ordinary registry entry merges the two. An
 // entry from git or a directory, or with a colon in its key, which names a source or a named
 // registry, or before version 9 without a leading `/`, which names a host, matches only a
@@ -2029,12 +2118,20 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 	project, setup pnpmDeclarations, snapshots pnpmSnapshots) parseResult {
 	snapshotKeys := snapshots.keys
 	gathered := newCollector(declared)
+	// The rows are at most the entries, so the slice is allocated once, which keeps a file at the
+	// size cap within the parsers' memory limit.
+	gathered.result.Entries = slices.Grow(gathered.result.Entries, min(len(entries), maxEntriesPerFile))
 	// patchByBase is the patch hash of each version 9 `packages:` key's snapshots, found once per
 	// key, because entries that share a key share its snapshots. peerPatches is the hash of each
 	// key that a snapshot key names in a peer group, read once, for the first entry with no
 	// snapshot of its own.
 	patchByBase := make(map[string]string)
 	var peerPatches map[string]string
+	// slashed marks a prerelease's file whose keys start with a `/`, where a key without one names
+	// its host, as in 6.0.
+	slashed := declared == pnpmPrereleaseVersion && slices.ContainsFunc(entries, func(entry *pnpmEntry) bool {
+		return !entry.setup && strings.HasPrefix(entry.key, "/")
+	})
 	for _, entry := range entries {
 		directs, byKey := project.directs, project.byKey
 		// Each document is read with its own lockfileVersion and the rules that version has, as
@@ -2044,6 +2141,16 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		if entry.setup {
 			directs, byKey = setup.directs, setup.byKey
 			documentVersion, major = setup.declared, setup.major
+		}
+		// A tool from outside npm is keyed `<name>@<scheme>:<version>` from version 9. Before it a key
+		// can start with a host, and pnpm wrote no tools.
+		ecosystem := ecosystemNPM
+		if major >= 9 && (!slashed || entry.setup) {
+			known := false
+			if ecosystem, known = pnpmEcosystem(entry.key); !known {
+				gathered.drop()
+				continue
+			}
 		}
 		name, version := splitLockKey(entry.key)
 		// A package that is not from the registry, or from a registry other than the default one,
@@ -2068,7 +2175,7 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		// Before version 9, a key without a leading `/` names its host, as
 		// `registry.npmmirror.com/foo/1.0.0` or `github.com/owner/repo/<commit>` do, for a package
 		// from somewhere other than the registry its scope is configured with.
-		keyed := strings.Contains(entry.key, ":") || (major < 9 && !strings.HasPrefix(entry.key, "/"))
+		keyed := strings.Contains(entry.key, ":") || ((major < 9 || slashed && !entry.setup) && !strings.HasPrefix(entry.key, "/"))
 		// pnpm writes a `resolution` in every entry (toLockfileDependency in updateLockfile.ts).
 		// An entry of `{}` has none: pnpm 9 and later throw for it, and pnpm 7 and 8 keep the
 		// package when it is already installed (lockfileToDepGraph.ts at v7.33.7 and v8.15.9), so
@@ -2082,11 +2189,12 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		}
 		// pnpm writes a tarball's or a git repository's `version` only when its package.json has
 		// one (toLockfileDependency at v9.15.9 and v10.33.0, shouldRecordVersion at v11.29.0), so
-		// an entry with a resolution and no version is one pnpm writes, and is not counted.
-		if (local || (keyed && !qualified)) && !versionRe.MatchString(version) {
+		// an entry with a resolution and no version is one pnpm writes, and is not counted. A tool
+		// from outside npm always has a version, so one without a version this table reports is.
+		if ecosystem == ecosystemNPM && (local || (keyed && !qualified)) && !versionRe.MatchString(version) {
 			continue
 		}
-		found := candidate{name: name, version: version, kind: kindRemote,
+		found := candidate{name: name, version: version, ecosystem: ecosystem, kind: kindRemote,
 			identity: entry.resolution["commit"], lockfileVersion: documentVersion}
 		// Before version 9 a `packages:` key is a snapshot's dependency path, peer suffix included,
 		// and from version 9 an entry's snapshots are those whose key without its suffix is the
@@ -2096,7 +2204,12 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		key := strings.TrimPrefix(entry.key, "/")
 		switch snapshots := snapshotKeys[pnpmSkipKey(key)]; {
 		case major < 9:
-			found.pnpmKeys = []string{strings.Clone(pnpmSkippedPath(key, major))}
+			// pnpm 9.0.0-alpha.5 names a package in the skipped list by the key it writes.
+			skippedPath := key
+			if declared != pnpmPrereleaseVersion {
+				skippedPath = pnpmSkippedPath(key, major)
+			}
+			found.pnpmKeys = []string{strings.Clone(skippedPath)}
 		case len(snapshots) > 0:
 			found.pnpmSnapshotBases = []string{strings.Clone(pnpmSkipKey(key))}
 		default:
@@ -2104,6 +2217,14 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 		}
 		if qualified && !local {
 			found.identity = "registry:" + registryName
+		}
+		// The name of a tool from the aqua registry is the last segment of its registry name, and that
+		// of a GitHub release the alias it is installed under (package_name in
+		// crates/tool-registry-resolver/src/resolver/result.rs at v13.0.0-alpha.0), so only the
+		// repository in the key tells two tools of one name and version apart.
+		if releaseTool(ecosystem) {
+			_, tool := splitLockKey(pnpmWithoutSuffix(entry.key))
+			found.identity = locationIdentity(tool)
 		}
 		if major >= 9 && !entry.setup && peerPatches == nil &&
 			len(snapshotKeys[pnpmSkipKey(key)]) == 0 {
@@ -2154,6 +2275,11 @@ func pnpmResult(declared string, major int, entries []*pnpmEntry,
 			found.resolved, found.kind = entry.resolution["repo"], kindGit
 		case entry.resolution["directory"] != "":
 			found.resolved, found.kind = "file:"+entry.resolution["directory"], kindLocal
+		case entry.resolution["type"] == "binary":
+			// A download for every platform, which pnpm's own resolvers write only as a variant and a
+			// custom resolver can give a package alone. It always has a `url` (BinaryResolution in
+			// lockfile/types at v10.33.0 and crates/lockfile/src/resolution.rs at v13.0.0-alpha.0).
+			found.resolved = entry.resolution["url"]
 		default:
 			found.resolved = entry.resolution["tarball"]
 			// pnpm 11.0.0 to 11.0.2 wrote a `file:` tarball's resolution with no `tarball`, and
@@ -2540,6 +2666,12 @@ func pnpmTopLevelRank(key string) int {
 	return 0
 }
 
+// pnpmSnapshotVersion reports whether a lockfileVersion is one pnpm writes only in the layout of
+// 9.0, which has no top-level dependency maps.
+func pnpmSnapshotVersion(declared string) bool {
+	return declared == "9.0" || declared == pnpmNextVersion
+}
+
 // pnpmLegacyVersion reports whether a lockfileVersion is a 5.x one, whose peer suffix starts with
 // `_`. pnpm writes lockfileVersion as the first key of each document, and a value not yet read is
 // taken as 5.x.
@@ -2637,7 +2769,36 @@ func quoteEnd(line string) int {
 // pnpmResolutionKeys are the resolution fields pnpmResult reads. No other field is kept, so a
 // resolution's size does not grow with what a file writes into it.
 var pnpmResolutionKeys = map[string]bool{"integrity": true, "tarball": true, "type": true,
-	"repo": true, "directory": true, "commit": true, "path": true}
+	"repo": true, "directory": true, "commit": true, "path": true, "url": true}
+
+// pnpmTypedField is set in a resolution that has a field of pnpmResolutionKeys js-yaml reads as no
+// string. It is none of those keys, so no field of a file sets it.
+const pnpmTypedField = "\x00typed"
+
+// pnpmKeepField keeps a resolution's field and reports whether it can be modeled. A value js-yaml
+// reads as null, a boolean or a number, such as `repo: null`, is one pnpm tests for truth
+// (pkgSnapshotToResolution), so it is marked with pnpmTypedField and not read as its text. A `type`
+// with such a value is not modeled. An `integrity` that is not null is kept as written, which is
+// outside the integrity grammar, so the row says one is recorded and gives none.
+func pnpmKeepField(into map[string]string, key, raw string) bool {
+	if raw == "" || yamlScalarItem(raw) {
+		into[key] = unquote(raw)
+		return true
+	}
+	into[pnpmTypedField] = "true"
+	if key == "integrity" && !yamlNullScalar(raw) {
+		into[key] = raw
+	}
+	return key != "type"
+}
+
+// pnpmCustomResolution reports whether a resolution's type is a custom resolver's: any but those pnpm
+// has (CustomResolutionType in crates/lockfile/src/resolution.rs at v13.0.0-alpha.0). pnpm hands its
+// other fields to the resolver's own fetcher and reads none of them.
+func pnpmCustomResolution(kind string) bool {
+	_, known := pnpmNextResolutions[kind]
+	return !known
+}
 
 // flowMap reads `{key: value, key: value}` into into, which is how pnpm writes a resolution, and
 // keeps the fields pnpmResolutionKeys names. A quoted value, such as a local tarball path
@@ -2684,16 +2845,11 @@ func flowMap(text string, into map[string]string, seen *pnpmFlowKeys, budget *re
 		if seen.repeated(key, budget) {
 			return yamlNestingMalformed
 		}
-		// A resolution field that js-yaml reads as null, a boolean or a number, such as
-		// `repo: null`, is one pnpm tests for truth (pkgSnapshotToResolution), so it is not
-		// modeled rather than read as its text. A key with no value is read as empty, which is
-		// no value here either. A mapping read only for its checks keeps no field, so a key of
-		// that name in it, as in `engines: {type: true}`, is any other key there.
-		if into != nil && pnpmResolutionKeys[key] && raw != "" && !yamlScalarItem(raw) {
+		// A key with no value is read as empty, which is no value here either. A mapping read only
+		// for its checks keeps no field, so a key of that name in it, as in `engines: {type: true}`,
+		// is any other key there.
+		if into != nil && pnpmResolutionKeys[key] && !pnpmKeepField(into, key, raw) {
 			return yamlNestingUnmodeled
-		}
-		if into != nil && pnpmResolutionKeys[key] {
-			into[key] = unquote(raw)
 		}
 		if !comma {
 			return yamlNestingRead

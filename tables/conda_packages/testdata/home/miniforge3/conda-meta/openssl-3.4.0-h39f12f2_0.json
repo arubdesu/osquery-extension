@@ -1,0 +1,59 @@
+{
+  "build": "h39f12f2_0",
+  "build_number": 0,
+  "channel": "https://conda.anaconda.org/conda-forge/osx-arm64",
+  "constrains": [],
+  "depends": [
+    "__osx >=11.0",
+    "ca-certificates"
+  ],
+  "extracted_package_dir": "/Users/alice/miniforge3/pkgs/openssl-3.4.0-h39f12f2_0",
+  "features": "",
+  "files": [
+    "bin/c_rehash",
+    "bin/openssl",
+    "lib/libcrypto.3.dylib",
+    "lib/libssl.3.dylib"
+  ],
+  "fn": "openssl-3.4.0-h39f12f2_0.conda",
+  "license": "Apache-2.0",
+  "link": {
+    "source": "/Users/alice/miniforge3/pkgs/openssl-3.4.0-h39f12f2_0",
+    "type": 1
+  },
+  "md5": "00112233445566778899aabbccddeeff",
+  "name": "openssl",
+  "package_tarball_full_path": "/Users/alice/miniforge3/pkgs/openssl-3.4.0-h39f12f2_0.conda",
+  "paths_data": {
+    "paths": [
+      {
+        "_path": "bin/c_rehash",
+        "file_mode": "text",
+        "path_type": "hardlink",
+        "prefix_placeholder": "/Users/runner/miniforge3/conda-bld/openssl-split_1729000000000/_h_env_placehold_placehold_placehold",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sha256_in_prefix": "2222222222222222222222222222222222222222222222222222222222222222",
+        "size_in_bytes": 7049
+      },
+      {
+        "_path": "bin/openssl",
+        "path_type": "hardlink",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "sha256_in_prefix": "3333333333333333333333333333333333333333333333333333333333333333",
+        "size_in_bytes": 1049680
+      }
+    ],
+    "paths_version": 1
+  },
+  "requested_spec": "openssl",
+  "requested_specs": [
+    "openssl"
+  ],
+  "sha256": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "size": 2935176,
+  "subdir": "osx-arm64",
+  "timestamp": 1729853117000,
+  "track_features": "",
+  "url": "https://conda.anaconda.org/conda-forge/osx-arm64/openssl-3.4.0-h39f12f2_0.conda",
+  "version": "3.4.0"
+}

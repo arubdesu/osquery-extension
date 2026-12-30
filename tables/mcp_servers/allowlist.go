@@ -156,7 +156,7 @@ func validatedEndpoint(sanitized string) string {
 	if !found {
 		// sanitizeRemoteURL also emits the scheme-less `//host` form for a network-path
 		// reference. There is no scheme to validate, so the host is checked alone.
-		if trimmed := strings.TrimPrefix(sanitized, "//"); trimmed != sanitized {
+		if trimmed, ok := strings.CutPrefix(sanitized, "//"); ok {
 			if endpointHostRe.MatchString(trimmed) || endpointIPv6Re.MatchString(trimmed) {
 				return sanitized
 			}

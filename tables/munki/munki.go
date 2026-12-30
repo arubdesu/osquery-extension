@@ -13,14 +13,13 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // MunkiDate can unmarshal both string dates (Munki 6) and date objects (Munki 7)
 type MunkiDate time.Time
 
 // UnmarshalPlist handles plist unmarshaling for both string and date types
-func (md *MunkiDate) UnmarshalPlist(unmarshal func(interface{}) error) error {
+func (md *MunkiDate) UnmarshalPlist(unmarshal func(any) error) error {
 	// First try to unmarshal as time.Time (Munki 7 date format)
 	var t time.Time
 	if err := unmarshal(&t); err == nil {
@@ -180,7 +179,7 @@ func loadMunkiReport(fs utils.FileSystem) (*munkiReport, error) {
 	}
 	file, err := os.Open(reportPath)
 	if err != nil {
-		return &report, errors.Wrap(err, "open ManagedInstallReport file")
+		return &report, fmt.Errorf("open ManagedInstallReport file: %w", err)
 	}
 	defer func() {
 		if err := file.Close(); err != nil {
@@ -189,7 +188,7 @@ func loadMunkiReport(fs utils.FileSystem) (*munkiReport, error) {
 	}()
 
 	if err := plist.NewDecoder(file).Decode(&report); err != nil {
-		return &report, errors.Wrap(err, "decode ManagedInstallReport plist")
+		return &report, fmt.Errorf("decode ManagedInstallReport plist: %w", err)
 	}
 
 	return &report, nil

@@ -4,12 +4,16 @@ package mcp_servers
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
 // Both tests here plant a symlink, so they are constrained to platforms that have one.
@@ -136,5 +140,44 @@ func TestDiscoverAllReportsSkippedHomesPerAccount(t *testing.T) {
 		if row.User == "alice" {
 			t.Errorf("a query for bob should not carry alice's diagnostic: %+v", row)
 		}
+	}
+}
+
+// TestADeclaredRootLinkSparesTheRootServers: a plugin's root .mcp.json that is a link is followed
+// by the root read and refused by the declared ./.mcp.json read, which reports
+// plugin_manifest_missing_source. The client loads the linked file at that declaration too, so a
+// row still holding the root's definition is not marked plugin_declaration_shadowed, while an
+// inline definition of a name the root also defines is, since the declaration replaces it.
+func TestADeclaredRootLinkSparesTheRootServers(t *testing.T) {
+	home := t.TempDir()
+	version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(home, version, "real.json"),
+		`{"mcpServers":{"r":{"command":"npx"},"x":{"command":"npx"}}}`)
+	if err := os.Symlink("real.json", filepath.Join(home, version, ".mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[{"x":{"command":"inline"}},"./.mcp.json"]}`)
+	refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+		Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+	rows, _ := probePlugins(context.Background(), home, ownerID(), fsscan.ClassNone, "alice",
+		time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+	shadowed := map[string]bool{}
+	missing := 0
+	for _, row := range rows {
+		if row.Warning.Code == warnPluginManifestMissing {
+			missing++
+		}
+		if row.rawName == "r" || row.rawName == "x" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.rawName] = slices.Contains(codes, warnPluginShadowedDecl)
+		}
+	}
+	if len(shadowed) != 2 || missing != 1 {
+		t.Fatalf("listed %v with %d missing-source rows; want r and x and 1 (fixture wrong)",
+			shadowed, missing)
+	}
+	if want := map[string]bool{"r": false, "x": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
 	}
 }

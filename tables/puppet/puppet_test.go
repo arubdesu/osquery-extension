@@ -167,8 +167,8 @@ func TestPuppetGeneratorsReturnYAMLErrors(t *testing.T) {
 func TestPuppetFactsGenerate(t *testing.T) {
 	withPuppetFacts(t, &puppetFacts{
 		Name: "example.local",
-		Values: map[string]interface{}{
-			"os":     map[string]interface{}{"family": "Darwin"},
+		Values: map[string]any{
+			"os":     map[string]any{"family": "Darwin"},
 			"uptime": "1 day",
 		},
 	}, nil)

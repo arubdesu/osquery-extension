@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,6 +12,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // The warning column, as a closed catalogue rather than as assembled prose.
@@ -25,8 +26,8 @@ import (
 // paths the same way.
 //
 // So the column is built from a sentence table keyed by a code this package declares, plus
-// decimal integers, plus closed-enum spellings, plus -- in exactly one case -- a key that has
-// already passed a bare-identifier grammar. There is no fifth source. redact.ErrorText and
+// decimal integers, plus closed-enum spellings, the declared codes among them, plus -- in
+// exactly one case -- a key that has already passed a bare-identifier grammar. There is no fifth source. redact.ErrorText and
 // redact.Secret still run over the result when the row is published, as defense in depth.
 
 // warnCode names one thing that can go wrong. The set is closed: render refuses a code it
@@ -72,10 +73,14 @@ const (
 	warnProjectUserspaceFS      warnCode = "project_userspace_filesystem"
 	warnProjectOnNetworkFS      warnCode = "project_on_network_filesystem"
 	warnProjectRefused          warnCode = "project_read_refused"
+	warnSourceDirElsewhere      warnCode = "source_directory_stored_elsewhere"
 	warnProjectUntrusted        warnCode = "project_untrusted"
 	warnProjectTrustUnknown     warnCode = "project_trust_unknown"
 	// A settings file bearing approval evidence that exists and could not be used.
 	warnApprovalSettingsUnreadable warnCode = "approval_settings_unreadable"
+	// A project's .claude directory that is not read because of where it is stored, so whether it
+	// has a settings file is not known.
+	warnApprovalSettingsElsewhere warnCode = "approval_settings_stored_elsewhere"
 
 	// The VS Code workspace lists, kept separate from the per-profile directory codes so an
 	// administrator can tell which evidence failed. Both used warnProfileListUnreadable
@@ -190,20 +195,60 @@ type warning struct {
 	Source devclients.Origin // which client's list, from devclients' closed set
 	Shape  parseShape        // what about the document defeated the parser
 	Value  string            // a JSON value kind, validated against jsonValueKinds
+
+	// Also lists the further codes noted on a row that already has a finding. Code and the
+	// details above stay those of the first finding, and render reports these as also=.
+	// Set it through note or merge.
+	Also []warnCode
 }
 
 // empty reports whether this warning says anything. The zero value is "no finding", which is
 // what a healthy server row carries.
 func (w warning) empty() bool { return w.Code == "" }
 
-// withKey sets Key only if the candidate passes the grammar, and reports nothing otherwise.
+// note returns w with code recorded: as the finding when w is empty, and otherwise in Also,
+// unless it is Code or Also already lists it. A row reports one warning, so this is how a
+// second finding on the same row stays visible without displacing the first.
+func (w warning) note(code warnCode) warning {
+	if code == "" {
+		return w
+	}
+	if w.empty() {
+		return warning{Code: code}
+	}
+	if code == w.Code || slices.Contains(w.Also, code) {
+		return w
+	}
+	// Clipped so the append allocates, and a copy of w that shares the backing array does
+	// not see this code.
+	w.Also = append(slices.Clip(w.Also), code)
+	return w
+}
+
+// merge returns w with other's codes noted, or other itself when w is empty, so a first
+// finding keeps its details and a later one adds only its codes.
+func (w warning) merge(other warning) warning {
+	if w.empty() {
+		return other
+	}
+	w = w.note(other.Code)
+	for _, code := range other.Also {
+		w = w.note(code)
+	}
+	return w
+}
+
+// withKey sets Key only if the candidate passes the grammar and the redaction the warning column
+// gets on output leaves it unchanged, and reports nothing otherwise. A key the redaction would
+// rewrite is dropped, so the column never has a key= value outside the grammar.
 //
 // A method rather than a check at the call site, because there are several call sites and the
 // one that forgot would be the one that leaked. Over-length keys are dropped whole rather
 // than truncated: a truncated identifier is not an identifier, and half of a quoted TOML key
 // is exactly the shape that looks safe and is not.
 func (w warning) withKey(candidate string) warning {
-	if len(candidate) <= maxReportedKeyLength && identifierRe.MatchString(candidate) {
+	if len(candidate) <= maxReportedKeyLength && identifierRe.MatchString(candidate) &&
+		redact.Secret(candidate) == candidate {
 		w.Key = candidate
 	}
 	return w
@@ -249,8 +294,8 @@ var warnSentences = map[warnCode]string{
 	warnAccountsHomeUnusable: "accounts with no usable home directory were not inspected; " +
 		"query a specific user to see which",
 
-	warnHomeUnreadable: "this account's home directory could not be opened, so none of " +
-		"its configuration is listed",
+	warnHomeUnreadable: "this account's home directory could not be read or was refused, " +
+		"so none of its configuration is listed",
 	warnBudgetExhaustedPreHome: "the query budget was exhausted before this account was " +
 		"scanned, so none of its configuration is listed",
 	warnCancelledPreHome: "the query was cancelled before this account was scanned, so " +
@@ -262,8 +307,8 @@ var warnSentences = map[warnCode]string{
 	warnCancelledInHome: "the query was cancelled part way through this account, so some " +
 		"of its configuration may not be listed",
 	warnAppDataUndetermined: "the roaming application data location could not be " +
-		"determined for this account, so its editor and agent configuration may not be " +
-		"listed; the conventional location was inspected instead",
+		"determined or was refused for this account, so the conventional location is used " +
+		"in its place, and its editor and agent configuration may not be listed",
 	warnAppDataRedirectedOut: "roaming application data for this account is redirected " +
 		"outside the profile, which is not inspected, so its editor and agent " +
 		"configuration is not listed",
@@ -288,6 +333,9 @@ var warnSentences = map[warnCode]string{
 		"account's home, and were not read, so nothing was read over the network",
 	warnProjectRefused: "a project configuration file was refused by a safety check " +
 		"rather than being absent, so it exists and was deliberately not read",
+	warnSourceDirElsewhere: "the directory of a project configuration file is on a network or " +
+		"userspace filesystem, unlike this account's home, and was not read, so whether the file " +
+		"is there is not known, and any servers it declares are not listed",
 	warnProjectUntrusted: "recorded projects are marked untrusted by their client, which " +
 		"does not load project-scoped configuration for them, so any servers they declare " +
 		"are not listed",
@@ -297,6 +345,10 @@ var warnSentences = map[warnCode]string{
 	warnApprovalSettingsUnreadable: "recorded project servers that a settings file governs " +
 		"are reported with an unknown approval state rather than a guessed one, because the " +
 		"settings file exists and could not be used",
+	warnApprovalSettingsElsewhere: "recorded project servers with no recorded rejection are " +
+		"reported with an unknown approval state rather than a guessed one, because the project's " +
+		".claude directory is on a network or userspace filesystem, unlike this account's home, " +
+		"and was not read",
 
 	warnWorkspaceListUnreadable: "an editor's workspace list could not be read, so the " +
 		"projects it records and any configuration in them are not listed",
@@ -405,7 +457,7 @@ func (c warnCode) scope() warnScope {
 		warnBudgetExhaustedOpening, warnBudgetExhaustedInHome, warnCancelledInHome,
 		warnAppDataUndetermined, warnAppDataRedirectedOut, warnProfileListUnreadable,
 		warnProjectListUnreadable, warnProjectListTruncated, warnProjectRefused,
-		warnProjectTrustUnknown,
+		warnSourceDirElsewhere, warnProjectTrustUnknown,
 		warnWorkspaceListUnreadable, warnWorkspaceListTruncated,
 		warnWorkspaceRecordUnreadable, warnWorkspaceRecordMalformed,
 		warnPluginListUnreadable, warnPluginListTruncated, warnPluginSettingsUnreadable,
@@ -430,7 +482,7 @@ func (c warnCode) scope() warnScope {
 	case warnProjectOutsideHome, warnProjectRemoteOrigin, warnProjectMalformed,
 		warnProjectCloudPlaceholder, warnProjectUserspaceFS, warnProjectOnNetworkFS,
 		warnWorkspaceRecordsOlder,
-		warnProjectUntrusted, warnApprovalSettingsUnreadable,
+		warnProjectUntrusted, warnApprovalSettingsUnreadable, warnApprovalSettingsElsewhere,
 		warnPluginSuperseded, warnPluginSelectionUnknown:
 		return scopeDescriptive
 	case warnCommandBasenameDropped, warnServerNameUnrepresentable,
@@ -466,7 +518,7 @@ func hasScope(rows []Server, scope warnScope) bool {
 // render builds the column value.
 //
 // Everything appended here is from the sentence table, a decimal integer, a closed-enum
-// spelling, or a Key that passed identifierRe. That list is the contract, and it is short
+// spelling, a declared warning code, or a Key that passed identifierRe. That list is the contract, and it is short
 // enough to check by reading this function, which is the point of concentrating it here.
 func (w warning) render() string {
 	if w.empty() {
@@ -510,8 +562,22 @@ func (w warning) render() string {
 	// The one user-chosen field, already through the grammar. Checked again here rather
 	// than trusted: withKey is the only intended setter, but the struct is assignable
 	// within the package and this is the last point before the bytes become a column.
-	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) {
+	if w.Key != "" && len(w.Key) <= maxReportedKeyLength && identifierRe.MatchString(w.Key) &&
+		redact.Secret(w.Key) == w.Key {
 		details = append(details, "key="+w.Key)
+	}
+	// Package constants, each checked against the sentence table, and sorted because Also
+	// is in the order the findings were noted, which differs by path.
+	var also []string
+	for _, code := range w.Also {
+		if _, declared := warnSentences[code]; declared && code != w.Code {
+			also = append(also, string(code))
+		}
+	}
+	slices.Sort(also)
+	also = slices.Compact(also)
+	if len(also) > 0 {
+		details = append(details, "also="+strings.Join(also, ","))
 	}
 	if len(details) == 0 {
 		return sentence
@@ -529,7 +595,7 @@ func warnCodes() []warnCode {
 	for code := range warnSentences {
 		out = append(out, code)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }
 
@@ -558,14 +624,12 @@ func parseWarning(err error) warning {
 
 	// TOML. Position.Line rather than the deprecated Line field, which the library keeps
 	// only for compatibility.
-	var tomlErr *toml.ParseError
-	if errors.As(err, &tomlErr) {
+	if tomlErr, ok := errors.AsType[toml.ParseError](err); ok {
 		return base.withKey(tomlErr.LastKey).withLine(tomlErr.Position.Line)
 	}
 
 	// JSON, malformed at the byte level.
-	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
+	if syntaxErr, ok := errors.AsType[*json.SyntaxError](err); ok {
 		out := base
 		out.Offset = syntaxErr.Offset
 		return out
@@ -575,8 +639,7 @@ func parseWarning(err error) warning {
 	// struct's field name, so it is a string this package chose; Value is encoding/json's
 	// description of what it found, validated against the closed set of JSON value kinds
 	// rather than trusted.
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) {
+	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		out := base
 		out.Offset = typeErr.Offset
 		out.Shape = shapeWrongType

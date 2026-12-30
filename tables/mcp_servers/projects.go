@@ -2,11 +2,15 @@ package mcp_servers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"sort"
+	"reflect"
+	"slices"
 	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -139,7 +143,7 @@ func (p projectRef) probesFor() []string {
 			out = append(out, rel)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -249,7 +253,13 @@ func codexProjects(home string, data []byte) ([]projectRef, []warning) {
 		var entry struct {
 			TrustLevel string `toml:"trust_level"`
 		}
-		known := recorded.Decode(&entry) == nil
+		// The decoder matches a key such as TRUST_LEVEL to the field, and Codex's serde reader
+		// (ProjectConfig in codex-rs/config/src/config_toml.rs at openai/codex rust-v0.179.0)
+		// ignores it, so a table with one has unknown trust. Only the keys are decoded for this
+		// check, each value staying a primitive.
+		var keys map[string]toml.Primitive
+		known := recorded.Decode(&keys) == nil && !caseFoldedKey(keys, reflect.TypeOf(entry)) &&
+			recorded.Decode(&entry) == nil
 		trusted := entry.TrustLevel == codexTrustedLevel
 		// Missing or undecodable trust fails closed. An absent trust_level is not evidence
 		// of trust, and Codex's own default is to ask rather than assume.
@@ -493,12 +503,32 @@ func mergeProjects(groups ...[]projectRef) ([]projectRef, []warning) {
 			out = append(out, ref)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Rel < out[j].Rel })
+	slices.SortFunc(out, func(a, b projectRef) int { return cmp.Compare(a.Rel, b.Rel) })
 	if truncated > 0 {
 		return out, []warning{{
 			Code: warnProjectListTruncated, Count: len(out), Limit: devclients.MaxProjects}}
 	}
 	return out, nil
+}
+
+// probeProjectDirStorage probes rel, a directory relative to the home, before a file in it is
+// opened, and returns why nothing in it is read, or nil. rel is a recorded project's root or a
+// directory below it, such as .vscode, because each can be a mount of its own.
+//
+// A directory stored the same way as the home is read. Any other failure to open one leaves its
+// storage unknown, so it is returned too, and the caller reports it as the read would have.
+func probeProjectDirStorage(home, rel string, homeStorage fsscan.ErrClass) error {
+	err := probeProjectDir(home, rel)
+	if fsscan.ClassifyError(err) == homeStorage {
+		return nil
+	}
+	return err
+}
+
+// onOtherFilesystem reports whether class, from a probe probeProjectDirStorage returned, says the
+// directory is on a network or userspace filesystem, rather than that it could not be opened.
+func onOtherFilesystem(class fsscan.ErrClass) bool {
+	return class == fsscan.ClassNetworkFilesystem || class == fsscan.ClassUserspaceFilesystem
 }
 
 // projectRefusalWarning classifies a project-probe read failure, or reports that there is
@@ -518,6 +548,9 @@ func projectRefusalWarning(err error, maxSize int64) (warning, bool) {
 		return warning{Code: warnProjectCloudPlaceholder, Count: 1}, true
 	case fsscan.ClassUserspaceFilesystem:
 		return warning{Code: warnProjectUserspaceFS, Count: 1}, true
+	// Only the probe of a project's root reports this. A file read does not check for it.
+	case fsscan.ClassNetworkFilesystem:
+		return warning{Code: warnProjectOnNetworkFS, Count: 1}, true
 	case fsscan.ClassHardLink, fsscan.ClassOwnerMismatch:
 		return warning{Code: warnProjectRefused, Class: class}, true
 	case fsscan.ClassTooLarge:
@@ -573,14 +606,9 @@ func mergeWarnings(warnings []warning) []warning {
 		index[key] = len(out)
 		out = append(out, w)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Code != out[j].Code {
-			return out[i].Code < out[j].Code
-		}
-		if out[i].Source != out[j].Source {
-			return out[i].Source < out[j].Source
-		}
-		return out[i].Class < out[j].Class
+	slices.SortStableFunc(out, func(a, b warning) int {
+		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Class, b.Class))
 	})
 	return out
 }

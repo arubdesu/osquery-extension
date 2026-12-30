@@ -4,16 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
+	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
@@ -31,7 +33,7 @@ func writePluginFixture(t *testing.T, home string, enablement map[string]bool,
 			}
 			pairs = append(pairs, `"`+name+`":`+value)
 		}
-		sort.Strings(pairs)
+		slices.Sort(pairs)
 		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
 			`{"theme":"dark","enabledPlugins":{`+joinComma(pairs)+`}}`)
 	}
@@ -158,7 +160,7 @@ func TestMarketplaceCatalogIsNotProbed(t *testing.T) {
 			names = append(names, row.ServerName)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if !reflect.DeepEqual(names, []string{"installed"}) {
 		t.Errorf("names = %v; only the installed copy may be read, so a catalog entry "+
 			"nobody installed must not appear and the installed one must not double", names)
@@ -231,13 +233,13 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		}, []truncation{{maxPluginVersions, maxPluginVersions}}},
 		"entries in a directory": {func(t *testing.T, cache string) {
 			mkdirs(t, filepath.Join(cache, "mp", "p", "1.0.0"))
-			for index := 0; index < maxPluginDirEntries; index++ {
+			for index := range maxPluginDirEntries {
 				testutil.WriteFile(t, filepath.Join(cache, "mp", fmt.Sprintf("f%03d", index)), "")
 			}
 		}, []truncation{{maxPluginDirEntries, maxPluginDirEntries}}},
 		"probe budget": {func(t *testing.T, cache string) {
-			for market := 0; market < 5; market++ {
-				for plugin := 0; plugin < 41; plugin++ {
+			for market := range 5 {
+				for plugin := range 41 {
 					mkdirs(t, filepath.Join(cache, fmt.Sprintf("m%d", market), fmt.Sprintf("p%02d", plugin), "1.0.0"))
 				}
 			}
@@ -247,7 +249,7 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		// reported when its names were listed, before its loop ran.
 		"probe budget before a level cap": {func(t *testing.T, cache string) {
 			for plugin := 0; plugin <= maxPluginsPerMarket; plugin++ {
-				for version := 0; version < 5; version++ {
+				for version := range 5 {
 					mkdirs(t, filepath.Join(cache, "mp", fmt.Sprintf("p%02d", plugin), fmt.Sprintf("1.0.%d", version)))
 				}
 			}
@@ -258,7 +260,7 @@ func TestPluginEnumerationReportsTheLimitReached(t *testing.T) {
 		// the bound was reported only when that loop finished.
 		"entry bound and probe budget": {func(t *testing.T, cache string) {
 			for plugin := 0; plugin <= maxPluginDirEntries; plugin++ {
-				for version := 0; version < maxPluginVersions; version++ {
+				for version := range maxPluginVersions {
 					mkdirs(t, filepath.Join(cache, "mp", fmt.Sprintf("p%03d", plugin), fmt.Sprintf("1.0.%d", version)))
 				}
 			}
@@ -294,7 +296,7 @@ func keysOf(m map[string]Server) []string {
 	for k := range m {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -510,7 +512,7 @@ func TestManifestDeclaredPluginServersAreListed(t *testing.T) {
 						row.ServerName, row.Approval, approvalEnabled)
 				}
 			}
-			sort.Strings(got)
+			slices.Sort(got)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("servers = %v, want %v", got, tc.want)
 			}
@@ -741,7 +743,7 @@ func TestManifestSourceCountIsBounded(t *testing.T) {
 		`{"enabledPlugins":{"p@mp":true}}`)
 	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
 	var declarations []string
-	for index := 0; index < 500; index++ {
+	for index := range 500 {
 		rel := fmt.Sprintf("mcp/servers-%03d.json", index)
 		declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 		testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
@@ -784,13 +786,13 @@ func TestManifestReadsAcrossPluginsAreBounded(t *testing.T) {
 	home := t.TempDir()
 	installs := map[string]string{}
 	var enabled []string
-	for plugin := 0; plugin < 10; plugin++ {
+	for plugin := range 10 {
 		id := fmt.Sprintf("p%d@mp", plugin)
 		installs[id] = "1.0.0"
 		enabled = append(enabled, fmt.Sprintf("%q:true", id))
 		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("p%d", plugin), "1.0.0")
 		var declarations []string
-		for index := 0; index < maxManifestSourcesPerVersion; index++ {
+		for index := range maxManifestSourcesPerVersion {
 			rel := fmt.Sprintf("mcp/servers-%d.json", index)
 			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
@@ -835,7 +837,7 @@ func TestRepeatedDeclarationsAreChargedOnce(t *testing.T) {
 	home := t.TempDir()
 	installs := map[string]string{}
 	var enabled []string
-	for plugin := 0; plugin < 9; plugin++ {
+	for plugin := range 9 {
 		id := fmt.Sprintf("p%d@mp", plugin)
 		installs[id] = "1.0.0"
 		enabled = append(enabled, fmt.Sprintf("%q:true", id))
@@ -1136,7 +1138,8 @@ func TestANullPluginSettingsDocumentIsUnknown(t *testing.T) {
 }
 
 // A null installation records file or plugin manifest is reported as unreadable, as one that does
-// not parse is, rather than read as recording no plugins or declaring no servers.
+// not parse is, rather than read as recording no plugins or declaring no servers. The manifest's
+// declarations are unknown, so it stands as one unread declaration.
 func TestANullPluginRecordsOrManifestIsUnreadable(t *testing.T) {
 	home := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), "null")
@@ -1146,8 +1149,9 @@ func TestANullPluginRecordsOrManifestIsUnreadable(t *testing.T) {
 	}
 	versionRel := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
 	testutil.WriteFile(t, filepath.Join(home, versionRel, ".claude-plugin", "plugin.json"), " null ")
-	if sources, warnings := pluginManifestSources(home, ownerID(), versionRel); sources != nil ||
-		len(warnings) != 1 || warnings[0].Code != warnPluginManifestUnreadable {
+	if sources, warnings := pluginManifestSources(home, ownerID(), versionRel); len(sources) != 1 ||
+		!sources[0].Unread || sources[0].Rel != "" || len(warnings) != 1 ||
+		warnings[0].Code != warnPluginManifestUnreadable {
 		t.Errorf("manifest: sources = %+v, warnings = %+v", sources, warnings)
 	}
 }
@@ -1196,7 +1200,8 @@ func TestAFileInThePluginCacheIsNotAPlugin(t *testing.T) {
 // invalid element or an unsupported one are within the cap, and the other element keeps its own
 // diagnostic. A ninth usable one is truncation, counted in usable declarations. The cap was
 // checked before each element was classified, so any element after the eighth source read as
-// truncation, with the array's length as the count.
+// truncation, with the array's length as the count. The unsupported and ninth usable elements
+// each leave one Unread entry at their position, and two refused in a row leave one.
 func TestManifestCapCountsOnlyUsableDeclarations(t *testing.T) {
 	versionRel := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
 	eight := strings.TrimSuffix(strings.Repeat(`"./s.json",`, maxManifestSourcesPerVersion), ",")
@@ -1205,12 +1210,14 @@ func TestManifestCapCountsOnlyUsableDeclarations(t *testing.T) {
 		want    []warnCode
 		count   int
 		sources int
+		unread  int
 	}{
-		"null":        {`null`, nil, 0, 8},
-		"invalid":     {`123`, []warnCode{warnPluginManifestInvalid}, 1, 8},
-		"unsupported": {`"https://host/server.mcpb"`, []warnCode{warnPluginManifestUnsupported}, 1, 8},
+		"null":            {`null`, nil, 0, 8, 0},
+		"invalid":         {`123`, []warnCode{warnPluginManifestInvalid}, 1, 8, 0},
+		"unsupported":     {`"https://host/server.mcpb"`, []warnCode{warnPluginManifestUnsupported}, 1, 8, 1},
+		"two unsupported": {`"./a.mcpb","./b.mcpb"`, []warnCode{warnPluginManifestUnsupported}, 2, 8, 1},
 		"ninth usable": {`null,123,"./t.json"`, []warnCode{warnPluginManifestTruncated, warnPluginManifestInvalid},
-			maxManifestSourcesPerVersion + 1, 8},
+			maxManifestSourcesPerVersion + 1, 8, 1},
 	} {
 		home := t.TempDir()
 		testutil.WriteFile(t, filepath.Join(home, versionRel, ".claude-plugin", "plugin.json"),
@@ -1220,10 +1227,19 @@ func TestManifestCapCountsOnlyUsableDeclarations(t *testing.T) {
 		for _, w := range warnings {
 			codes = append(codes, w.Code)
 		}
-		if len(sources) != testCase.sources || !reflect.DeepEqual(codes, testCase.want) ||
+		unread := 0
+		for _, source := range sources {
+			if source.Unread {
+				unread++
+			}
+		}
+		read := len(sources) - unread
+		if read != testCase.sources || unread != testCase.unread ||
+			!reflect.DeepEqual(codes, testCase.want) ||
 			(len(warnings) > 0 && warnings[0].Count != testCase.count) {
-			t.Errorf("%s: %d sources, warnings %+v; want %d sources, codes %v, first count %d", name,
-				len(sources), warnings, testCase.sources, testCase.want, testCase.count)
+			t.Errorf("%s: %d sources, %d unread, warnings %+v; want %d, %d, codes %v, first count %d",
+				name, read, unread, warnings, testCase.sources, testCase.unread, testCase.want,
+				testCase.count)
 		}
 	}
 }
@@ -1277,11 +1293,11 @@ func TestDeclarationsAfterTheReadBoundAreStillTaken(t *testing.T) {
 			home := t.TempDir()
 			cache := filepath.Join(home, ".claude", "plugins", "cache", "mp")
 			installs := map[string]string{"z@mp": "1.0.0"}
-			for plugin := 0; plugin < maxManifestSourcesPerPass/maxManifestSourcesPerVersion; plugin++ {
+			for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
 				version := filepath.Join(cache, fmt.Sprintf("p%d", plugin), "1.0.0")
 				installs[fmt.Sprintf("p%d@mp", plugin)] = "1.0.0"
 				var declarations []string
-				for index := 0; index < maxManifestSourcesPerVersion; index++ {
+				for index := range maxManifestSourcesPerVersion {
 					rel := fmt.Sprintf("s%d.json", index)
 					declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
 					testutil.WriteFile(t, filepath.Join(version, rel),
@@ -1315,8 +1331,8 @@ func TestDeclarationsAfterTheReadBoundAreStillTaken(t *testing.T) {
 	}
 }
 
-// TestADeclarationInTwoCases: on Windows a manifest that declares one file in two cases reads it
-// once and reports its parse failure once. Elsewhere the spellings are two files: a
+// TestADeclarationInTwoCases: a manifest that declares one file in two cases reads each spelling,
+// on every platform, because a directory can be case-sensitive on Windows too. A
 // case-insensitive volume reads the one file twice and reports it twice, and on a case-sensitive
 // one the second spelling is a missing file.
 func TestADeclarationInTwoCases(t *testing.T) {
@@ -1327,8 +1343,7 @@ func TestADeclarationInTwoCases(t *testing.T) {
 		`{"name":"p","mcpServers":["./broken.json","./Broken.json"]}`)
 	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
 	want := 1
-	if runtime.GOOS != "windows" &&
-		testutil.SameFile(t, filepath.Join(version, "broken.json"), filepath.Join(version, "Broken.json")) {
+	if testutil.SameFile(t, filepath.Join(version, "broken.json"), filepath.Join(version, "Broken.json")) {
 		want = 2
 	}
 	failures := 0
@@ -1402,5 +1417,971 @@ func TestARepeatedDeclarationReportsItsFileOnce(t *testing.T) {
 	}
 	if servers != 1 {
 		t.Errorf("the healthy server was listed %d times, want once", servers)
+	}
+}
+
+// A plugin row that already has a warning kept it and lost the plugin finding, so a superseded
+// version's row with a dropped environment key said nothing about the version, and a
+// shadowed definition's row said nothing about the shadowing.
+func TestPluginFindingsAreNotedBesideAnEarlierWarning(t *testing.T) {
+	const withBadKey = `{"mcpServers":{"srv":{"command":"npx","args":["x"],"env":{"bad-name":"v"}}}}`
+	t.Run("superseded version", func(t *testing.T) {
+		home := t.TempDir()
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+			`{"enabledPlugins":{"p@mp":true}}`)
+		base := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p")
+		testutil.WriteFile(t, filepath.Join(base, "1.0.0", ".mcp.json"), withBadKey)
+		testutil.WriteFile(t, filepath.Join(base, "2.0.0", ".mcp.json"),
+			`{"mcpServers":{"current":{"command":"npx","args":["x"]}}}`)
+		writeInstalledPlugins(t, home, map[string]string{"p@mp": "2.0.0"})
+		assertPluginRowAlso(t, home, warnEnvKeyDropped, warnPluginSuperseded)
+	})
+	t.Run("shadowed definition", func(t *testing.T) {
+		home := t.TempDir()
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+			`{"enabledPlugins":{"p@mp":true}}`)
+		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+		testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), withBadKey)
+		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+			`{"name":"p","mcpServers":{"srv":{"command":123}}}`)
+		writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+		assertPluginRowAlso(t, home, warnEnvKeyDropped, warnPluginShadowedDecl)
+	})
+}
+
+func assertPluginRowAlso(t *testing.T, home string, wantCode, wantAlso warnCode) {
+	t.Helper()
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName != "srv" {
+			continue
+		}
+		if row.Warning.Code != wantCode {
+			t.Fatalf("warning = %+v, want %s (fixture wrong)", row.Warning, wantCode)
+		}
+		if !slices.Equal(row.Warning.Also, []warnCode{wantAlso}) {
+			t.Errorf("Also = %v, want [%s]", row.Warning.Also, wantAlso)
+		}
+		return
+	}
+	t.Fatal("no row for srv")
+}
+
+// A server declared after a manifest source that fails is not shadowed, whether or not the
+// earlier server has another warning, which puts the code in Also. It reads scan_complete = 0
+// because the failed source is one its plugin version's manifest declares.
+func TestAServerAfterAFailedSourceIsNotShadowed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		srv1 string
+	}{
+		{"clean earlier server", `{"command":"npx","args":["x"]}`},
+		{"earlier server with a dropped key", `{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(version, "broken.json"),
+				`{"mcpServers":{"bad":{"command":123}}}`)
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"./broken.json",`+
+					`{"srv2":{"command":"npx","args":["y"]}}]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			seen := map[string]Server{}
+			for _, row := range discoverForTest("alice", home) {
+				seen[row.ServerName] = row
+			}
+			srv1 := seen["srv1"]
+			srv2, listed := seen["srv2"]
+			if !listed {
+				t.Fatal("srv2 not listed")
+			}
+			if srv1.ScanComplete || !slices.Contains(append([]warnCode{srv1.Warning.Code},
+				srv1.Warning.Also...), warnPluginShadowedDecl) {
+				t.Errorf("srv1 scan_complete=%v warning=%+v, want 0 and %s (fixture wrong)",
+					srv1.ScanComplete, srv1.Warning, warnPluginShadowedDecl)
+			}
+			// broken.json is a source the version's manifest declares, so its finding leaves
+			// srv2 incomplete, and srv2 comes after it, so it is not shadowed.
+			if srv2.ScanComplete || !srv2.Warning.empty() {
+				t.Errorf("srv2 scan_complete=%v warning=%+v, want 0 and no warning",
+					srv2.ScanComplete, srv2.Warning)
+			}
+		})
+	}
+}
+
+// TestAnUnreadLaterSourceShadowsEarlierServers: a declared source that exists and was not read
+// may redefine an earlier server, so that server's row names plugin_declaration_shadowed, in its
+// warning or in also=. An absent source cannot, since the client cannot load it either, and
+// neither can one under a path component that is a regular file.
+func TestAnUnreadLaterSourceShadowsEarlierServers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		srv1     string
+		write    bool
+		notDir   bool
+		shadowed bool
+	}{
+		{"over the read cap, clean earlier server", `{"command":"npx","args":["x"]}`, true, false, true},
+		{"over the read cap, earlier server with a dropped key",
+			`{"command":"npx","args":["x"],"env":{"bad-name":"v"}}`, true, false, true},
+		{"absent", `{"command":"npx","args":["x"]}`, false, false, false},
+		{"under a regular file", `{"command":"npx","args":["x"]}`, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.write {
+				testutil.WriteFile(t, filepath.Join(version, "big.json"),
+					`{"mcpServers":{"srv1":{"command":"npx","args":["z"]}}}`+
+						strings.Repeat(" ", MaxFileSize))
+			}
+			declared := "./big.json"
+			if tc.notDir {
+				testutil.WriteFile(t, filepath.Join(version, "config"), "not a directory")
+				declared = "./config/servers.json"
+			}
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"srv1":`+tc.srv1+`},"`+declared+`"]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var srv1 *Server
+			missing := false
+			rows := discoverForTest("alice", home)
+			for i, row := range rows {
+				if row.ServerName == "srv1" {
+					srv1 = &rows[i]
+				}
+				if row.Warning.Code == warnPluginManifestMissing {
+					missing = true
+				}
+			}
+			if srv1 == nil || !missing {
+				t.Fatalf("srv1 found = %v, plugin_manifest_missing_source = %v; want both (fixture wrong)",
+					srv1 != nil, missing)
+			}
+			codes := append([]warnCode{srv1.Warning.Code}, srv1.Warning.Also...)
+			if got := slices.Contains(codes, warnPluginShadowedDecl); got != tc.shadowed {
+				t.Errorf("srv1 warning = %+v: %s present = %v, want %v", srv1.Warning,
+					warnPluginShadowedDecl, got, tc.shadowed)
+			}
+			if srv1.ScanComplete {
+				t.Errorf("srv1 scan_complete = 1, want 0 under a plugin-scope finding")
+			}
+		})
+	}
+}
+
+// TestAnOverCapRepeatOfAnAbsentSourceDoesNotShadow: a declaration past the per-version cap that
+// repeats a path this version already found absent cannot redefine an earlier server, so the
+// earlier server's row does not name plugin_declaration_shadowed.
+func TestAnOverCapRepeatOfAnAbsentSourceDoesNotShadow(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	declarations := strings.Repeat(`"./gone.json",`, maxManifestSourcesPerVersion) + `"./gone.json"`
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+declarations+`]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	var s *Server
+	counts := map[warnCode]int{}
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		if row.ServerName == "s" {
+			s = &rows[i]
+		}
+		counts[row.Warning.Code]++
+	}
+	if s == nil {
+		t.Fatal("no row for s")
+	}
+	if counts[warnPluginManifestMissing] != 1 || counts[warnPluginManifestTruncated] != 1 {
+		t.Errorf("missing-source rows = %d, truncation rows = %d, want 1 each",
+			counts[warnPluginManifestMissing], counts[warnPluginManifestTruncated])
+	}
+	if slices.Contains(append([]warnCode{s.Warning.Code}, s.Warning.Also...), warnPluginShadowedDecl) {
+		t.Errorf("s warning = %+v, want no %s", s.Warning, warnPluginShadowedDecl)
+	}
+	if s.ScanComplete {
+		t.Error("s scan_complete = 1, want 0 under a plugin-scope finding")
+	}
+}
+
+// TestASourceThePerPassBoundSkipsShadowsEarlierServers: a declared file left unread because the
+// account's plugins reached the per-pass bound may exist and redefine an earlier server, so that
+// server's row names plugin_declaration_shadowed.
+func TestASourceThePerPassBoundSkipsShadowsEarlierServers(t *testing.T) {
+	home := t.TempDir()
+	installs, enabled := usePerPassBound(t, home)
+	// The last plugin declares an inline server and then a file the bound leaves unread.
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, "later.json"),
+		`{"mcpServers":{"inline":{"command":"npx","args":["other"]}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"inline":{"command":"npx","args":["x"]}},"./later.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+
+	var inline *Server
+	rows := discoverForTest("alice", home)
+	for i := range rows {
+		if rows[i].ServerName == "inline" {
+			inline = &rows[i]
+		}
+	}
+	if inline == nil {
+		t.Fatal("the inline server was not listed (fixture wrong)")
+	}
+	codes := append([]warnCode{inline.Warning.Code}, inline.Warning.Also...)
+	if inline.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+		t.Errorf("inline scan_complete = %v, warning = %+v; want 0 and %s", inline.ScanComplete,
+			inline.Warning, warnPluginShadowedDecl)
+	}
+}
+
+// usePerPassBound installs eight plugins, sorted before "z", that declare eight files each and so
+// use the whole bound of 64 declared reads. It returns their install records and enablement
+// entries.
+func usePerPassBound(t *testing.T, home string) (map[string]string, []string) {
+	t.Helper()
+	installs := map[string]string{}
+	var enabled []string
+	for plugin := range maxManifestSourcesPerPass / maxManifestSourcesPerVersion {
+		id := fmt.Sprintf("a%d@mp", plugin)
+		installs[id] = "1.0.0"
+		enabled = append(enabled, fmt.Sprintf("%q:true", id))
+		version := filepath.Join(home, ".claude", "plugins", "cache", "mp", fmt.Sprintf("a%d", plugin), "1.0.0")
+		var declarations []string
+		for index := range maxManifestSourcesPerVersion {
+			rel := fmt.Sprintf("mcp/servers-%d.json", index)
+			declarations = append(declarations, fmt.Sprintf("%q", "./"+rel))
+			testutil.WriteFile(t, filepath.Join(version, filepath.FromSlash(rel)),
+				fmt.Sprintf(`{"mcpServers":{"srv-%d-%d":{"command":"npx"}}}`, plugin, index))
+		}
+		testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+			`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
+	}
+	return installs, enabled
+}
+
+// TestAKnownEmptyRootThePerPassBoundSkipsDoesNotShadow: a declared ./.mcp.json the per-pass bound
+// leaves unread is the file the root .mcp.json read already found absent or declaring nothing,
+// so it cannot redefine an earlier server. The earlier server's row is incomplete, from the
+// exhaustion finding, without plugin_declaration_shadowed.
+func TestAKnownEmptyRootThePerPassBoundSkipsDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct{ name, root string }{
+		{"absent", ""},
+		{"declares nothing", `{"mcpServers":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			installs, enabled := usePerPassBound(t, home)
+			installs["z@mp"] = "1.0.0"
+			enabled = append(enabled, `"z@mp":true`)
+			last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(last, ".mcp.json"), tc.root)
+			}
+			testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+				`{"name":"z","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+			writeInstalledPlugins(t, home, installs)
+			var server *Server
+			exhausted := 0
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].ServerName == "s" {
+					server = &rows[i]
+				}
+				if rows[i].Warning.Code == warnPluginManifestExhausted {
+					exhausted++
+				}
+			}
+			if server == nil || exhausted != 1 {
+				t.Fatalf("s listed = %v with %d exhaustion rows; want listed and 1 (fixture wrong)",
+					server != nil, exhausted)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestADeclarationRefusedBeforeReadingShadowsEarlierServers: a declaration the manifest's own
+// checks refuse -- a ninth file over the per-version cap, a path too long to open, a bundle -- is
+// not read, so it may redefine a server an earlier declaration listed, and that server's row
+// names plugin_declaration_shadowed. The mark is made at the refused declaration's position, so a
+// later declaration that does redefine the server replaces the marked row.
+func TestADeclarationRefusedBeforeReadingShadowsEarlierServers(t *testing.T) {
+	eight := strings.Repeat(`"./s.json",`, maxManifestSourcesPerVersion)
+	long := `"./` + strings.Repeat("b", devclients.MaxProjectPathLen) + `.json"`
+	for _, tc := range []struct {
+		name, tail, command string
+		shadowed            bool
+	}{
+		{"over the per-version cap", eight + `"./later.json"`, "x", true},
+		{"path too long", long, "x", true},
+		{"bundle", `"./server.mcpb"`, "x", true},
+		{"bundle then a redefinition", `"./server.mcpb",{"srv":{"command":"y"}}`, "y", false},
+		{"nothing refused", `null`, "x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(version, "s.json"), `{"mcpServers":{}}`)
+			testutil.WriteFile(t, filepath.Join(version, "later.json"),
+				`{"mcpServers":{"srv":{"command":"z"}}}`)
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"srv":{"command":"x"}},`+tc.tail+`]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var srv *Server
+			rows := discoverForTest("alice", home)
+			for i, row := range rows {
+				if row.ServerName == "srv" {
+					srv = &rows[i]
+				}
+			}
+			if srv == nil || srv.Command != tc.command {
+				t.Fatalf("srv = %+v, want command %q", srv, tc.command)
+			}
+			codes := append([]warnCode{srv.Warning.Code}, srv.Warning.Also...)
+			if got := slices.Contains(codes, warnPluginShadowedDecl); got != tc.shadowed {
+				t.Errorf("srv warning = %+v: %s present = %v, want %v", srv.Warning,
+					warnPluginShadowedDecl, got, tc.shadowed)
+			}
+		})
+	}
+}
+
+// TestACancellationBetweenSourcesShadowsEarlierServers: a query cancelled before a plugin's
+// later declaration is read leaves that declaration unread, so it may redefine a server an
+// earlier source listed, and that server's row names plugin_declaration_shadowed as well as
+// scan_complete = 0. The same holds when the next declaration is a bundle.
+func TestACancellationBetweenSourcesShadowsEarlierServers(t *testing.T) {
+	for _, tc := range []struct{ name, declaration string }{
+		{"a later file", `"./new.json"`},
+		{"a bundle", `"./server.mcpb"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"),
+				`{"mcpServers":{"s":{"command":"old"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, "new.json"),
+				`{"mcpServers":{"s":{"command":"new"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":`+tc.declaration+`}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Two checks pass: the plugin and its root .mcp.json, so the cancellation lands before
+			// the manifest's declaration.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 2}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "s" {
+					server = &rows[i]
+				}
+			}
+			if server == nil || server.Command != "old" {
+				t.Fatalf("s = %+v, want the root definition (fixture wrong)", server)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestACancellationKeepsDeclarationOrder: a cancellation before a bundle and a declared
+// ./.mcp.json leaves both unread, and the client loads them in order. When ./.mcp.json comes
+// last it loads the root's definition after the bundle, so the root row is not marked
+// plugin_declaration_shadowed; when the bundle comes last it may replace it, so the row is.
+// Either way the row reads scan_complete = 0.
+func TestACancellationKeepsDeclarationOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, declarations string
+		shadowed           bool
+	}{
+		{"root last", `["./bundle.mcpb","./.mcp.json"]`, false},
+		{"bundle last", `["./.mcp.json","./bundle.mcpb"]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"),
+				`{"mcpServers":{"r":{"command":"npx"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":`+tc.declarations+`}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Two checks pass: the plugin and its root .mcp.json, so the cancellation lands before
+			// the manifest's first declaration.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 2}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "r" {
+					server = &rows[i]
+				}
+			}
+			if server == nil {
+				t.Fatal("no r row (fixture wrong)")
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) != tc.shadowed {
+				t.Errorf("r scan_complete = %v, warning = %+v; want 0 and %s marked %v",
+					server.ScanComplete, server.Warning, warnPluginShadowedDecl, tc.shadowed)
+			}
+		})
+	}
+}
+
+// TestAnEmptyServerNameIsSkipped: a declaration keyed by an empty name was published as a row
+// with no server name and scan_complete = 1, which the plugin merge then took for a diagnostic,
+// so a later definition did not replace it and an unread bundle after it did not shadow it. An
+// empty name is now a skipped entry, so its source reports parse_failed when nothing else in it
+// decodes, and entries_skipped beside a healthy sibling, whose row reads scan_complete = 0.
+func TestAnEmptyServerNameIsSkipped(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"),
+		`{"mcpServers":{"":{"command":"hello"},"ok":{"command":"ok"}}}`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[{"":{"command":"hello"}},{"":{"command":"world"}},"./b.mcpb"]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	type finding struct {
+		code warnCode
+		file string
+	}
+	found := map[finding]int{}
+	var healthy *Server
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		switch {
+		case row.rawName == "ok":
+			healthy = &rows[i]
+		case row.Command != "":
+			t.Errorf("row %q with command %q listed, want no row for an empty name",
+				row.ServerName, row.Command)
+		case row.ServerName == "" && !row.Warning.empty():
+			found[finding{row.Warning.Code, filepath.Base(row.SourcePath)}] += max(row.Warning.Count, 1)
+		}
+	}
+	for key, want := range map[finding]int{
+		{warnEntriesSkipped, ".mcp.json"}: 1,
+		{warnParseFailed, "plugin.json"}:  2,
+	} {
+		if found[key] != want {
+			t.Errorf("%s about %s: %d, want %d; found %v", key.code, key.file, found[key], want, found)
+		}
+	}
+	if healthy == nil || healthy.ScanComplete {
+		t.Errorf("ok = %+v, want listed with scan_complete = 0", healthy)
+	}
+}
+
+// TestARedeclaredPluginRootReportsItsParseFailureOnce: a manifest that declares the plugin's
+// root .mcp.json reads it a second time under the declared rules, and a parse failure in it was
+// reported once for each read.
+func TestARedeclaredPluginRootReportsItsParseFailureOnce(t *testing.T) {
+	home := t.TempDir()
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":"./.mcp.json"}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	failures := 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.Warning.Code == warnParseFailed {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Errorf("%d parse_failed rows, want 1", failures)
+	}
+}
+
+// TestAnUnreadableManifestShadowsTheRootServers: a manifest that exists and cannot be read or
+// parsed may declare a server that redefines one the plugin's root .mcp.json declares, so the
+// root server's row names plugin_declaration_shadowed beside the manifest's own finding, rather
+// than reading as enabled with an empty warning.
+func TestAnUnreadableManifestShadowsTheRootServers(t *testing.T) {
+	for _, tc := range []struct{ name, manifest string }{
+		{"over the size cap", `{"name":"p","mcpServers":{"srv":{"command":"new"}}}` +
+			strings.Repeat(" ", MaxFileSize)},
+		{"not JSON", `{`},
+		{"null", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(version, ".mcp.json"),
+				`{"mcpServers":{"srv":{"command":"old"}}}`)
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"), tc.manifest)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var srv *Server
+			unreadable := false
+			rows := discoverForTest("alice", home)
+			for i, row := range rows {
+				if row.ServerName == "srv" {
+					srv = &rows[i]
+				}
+				unreadable = unreadable || row.Warning.Code == warnPluginManifestUnreadable
+			}
+			if srv == nil || srv.Command != "old" || !unreadable {
+				t.Fatalf("srv = %+v, plugin_manifest_unreadable = %v; want the root definition and the finding",
+					srv, unreadable)
+			}
+			codes := append([]warnCode{srv.Warning.Code}, srv.Warning.Also...)
+			if srv.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("srv scan_complete = %v, warning = %+v; want 0 and %s", srv.ScanComplete,
+					srv.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestAFileNamedClaudePluginIsNoManifest: a regular file at .claude-plugin leaves no
+// .claude-plugin/plugin.json for the client to load, so the plugin has no manifest. The root
+// .mcp.json server's row is complete with no warning, and no plugin_manifest_unreadable row is
+// reported.
+func TestAFileNamedClaudePluginIsNoManifest(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"srv":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin"), `{"name":"p"}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	var srv *Server
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		if row.ServerName == "srv" {
+			srv = &rows[i]
+		}
+		if row.Warning.Code == warnPluginManifestUnreadable {
+			t.Errorf("unexpected plugin_manifest_unreadable row: %+v", row)
+		}
+	}
+	if srv == nil {
+		t.Fatal("no srv row")
+	}
+	if !srv.ScanComplete || srv.Warning.Code != "" {
+		t.Errorf("srv scan_complete = %v, warning = %+v; want 1 and none", srv.ScanComplete, srv.Warning)
+	}
+}
+
+// TestAnOverCapRepeatOfAnEmptySourceDoesNotShadow: a declaration past the per-version cap that
+// repeats a file this version read and found to declare nothing cannot redefine an earlier
+// server, so the earlier server's row does not name plugin_declaration_shadowed. The truncation
+// is still reported.
+func TestAnOverCapRepeatOfAnEmptySourceDoesNotShadow(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(version, "empty.json"), `{"mcpServers":{}}`)
+	declarations := strings.Repeat(`"./empty.json",`, maxManifestSourcesPerVersion) + `"./empty.json"`
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+declarations+`]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	var s *Server
+	truncated := 0
+	rows := discoverForTest("alice", home)
+	for i, row := range rows {
+		if row.ServerName == "s" {
+			s = &rows[i]
+		}
+		if row.Warning.Code == warnPluginManifestTruncated {
+			truncated++
+		}
+	}
+	if s == nil || truncated != 1 {
+		t.Fatalf("s found = %v, truncation rows = %d; want a row and 1", s != nil, truncated)
+	}
+	if slices.Contains(append([]warnCode{s.Warning.Code}, s.Warning.Also...), warnPluginShadowedDecl) {
+		t.Errorf("s warning = %+v, want no %s", s.Warning, warnPluginShadowedDecl)
+	}
+}
+
+// TestAnOverCapRootDeclarationOfAKnownEmptyRootDoesNotShadow: a ./.mcp.json declared past the
+// per-version cap names the root .mcp.json, which the root read already found absent or
+// declaring nothing, so it cannot redefine an earlier server. The inline servers' rows are
+// incomplete, from the truncation finding, without plugin_declaration_shadowed. A root that
+// declares a server can, so they name it then.
+func TestAnOverCapRootDeclarationOfAKnownEmptyRootDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct {
+		name, root string
+		shadowed   bool
+	}{
+		{"absent", "", false},
+		{"declares nothing", `{"mcpServers":{}}`, false},
+		{"declares a server", `{"mcpServers":{"other":{"command":"npx"}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), tc.root)
+			}
+			var declarations []string
+			for index := range maxManifestSourcesPerVersion {
+				declarations = append(declarations, fmt.Sprintf(`{"s%d":{"command":"npx"}}`, index))
+			}
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`,"./.mcp.json"]}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			listed, truncated := 0, 0
+			for _, row := range discoverForTest("alice", home) {
+				if row.Warning.Code == warnPluginManifestTruncated {
+					truncated++
+				}
+				if !strings.HasPrefix(row.rawName, "s") {
+					continue
+				}
+				listed++
+				codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+				if row.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) != tc.shadowed {
+					t.Errorf("%s scan_complete = %v, warning = %+v; want 0 and %s present = %v",
+						row.rawName, row.ScanComplete, row.Warning, warnPluginShadowedDecl, tc.shadowed)
+				}
+			}
+			if listed != maxManifestSourcesPerVersion || truncated != 1 {
+				t.Errorf("inline servers listed = %d with %d truncation rows; want %d and 1 (fixture wrong)",
+					listed, truncated, maxManifestSourcesPerVersion)
+			}
+		})
+	}
+}
+
+// TestADeclaredReadWithServersOutweighsAnEmptyRootRead: the root .mcp.json and a declared
+// ./.mcp.json are two reads of one file, and a file rewritten between them can read empty at the
+// root and declare a server under the declaration. The declared read is the one that decides an
+// over-cap repeat of that declaration, so the inline server it may redefine names
+// plugin_declaration_shadowed.
+func TestADeclaredReadWithServersOutweighsAnEmptyRootRead(t *testing.T) {
+	home := t.TempDir()
+	version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	root := filepath.Join(home, version, ".mcp.json")
+	testutil.WriteFile(t, root, `{"mcpServers":{}}`)
+	// The declared ./.mcp.json, the inline s, and six more inline servers fill the cap of eight,
+	// so the second ./.mcp.json is an over-cap repeat of a file taken under it.
+	declarations := []string{`"./.mcp.json"`, `{"s":{"command":"npx"}}`}
+	for index := range maxManifestSourcesPerVersion - 2 {
+		declarations = append(declarations, fmt.Sprintf(`{"f%d":{"command":"npx"}}`, index))
+	}
+	declarations = append(declarations, `"./.mcp.json"`)
+	testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+`]}`)
+	refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+		Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+	// The budget checks are the plugin, its root .mcp.json and then the declared ./.mcp.json, so
+	// the file is rewritten after the root read and before the declared one. The rewrite also
+	// declares d, which no inline declaration replaces, so its row shows a read after the rewrite.
+	ctx := &changeAt{Context: context.Background(), remaining: 2, change: func() {
+		testutil.WriteFile(t, root,
+			`{"mcpServers":{"s":{"command":"npx","args":["other"]},"d":{"command":"d"}}}`)
+	}}
+	rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+		time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+	if stopped {
+		t.Error("stopped = true, want false")
+	}
+	var server *Server
+	rewritten := false
+	for i := range rows {
+		switch rows[i].rawName {
+		case "s":
+			server = &rows[i]
+		case "d":
+			rewritten = true
+		}
+	}
+	if server == nil || len(server.Args) != 0 || !rewritten {
+		t.Fatalf("s row %+v, d listed = %v; want the inline definition and d from the rewritten "+
+			"file (fixture wrong)", server, rewritten)
+	}
+	codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+	if server.ScanComplete || !slices.Contains(codes, warnPluginShadowedDecl) {
+		t.Errorf("s scan_complete = %v, warning = %+v; want 0 and %s", server.ScanComplete,
+			server.Warning, warnPluginShadowedDecl)
+	}
+}
+
+// TestACancellationBeforeAKnownEmptySourceDoesNotShadow: a query cancelled when the only
+// declarations left repeat a file this version already found absent, or found to declare
+// nothing, leaves no source that can redefine an earlier server. The scan still stops and the
+// server's row is incomplete, without plugin_declaration_shadowed, and no file is read again.
+func TestACancellationBeforeAKnownEmptySourceDoesNotShadow(t *testing.T) {
+	for _, tc := range []struct{ name, declarations string }{
+		{"absent", `["./gone.json","./gone.json"]`},
+		{"declares nothing", `["./empty.json","./empty.json"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"),
+				`{"mcpServers":{"s":{"command":"old"}}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, "empty.json"), `{"mcpServers":{}}`)
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":`+tc.declarations+`}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Three checks pass: the plugin, its root .mcp.json and the first declaration, so the
+			// cancellation lands before the repeat.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 3}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "s" {
+					server = &rows[i]
+				}
+			}
+			if server == nil || server.Command != "old" {
+				t.Fatalf("s = %+v, want the root definition (fixture wrong)", server)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestACancellationBeforeAKnownEmptyRootDeclarationDoesNotShadow: the root .mcp.json is read
+// under its own link policy, and a manifest that declares ./.mcp.json again gets a read of its
+// own. A query cancelled before that declaration leaves no source that can redefine an earlier
+// server when the root read already found the file absent or declaring nothing, so the inline
+// server's row is incomplete without plugin_declaration_shadowed.
+func TestACancellationBeforeAKnownEmptyRootDeclarationDoesNotShadow(t *testing.T) {
+	// An empty root leaves the root .mcp.json absent.
+	for _, tc := range []struct{ name, root string }{
+		{"absent", ""},
+		{"declares nothing", `{"mcpServers":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			version := filepath.Join(".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			if tc.root != "" {
+				testutil.WriteFile(t, filepath.Join(home, version, ".mcp.json"), tc.root)
+			}
+			testutil.WriteFile(t, filepath.Join(home, version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			refs := []pluginRef{{Rel: filepath.Join(version, ".mcp.json"), Marketplace: "mp",
+				Plugin: "p", Version: "1.0.0", Approval: approvalEnabled, Selection: versionSelected}}
+			// Three checks pass: the plugin, its root .mcp.json and the inline declaration, so the
+			// cancellation lands before the declared ./.mcp.json.
+			ctx := &cancelAfterChecks{Context: context.Background(), checks: 3}
+			rows, stopped := probePlugins(ctx, home, ownerID(), fsscan.ClassNone, "alice",
+				time.Now().Add(time.Minute), map[string]struct{}{}, refs)
+			if !stopped {
+				t.Error("stopped = false, want true")
+			}
+			var server *Server
+			for i := range rows {
+				if rows[i].rawName == "s" {
+					server = &rows[i]
+				}
+			}
+			if server == nil {
+				t.Fatal("no s row (fixture wrong)")
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestEachPluginEvidenceReadChecksTheBudget: the enablement settings, the installation records
+// and the orphan marker are each a read, and a query cancelled after one of them starts none of
+// the others. With each budget check made the point of cancellation in turn, some point stops
+// after the settings and before the records, and some after the records and before the orphan
+// marker is read, which the uncancelled run reads.
+func TestEachPluginEvidenceReadChecksTheBudget(t *testing.T) {
+	markerReads := 0
+	saved := readOrphanMarker
+	t.Cleanup(func() { readOrphanMarker = saved })
+	readOrphanMarker = func(root, rel string, opts fsscan.ReadOpts) ([]byte, error) {
+		markerReads++
+		return saved(root, rel, opts)
+	}
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), `{`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0",
+		".mcp.json"), `{"mcpServers":{}}`)
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	claudePluginRefs(counter, home, ownerID(), deadline)
+	if markerReads == 0 {
+		t.Fatal("the uncancelled run read no orphan marker (fixture wrong)")
+	}
+	beforeRecords, beforeVersion := false, false
+	for point := range counter.calls + 1 {
+		markerReads = 0
+		_, warnings, stopped := claudePluginRefs(
+			&errAfter{Context: context.Background(), remaining: point}, home, ownerID(), deadline)
+		settings, records := false, false
+		for _, w := range warnings {
+			settings = settings || w.Code == warnPluginSettingsUnreadable
+			records = records || w.Code == warnPluginRecordsUnreadable
+		}
+		if !stopped {
+			continue
+		}
+		beforeRecords = beforeRecords || (settings && !records)
+		beforeVersion = beforeVersion || (records && markerReads == 0)
+	}
+	if !beforeRecords || !beforeVersion {
+		t.Errorf("a stop between the settings and the records = %v, between the records and the version = %v; want both",
+			beforeRecords, beforeVersion)
+	}
+}
+
+// TestRootServersThePerPassBoundSkipsAreNotShadowed: a declared ./.mcp.json the per-pass bound
+// leaves unread is the file the root .mcp.json read listed, so the client loads the root's
+// definitions again at that declaration. A row still holding the root's definition is not
+// marked; an inline definition of a name the root also defines is, since the declaration
+// replaces it, and so is any other earlier row.
+func TestRootServersThePerPassBoundSkipsAreNotShadowed(t *testing.T) {
+	home := t.TempDir()
+	installs, enabled := usePerPassBound(t, home)
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, ".mcp.json"),
+		`{"mcpServers":{"r":{"command":"npx"},"x":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"x":{"command":"inline"}},{"y":{"command":"npx"}},"./.mcp.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+	shadowed := map[string]bool{}
+	exhausted := 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.Warning.Code == warnPluginManifestExhausted {
+			exhausted++
+		}
+		if row.ServerName == "r" || row.ServerName == "x" || row.ServerName == "y" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.ServerName] = slices.Contains(codes, warnPluginShadowedDecl)
+		}
+	}
+	if len(shadowed) != 3 || exhausted != 1 {
+		t.Fatalf("listed %v with %d exhaustion rows; want r, x and y and 1 (fixture wrong)",
+			shadowed, exhausted)
+	}
+	if want := map[string]bool{"r": false, "x": true, "y": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
+	}
+}
+
+// TestARootRedeclarationClearsEarlierShadowing: a declared ./.mcp.json the per-pass bound leaves
+// unread reloads the root .mcp.json's definitions after every earlier source, so a root row an
+// earlier unread source marked plugin_declaration_shadowed holds the root's definition again and
+// is not marked. An inline row the unread sources may replace is still marked.
+func TestARootRedeclarationClearsEarlierShadowing(t *testing.T) {
+	home := t.TempDir()
+	installs, enabled := usePerPassBound(t, home)
+	installs["z@mp"] = "1.0.0"
+	enabled = append(enabled, `"z@mp":true`)
+	last := filepath.Join(home, ".claude", "plugins", "cache", "mp", "z", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(last, ".mcp.json"), `{"mcpServers":{"r":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, "other.json"), `{"mcpServers":{"r":{"command":"other"}}}`)
+	testutil.WriteFile(t, filepath.Join(last, ".claude-plugin", "plugin.json"),
+		`{"name":"z","mcpServers":[{"x":{"command":"inline"}},"./other.json","./.mcp.json"]}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{`+strings.Join(enabled, ",")+`}}`)
+	writeInstalledPlugins(t, home, installs)
+	shadowed := map[string]bool{}
+	complete := map[string]bool{}
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName == "r" || row.ServerName == "x" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.ServerName] = slices.Contains(codes, warnPluginShadowedDecl)
+			complete[row.ServerName] = row.ScanComplete
+		}
+	}
+	if len(shadowed) != 2 {
+		t.Fatalf("listed %v; want r and x (fixture wrong)", shadowed)
+	}
+	if want := map[string]bool{"r": false, "x": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
+	}
+	if complete["r"] || complete["x"] {
+		t.Errorf("scan_complete = %v, want both incomplete, since two declared sources were not read",
+			complete)
+	}
+}
+
+// TestALaterOverCapRootRepeatRestoresTheRootServers: past the per-version cap, ./.mcp.json, then a
+// bundle the table does not read, then ./.mcp.json again. The client loads the root file after
+// the bundle, so the root server is not marked plugin_declaration_shadowed, while the inline
+// servers the bundle may redefine are.
+func TestALaterOverCapRootRepeatRestoresTheRootServers(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+		`{"enabledPlugins":{"p@mp":true}}`)
+	version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+	testutil.WriteFile(t, filepath.Join(version, ".mcp.json"), `{"mcpServers":{"r":{"command":"npx"}}}`)
+	var declarations []string
+	for index := range maxManifestSourcesPerVersion {
+		declarations = append(declarations, fmt.Sprintf(`{"s%d":{"command":"npx"}}`, index))
+	}
+	testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+		`{"name":"p","mcpServers":[`+strings.Join(declarations, ",")+
+			`,"./.mcp.json","./bundle.mcpb","./.mcp.json"]}`)
+	writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+	shadowed := map[string]bool{}
+	for _, row := range discoverForTest("alice", home) {
+		if row.rawName == "r" || row.rawName == "s0" {
+			codes := append([]warnCode{row.Warning.Code}, row.Warning.Also...)
+			shadowed[row.rawName] = slices.Contains(codes, warnPluginShadowedDecl)
+		}
+	}
+	if want := map[string]bool{"r": false, "s0": true}; !maps.Equal(shadowed, want) {
+		t.Errorf("plugin_declaration_shadowed by server = %v, want %v", shadowed, want)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,7 +38,7 @@ func fixtureScanner() Scanner[testEntry, struct{}, []string] {
 		MaxOutputBytes: 1 << 20,
 		Parse: func(_ string, data []byte) Parsed[[]string] {
 			var parsed Parsed[[]string]
-			for _, line := range strings.Fields(string(data)) {
+			for line := range strings.FieldsSeq(string(data)) {
 				if line == "bad" {
 					parsed.Findings = append(parsed.Findings, Warning{Code: "fixture_bad_line"})
 					continue
@@ -70,7 +70,7 @@ func fixtureRoster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -427,6 +427,215 @@ func TestAFileLeftUnreadByAStopIsNoted(t *testing.T) {
 	scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
 	if !reflect.DeepEqual(seen, [][]string{{"one"}, {"noted"}}) {
 		t.Errorf("values = %q, want the first file read and the second noted", seen)
+	}
+}
+
+// nearestScanner is fixtureScanner with an upward search for settings.txt. Each project lists its
+// marker lines, then the nearest settings lines, prefixed, and reads counts each file parsed by name.
+func nearestScanner(reads map[string]int) Scanner[testEntry, struct{}, []string] {
+	scan := fixtureScanner()
+	scan.Nearest = "settings.txt"
+	parse := scan.Parse
+	scan.Parse = func(file string, data []byte) Parsed[[]string] {
+		reads[file]++
+		return parse(file, data)
+	}
+	scan.Noted = func(value []string) []string { return append(value, "noted") }
+	scan.Build = func(_ devclients.Project, values [][]string) []Row[testEntry, struct{}] {
+		var rows []Row[testEntry, struct{}]
+		for index, prefix := range []string{"", "nearest:"} {
+			for _, name := range values[index] {
+				rows = append(rows, Row[testEntry, struct{}]{Entry: testEntry{Name: prefix + name}})
+			}
+		}
+		return rows
+	}
+	return scan
+}
+
+func rowNames(rows []Row[testEntry, struct{}], project string) []string {
+	var names []string
+	for _, r := range rows {
+		if r.ProjectPath == project && r.Entry.Listed() {
+			names = append(names, r.Entry.Name)
+		}
+	}
+	return names
+}
+
+// TestNearestIsReadOnceForProjectsThatShareIt: the nearest directory with the file, above two
+// projects, is probed and read once, and both projects get it.
+func TestNearestIsReadOnceForProjectsThatShareIt(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	first, second := filepath.Join(home, "mono", "a"), filepath.Join(home, "mono", "b")
+	testutil.WriteFile(t, filepath.Join(first, fixtureFile), "x")
+	testutil.WriteFile(t, filepath.Join(second, fixtureFile), "y")
+	testutil.WriteFile(t, filepath.Join(home, "mono", "settings.txt"), "s1")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+strconv.Quote(first)+`:{},`+strconv.Quote(second)+`:{}}}`)
+	reads := map[string]int{}
+	probes := map[string]int{}
+	scan := nearestScanner(reads)
+	scan.Seams = func() Seams {
+		seams := DefaultSeams()
+		seams.ProbeProject = func(home, rel string) error {
+			probes[rel]++
+			return fsscan.ProbeProjectDir(home, rel)
+		}
+		return seams
+	}
+	rows := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if got := rowNames(rows, first); !reflect.DeepEqual(got, []string{"x", "nearest:s1"}) {
+		t.Errorf("first project = %q", got)
+	}
+	if got := rowNames(rows, second); !reflect.DeepEqual(got, []string{"y", "nearest:s1"}) {
+		t.Errorf("second project = %q", got)
+	}
+	if reads["settings.txt"] != 1 || probes["mono"] != 1 {
+		t.Errorf("reads = %v, probes = %v, want mono probed and its file read once", reads, probes)
+	}
+}
+
+// TestNearestStopsAtTheHome: a file above the home is not read, and one in the home is.
+func TestNearestStopsAtTheHome(t *testing.T) {
+	home, project := fixtureHome(t, "x")
+	root := filepath.Dir(home)
+	testutil.WriteFile(t, filepath.Join(root, "settings.txt"), "above")
+	reads := map[string]int{}
+	rows := nearestScanner(reads).DiscoverAll(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if got := rowNames(rows, project); !reflect.DeepEqual(got, []string{"x"}) {
+		t.Errorf("rows = %q, want the marker alone", got)
+	}
+	testutil.WriteFile(t, filepath.Join(home, "settings.txt"), "home")
+	rows = nearestScanner(reads).DiscoverAll(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if got := rowNames(rows, project); !reflect.DeepEqual(got, []string{"x", "nearest:home"}) {
+		t.Errorf("rows = %q, want the home's file", got)
+	}
+}
+
+// TestNearestEndsAtADirectoryStoredElsewhere: a directory above the project that the storage checks
+// refuse ends the search with the file noted, and neither its file nor the home's is read.
+func TestNearestEndsAtADirectoryStoredElsewhere(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	project := filepath.Join(home, "mono", "web")
+	testutil.WriteFile(t, filepath.Join(project, fixtureFile), "x")
+	testutil.WriteFile(t, filepath.Join(home, "mono", "settings.txt"), "mono")
+	testutil.WriteFile(t, filepath.Join(home, "settings.txt"), "home")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	for name, refuse := range map[string]func(seams *Seams){
+		"network": func(seams *Seams) {
+			seams.ProbeProject = func(base, rel string) error {
+				if rel == "mono" {
+					return fsscan.ErrNetworkFilesystem
+				}
+				return fsscan.ProbeProjectDir(base, rel)
+			}
+		},
+		"cloud": func(seams *Seams) {
+			seams.UnderCloudStorage = func(rel string) bool { return rel == "mono" }
+		},
+	} {
+		reads := map[string]int{}
+		scan := nearestScanner(reads)
+		scan.Seams = func() Seams {
+			seams := DefaultSeams()
+			refuse(&seams)
+			return seams
+		}
+		rows := scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}), nil, nil)
+		if got := rowNames(rows, project); !reflect.DeepEqual(got, []string{"x", "nearest:noted"}) {
+			t.Errorf("%s: rows = %q, want the file noted", name, got)
+		}
+		if reads["settings.txt"] != 0 {
+			t.Errorf("%s: reads = %v, want no settings.txt read", name, reads)
+		}
+	}
+}
+
+// TestAncestorDirs: the directories searched run from the project root to the home, and a path
+// that is not local to the home is searched at itself only.
+func TestAncestorDirs(t *testing.T) {
+	for rel, want := range map[string][]string{
+		".":                              {"."},
+		"a":                              {"a", "."},
+		filepath.Join("a", "b", "c"):     {filepath.Join("a", "b", "c"), filepath.Join("a", "b"), "a", "."},
+		filepath.Join("..", "x"):         {filepath.Join("..", "x")},
+		string(filepath.Separator) + "x": {string(filepath.Separator) + "x"},
+	} {
+		if got := ancestorDirs(rel); !reflect.DeepEqual(got, want) {
+			t.Errorf("ancestorDirs(%q) = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+// TestNearestChecksTheBudgetBeforeReading: a cancellation during an ancestor's probe stops the
+// search before that ancestor's file is read.
+func TestNearestChecksTheBudgetBeforeReading(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	project := filepath.Join(home, "mono", "web")
+	testutil.WriteFile(t, filepath.Join(project, fixtureFile), "x")
+	testutil.WriteFile(t, filepath.Join(home, "mono", "settings.txt"), "mono")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	reads := map[string]int{}
+	scan := nearestScanner(reads)
+	scan.Seams = func() Seams {
+		seams := DefaultSeams()
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == "mono" {
+				cancel()
+			}
+			return fsscan.ProbeProjectDir(base, rel)
+		}
+		return seams
+	}
+	rows := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if reads["settings.txt"] != 0 {
+		t.Errorf("reads = %v, want settings.txt not read after the cancellation", reads)
+	}
+	if got := rowNames(rows, project); !reflect.DeepEqual(got, []string{"x", "nearest:noted"}) {
+		t.Errorf("rows = %q, want the search noted", got)
+	}
+}
+
+// TestNearestChecksTheBudgetBeforeAProbeRefusal: a probe of a directory above the project that
+// fails after a cancellation is not taken for a refusal that ends the search, so the cancellation
+// is reported and the project's rows are incomplete.
+func TestNearestChecksTheBudgetBeforeAProbeRefusal(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	project := filepath.Join(home, "mono", "web")
+	testutil.WriteFile(t, filepath.Join(project, fixtureFile), "x")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(project)+`:{}}}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	scan := nearestScanner(map[string]int{})
+	scan.Seams = func() Seams {
+		seams := DefaultSeams()
+		seams.ProbeProject = func(base, rel string) error {
+			if rel == "mono" {
+				cancel()
+				return context.Canceled
+			}
+			return fsscan.ProbeProjectDir(base, rel)
+		}
+		return seams
+	}
+	rows := scan.DiscoverAll(ctx, fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	cancelled := false
+	for _, r := range rows {
+		cancelled = cancelled || r.Warning.Code == WarnCancelledInHome
+		if r.ProjectPath == project && r.Entry.Listed() && r.ScanComplete {
+			t.Errorf("row %+v is complete after a stop cut the probe short", r)
+		}
+	}
+	if !cancelled {
+		t.Errorf("rows = %+v, want the cancellation reported", rows)
 	}
 }
 

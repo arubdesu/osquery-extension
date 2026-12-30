@@ -93,8 +93,7 @@ func isRefusedOrNotDirectory(err error) bool {
 	if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
 		return true
 	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		return errors.Is(pathErr.Err, syscall.ELOOP) || errors.Is(pathErr.Err, syscall.ENOTDIR)
 	}
 	return false
@@ -158,16 +157,18 @@ func readLinkAt(dir *os.File, name string) (string, error) {
 	return string(buf[:size]), nil
 }
 
-// entryStat reads the modification time and file type of entry inside the open directory dir,
-// with fstatat relative to the directory's descriptor and symlinks not followed. DirEntry.Info
-// would stat the entry by its joined path, which resolves every component again. The type is
-// the os.FileMode type bits os.Lstat would report. os.ModeIrregular is never one of them: on
+// entryStat reads the modification time, file type, owner uid and permission bits of entry
+// inside the open directory dir, with fstatat relative to the directory's descriptor and symlinks not followed.
+// DirEntry.Info would stat the entry by its joined path, which resolves every component again.
+// The type is the os.FileMode type bits os.Lstat would report. os.ModeIrregular is never one of them: on
 // Windows it marks a junction, which redirectsElsewhere refuses, and a FIFO, socket or device
-// here is none of that.
-func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
+// here is none of that. An entry removed since the listing is an error ClassifyError reports as
+// ClassAbsent.
+func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, string, os.FileMode,
+	error) {
 	var stat unix.Stat_t
-	if unix.Fstatat(int(dir.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW) != nil {
-		return time.Time{}, 0, false
+	if err := unix.Fstatat(int(dir.Fd()), entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return time.Time{}, 0, "", 0, &os.PathError{Op: "fstatat", Path: entry.Name(), Err: err}
 	}
 	seconds, nanoseconds := stat.Mtim.Unix()
 	var kind os.FileMode
@@ -185,5 +186,6 @@ func entryStat(dir *os.File, entry os.DirEntry) (time.Time, os.FileMode, bool) {
 	case unix.S_IFBLK:
 		kind = os.ModeDevice
 	}
-	return time.Unix(seconds, nanoseconds), kind, true
+	return time.Unix(seconds, nanoseconds), kind, strconv.FormatUint(uint64(stat.Uid), 10),
+		os.FileMode(stat.Mode) & os.ModePerm, nil
 }

@@ -24,6 +24,9 @@ type sourceFile[F any] struct {
 	// present is set when the file was read, whether or not it held an entry, so a refused
 	// sibling is reported beside an empty file too.
 	present bool
+	// unread is set on the file of a Nearest search that ended at a directory the storage checks
+	// refuse, or that a stop ended, so nothing was read.
+	unread bool
 }
 
 // sourceDirs decides which directories between one project's root and its source files are read,

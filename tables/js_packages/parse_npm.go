@@ -1035,7 +1035,13 @@ func npmPackages(gathered *collector, packages map[string]npmPackage,
 		// A link target, or a package npm fetched from git or a path, records the version of its
 		// own package.json, and one with none or with one that is not a semantic version is
 		// skipped without a count. A registry package with no version, http or https, is counted.
-		if (entry.Link || nonRegistry(string(entry.Resolved))) && !versionRe.MatchString(found.version) {
+		// npm installs no package at a directory inside an installed one, such as
+		// node_modules/foo/lib/sub, so a target there whose entry says no more is a directory like
+		// one outside node_modules.
+		tail := key[position+len(nodeModules):]
+		inPackage := linkedDirectory && keyName != tail && !strings.HasPrefix(tail, ".store/")
+		if (entry.Link || inPackage || nonRegistry(string(entry.Resolved))) &&
+			!versionRe.MatchString(found.version) {
 			continue
 		}
 		if entry.Version == "" {

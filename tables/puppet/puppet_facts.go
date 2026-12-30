@@ -3,18 +3,18 @@ package puppet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type puppetFacts struct {
 	Name   string
-	Values map[string]interface{}
+	Values map[string]any
 }
 
 var puppetPath = map[string]string{
@@ -43,10 +43,10 @@ func PuppetFactsGenerate(ctx context.Context, queryContext table.QueryContext) (
 		var value string
 
 		switch factValue.(type) {
-		case map[string]interface{}, []interface{}:
+		case map[string]any, []any:
 			// serialize it as json string if it is a map or a slice
 			if jsonStr, err := json.Marshal(factValue); err != nil {
-				return nil, errors.Wrap(err, "marshal to json string")
+				return nil, fmt.Errorf("marshal to json string: %w", err)
 			} else {
 				value = string(jsonStr)
 			}
@@ -78,12 +78,12 @@ func getPuppetFacts() (*puppetFacts, error) {
 	// execute command
 	out, err := runPuppetFactsCmd(execPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "calling puppet facts to get puppet facts")
+		return nil, fmt.Errorf("calling puppet facts to get puppet facts: %w", err)
 	}
 
 	var facts puppetFacts
 	if err := json.Unmarshal(out, &facts); err != nil {
-		return nil, errors.Wrap(err, "unmarshal facts output")
+		return nil, fmt.Errorf("unmarshal facts output: %w", err)
 	}
 
 	return &facts, nil
@@ -108,5 +108,5 @@ func getPuppetExecPath() (string, error) {
 	}
 
 	// puppet command not found
-	return "", errors.New("puppet command not found.")
+	return "", errors.New("puppet command not found")
 }

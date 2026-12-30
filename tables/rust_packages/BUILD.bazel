@@ -1,0 +1,63 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rust_packages",
+    srcs = [
+        "buildscript.go",
+        "client.go",
+        "declared.go",
+        "discover.go",
+        "installed.go",
+        "manifest.go",
+        "manifest_check.go",
+        "parse.go",
+        "parse_cargo.go",
+        "published.go",
+        "relate.go",
+        "rust_packages.go",
+        "semver.go",
+        "toml.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/rust_packages",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/tomlscan",
+        "//pkg/utils",
+        "//pkg/valuecheck",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "rust_packages_test",
+    srcs = [
+        "buildscript_test.go",
+        "installed_test.go",
+        "manifest_test.go",
+        "norace_test.go",
+        "owner_test.go",
+        "parse_test.go",
+        "published_test.go",
+        "race_test.go",
+        "real_fixtures_test.go",
+        "refusal_unix_test.go",
+        "refusal_windows_test.go",
+        "rust_packages_test.go",
+        "toml_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["README.md"],
+    embed = [":rust_packages"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/tomlscan",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

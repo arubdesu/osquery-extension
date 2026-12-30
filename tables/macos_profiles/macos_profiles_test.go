@@ -162,6 +162,7 @@ func TestMacOSProfilesGenerateInvalidPlist(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, rows)
 	assert.ErrorContains(t, err, "unmarshalProfilesOutput")
+	assert.Regexp(t, "^unmarshalProfilesOutput: unmarshal profiles output: ", err.Error())
 }
 
 func TestUnmarshalProfilesOutputInvalidPlist(t *testing.T) {

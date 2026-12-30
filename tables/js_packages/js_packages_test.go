@@ -147,7 +147,7 @@ func TestListsPackagesFromARecordedProject(t *testing.T) {
 		byName[r["package_name"]] = r
 	}
 	for column, want := range map[string]string{
-		"package_name": "lodash", "version": "4.17.21", "relationship": "direct_root",
+		"package_name": "lodash", "version": "4.17.21", "ecosystem": "npm", "relationship": "direct_root",
 		"dependency_type": "prod", "source": "lockfile", "source_file": packageLockFile, "lockfile_version": "3", "resolved_kind": "remote",
 		"resolved_host": "registry.npmjs.org", "patched": "0", "has_install_script": "0",
 		"project_path": project, "user": "alice", "uid": wantUID,
@@ -405,7 +405,7 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 	got := warnings(rows)
 	// Checked against the words themselves, not the catalog that produced them.
 	if len(got) != 1 || got[0] != warnSentences[projectscan.WarnNamedPathNoRows] ||
-		!strings.Contains(got[0], "no package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock or install record") ||
+		!strings.Contains(got[0], "no package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock, deno.lock or install record") ||
 		!strings.Contains(got[0], "its lockfiles and install records list no packages or were not read") {
 		t.Errorf("warnings = %v, want one project_path_without_rows naming every lockfile", got)
 	}
@@ -661,10 +661,10 @@ func TestEveryWarningHasASentence(t *testing.T) {
 // TestPublicationRules covers each column rule that publish applies.
 func TestPublicationRules(t *testing.T) {
 	r := publish(row{UserID: "not-an-id", Entry: lockEntry{
-		Name: "bad name", Version: "v1", SourceFile: "../x", LockfileVersion: "latest",
+		Name: "bad name", Version: "v1", Ecosystem: ecosystemNPM, SourceFile: "../x", LockfileVersion: "latest",
 		Relationship: "maybe", DependencyType: "weird", Kind: "ftp", Host: "user:pw@host",
 		InstallScript: "true", Patched: "yes", Integrity: "sha512-short"}})
-	for _, column := range []string{"user_id", "package_name", "version", "relationship", "dependency_type",
+	for _, column := range []string{"user_id", "package_name", "version", "ecosystem", "relationship", "dependency_type",
 		"source", "source_file", "lockfile_version", "resolved_kind", "resolved_host", "patched",
 		"has_install_script", "integrity"} {
 		if r[column] != "" {
@@ -697,11 +697,15 @@ func TestPublicationRules(t *testing.T) {
 	if got := publish(row{Home: home, ProjectPath: filepath.Join(filepath.Dir(home), "bob", "x")})["project_path"]; got != "" {
 		t.Errorf("a project outside the home was reported as %q", got)
 	}
-	full := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", SourceFile: bunLockFile, LockfileVersion: "1",
+	if got := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", Ecosystem: "custom"}}); got["package_name"] != "a" ||
+		got["ecosystem"] != "" {
+		t.Errorf("an ecosystem outside the closed set was reported: %v", got)
+	}
+	full := publish(row{Entry: lockEntry{Name: "a", Version: "1.0.0", Ecosystem: ecosystemCrate, SourceFile: bunLockFile, LockfileVersion: "1",
 		Relationship: relationshipDirectWorkspace, DependencyType: dependencyTypePeer, Kind: kindGit,
 		Host: "github.com:22", Patched: patchedYes, InstallScript: installScriptYes,
 		IntegrityRecorded: true, Integrity: integrityA}})
-	for column, want := range map[string]string{"package_name": "a", "version": "1.0.0", "source": "lockfile", "source_file": "bun.lock",
+	for column, want := range map[string]string{"package_name": "a", "version": "1.0.0", "ecosystem": "crate", "source": "lockfile", "source_file": "bun.lock",
 		"lockfile_version": "1", "relationship": "direct_workspace", "dependency_type": "peer",
 		"resolved_kind": "git",
 		"resolved_host": "github.com:22", "patched": "1", "has_install_script": "1",
@@ -750,7 +754,7 @@ func TestThePinnedPackageManagerIsAManifestRow(t *testing.T) {
 			manifest = r
 		}
 	}
-	for column, want := range map[string]string{"package_name": "pnpm", "version": "9.1.0",
+	for column, want := range map[string]string{"package_name": "pnpm", "version": "9.1.0", "ecosystem": "npm",
 		"relationship": "direct_root", "dependency_type": "package_manager", "source": "manifest",
 		"lockfile_version": "", "resolved_kind": "remote", "resolved_host": "", "patched": "0",
 		"has_install_script": "", "integrity_recorded": "1", "integrity": "", "project_path": project,
@@ -813,7 +817,7 @@ func TestCorepackDownloadsAreInstalledRows(t *testing.T) {
 			legacyWarnings = append(legacyWarnings, r["warning"])
 		}
 	}
-	for column, want := range map[string]string{"source": "installed", "source_file": corepackMarkerFile,
+	for column, want := range map[string]string{"ecosystem": "npm", "source": "installed", "source_file": corepackMarkerFile,
 		"project_path": current, "relationship": "", "dependency_type": "package_manager",
 		"resolved_kind": "remote", "integrity_recorded": "1", "integrity": "", "patched": "0",
 		"scan_complete": "1", "user": "alice"} {
@@ -844,6 +848,32 @@ func TestCorepackDownloadsAreInstalledRows(t *testing.T) {
 	rows = run(t, roster(map[string]string{"alice": home}), onPath(current))
 	if got := packages(rows); len(got) != 1 || got[0] != "yarn@4.5.0 .corepack" || len(warnings(rows)) != 0 {
 		t.Errorf("project_path = the current folder: packages %v, warnings %q", got, warnings(rows))
+	}
+}
+
+// TestACorepackFolderIsNotAProject: a Corepack folder a client records, or a project_path
+// constraint names, gives its .corepack rows alone, though it has a lockfile at its root.
+func TestACorepackFolderIsNotAProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	for _, folder := range corepackFolders() {
+		path := filepath.Join(home, folder)
+		testutil.WriteFile(t, filepath.Join(path, "yarn", "4.5.0", corepackMarkerFile), `{}`)
+		testutil.WriteFile(t, filepath.Join(path, packageLockFile), minimalLock("lodash", "4.17.21"))
+		claudeList(t, home, path)
+		for name, constraint := range map[string]table.QueryContext{"recorded": {}, "named": onPath(path)} {
+			listed := 0
+			for _, r := range run(t, roster(map[string]string{"alice": home}), constraint) {
+				if r["source_file"] != corepackMarkerFile || r["package_name"] != "yarn" {
+					t.Errorf("%s %s: row %v, want .corepack rows alone", name, folder, r)
+				}
+				if r["project_path"] == path {
+					listed++
+				}
+			}
+			if listed != 1 {
+				t.Errorf("%s %s: %d rows in the folder, want its one download", name, folder, listed)
+			}
+		}
 	}
 }
 

@@ -1,0 +1,61 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ruby_packages",
+    srcs = [
+        "bundle_config.go",
+        "client.go",
+        "discover.go",
+        "grammar.go",
+        "installed.go",
+        "listing.go",
+        "listing_other.go",
+        "listing_windows.go",
+        "location.go",
+        "parse.go",
+        "parse_line.go",
+        "ruby_packages.go",
+        "stub.go",
+        "system.go",
+        "system_unix.go",
+        "system_windows.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/ruby_packages",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "ruby_packages_test",
+    srcs = [
+        "installed_test.go",
+        "listing_test.go",
+        "norace_test.go",
+        "owner_test.go",
+        "parse_test.go",
+        "race_test.go",
+        "real_fixtures_test.go",
+        "refusal_unix_test.go",
+        "refusal_windows_test.go",
+        "ruby_packages_test.go",
+        "stub_test.go",
+    ],
+    data = ["README.md"] + glob(["testdata/**"]),
+    embed = [":ruby_packages"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

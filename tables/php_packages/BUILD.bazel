@@ -1,0 +1,50 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "php_packages",
+    srcs = [
+        "client.go",
+        "discover.go",
+        "home.go",
+        "json.go",
+        "parse.go",
+        "php_packages.go",
+        "repositories.go",
+        "schema.go",
+        "settings.go",
+        "warnings.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/tables/php_packages",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/devclients",
+        "//pkg/fsscan",
+        "//pkg/jsonscan",
+        "//pkg/projectscan",
+        "//pkg/redact",
+        "//pkg/utils",
+        "//pkg/valuecheck",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)
+
+go_test(
+    name = "php_packages_test",
+    srcs = [
+        "homefolders_test.go",
+        "norace_test.go",
+        "parse_test.go",
+        "php_packages_test.go",
+        "php_packages_windows_test.go",
+        "race_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":php_packages"],
+    deps = [
+        "//pkg/fsscan",
+        "//pkg/projectscan",
+        "//pkg/testutil",
+        "//pkg/utils",
+        "@com_github_osquery_osquery_go//plugin/table",
+    ],
+)

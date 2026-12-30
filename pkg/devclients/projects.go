@@ -2,11 +2,12 @@ package devclients
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -298,7 +299,7 @@ func ClaudeEntries(data []byte) ([]ClaudeEntry, error) {
 	for key, raw := range doc.Projects {
 		out = append(out, ClaudeEntry{Recorded: boundedRecorded(key), Raw: raw})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b ClaudeEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 
@@ -319,20 +320,37 @@ func (e CodexEntry) Decode(target any) error {
 	return e.metadata.PrimitiveDecode(e.value, target)
 }
 
+// errProjectsNotTable is a ~/.codex/config.toml whose projects key holds something other than a
+// table.
+var errProjectsNotTable = errors.New("codex projects is not a table")
+
 // CodexEntries lists the projects recorded in ~/.codex/config.toml, sorted by path.
 func CodexEntries(data []byte) ([]CodexEntry, error) {
-	var doc struct {
-		Projects map[string]toml.Primitive `toml:"projects"`
-	}
-	metadata, err := toml.Decode(string(data), &doc)
+	// The top level is decoded into a map, which matches the key exactly, as Codex's serde
+	// reader does. The decoder matches a struct field's name with strings.EqualFold, so a
+	// struct read [PROJECTS."<path>"], which Codex ignores, as projects.
+	var top map[string]toml.Primitive
+	metadata, err := toml.Decode(string(data), &top)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]CodexEntry, 0, len(doc.Projects))
-	for key, value := range doc.Projects {
+	var projects map[string]toml.Primitive
+	if section, present := top["projects"]; present {
+		if err := metadata.PrimitiveDecode(section, &projects); err != nil {
+			return nil, err
+		}
+		// A projects key that is not a table, such as `projects = "x"` or [[projects]], decodes
+		// without error into a nil map, which read as a file recording no projects. Codex
+		// refuses such a file, so it is an unparseable list.
+		if projects == nil {
+			return nil, errProjectsNotTable
+		}
+	}
+	out := make([]CodexEntry, 0, len(projects))
+	for key, value := range projects {
 		out = append(out, CodexEntry{Recorded: boundedRecorded(key), value: value, metadata: metadata})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b CodexEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 

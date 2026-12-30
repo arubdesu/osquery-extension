@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -56,9 +56,9 @@ func TestProjectProbesFollowDiscoveringClient(t *testing.T) {
 				ref.Origins[o] = struct{}{}
 			}
 			got := ref.probesFor()
-			sort.Strings(got)
+			slices.Sort(got)
 			want := append([]string(nil), tc.want...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("probesFor() = %v, want %v", got, want)
 			}
@@ -81,7 +81,7 @@ func TestCodexOnlyProjectDoesNotActivateVSCodeConfig(t *testing.T) {
 	for _, row := range serversOnly(discoverForTest("alice", home)) {
 		names = append(names, row.ServerName)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if !reflect.DeepEqual(names, []string{"codex_server"}) {
 		t.Errorf("names = %v; only Codex recorded this project, so only its config is "+
 			"configuration there", names)
@@ -427,9 +427,9 @@ func TestOneForkHistoryDoesNotActivateAnotherFork(t *testing.T) {
 			for _, row := range serversOnly(discoverForTest("alice", home)) {
 				names = append(names, row.ServerName)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			want := append([]string(nil), tc.want...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(names, want) {
 				t.Errorf("names = %v, want %v: only the recording fork's configuration is "+
 					"evidence of anything", names, want)

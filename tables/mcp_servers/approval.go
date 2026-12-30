@@ -301,24 +301,7 @@ func readApprovalSettings(home, owner, projRel string, source approvalSource) (c
 		data, err = fsscan.ReadProjectFile(home, projRel, source.relFile, opts)
 	}
 	if err != nil {
-		// Genuine absence is evidence: there is no file, so it records no approval and the
-		// answer is known-empty. A *refusal* is not, and IsExpectedAbsent covers both --
-		// it treats a symlink or reparse refusal as benign absence, which is right for
-		// deciding whether to warn and wrong for deciding what is known. A symlinked
-		// settings file whose target approved every server was reported not_approved: a
-		// definitive negative drawn from evidence the table declined to read.
-		//
-		// The refusal stays silent, as the no-follow policy intends -- a warning naming it
-		// would publish the attacker's path -- but it leaves the answer unknown.
-		if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
-			return claudeApproval{Known: true}, nil
-		}
-		if fsscan.IsExpectedAbsent(err) {
-			return claudeApproval{}, nil
-		}
-		return claudeApproval{}, []warning{{
-			Code: warnApprovalSettingsUnreadable, Class: fsscan.ClassifyError(err),
-			Key: settingsSourceKey(source.relFile)}}
+		return unreadApprovalSettings(err, source.relFile)
 	}
 	var doc mcpApprovalSettings
 	data = devclients.StripBOM(data)
@@ -367,6 +350,28 @@ func readApprovalSettings(home, owner, projRel string, source approvalSource) (c
 	return out, nil
 }
 
+// unreadApprovalSettings is what a settings file that was not read establishes, and err is why.
+func unreadApprovalSettings(err error, relFile string) (claudeApproval, []warning) {
+	// Genuine absence is evidence: there is no file, so it records no approval and the
+	// answer is known-empty. A *refusal* is not, and IsExpectedAbsent covers both --
+	// it treats a symlink or reparse refusal as benign absence, which is right for
+	// deciding whether to warn and wrong for deciding what is known. A symlinked
+	// settings file whose target approved every server was reported not_approved: a
+	// definitive negative drawn from evidence the table declined to read.
+	//
+	// The refusal stays silent, as the no-follow policy intends -- a warning naming it
+	// would publish the attacker's path -- but it leaves the answer unknown.
+	if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		return claudeApproval{Known: true}, nil
+	}
+	if fsscan.IsExpectedAbsent(err) {
+		return claudeApproval{}, nil
+	}
+	return claudeApproval{}, []warning{{
+		Code: warnApprovalSettingsUnreadable, Class: fsscan.ClassifyError(err),
+		Key: settingsSourceKey(relFile)}}
+}
+
 // userApprovalSettings reads the account-wide settings file.
 //
 // `~/.claude/settings.local.json` is deliberately not read here. Claude documents it at
@@ -404,8 +409,25 @@ func userApprovalSettings(home, owner string) (claudeApproval, []warning) {
 // local approvals read as unknown rather than applying; that is the safe direction.
 //
 // Applied lowest precedence first, so the local file's scalar overrides the committed one's.
-func projectApprovalSettings(home, owner, projRel string, trusted bool) (claudeApproval,
-	[]warning) {
+//
+// Both files are in .claude, which can be a mount the project's root is not on, so it is probed
+// once before either is opened. On a network or userspace filesystem the home is not on, neither
+// is opened, and whether they exist is unknown: one warning says so, and Known is false. When the
+// probe fails for another reason, such as an absent .claude, neither is opened either, and each
+// file is reported as its own read would be.
+//
+// budgetRemains is asked before the probe and before each file is opened. When it says no, the
+// reads stop, stopped is true, and the evidence read so far is returned with Known false: a
+// rejection already read stands, and an approval is unknown because a file was not read.
+func projectApprovalSettings(home, owner string, homeStorage fsscan.ErrClass, projRel string,
+	trusted bool, budgetRemains func() bool) (claudeApproval, []warning, bool) {
+	if !budgetRemains() {
+		return claudeApproval{}, nil, true
+	}
+	unread := probeProjectDirStorage(home, filepath.Join(projRel, ".claude"), homeStorage)
+	if class := fsscan.ClassifyError(unread); onOtherFilesystem(class) {
+		return claudeApproval{}, []warning{{Code: warnApprovalSettingsElsewhere, Class: class}}, false
+	}
 	committed := cannotApprove
 	if trusted {
 		committed = mayApprove
@@ -422,11 +444,27 @@ func projectApprovalSettings(home, owner, projRel string, trusted bool) (claudeA
 		{relFile: filepath.Join(".claude", "settings.json"), eligibility: committed},
 		{relFile: filepath.Join(".claude", "settings.local.json"), eligibility: local},
 	} {
-		evidence, sourceWarnings := readApprovalSettings(home, owner, projRel, source)
+		// In the home, .claude/settings.json is the account-wide settings file, which the caller
+		// has already read and merged as the lowest layer with every approval it records, so a
+		// second read adds no evidence and reports any failure twice.
+		if projRel == "." && source.relFile == filepath.FromSlash(claudeSettingsRel) {
+			continue
+		}
+		if !budgetRemains() {
+			out.Known = false
+			return out, warnings, true
+		}
+		var evidence claudeApproval
+		var sourceWarnings []warning
+		if unread != nil {
+			evidence, sourceWarnings = unreadApprovalSettings(unread, source.relFile)
+		} else {
+			evidence, sourceWarnings = readApprovalSettings(home, owner, projRel, source)
+		}
 		out = out.overlay(evidence)
 		warnings = append(warnings, sourceWarnings...)
 	}
-	return out, warnings
+	return out, warnings, false
 }
 
 // settingsSourceKey names which settings file a warning concerns, in a form the warning

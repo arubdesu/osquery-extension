@@ -1,0 +1,195 @@
+package precommit_hooks
+
+import (
+	"errors"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// The checks in this file decide whether a scalar constructor of PyYAML's SafeConstructor
+// (constructor.py at PyYAML 6.0.3) accepts a scalar's text.
+
+// Tags SafeConstructor resolves and has no constructor for: a YAML merge key and the `=` value
+// key, which it reads in a mapping key, and `!`, `&` or `*` with the tag `!`, which it never
+// constructs.
+const (
+	mergeTag = "!!merge"
+	valueTag = "!!value"
+	yamlTag  = "!!yaml"
+)
+
+// pyYAMLBools are the keys of SafeConstructor.bool_values, which construct_yaml_bool looks the
+// lowercased text up in.
+var pyYAMLBools = map[string]struct{}{
+	"yes": {}, "no": {}, "true": {}, "false": {}, "on": {}, "off": {},
+}
+
+// pyYAMLInt reports whether construct_yaml_int accepts text: underscores removed, one sign, then
+// 0, a 0b or 0x prefix, a leading 0 for octal, colon-separated base-60 parts, or decimal, each
+// read by Python's int().
+func pyYAMLInt(text string) bool {
+	value := strings.ReplaceAll(text, "_", "")
+	if value != "" && (value[0] == '-' || value[0] == '+') {
+		value = value[1:]
+	}
+	switch {
+	case value == "0":
+		return true
+	case strings.HasPrefix(value, "0b"):
+		return pythonInt(value[2:], 2)
+	case strings.HasPrefix(value, "0x"):
+		return pythonInt(value[2:], 16)
+	case value == "":
+		return false
+	case value[0] == '0':
+		return pythonInt(value, 8)
+	case strings.Contains(value, ":"):
+		for part := range strings.SplitSeq(value, ":") {
+			if !pythonInt(part, 10) {
+				return false
+			}
+		}
+		return true
+	}
+	return pythonInt(value, 10)
+}
+
+// pythonInt reports whether Python's int(text, base) accepts text: surrounding whitespace, one
+// sign, the base's own prefix for 2, 8 and 16, then at least one digit of the base. The implicit
+// resolvers match ASCII digits only, so no other script's digits reach it.
+func pythonInt(text string, base int) bool {
+	text = strings.TrimFunc(text, unicode.IsSpace)
+	if text != "" && (text[0] == '-' || text[0] == '+') {
+		text = text[1:]
+	}
+	prefix := map[int]byte{2: 'b', 8: 'o', 16: 'x'}[base]
+	if prefix != 0 && len(text) >= 2 && text[0] == '0' && text[1]|0x20 == prefix {
+		text = text[2:]
+	}
+	if text == "" {
+		return false
+	}
+	for index := 0; index < len(text); index++ {
+		if digitValue(text[index]) >= base {
+			return false
+		}
+	}
+	// CPython refuses a conversion in a base that is not a power of two past
+	// sys.get_int_max_str_digits(), 4,300 digits by default.
+	return base != 10 || len(text) <= maxIntDigits
+}
+
+// maxIntDigits is CPython's default limit on the digits of a decimal integer conversion.
+const maxIntDigits = 4300
+
+// digitValue is the value of an ASCII digit or letter as a digit in base 36, or 36 for any other
+// byte.
+func digitValue(char byte) int {
+	switch {
+	case char >= '0' && char <= '9':
+		return int(char - '0')
+	case char|0x20 >= 'a' && char|0x20 <= 'z':
+		return int(char|0x20-'a') + 10
+	}
+	return 36
+}
+
+// maxBase60Parts is the most colon-separated parts construct_yaml_float reads: it multiplies the
+// first part's float by the integer 60^(parts-1), which Python converts to a float, and 60^174 is
+// past the largest double, so OverflowError is raised.
+const maxBase60Parts = 174
+
+// pyYAMLFloat reports whether construct_yaml_float accepts text: underscores removed, lowercased,
+// one sign, then .inf, .nan, at most maxBase60Parts colon-separated base-60 parts or one number,
+// each read by Python's float(). Only ASCII letters are lowercased here. Python's str.lower()
+// changes other letters too, but only the Kelvin sign becomes ASCII text, a k, which float() does
+// not read, and U+0130 becomes i and U+0307, which float() refuses, where Go's strings.ToLower
+// gives i alone.
+func pyYAMLFloat(text string) bool {
+	value := asciiLower(strings.ReplaceAll(text, "_", ""))
+	if value != "" && (value[0] == '-' || value[0] == '+') {
+		value = value[1:]
+	}
+	if value == ".inf" || value == ".nan" {
+		return true
+	}
+	if strings.Count(value, ":") >= maxBase60Parts {
+		return false
+	}
+	for part := range strings.SplitSeq(value, ":") {
+		if !pythonFloat(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// asciiLower lowercases the ASCII letters of text and leaves every other character as it is.
+func asciiLower(text string) string {
+	return strings.Map(func(char rune) rune {
+		if char >= 'A' && char <= 'Z' {
+			return char + 'a' - 'A'
+		}
+		return char
+	}, text)
+}
+
+// pythonFloat reports whether Python's float() accepts text of ASCII digits, which is all the
+// implicit resolvers match. strconv.ParseFloat reads the same decimal forms, inf, infinity and nan,
+// and also hexadecimal, which Python's float() refuses. A number out of range is infinity in
+// Python, not an error.
+func pythonFloat(text string) bool {
+	text = strings.TrimFunc(text, unicode.IsSpace)
+	if strings.ContainsAny(text, "xXpP") {
+		return false
+	}
+	// Python reads a signed nan, which strconv.ParseFloat refuses.
+	if len(text) == 4 && (text[0] == '+' || text[0] == '-') && strings.EqualFold(text[1:], "nan") {
+		return true
+	}
+	_, err := strconv.ParseFloat(text, 64)
+	return err == nil || errors.Is(err, strconv.ErrRange)
+}
+
+// pyYAMLTimestampRe is SafeConstructor.timestamp_regexp, which construct_yaml_timestamp matches
+// with re.match, so a final line break is allowed after it.
+var pyYAMLTimestampRe = regexp.MustCompile(`^([0-9]{4})-([0-9][0-9]?)-([0-9][0-9]?)` +
+	`(?:(?:[Tt]|[ \t]+)([0-9][0-9]?):([0-9]{2}):([0-9]{2})(?:\.[0-9]*)?` +
+	`(?:[ \t]*(?:Z|[-+]([0-9][0-9]?)(?::([0-9]{2}))?))?)?\n?$`)
+
+// pyYAMLTimestamp reports whether construct_yaml_timestamp accepts text: the pattern, then a date
+// Python's datetime accepts, a time of day within one day, and a UTC offset under 24 hours.
+func pyYAMLTimestamp(text string) bool {
+	match := pyYAMLTimestampRe.FindStringSubmatch(text)
+	if match == nil {
+		return false
+	}
+	number := func(group int) int {
+		value, _ := strconv.Atoi(match[group])
+		return value
+	}
+	year, month, day := number(1), number(2), number(3)
+	if year < 1 || month < 1 || month > 12 || day < 1 || day > daysIn(year, month) {
+		return false
+	}
+	if match[4] != "" && (number(4) > 23 || number(5) > 59 || number(6) > 59) {
+		return false
+	}
+	return number(7)*60+number(8) < 24*60
+}
+
+// daysIn is the number of days in a month of the proleptic Gregorian calendar.
+func daysIn(year, month int) int {
+	switch month {
+	case 2:
+		if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+			return 29
+		}
+		return 28
+	case 4, 6, 9, 11:
+		return 30
+	}
+	return 31
+}

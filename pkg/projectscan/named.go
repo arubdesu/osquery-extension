@@ -2,7 +2,8 @@ package projectscan
 
 import (
 	"path/filepath"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
@@ -16,8 +17,8 @@ import (
 // at that path, so two accounts that share a home are answered separately: a cap that stops the
 // second one's scan leaves it this row, which the filter keeps, while its cap row has an empty
 // project_path. Any other path is reported as a roster-level finding is, by rosterRows. A path
-// redaction would change, and one longer than any published project_path, gets no row: carrying
-// it would publish what redaction exists to remove, and a row carrying anything else is one
+// redaction would change, and one longer than reportableLength allows, gets no row: carrying it
+// would publish what redaction exists to remove, and a row carrying anything else is one
 // SQLite's filter drops.
 func (scan Scanner[E, P, F]) namedPathRows(pathFilter, userFilter map[string]struct{},
 	homes []fsscan.UserHome, found []Row[E, P]) []Row[E, P] {
@@ -35,11 +36,11 @@ func (scan Scanner[E, P, F]) namedPathRows(pathFilter, userFilter map[string]str
 	for path := range pathFilter {
 		paths = append(paths, path)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	var out []Row[E, P]
 	for _, path := range paths {
 		publishedForm, redacted := namedPathForm(path)
-		if redacted || len(path) > devclients.MaxProjectPathLen {
+		if redacted || !scan.reportableLength(path) {
 			continue
 		}
 		if !publishedForm {
@@ -74,6 +75,18 @@ func (scan Scanner[E, P, F]) namedPathRows(pathFilter, userFilter map[string]str
 		}
 	}
 	return out
+}
+
+// reportableLength reports whether a row can have path as its project_path for all its length says:
+// one the collector admits, or a longer one that ends as one of HomeFolders in some home does. The
+// homes are not needed, so it answers when the roster could not be read too, and a path that ends so
+// and is no HomeRows folder gets the row a shorter one with nothing at it gets, saying why, rather
+// than silence. The path is the query's own text, so the query's length bounds it.
+func (scan Scanner[E, P, F]) reportableLength(path string) bool {
+	return len(path) <= devclients.MaxProjectPathLen ||
+		slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
+			return strings.HasSuffix(path, string(filepath.Separator)+folder)
+		})
 }
 
 // namedPathIn reports whether a path a project_path constraint names is inside home in the form

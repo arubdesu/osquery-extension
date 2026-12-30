@@ -1,6 +1,9 @@
 package mcp_servers
 
 import (
+	"reflect"
+	"strings"
+
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/redact"
@@ -57,23 +60,64 @@ func extractCodexTOML(data []byte) ([]Server, error) {
 	// type failed the file and replaced every healthy sibling with a single parse warning --
 	// the same failure already fixed for JSON envelopes and Claude projects, still present
 	// here because the TOML path was written later and copied the wrong shape.
-	var doc struct {
-		MCPServers map[string]toml.Primitive `toml:"mcp_servers"`
-	}
-	metadata, err := toml.Decode(string(data), &doc)
+	//
+	// The top level is decoded into a map, which matches the key exactly, as Codex's serde
+	// reader does (ConfigToml in codex-rs/config/src/config_toml.rs at openai/codex
+	// rust-v0.179.0). The decoder matches a struct field's name with strings.EqualFold, so a
+	// struct read [MCP_SERVERS.a], which Codex ignores, as a server.
+	var top map[string]toml.Primitive
+	metadata, err := toml.Decode(string(data), &top)
 	if err != nil {
 		return nil, err
 	}
-	if len(doc.MCPServers) == 0 {
+	section, present := top["mcp_servers"]
+	if !present {
 		// Valid TOML with no MCP section. Not an error, and not a warning either: config.toml
 		// carries plenty of unrelated settings.
 		return nil, nil
 	}
-	entries := make(map[string]tomlServerEntry, len(doc.MCPServers))
+	var servers map[string]toml.Primitive
+	if err := metadata.PrimitiveDecode(section, &servers); err != nil {
+		return nil, err
+	}
+	// The decoder leaves a map nil, without an error, when the TOML value is not a table:
+	// `mcp_servers = "x"` or [[mcp_servers]] read as a file with no MCP section. Codex refuses
+	// such a file, so it is reported as an envelope with nothing decodable in it, as JSON's
+	// {"mcpServers": []} is.
+	if servers == nil {
+		return nil, errNoDecodableEntries
+	}
+	if len(servers) == 0 {
+		return nil, nil
+	}
+	entries := make(map[string]tomlServerEntry, len(servers))
 	skipped := 0
-	for name, primitive := range doc.MCPServers {
+	for name, primitive := range servers {
+		// An empty name is counted, not listed, for the reason decodeInto gives.
+		if name == "" {
+			skipped++
+			continue
+		}
+		// A key that differs from a field's key only by case, such as ENV or Command, fills
+		// that field, and Codex's reader (RawMcpServerConfig in codex-rs/config/src/
+		// mcp_types.rs) ignores it, so the entry is counted rather than listed with a value
+		// Codex does not read. A value that is not a table leaves keys nil and is counted too.
+		var keys map[string]toml.Primitive
+		if err := metadata.PrimitiveDecode(primitive, &keys); err != nil || keys == nil ||
+			caseFoldedKey(keys, reflect.TypeFor[tomlServerEntry]()) {
+			skipped++
+			continue
+		}
 		var entry tomlServerEntry
 		if err := metadata.PrimitiveDecode(primitive, &entry); err != nil {
+			skipped++
+			continue
+		}
+		// The same nil-map case one level down: `env = "x"` or `env_http_headers = "x"` decoded
+		// as no variables and the entry read as a clean server. Codex rejects the value, so the
+		// entry is counted as undecodable, as one with any other wrong-typed field is.
+		if (metadata.IsDefined("mcp_servers", name, "env") && entry.Env == nil) ||
+			(metadata.IsDefined("mcp_servers", name, "env_http_headers") && entry.EnvHTTPHeaders == nil) {
 			skipped++
 			continue
 		}
@@ -96,6 +140,22 @@ func extractCodexTOML(data []byte) ([]Server, error) {
 	return append(materializeTOML(entries), skippedEntryWarning(skipped)...), nil
 }
 
+// caseFoldedKey reports whether table has a key that differs only by case from the key one of
+// target's fields names in its toml tag. BurntSushi/toml v1.6.0 matches such a key to that field
+// with strings.EqualFold (unifyStruct in decode.go), and Codex's serde reader matches keys
+// exactly.
+func caseFoldedKey(table map[string]toml.Primitive, target reflect.Type) bool {
+	for index := range target.NumField() {
+		name, _, _ := strings.Cut(target.Field(index).Tag.Get("toml"), ",")
+		for key := range table {
+			if key != name && strings.EqualFold(key, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // materializeTOML applies the same sanitization materialize() applies to the JSON shapes, so
 // a TOML-sourced row is redacted identically to a JSON-sourced one.
 func materializeTOML(in map[string]tomlServerEntry) []Server {
@@ -113,6 +173,7 @@ func materializeTOML(in map[string]tomlServerEntry) []Server {
 			Args:          redactArgs(entry.Args),
 			identityArgs:  secretEach(entry.Args),
 			URL:           sanitizeRemoteURL(rawURL),
+			urlDropped:    rawURL != "" && sanitizeRemoteURL(rawURL) == "",
 			Transport: firstNonEmpty(normalizeTransport(entry.Type, entry.Transport),
 				transportFromRawURL(rawURL, entry.Args)),
 		}
@@ -124,19 +185,18 @@ func materializeTOML(in map[string]tomlServerEntry) []Server {
 		}
 		keys, droppedKeys, literalHeaders := tomlEnvKeys(entry)
 		server.EnvKeys = keys
-		// A row carries one warning, so when an entry does both things the more serious one
-		// is reported: a header written as a literal value means the configuration file on
-		// disk holds the credential, while a dropped name means this column could not
-		// publish an identifier. The counts were wrong in both directions before -- the
-		// dropped names were not reported at all, and a literal header was reported as
-		// Count: 1 however many of them the entry had -- which left the TOML path quieter
-		// than the JSON one on identical configurations, since materialize() has always
-		// reported a real dropped count.
-		switch {
-		case literalHeaders > 0:
+		// A row reports one warning, so when an entry does both things the more serious one
+		// is the warning, with its count: a header written as a literal value means the
+		// configuration file on disk contains the credential, while a dropped name means this
+		// column could not report an identifier. The dropped names are then noted in Also,
+		// so the row still says env_keys was emptied, without their count. Each count is
+		// the real number, so the TOML path reports what materialize() reports for JSON.
+		if literalHeaders > 0 {
 			server.Warning = warning{Code: warnEnvHeaderLiteral, Count: literalHeaders}
-		case droppedKeys > 0:
-			server.Warning = warning{Code: warnEnvKeyDropped, Count: droppedKeys}
+		}
+		if droppedKeys > 0 {
+			server.Warning = server.Warning.merge(
+				warning{Code: warnEnvKeyDropped, Count: droppedKeys})
 		}
 		out = append(out, server)
 	}

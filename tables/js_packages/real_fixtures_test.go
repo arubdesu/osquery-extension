@@ -1,6 +1,7 @@
 package js_packages
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -53,6 +54,14 @@ var realLockfiles = []realFixture{
 		{"typescript", "5.9.3", relationshipDirectRoot, dependencyTypePeer, kindRemote, "", ""},
 		{"undici-types", "7.16.0", relationshipIndirect, "", kindRemote, "", ""},
 	}},
+	// 52 records: 8 are workspace members. `@ts2v/stdlib` requires the member `@ts2v/runtime` as a peer
+	// with the range `^2.0.0`, which the member's version 2.0.0 satisfies, and no registry entry has
+	// the name.
+	{dir: "bun-v1/sndv-hdl-member-peer", source: bunLockFile, entries: 44, spots: []realSpot{
+		{"serialport", "13.0.0", relationshipDirectRoot, dependencyTypeProd, kindRemote, "", ""},
+		{"@biomejs/biome", "1.9.4", relationshipDirectWorkspace, dependencyTypeDev, kindRemote, "", ""},
+		{"@serialport/parser-readline", "12.0.0", relationshipIndirect, "", kindRemote, "", ""},
+	}, absent: []string{"@ts2v/runtime"}},
 	// 18 records, each listed.
 	{dir: "bun-v2/yugen-tui-small", source: bunLockFile, entries: 18, spots: []realSpot{
 		{"@opentui/core", "0.9.12", relationshipDirectRoot, dependencyTypeProd, kindRemote, "", ""},
@@ -200,11 +209,52 @@ var realLockfiles = []realFixture{
 		{"csstype", "3.1.2", relationshipIndirect, dependencyTypeDev, kindRemote, "",
 			installScriptNo},
 	}},
+	// 79 `packages:` keys, with a `snapshots:` map, and seven root devDependencies.
+	{dir: "pnpm-7.0/crpaste", source: pnpmLockFile, entries: 79, spots: []realSpot{
+		{"esbuild-sass-plugin", "3.2.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"@bufbuild/protobuf", "1.8.0", relationshipIndirect, "", kindRemote, "", ""},
+	}},
+	// The other layout of 7.0: 2 `packages:` keys, one of them a git host's, `github.com/<owner>/...`.
+	{dir: "pnpm-7.0/with-git-protocol-dep", source: pnpmLockFile, entries: 2, spots: []realSpot{
+		{"is-negative", "2.0.0", relationshipDirectRoot, dependencyTypeProd, kindRemote, "codeload.github.com",
+			installScriptNo},
+		{"is-positive", "3.1.0", relationshipIndirect, dependencyTypeProd, kindRemote, "", installScriptNo},
+	}},
+	// Pnpm's next format: 8 `packages` keys of the JSON document and 18 of the YAML setup document
+	// before it. The workspace member that patches scheduler 0.23.2 leaves it NULL, as in 9.0.
+	{dir: "pnpm-13.0/isolate-package", source: pnpmLockFile, entries: 26, spots: []realSpot{
+		{"react", "18.3.1", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
+		{"react-dom", "19.2.0", relationshipDirectWorkspace, dependencyTypeProd, kindRemote, "", ""},
+		{"scheduler", "0.27.0", relationshipIndirect, "", kindRemote, "", ""},
+		{"pnpm", "12.23.0", relationshipDirectRoot, dependencyTypePackageManager, kindRemote, "", ""},
+	}, unknown: 1, unknownSpots: []realSpot{
+		{"scheduler", "0.23.2", relationshipIndirect, "", kindRemote, "", ""},
+	}},
+	// The tools pnpm's own repository installs from outside npm: ten from aqua, three crates and
+	// four GitHub releases, after a YAML setup document with the 17 npm packages of pnpm itself.
+	{dir: "pnpm-13.0/pnpm-tools", source: pnpmLockFile, entries: 34, spots: []realSpot{
+		{"just", "1.60.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"cargo-dylint", "6.7.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"taplo", "0.10.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+		{"pnpm", "12.30.1", relationshipDirectRoot, dependencyTypePackageManager, kindRemote, "", ""},
+	}, check: func(t *testing.T, result parseResult) {
+		counts := map[string]int{}
+		for _, entry := range result.Entries {
+			counts[publish(row{Entry: entry})["ecosystem"]]++
+		}
+		if want := map[string]int{"aqua": 10, "crate": 3, "gh-release": 4, "npm": 17}; !maps.Equal(counts, want) {
+			t.Errorf("ecosystems = %v, want %v", counts, want)
+		}
+	}},
 	// 72 `packages` keys. Five are codeload.github.com tarballs keyed by URL, each recording a
 	// semantic version, and two of them are both mw-rando 1.0.0 from different commits.
 	// One record, the Node.js runtime `devEngines.runtime` pins, with 11 platform variants.
 	{dir: "pnpm-9.0/ai-prompts-node-runtime", source: pnpmLockFile, entries: 1, spots: []realSpot{
 		{"node", "24.15.0", relationshipDirectRoot, dependencyTypeDev, kindRemote, "", ""},
+	}, check: func(t *testing.T, result parseResult) {
+		if got := publish(row{Entry: result.Entries[0]})["ecosystem"]; got != "runtime" {
+			t.Errorf("ecosystem = %q, want runtime", got)
+		}
 	}},
 	{dir: "pnpm-9.0/ccmultiworld-url-deps", source: pnpmLockFile, entries: 72, spots: []realSpot{
 		{"ccmodmanager", "1.2.1", relationshipDirectRoot, dependencyTypeDev, kindRemote,

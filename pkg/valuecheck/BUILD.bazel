@@ -1,0 +1,18 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "valuecheck",
+    srcs = [
+        "credential.go",
+        "host.go",
+    ],
+    importpath = "github.com/macadmins/osquery-extension/pkg/valuecheck",
+    visibility = ["//visibility:public"],
+    deps = ["//pkg/redact"],
+)
+
+go_test(
+    name = "valuecheck_test",
+    srcs = ["host_test.go"],
+    embed = [":valuecheck"],
+)

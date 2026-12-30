@@ -2,13 +2,13 @@ package localnetworkpermissions
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // networkExtensionPlistPath is the default path to the network extension plist file.
@@ -45,7 +45,7 @@ func LocalNetworkPermissionsGenerate(ctx context.Context, queryContext table.Que
 		if os.IsNotExist(err) {
 			return []map[string]string{}, nil
 		}
-		return nil, errors.Wrap(err, "read local network permissions")
+		return nil, fmt.Errorf("read local network permissions: %w", err)
 	}
 
 	results := make([]map[string]string, 0, len(permissions))
@@ -70,13 +70,13 @@ func readLocalNetworkPermissions(plistPath string) ([]LocalNetworkPermission, er
 	}
 
 	// Unmarshal into a generic map to handle the NSKeyedArchiver structure
-	var archive map[string]interface{}
+	var archive map[string]any
 	if err = plist.Unmarshal(data, &archive); err != nil {
 		return nil, err
 	}
 
 	// Get the $objects array which contains all archived objects
-	objects, ok := archive["$objects"].([]interface{})
+	objects, ok := archive["$objects"].([]any)
 	if !ok {
 		return nil, nil
 	}
@@ -84,12 +84,12 @@ func readLocalNetworkPermissions(plistPath string) ([]LocalNetworkPermission, er
 	return extractPermissionsFromObjects(objects), nil
 }
 
-func extractPermissionsFromObjects(objects []interface{}) []LocalNetworkPermission {
+func extractPermissionsFromObjects(objects []any) []LocalNetworkPermission {
 	var permissions []LocalNetworkPermission
 
 	// Iterate through all objects looking for application permission dictionaries
 	for _, obj := range objects {
-		dict, ok := obj.(map[string]interface{})
+		dict, ok := obj.(map[string]any)
 		if !ok {
 			continue
 		}
@@ -109,10 +109,10 @@ func extractPermissionsFromObjects(objects []interface{}) []LocalNetworkPermissi
 	return permissions
 }
 
-func isAppPermissionDict(dict map[string]interface{}, objects []interface{}) bool {
+func isAppPermissionDict(dict map[string]any, objects []any) bool {
 	// Check for NS.keys and NS.objects which indicate an NSDictionary
-	nsKeys, hasKeys := dict["NS.keys"].([]interface{})
-	_, hasObjects := dict["NS.objects"].([]interface{})
+	nsKeys, hasKeys := dict["NS.keys"].([]any)
+	_, hasObjects := dict["NS.objects"].([]any)
 
 	if !hasKeys || !hasObjects {
 		return false
@@ -131,15 +131,15 @@ func isAppPermissionDict(dict map[string]interface{}, objects []interface{}) boo
 	return hasCharacteristicKeys
 }
 
-func extractPermissionFromDict(dict map[string]interface{}, objects []interface{}) LocalNetworkPermission {
+func extractPermissionFromDict(dict map[string]any, objects []any) LocalNetworkPermission {
 	perm := LocalNetworkPermission{}
 
-	nsKeys, ok := dict["NS.keys"].([]interface{})
+	nsKeys, ok := dict["NS.keys"].([]any)
 	if !ok {
 		return perm
 	}
 
-	nsObjects, ok := dict["NS.objects"].([]interface{})
+	nsObjects, ok := dict["NS.objects"].([]any)
 	if !ok {
 		return perm
 	}
@@ -183,7 +183,7 @@ func extractPermissionFromDict(dict map[string]interface{}, objects []interface{
 }
 
 // The resolveUID resolves a plist.UID reference to its actual value in the obj array
-func resolveUID(ref interface{}, objects []interface{}) interface{} {
+func resolveUID(ref any, objects []any) any {
 	switch v := ref.(type) {
 	case plist.UID:
 		idx := int(v)
@@ -200,7 +200,7 @@ func resolveUID(ref interface{}, objects []interface{}) interface{} {
 	return ref
 }
 
-func toInt(v interface{}) int {
+func toInt(v any) int {
 	switch val := v.(type) {
 	case int:
 		return val

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,13 +33,13 @@ func TestClaudeApprovalResolver(t *testing.T) {
 	}{
 		{"approved by name", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalEnabled},
-		{"approved by enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}, Known: true},
+		{"approved by enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}, Known: true},
 			"srv", approvalEnabled},
 		// An explicit false is not an omission, which is the distinction a plain bool lost.
 		{"explicit false approves nothing",
-			claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false)}, Known: true}, "srv", approvalNotApproved},
+			claudeApproval{Certain: approvalEvidence{EnableAll: new(false)}, Known: true}, "srv", approvalNotApproved},
 		// And it does not revoke a name someone approved individually.
-		{"explicit false with an individual approval", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false), Enabled: nameSetOf("srv")}, Known: true},
+		{"explicit false with an individual approval", claudeApproval{Certain: approvalEvidence{EnableAll: new(false), Enabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalEnabled},
 		{"rejected by name", claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
@@ -48,7 +48,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 		// rule and the one that stops a rejected server reading as enabled.
 		{"disabled beats enabled", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("srv"), Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
-		{"disabled beats enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true), Disabled: nameSetOf("srv")}, Known: true},
+		{"disabled beats enable-all", claudeApproval{Certain: approvalEvidence{EnableAll: new(true), Disabled: nameSetOf("srv")}, Known: true},
 			"srv", approvalDisabled},
 		// A rejection that was read is decisive even when another source was not, because
 		// no unread source could license running a server this one rejects.
@@ -58,7 +58,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 		// evidence of non-approval either way.
 		{"unknown when a source failed", claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("other")}},
 			"srv", approvalUnknown},
-		{"enable-all does not survive unknown", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}},
+		{"enable-all does not survive unknown", claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}},
 			"srv", approvalUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestClaudeApprovalResolver(t *testing.T) {
 // merge is a union with conjunctive certainty, so no source's rejection is lost.
 func TestClaudeApprovalMerge(t *testing.T) {
 	a := claudeApproval{Certain: approvalEvidence{Enabled: nameSetOf("one")}, Known: true}
-	b := claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("two"), EnableAll: boolPtr(true)}, Known: true}
+	b := claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("two"), EnableAll: new(true)}, Known: true}
 	merged := a.merge(b)
 	if merged.Certain.EnableAll == nil || !*merged.Certain.EnableAll || !merged.Known {
 		t.Errorf("merged = %+v, want EnableAll set true and Known", merged)
@@ -228,7 +228,7 @@ func TestPlaceholderOrderingIsStableForCollidingRedactions(t *testing.T) {
 		`"ghp_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB":{"command":"uvx","args":["b"]}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 8; attempt++ {
+	for range 8 {
 		rows := finishProcessing("/home/alice", []byte(docTemplate), nil,
 			"/home/alice/.cursor/mcp.json", "alice", "cursor", true, MaxFileSize,
 			extractEnvelopeSimple)
@@ -268,7 +268,7 @@ func TestPlaceholderOrderingIsStableForCollidingRedactions(t *testing.T) {
 // Cancellation stops the plugin and workspace passes rather than being noticed afterwards.
 func TestPluginAndWorkspacePassesObserveCancellation(t *testing.T) {
 	home := t.TempDir()
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "cache", "mp",
 			"p"+itoaPad(i), "1.0.0", ".mcp.json"),
 			`{"mcpServers":{"s`+itoaPad(i)+`":{"command":"npx","args":["x"]}}}`)
@@ -297,9 +297,43 @@ func TestPluginAndWorkspacePassesObserveCancellation(t *testing.T) {
 	}
 }
 
-// boolPtr is the settings shape: these keys are tri-state, so the tests have to express
-// "omitted" as distinct from "false".
-func boolPtr(v bool) *bool { return &v }
+// cancelAfter reports cancellation from its (n+1)th Err call on, so a test can cancel a pass
+// at a chosen budget check.
+type cancelAfter struct {
+	context.Context
+	n int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.n <= 0 {
+		return context.Canceled
+	}
+	c.n--
+	return nil
+}
+
+// Cancellation that arrives once the versions of a plugin are listed stops the version loop
+// before it reads the enablement settings, the installation records, or any orphan marker.
+func TestPluginVersionLoopObservesCancellation(t *testing.T) {
+	home := t.TempDir()
+	for i := range maxPluginVersions + 1 {
+		testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "cache", "mp", "p",
+			"1.0."+itoaPad(i), ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{bad`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"),
+		`{bad`)
+
+	// Three checks pass: the cache, the marketplace, and the plugin.
+	refs, warnings, stopped := claudePluginRefs(&cancelAfter{context.Background(), 3}, home,
+		ownerID(), time.Now().Add(time.Minute))
+	if !stopped {
+		t.Error("cancellation during the version loop did not stop the plugin enumeration")
+	}
+	if len(refs) != 0 || len(warnings) != 0 {
+		t.Errorf("version loop continued after cancellation: refs %v, warnings %v", refs, warnings)
+	}
+}
 
 // Settings precedence for the one scalar key.
 //
@@ -308,7 +342,7 @@ func boolPtr(v bool) *bool { return &v }
 // unrepresentable -- a project-local `false` against a user-level `true` still produced
 // enabled, because an omitted key and a `false` had already collapsed to the same value.
 func TestEnableAllFollowsSettingsPrecedence(t *testing.T) {
-	user := claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(true)}, Known: true}
+	user := claudeApproval{Certain: approvalEvidence{EnableAll: new(true)}, Known: true}
 	for _, tc := range []struct {
 		name    string
 		project claudeApproval
@@ -317,10 +351,10 @@ func TestEnableAllFollowsSettingsPrecedence(t *testing.T) {
 		// The project says nothing, so the account-wide value stands.
 		{"project omits the key", claudeApproval{Known: true}, approvalEnabled},
 		// The project opts out, which must win.
-		{"project sets false", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false)}, Known: true},
+		{"project sets false", claudeApproval{Certain: approvalEvidence{EnableAll: new(false)}, Known: true},
 			approvalNotApproved},
 		// The project opts out but approves this server by name.
-		{"project sets false and names the server", claudeApproval{Certain: approvalEvidence{EnableAll: boolPtr(false), Enabled: nameSetOf("srv")}, Known: true},
+		{"project sets false and names the server", claudeApproval{Certain: approvalEvidence{EnableAll: new(false), Enabled: nameSetOf("srv")}, Known: true},
 			approvalEnabled},
 		// A rejection beats everything, from any source.
 		{"project rejects the server", claudeApproval{Certain: approvalEvidence{Disabled: nameSetOf("srv")}, Known: true}, approvalDisabled},
@@ -407,7 +441,7 @@ func TestWorkspaceTrustGatesCommittedApprovals(t *testing.T) {
 				testutil.WriteFile(t,
 					filepath.Join(home, projRel, ".claude", "settings.local.json"), tc.local)
 			}
-			evidence, warnings := projectApprovalSettings(home, ownerID(), projRel, tc.trusted)
+			evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, tc.trusted, alwaysRemains)
 			if len(warnings) != 0 {
 				t.Errorf("unexpected warnings: %v", warnings)
 			}
@@ -439,7 +473,7 @@ func TestProjectApprovalSettingsRespectCloudRefusal(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"disabledMcpjsonServers":["srv"]}`)
 
-	evidence, warnings := projectApprovalSettings(home, ownerID(), projRel, true)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	// The refusal is reported rather than silent, and the rejection the file carries does
 	// not reach the result -- the file was never read.
 	if evidence.stateFor("srv") == approvalDisabled {
@@ -473,7 +507,7 @@ func TestProjectApprovalSettingsReadOrdinaryDirectoriesElsewhere(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"disabledMcpjsonServers":["srv"]}`)
 
-	evidence, warnings := projectApprovalSettings(home, ownerID(), projRel, true)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if len(warnings) != 0 {
 		t.Errorf("an ordinary directory produced warnings: %v", warnings)
 	}
@@ -496,7 +530,7 @@ func TestUnusableApprovalSettingsAreDiagnosed(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"enabledMcpjsonServers":123}`)
 
-	evidence, warnings := projectApprovalSettings(home, ownerID(), projRel, true)
+	evidence, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if got := evidence.stateFor("srv"); got != approvalUnknown {
 		t.Errorf("stateFor = %q, want %q", got, approvalUnknown)
 	}
@@ -537,7 +571,7 @@ func TestPlaceholderOrderIsTotalAcrossSections(t *testing.T) {
 		`"/home/alice/two":{"mcpServers":{"` + shared + `":{"command":"uvx","args":["b"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 10; attempt++ {
+	for range 10 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)
@@ -576,7 +610,7 @@ func TestPlaceholderOrderIsTotalForOverlongProjectKeys(t *testing.T) {
 		`"` + two + `":{"mcpServers":{"` + shared + `":{"command":"uvx","args":["b"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 20; attempt++ {
+	for range 20 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)
@@ -685,7 +719,7 @@ func TestSimultaneousSettingsFailuresAreDistinguishable(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"),
 		`{"enabledMcpjsonServers":123}`)
 
-	_, warnings := projectApprovalSettings(home, ownerID(), projRel, true)
+	_, warnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	if len(warnings) != 2 {
 		t.Fatalf("got %d warnings, want one per failing file: %+v", len(warnings), warnings)
 	}
@@ -723,7 +757,7 @@ func TestSimultaneousSettingsFailuresAreDistinguishable(t *testing.T) {
 //
 // Redaction is many-to-one. Two ~/.claude.json project paths that differ only inside a
 // credential-shaped assignment become one *published* SourceContext, so a tie-break on that
-// value compares equal keys and sort.SliceStable keeps whatever order map iteration produced:
+// value compares equal keys and a stable sort keeps whatever order map iteration produced:
 // the two servers would swap ordinals across runs over unchanged bytes. The sort breaks ties
 // on the unredacted context instead.
 //
@@ -742,7 +776,7 @@ func TestPlaceholderOrderSurvivesContextRedaction(t *testing.T) {
 		`":{"command":"uvx","args":["second"]}}}}}`
 
 	var first map[string]string
-	for attempt := 0; attempt < 12; attempt++ {
+	for attempt := range 12 {
 		rows := finishProcessing("/home/alice", []byte(doc), nil,
 			"/home/alice/.claude.json", "alice", "claude_code", false, devclients.ClaudeListMaxSize,
 			extractClaudeCode)
@@ -964,7 +998,7 @@ func TestANullApprovalSettingsFileIsDiagnosed(t *testing.T) {
 	const projRel = "code/repo"
 	testutil.WriteFile(t, filepath.Join(home, projRel, ".claude", "settings.local.json"), "null")
 	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), "\xEF\xBB\xBFnull\n")
-	project, projectWarnings := projectApprovalSettings(home, ownerID(), projRel, true)
+	project, projectWarnings, _ := projectApprovalSettings(home, ownerID(), fsscan.ClassNone, projRel, true, alwaysRemains)
 	user, userWarnings := userApprovalSettings(home, ownerID())
 	for name, testCase := range map[string]struct {
 		evidence claudeApproval
@@ -1030,7 +1064,7 @@ func (s nameSet) sorted() []string {
 	for name := range seen {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -1061,5 +1095,32 @@ func TestApprovalResolutionScalesWithSources(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("20,000 lookups over 90,000-name sources took %v", elapsed)
+	}
+}
+
+// TestAHomeRecordedAsAProjectReportsItsSettingsOnce: the home recorded as a project has one
+// .claude/settings.json, which is the account-wide settings file, so a failure reading it is one
+// approval_settings_unreadable row, not one for the account and another for the project.
+func TestAHomeRecordedAsAProjectReportsItsSettingsOnce(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+quotedKey(t, home)+`:{"hasTrustDialogAccepted":true}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".mcp.json"),
+		`{"mcpServers":{"srv":{"command":"npx","args":["x"]}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"), `{`)
+	rows, approval := 0, approvalState("")
+	for _, row := range discoverForTest("alice", home) {
+		if row.ServerName == "srv" {
+			approval = row.Approval
+		}
+		if row.Warning.Code == warnApprovalSettingsUnreadable && row.Warning.Key == "settings_json" {
+			rows++
+		}
+	}
+	if approval != approvalUnknown {
+		t.Fatalf("srv approval = %q, want unknown (fixture wrong)", approval)
+	}
+	if rows != 1 {
+		t.Errorf("%d approval_settings_unreadable rows for settings.json, want 1", rows)
 	}
 }

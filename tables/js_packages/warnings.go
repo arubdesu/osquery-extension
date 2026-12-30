@@ -27,6 +27,8 @@ const (
 	warnPnpScriptUnread       warnCode = "pnp_script_unread"
 	warnPnpDataMissing        warnCode = "pnp_data_missing"
 	warnCorepackElsewhere     warnCode = "corepack_folder_stored_elsewhere"
+	warnDenoCacheElsewhere    warnCode = "deno_cache_stored_elsewhere"
+	warnDenoFormUnmodeled     warnCode = "deno_lock_form_unmodeled"
 )
 
 // warnSentences has the one sentence each code renders as: the scan's, worded for packages,
@@ -40,8 +42,8 @@ var warnVocabulary = projectscan.Vocabulary{
 	Items: "packages",
 	File:  "lockfile or install record",
 	Files: "lockfiles and install records",
-	Sources: "package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock or " +
-		"install record",
+	Sources: "package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock, " +
+		"deno.lock or install record",
 	Unread: "its lockfiles and install records list no packages or were not read",
 }
 
@@ -93,10 +95,10 @@ var ownWarnSentences = map[warnCode]string{
 		"with no version, other than a later version in the lockfile version grammar, an " +
 		"entry with no locations or a location item that is no " +
 		"string, a plain lockfileVersion that starts like a number and is outside the lockfile " +
-		"version grammar or, other than the 5 to 5.4 pnpm writes plain, has a major of 5, 6 or " +
-		"9, a plain mapping key js-yaml can read as a number, a boolean, a null or " +
-		"a timestamp, or the merge key <<, a package entry's name or version or a resolution " +
-		"field whose value js-yaml reads as null, a boolean, a number or a timestamp, such as " +
+		"version grammar or, other than the 5 to 5.4 pnpm writes plain, has a major of 5, 6, " +
+		"7, 9 or 13, a plain mapping key js-yaml can read as a number, a boolean, a null or " +
+		"a timestamp, or the merge key <<, a package entry's name or version or a field of " +
+		"a resolution of one of pnpm's own types whose value js-yaml reads as null, a boolean, a number or a timestamp, such as " +
 		"name: null or repo: null, which pnpm passes over or tests for truth, " +
 		"a package or snapshot key whose parentheses do not " +
 		"balance, a --- with content after it, or a dev, requiresBuild or " +
@@ -140,9 +142,9 @@ var ownWarnSentences = map[warnCode]string{
 		"bytes, or a packages entry under a member's name that is another workspace or a file: " +
 		"path, or a workspace: entry under another key for a member a root " +
 		"dependency's name took, or for a member the declared-name cap leaves unmatched, or a key " +
-		"under ./ that such a member's dependency binds to, or a required peer whose name a member " +
-		"has or has a registry entry of another package than the entry at the key the tree " +
-		"gives, or whose range, a catalog: one's entry included, has a :, a / or an " +
+		"under ./ that such a member's dependency binds to, or a required peer that Bun binds to " +
+		"another package than the entry at the key the tree gives, or for which this table " +
+		"cannot tell, or whose range, a catalog: one's entry included, has a :, a / or an " +
 		"escape and does not start with workspace:, or entries whose required dependencies take " +
 		"the check of where Bun binds them past its work cap, or two packages entries of one " +
 		"package that differ in more than bundled and optionalPeers, or, from lockfile version 2, " +
@@ -166,10 +168,10 @@ var ownWarnSentences = map[warnCode]string{
 	warnEntriesDropped: "entries in this lockfile, install record or package.json have a name " +
 		"or version " +
 		"outside the npm package grammar, longer than this table reports, containing a known " +
-		"credential format, or no semantic version, pin a package manager Corepack does not " +
-		"install, have a key or value with an unpaired UTF-16 surrogate escape, are not " +
-		"structured as the format writes an " +
-		"entry, or are nested deeper than this scan reads, and are not listed",
+		"credential format, or no semantic version, have a scheme before their version that this " +
+		"table does not list, pin a package manager Corepack does not install, have a key or " +
+		"value with an unpaired UTF-16 surrogate escape, are not structured as the format " +
+		"writes an entry, or are nested deeper than this scan reads, and are not listed",
 	warnValuesDropped: "values in this lockfile, install record or package.json, a package's " +
 		"resolved location or integrity record, are outside their grammar, longer than this table " +
 		"reports, or contain a known credential format, a query, a password or a user name " +
@@ -198,4 +200,11 @@ var ownWarnSentences = map[warnCode]string{
 		"it, is stored with a cloud storage provider, or on a network or userspace filesystem " +
 		"unlike this account's home, and that directory was not read, so the package manager " +
 		"versions in it are not listed",
+	warnDenoCacheElsewhere: "this Deno cache folder, or a directory in it, is stored with a cloud " +
+		"storage provider, or on a network or userspace filesystem unlike this account's home, and " +
+		"that directory was not read, so the npm packages in it are not listed",
+	warnDenoFormUnmodeled: "this deno.lock has a form Deno does not write, such as git's conflict " +
+		"markers, a key it does not write, a key repeated in an object, a dependency or specifier that " +
+		"names no entry of the file, or bytes that are not UTF-8, so which packages Deno reads from it " +
+		"cannot be established and none of its packages are listed",
 }

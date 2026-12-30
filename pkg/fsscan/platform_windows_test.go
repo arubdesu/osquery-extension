@@ -4,6 +4,7 @@ package fsscan
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -273,4 +274,118 @@ func fileOwner(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return owner.String()
+}
+
+// TestProbeProjectDirRefusesAJunctionedProfileOnWindows: a profile directory that is a junction,
+// and a junction on the way to a directory inside one, are refused as refused_path, which is how
+// a redirected Roaming AppData directory is checked, and the directories themselves pass.
+func TestProbeProjectDirRefusesAJunctionedProfileOnWindows(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "alice")
+	testutil.WriteFile(t, filepath.Join(home, "AppData", "Local", "file"), "x")
+	testutil.WriteFile(t, filepath.Join(root, "elsewhere", "file"), "x")
+	testutil.Junction(t, filepath.Join(root, "linked"), home)
+	testutil.Junction(t, filepath.Join(home, "AppData", "Roaming"), filepath.Join(root, "elsewhere"))
+	for _, rel := range []string{".", filepath.Join("AppData", "Local")} {
+		if err := ProbeProjectDir(home, rel); err != nil {
+			t.Errorf("%q = %v, want nil", rel, err)
+		}
+	}
+	if err := ProbeProjectDir(filepath.Join(root, "linked"), "."); !RefusesDirectory(err) {
+		t.Errorf("a junctioned profile = %v, want a refusal", err)
+	}
+	if err := ProbeProjectDir(home, filepath.Join("AppData", "Roaming")); !RefusesDirectory(err) {
+		t.Errorf("a junctioned AppData directory = %v, want a refusal", err)
+	}
+}
+
+// TestOpenNoFollowOpensTheEntryItself: a junction is opened as the reparse point it is rather
+// than as its target, an ordinary directory's identity matches a handle opened on it later, an
+// absent path is absent, and the handle pinBaseDir holds stops the directory being renamed until
+// it is closed, which is what pins the base of every read.
+func TestOpenNoFollowOpensTheEntryItself(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Junction(t, filepath.Join(root, "linked"), target)
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+	linked, err := openNoFollow(filepath.Join(root, "linked"), windows.FILE_READ_ATTRIBUTES, share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, statErr := linked.Stat(); statErr != nil || !redirectsElsewhere(info.Mode()) {
+		t.Errorf("openNoFollow(junction) = %v, %v, want a reparse point", info, statErr)
+	}
+	_ = linked.Close()
+	pin, err := pinBaseDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := pin.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := dir.Stat()
+	_ = dir.Close()
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("openNoFollow(dir) and the opened directory differ: %v", err)
+	}
+	if err := os.Rename(target, filepath.Join(root, "moved")); err == nil {
+		t.Error("a directory pinned by pinBaseDir was renamed while the pin was open")
+	}
+	_ = pin.Close()
+	if err := os.Rename(target, filepath.Join(root, "moved")); err != nil {
+		t.Errorf("renaming the directory after the pin closed = %v, want nil", err)
+	}
+	if _, err := openNoFollow(filepath.Join(root, "absent"), windows.FILE_READ_ATTRIBUTES,
+		share); ClassifyError(err) != ClassAbsent {
+		t.Errorf("openNoFollow(absent) = %v, want absent", err)
+	}
+}
+
+// TestExtendedPathMatchesTheOSPackage: a long absolute path gets the extended-length prefix, a
+// share gets the UNC form, and a short, relative or already prefixed path is unchanged.
+func TestExtendedPathMatchesTheOSPackage(t *testing.T) {
+	long := strings.Repeat("a", 250)
+	for _, tc := range []struct{ in, want string }{
+		{`C:\Users\alice`, `C:\Users\alice`},
+		{`C:\Users\` + long, `\\?\C:\Users\` + long},
+		{`C:/Users/./` + long, `\\?\C:\Users\` + long},
+		{`\\server\share\` + long, `\\?\UNC\server\share\` + long},
+		{`\\?\C:\` + long, `\\?\C:\` + long},
+		{`Users\` + long, `Users\` + long},
+	} {
+		if got := extendedPath(tc.in); got != tc.want {
+			t.Errorf("extendedPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestCantAccessFileIsAFailureNotARefusal: ERROR_CANT_ACCESS_FILE does not confirm a reparse
+// point, so it is classified as other: a read that gets it is reported rather than treated as an
+// expected absence, and a redirected AppData directory that reports it is kept. A refused
+// reparse point and a non-directory still refuse.
+func TestCantAccessFileIsAFailureNotARefusal(t *testing.T) {
+	inconclusive := fmt.Errorf("open: %w", windows.ERROR_CANT_ACCESS_FILE)
+	if ClassifyError(inconclusive) != ClassOther || IsExpectedAbsent(inconclusive) ||
+		RefusesDirectory(inconclusive) {
+		t.Errorf("ERROR_CANT_ACCESS_FILE: class %q, expected absent %v, refuses %v; want other, "+
+			"reported and kept", ClassifyError(inconclusive), IsExpectedAbsent(inconclusive),
+			RefusesDirectory(inconclusive))
+	}
+	for _, err := range []error{
+		fmt.Errorf("open: %w", reparsePointRefused),
+		fmt.Errorf("open: %w", windows.ERROR_DIRECTORY),
+		fmt.Errorf("open: %w", windows.ERROR_INVALID_REPARSE_DATA),
+	} {
+		if !RefusesDirectory(err) {
+			t.Errorf("RefusesDirectory(%v) = false, want a refusal", err)
+		}
+	}
 }

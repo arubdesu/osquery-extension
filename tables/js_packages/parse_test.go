@@ -1219,7 +1219,7 @@ func TestParsePnpmMalformedAndUnsupported(t *testing.T) {
 			}
 		})
 	}
-	for _, version := range []string{"'7.0'", "'10.0'", "4.0", "'12.0'"} {
+	for _, version := range []string{"'7.1'", "'10.0'", "4.0", "'12.0'"} {
 		if result := parsePnpm([]byte("lockfileVersion: " + version + "\n")); !result.Unsupported {
 			t.Errorf("lockfileVersion %s: %+v, want unsupported", version, result)
 		}
@@ -3883,6 +3883,38 @@ func TestParseNPMNodeModulesIsAWholeComponent(t *testing.T) {
 	}
 }
 
+// TestNPMLinkedDirectoryInsideAPackageWithoutAVersion: npm records a `file:` dependency on a
+// directory inside an installed package under that directory's path, with the version of its
+// package.json, if any. One with no semantic version is skipped without a count, as a linked
+// directory outside node_modules is. A package npm installed, and a target whose entry says where
+// it came from, is still counted.
+func TestNPMLinkedDirectoryInsideAPackageWithoutAVersion(t *testing.T) {
+	lock := func(target, entry string) string {
+		return `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"foo": "1.0.0", "sub": "file:` + target + `"}},
+		  "node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
+		  "node_modules/sub": {"resolved": "` + target + `", "link": true}, "` + target + `": ` + entry + `}}`
+	}
+	for _, test := range []struct {
+		target, entry string
+		dropped       int
+	}{
+		{"node_modules/foo/lib/sub", `{}`, 0},
+		{"node_modules/foo/@s/sub", `{"name": "sub", "dev": true}`, 0},
+		{"node_modules/foo/lib/sub", `{"version": "1.0.7dev"}`, 0},
+		{"lib/sub", `{}`, 0},
+		{"node_modules/foo/lib/sub", `{"integrity": "sha512-x"}`, 1},
+		{"node_modules/foo/lib/sub", `{"inBundle": true}`, 1},
+		{"node_modules/bar", `{}`, 1},
+		{"node_modules/foo/node_modules/@s/bar", `{}`, 1},
+	} {
+		result := parseNPM([]byte(lock(test.target, test.entry)))
+		if got := briefs(result); result.FormUnmodeled || result.Dropped != test.dropped ||
+			!reflect.DeepEqual(got, []string{"foo@1.0.0 direct_root/prod remote registry.npmjs.org -"}) {
+			t.Errorf("%s %s: %q, dropped %d, want foo and %d dropped", test.target, test.entry, got, result.Dropped, test.dropped)
+		}
+	}
+}
+
 // TestParseNPMUnversionedNonRegistryIsSkipped: a git or path package npm recorded with no version
 // is skipped without a count, a versioned file: package is listed as local, and a registry package
 // with no version is counted.
@@ -6426,12 +6458,12 @@ func TestPnpmReadsOnlyTheVersionsPnpmWrites(t *testing.T) {
 		return "lockfileVersion: " + version + "\n\npackages:\n\n  /foo@1.0.0:\n    resolution: {integrity: " +
 			integrityA + "}\n"
 	}
-	for _, version := range []string{"5", "5.1", "5.2", "5.3", "5.4", "'6.0'", "'6.1'", "'9.0'"} {
+	for _, version := range []string{"5", "5.1", "5.2", "5.3", "5.4", "5.4-inlineSpecifiers", "'6.0'", "'6.1'", "'7.0'", "'9.0'"} {
 		if result := parsePnpm([]byte(lock(version))); result.Unsupported || result.Malformed || result.FormUnmodeled {
 			t.Errorf("%s: %+v, want read", version, result)
 		}
 	}
-	for _, version := range []string{"'5.5'", "'5.0'", "'6.2'", "'7.0'", "7.0", "'9.1'", "'13.0'", "13.0"} {
+	for _, version := range []string{"'5.5'", "'5.0'", "'6.2'", "'7.1'", "5.3-inlineSpecifiers", "6.0-inlineSpecifiers", "'9.1'", "'13.0'", "13.0"} {
 		if result := parsePnpm([]byte(lock(version))); !result.Unsupported || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want unsupported with no entries", version, result)
 		}
@@ -6470,12 +6502,12 @@ func TestPnpmUnsupportedVersionIsNotJudgedByAReadLayout(t *testing.T) {
 	}
 }
 
-// TestPnpmJSONDocumentIsAnUnsupportedVersion: pnpm 12's 13.0 document is JSON (next_format.rs at
-// v12.30.1), alone or after the YAML setup document, so it is an unsupported version and not a form
-// pnpm never writes. A document that declares a version this table reads, or that does not start
+// TestPnpmJSONDocumentIsAnUnsupportedVersion: pnpm's 13.0 document is JSON (next_format.rs at
+// v12.30.1), alone or after the YAML setup document, so such a document of a version this table does
+// not read is an unsupported version and not a form pnpm never writes. A document that declares a version this table reads, or that does not start
 // with the two lines pnpm writes, stays unmodeled.
 func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
-	document := "{\n\t\"lockfileVersion\": \"13.0\",\n\n\t\"settings\": {\n\t\t\"autoInstallPeers\": true,\n\t},\n\n" +
+	document := "{\n\t\"lockfileVersion\": \"14.0\",\n\n\t\"settings\": {\n\t\t\"autoInstallPeers\": true,\n\t},\n\n" +
 		"\t\"projects\": {\n\t\t\".\": {},\n\t},\n}\n"
 	setup := "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages: {}\n\nsnapshots: {}\n\n---\n"
 	for name, lock := range map[string]string{
@@ -6488,16 +6520,132 @@ func TestPnpmJSONDocumentIsAnUnsupportedVersion(t *testing.T) {
 		}
 	}
 	for name, lock := range map[string]string{
-		"a version that is read": strings.Replace(document, "13.0", "9.0", 1),
-		"on one line":            "{\"lockfileVersion\": \"13.0\"}\n",
+		"a version that is read": strings.Replace(document, "14.0", "9.0", 1),
+		"on one line":            "{\"lockfileVersion\": \"14.0\"}\n",
 		"after a key":            "lockfileVersion: '9.0'\n" + document,
 	} {
 		if result := parsePnpm([]byte(lock)); !unmodeled(result) || len(result.Entries) != 0 {
 			t.Errorf("%s: %+v, want unmodeled with no entries", name, result)
 		}
 	}
-	if result := parsePnpm([]byte("lockfileVersion: 5.4-inlineSpecifiers\npackages: {}\n")); !result.Unsupported {
-		t.Errorf("inline specifiers: %+v, want unsupported", result)
+}
+
+// TestPnpmInstalledLockfileOfTheNextFormat: pnpm 12 and 13 write lock.yaml in the 9.0 layout with
+// lockfileVersion 13.0 when their pnpm-lock.yaml is in the next format
+// (save_current_to_install_state_dir in save_lockfile.rs at v13.0.0-alpha.0), so its rows are those
+// of the same 9.0 file, a directory's `specifiers` map included, with its own version. The same
+// document in a pnpm-lock.yaml, a form 9.0 does not have, a plain 13.0 and a setup document of 13.0
+// are not read.
+func TestPnpmInstalledLockfileOfTheNextFormat(t *testing.T) {
+	layout := "settings:\n  autoInstallPeers: true\n\nimporters:\n\n  .:\n    dependencies:\n      foo:\n" +
+		"        specifier: ^1.0.0\n        version: 1.0.0(bar@2.0.0)\n\n  packages/a:\n    devDependencies:\n" +
+		"      bar:\n        specifier: 2.0.0\n        version: 2.0.0\n\npackages:\n\n" +
+		"  bar@2.0.0:\n    resolution: {integrity: " + integrityB + "}\n\n" +
+		"  dir@file:packages/dir:\n    resolution: {directory: packages/dir, type: directory}\n" +
+		"    specifiers:\n      dependencies:\n        bar: ^2.0.0\n      injected:\n        - bar\n\n" +
+		"  foo@1.0.0:\n    resolution: {integrity: " + integrityA + "}\n    peerDependencies:\n      bar: '*'\n\n" +
+		"snapshots:\n\n  bar@2.0.0: {}\n\n  dir@file:packages/dir:\n    dependencies:\n      bar: 2.0.0\n\n" +
+		"  foo@1.0.0(bar@2.0.0):\n    dependencies:\n      bar: 2.0.0\n"
+	want := []string{"bar@2.0.0 direct_workspace/dev remote - ++", "foo@1.0.0 direct_root/prod remote - ++"}
+	for _, version := range []string{"9.0", "13.0"} {
+		result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: '"+version+"'\n\n"+layout))
+		clean(t, result)
+		if got := briefs(result); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, want %q", version, got, want)
+		}
+		for _, entry := range result.Entries {
+			if published := publish(row{Entry: entry}); published["lockfile_version"] != version {
+				t.Errorf("lockfile_version = %q, want %s", published["lockfile_version"], version)
+			}
+		}
+	}
+	if result := parseSource(pnpmLockFile, []byte("lockfileVersion: '13.0'\n\n"+layout)); !result.Unsupported {
+		t.Errorf("in pnpm-lock.yaml: %+v, want unsupported", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: 13.0\n\n"+layout)); !unmodeled(result) {
+		t.Errorf("a plain 13.0: %+v, want not modeled", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("lockfileVersion: '13.0'\n\ndependencies: {}\n")); !unmodeled(result) {
+		t.Errorf("a top-level dependency map: %+v, want not modeled", result)
+	}
+	if result := parseSource(pnpmInstalledLockFile, []byte("---\nlockfileVersion: '13.0'\n\n"+layout+
+		"\n---\nlockfileVersion: '9.0'\n")); !result.Unsupported {
+		t.Errorf("a setup document: %+v, want unsupported", result)
+	}
+}
+
+// TestPnpmInlineSpecifiers: pnpm 7 with use-inline-specifiers-lockfile-format writes the 5.4 layout
+// with each importer dependency as a mapping of its specifier and version
+// (inlineSpecifiersLockfileConverters.ts at v7.33.7), at the top level for one project and under
+// `importers:` for a workspace, so its rows are those of the same 5.4 file, and a dependency
+// written as a scalar there, or as a mapping in 5.4, is not modeled.
+func TestPnpmInlineSpecifiers(t *testing.T) {
+	packages := "\npackages:\n\n  /bar/2.0.0:\n    resolution: {integrity: " + integrityB + "}\n    dev: true\n\n" +
+		"  /foo/1.0.0_bar@2.0.0:\n    resolution: {integrity: " + integrityA + "}\n    requiresBuild: true\n    dev: false\n"
+	const root = "\ndependencies:\n  foo:\n    specifier: ^1.0.0\n    version: 1.0.0_bar@2.0.0\n"
+	const workspace = "\nimporters:\n\n  packages/a:\n    dependencies:\n      foo:\n        specifier: ^1.0.0\n" +
+		"        version: 1.0.0_bar@2.0.0\n"
+	for relationship, declared := range map[string]string{relationshipDirectRoot: root, relationshipDirectWorkspace: workspace} {
+		result := parsePnpm([]byte("lockfileVersion: 5.4-inlineSpecifiers\n" + declared + packages))
+		clean(t, result)
+		want := []string{"bar@2.0.0 indirect/dev remote - ++", "foo@1.0.0 " + relationship + "/prod remote - ++"}
+		if got := briefs(result); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, want %q", relationship, got, want)
+		}
+		for _, entry := range result.Entries {
+			if published := publish(row{Entry: entry}); published["lockfile_version"] != "5.4-inlineSpecifiers" {
+				t.Errorf("lockfile_version = %q", published["lockfile_version"])
+			}
+		}
+		if plain := parsePnpm([]byte("lockfileVersion: 5.4\n" + declared + packages)); !unmodeled(plain) {
+			t.Errorf("%s in 5.4: %+v, want not modeled", relationship, plain)
+		}
+	}
+	scalar := "lockfileVersion: 5.4-inlineSpecifiers\n\nspecifiers:\n  foo: ^1.0.0\n\ndependencies:\n  foo: 1.0.0_bar@2.0.0\n" + packages
+	if result := parsePnpm([]byte(scalar)); !unmodeled(result) {
+		t.Errorf("a scalar dependency: %+v, want not modeled", result)
+	}
+}
+
+// TestPnpmPrereleaseLayouts: pnpm 9.0.0-alpha.5 writes lockfileVersion 7.0 with the 6.0 layout, and
+// 9.0.0-alpha.6 to 9.0.0-beta.3 with a `snapshots:` map, whose keys start with a `/` in alpha.6 and
+// alpha.7 (lockfileFormatConverters.ts and updateLockfile.ts at those tags), so the first has the
+// dev flags and requiresBuild marks of 6.0, and the others neither, as 9.0 does.
+func TestPnpmPrereleaseLayouts(t *testing.T) {
+	const declared = "lockfileVersion: '7.0'\n\ndependencies:\n  foo:\n    specifier: ^1.0.0\n    version: 1.0.0(bar@2.0.0)\n\npackages:\n\n"
+	integrity := func(value string) string { return "    resolution: {integrity: " + value + "}\n" }
+	const host = "github.com/o/r/abc"
+	for name, test := range map[string]struct {
+		packages string
+		want     []string
+	}{
+		"alpha.5": {"  /bar@2.0.0:\n" + integrity(integrityB) + "    dev: true\n\n  /foo@1.0.0(bar@2.0.0):\n" +
+			integrity(integrityA) + "    dev: false\n",
+			[]string{"bar@2.0.0 indirect/dev remote - ++ 0", "foo@1.0.0 direct_root/prod remote - ++ 0"}},
+		"alpha.6": {"  /bar@2.0.0:\n" + integrity(integrityB) + "\n  /foo@1.0.0:\n" + integrity(integrityA) +
+			"\n  " + host + ":\n    resolution: {tarball: https://codeload.github.com/o/r/tar.gz/abc}\n    name: foo\n    version: 1.0.0\n" +
+			"\nsnapshots:\n\n  /bar@2.0.0:\n    dev: true\n\n  /foo@1.0.0(bar@2.0.0):\n    dev: false\n\n  " + host + ":\n    dev: false\n",
+			[]string{"bar@2.0.0 indirect/- remote - ++ ", "foo@1.0.0 direct_root/prod remote - ++ ",
+				"foo@1.0.0 indirect/- remote codeload.github.com - "}},
+		"beta": {"  bar@2.0.0:\n" + integrity(integrityB) + "\n  foo@1.0.0:\n" + integrity(integrityA) +
+			"\nsnapshots:\n\n  bar@2.0.0: {}\n\n  foo@1.0.0(bar@2.0.0): {}\n",
+			[]string{"bar@2.0.0 indirect/- remote - ++ ", "foo@1.0.0 direct_root/prod remote - ++ "}},
+	} {
+		result := parsePnpm([]byte(declared + test.packages))
+		clean(t, result)
+		got := briefs(result)
+		for index := range got {
+			got[index] += " " + result.Entries[index].InstallScript
+		}
+		if !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+	if result := parsePnpm([]byte(declared + "  foo@1.0.0:\n" + integrity(integrityA))); !unmodeled(result) {
+		t.Errorf("a 9.0 key with no snapshots: %+v, want not modeled", result)
+	}
+	if result := parsePnpm([]byte("lockfileVersion: 7.0\npackages: {}\n")); !unmodeled(result) || result.ErrorLine != 1 {
+		t.Errorf("a plain 7.0: %+v, want not modeled at line 1", result)
 	}
 }
 
@@ -14671,6 +14819,42 @@ func TestBerryUnsupportedVersionOverAHeldVerdict(t *testing.T) {
 	}
 }
 
+// TestBerryUnsupportedVersionOverAFormNotRead: a form after `__metadata` that the scan stops at can
+// be the layout of a newer version, so a file whose `__metadata` declares one the table does not
+// read reports js_lockfile_version_unsupported. A form in the section itself, or a line anywhere that
+// can be another `__metadata`, leaves the version undecided, and the file is not modeled.
+func TestBerryUnsupportedVersionOverAFormNotRead(t *testing.T) {
+	metadata := "__metadata:\n  version: 11\n  cacheKey: 11\n\n"
+	entry := "\"foo@npm:1.0.0\":\n  version: 1.0.0\n  resolution: \"foo@npm:1.0.0\"\n"
+	for name, body := range map[string]string{
+		"a sequence in an entry":       entry + "  conditions:\n    - os=darwin\n",
+		"a block scalar":               entry + "  notes: |\n    text\n",
+		"an anchor on a header":        "\"foo@npm:1.0.0\": &foo\n  version: 1.0.0\n",
+		"a line at column 0, no colon": "foo\n",
+		"a document end":               entry + "...\n",
+		"a package named metadata":     "\"reflect-metadata@npm:1.0.0\": &foo\n  version: 1.0.0\n",
+	} {
+		result := parseYarn([]byte(metadata + body))
+		if !result.Unsupported || result.FormUnmodeled || result.ErrorLine != 0 || len(result.Entries) != 0 {
+			t.Errorf("%s, version 11: %+v, want unsupported", name, result)
+		}
+		if result := parseYarn([]byte(strings.Replace(metadata, "11\n", "8\n", 1) + body)); !unmodeled(result) {
+			t.Errorf("%s, version 8: %+v, want not modeled", name, result)
+		}
+	}
+	for name, data := range map[string]string{
+		"a second version":                "__metadata:\n  version: 11\n  version: 8\n\n" + entry,
+		"a sequence in the section":       "__metadata:\n  version: 11\n  - 8\n\n" + entry,
+		"a second section, an anchor":     metadata + entry + "__metadata: &m\n  version: 8\n",
+		"a second section, past the form": metadata + entry + "  notes: |\n    text\n__metadata:\n  version: 8\n",
+		"a second section, escaped":       metadata + entry + "  notes: |\n    text\n\"\\x5f_metadata\":\n  version: 8\n",
+	} {
+		if result := parseYarn([]byte(data)); !unmodeled(result) {
+			t.Errorf("%s: %+v, want not modeled", name, result)
+		}
+	}
+}
+
 // TestBerryExplicitHeaderVerdictIsAHeadersVerdict: an explicit `? header` with its `:` line is
 // read in full, so a header outside the forms the scan reads is held with its mapping as the same
 // header on its own line is: js_lockfile_form_unmodeled at the `?` line in a version the table
@@ -14824,6 +15008,9 @@ func TestInvalidUTF8IsNotRead(t *testing.T) {
 			continue
 		}
 		want := []projectscan.Warning{{Code: warnLockfileFormUnmodeled, Line: 2}}
+		if file == denoLockFile {
+			want[0].Code = warnDenoFormUnmodeled
+		}
 		if parsed := parseFile(file, []byte("{\n\"\xed\xa0\x80\": 1}")); !parsed.Unusable ||
 			!reflect.DeepEqual(parsed.Findings, want) {
 			t.Errorf("%s with an encoded surrogate: %+v, want %+v", file, parsed.Findings, want)
@@ -15240,9 +15427,10 @@ func TestLongDeclaredNamesAreUnmodeled(t *testing.T) {
 
 // TestBunCatalogPeerRange: Bun's reader takes the range of a `catalog:` peer from the catalog it names
 // (resolve_range and locate in CatalogMap.rs at bun-v1.4.5), so the peer is read as one with that
-// range written out: by the tree when the range is of the peer's own package and only that package
-// has the name, and not modeled when it can be an alias or a source, in either spelling of the
-// default catalog. Bun writes a major version alone in an override's key, as `is-number@6`.
+// range written out: by the tree when Bun binds it there, and not modeled when a higher version in
+// the range is elsewhere, when the range can be an alias or a source, in either spelling of the
+// default catalog, or when the two spellings give two ranges. Bun writes a major version alone in an
+// override's key, as `is-number@6`.
 func TestBunCatalogPeerRange(t *testing.T) {
 	const six, seven = `"is-number": ["is-number@6.0.0", "", {}, ""]`, `, "x/is-number": ["is-number@7.0.0", "", {}, ""]`
 	lock := func(peer, top, packages string) parseResult {
@@ -15261,7 +15449,8 @@ func TestBunCatalogPeerRange(t *testing.T) {
 		{"catalog:g", `"catalog": ` + source + `, "catalogs": {"g": ` + plain + `},`, six, false},
 		{"catalog:", ``, six, false},
 		{"^6.0.0", `"overrides": {"is-number@6": {".": "6.0.0"}, "x@1.0": {".": "1.0.0"}},`, six, false},
-		{"catalog:", `"catalog": ` + plain + `,`, six + seven, true},
+		{"catalog:", `"catalog": {"is-number": ">=6.0.0"},`, six + seven, true},
+		{"catalog:", `"catalog": ` + plain + `, "catalogs": {"default": {"is-number": ">=6.0.0"}},`, six + seven, true},
 		{"catalog:", `"catalog": ` + source + `,`, six, true},
 		{"catalog:default", `"catalog": ` + source + `,`, six, true},
 		{"catalog:", `"catalogs": {"default": ` + source + `},`, six, true},
@@ -15306,14 +15495,16 @@ func TestBunNullGroupPastTheNameCap(t *testing.T) {
 
 // TestBunRequiredPeersBoundByVersion: Bun's reader binds a required peer of the root or a member
 // to a member of that name whose version the range satisfies, then to a package of that name whose
-// version satisfies it, before the key the tree gives, and the table does not evaluate a range, so
-// a file with a required peer whose name has another registry entry than the one at the tree's key,
-// or a member, or whose range can be an alias or a git source, is not modeled. A `catalog:` range is
-// the catalog's, and one with no entry there matches no package, so Bun binds it by the tree. An
-// optional peer, a `workspace:` range and a name whose every entry is of the package at the tree's
-// key are read by the tree. Bun writes `bundled` and `optionalPeers` per path
-// (write_package_info_object in bun.lock.rs at bun-v1.4.5), so copies that differ only there are of
-// one package.
+// version satisfies it, highest first, before the key the tree gives. So a file with a required peer
+// whose range a higher version than the one at the tree's key satisfies, or a member's version
+// beside a registry entry of the name, or whose range is not read or can be an alias or a git
+// source, is not modeled. A peer is read by the tree when no version satisfies the range, when the
+// highest that does is at the tree's key, and when the workspace also depends on the package there
+// and it is in range. A `catalog:` range is the catalog's, and one with no entry there matches no
+// package, so Bun binds it by the tree. An optional peer, a `workspace:` range and a name with one
+// version, at the tree's key, are read by the tree. Bun writes `bundled` and `optionalPeers` per
+// path (write_package_info_object in bun.lock.rs at bun-v1.4.5), so copies that differ only there
+// are of one package.
 func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	lock := func(root, members, packages string) string {
 		return `{"lockfileVersion": 1, "workspaces": {"": {"name": "app", ` + root + `}` + members + `},
@@ -15325,6 +15516,8 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	  "fill-range": ["fill-range@7.1.1", "", {"dependencies": {"is-number": "^7.0.0"}}, ""],
 	  "fill-range/is-number": ` + seven
 	deps := `"dependencies": {"is-odd": "3.0.1", "fill-range": "7.1.1"}`
+	both := six + `, "x/is-number": ` + seven
+	sixPeer := []string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@7.0.0 indirect/- remote - -"}
 	for name, data := range map[string]string{
 		"two versions": lock(deps+`, "peerDependencies": {"is-number": "^7.0.0"}`, "", tree),
 		"one copy, nested only": lock(`"peerDependencies": {"is-number": "^7.0.0"}`, "",
@@ -15336,6 +15529,22 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 			`, "packages/n": {"name": "is-number", "version": "6.0.0"}`, `"app/is-number": `+seven+`, `+six),
 		"a member's peer with its own copy": lock(``,
 			`, "packages/w": {"name": "w", "peerDependencies": {"is-number": "^6.0.0"}}`, `"w/is-number": `+seven+`, `+six),
+		"a higher version in range elsewhere": lock(`"peerDependencies": {"is-number": ">=6"}`, "", both),
+		"an own optional dependency": lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"optionalDependencies": {"is-number": "^6.0.0"}, "peerDependencies": {"is-number": ">=6"}`, "", both),
+		"an own dependency out of range": lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"peerDependencies": {"is-number": "^7.0.0"}`, "", both),
+		"the root's dependency under a member's peer": lock(`"dependencies": {"is-number": "^6.0.0"}`,
+			`, "packages/w": {"name": "w", "peerDependencies": {"is-number": ">=6"}}`, both),
+		"a range not read": lock(`"peerDependencies": {"is-number": "6.0.0 - 7.0.0"}`, "", both),
+		"a pre-release of the range's numbers": lock(`"peerDependencies": {"is-number": ">=8.0.0-rc.1"}`, "",
+			both+`, "y/is-number": ["is-number@8.0.0-rc.2", "", {}, ""]`),
+		"a higher version in range past the safe integers": lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.9007199254740992.0", "", {}, ""]`),
+		"a version past 64 bits": lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.18446744073709551616.0", "", {}, ""]`),
+		"a member any version of which is taken": lock(`"peerDependencies": {"is-number": "*"}`,
+			`, "packages/n": {"name": "is-number"}`, `"app/is-number": `+seven+`, `+six),
 	} {
 		if result := parseBun([]byte(data)); !unmodeled(result) {
 			t.Errorf("%s: %q, %+v, want not modeled", name, briefs(result), result)
@@ -15365,6 +15574,19 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 				"is-number@7.0.0 indirect/- remote - -", "is-odd@3.0.1 direct_root/prod remote - -"}},
 		"a workspace range": {lock(`"peerDependencies": {"is-number": "workspace:*"}`, "", six+`, "fill-range/is-number": `+seven),
 			[]string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@7.0.0 indirect/- remote - -"}},
+		"the highest version in range at the key": {lock(`"peerDependencies": {"is-number": "^5 || ^6"}`, "", both), sixPeer},
+		"no version in range":                     {lock(`"peerDependencies": {"is-number": "^5.0.0"}`, "", both), sixPeer},
+		"a tag, which no version satisfies":       {lock(`"peerDependencies": {"is-number": "latest"}`, "", both), sixPeer},
+		"a catalog peer with no entry":            {lock(`"peerDependencies": {"is-number": "catalog:"}`, "", both), sixPeer},
+		"the workspace's own dependency in range": {lock(`"dependencies": {"is-number": "^6.0.0"}, `+
+			`"peerDependencies": {"is-number": ">=6"}`, "", both),
+			[]string{"is-number@6.0.0 direct_root/prod remote - -", "is-number@7.0.0 indirect/- remote - -"}},
+		"a pre-release the range does not write": {lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
+			six+`, "x/is-number": ["is-number@6.1.0-rc.1", "", {}, ""]`),
+			[]string{"is-number@6.0.0 direct_root/peer remote - -", "is-number@6.1.0-rc.1 indirect/- remote - -"}},
+		"a member out of range": {lock(`"dependencies": {"is-number": "^6.0.0"}, "peerDependencies": {"is-number": "^6.0.0"}`,
+			`, "packages/n": {"name": "is-number", "version": "9.0.0"}`, six),
+			[]string{"is-number@6.0.0 direct_root/prod remote - -"}},
 		"no copy": {lock(`"peerDependencies": {"is-even": "^1.0.0"}`, "", six), []string{"is-number@6.0.0 indirect/- remote - -"}},
 		"an alias at the key": {lock(`"peerDependencies": {"is-number": "^6.0.0"}`, "",
 			`"is-number": ["other@6.0.0", "", {}, ""]`), []string{"other@6.0.0 direct_root/peer remote - -"}},
@@ -15377,10 +15599,135 @@ func TestBunRequiredPeersBoundByVersion(t *testing.T) {
 	}
 }
 
-// TestBunManyPeersOfOneLongEntryCompareItOnce: each required peer's name and key is compared with
-// the first entry of its name once, so 1,000 or 20,000 members that each declare a peer whose key
-// holds a 7 MiB entry written like an earlier copy cost one comparison of it, and a file of 20,000
-// is read.
+// TestBunPeerRanges: a range is read as query::parse and Group::satisfies in SemverQuery.rs at
+// bun-v1.4.5 read it, and one in another form is not read.
+func TestBunPeerRanges(t *testing.T) {
+	for _, test := range []struct{ text, in, out string }{
+		{"^1.2.3", "1.2.3 1.9.0", "1.2.2 2.0.0 1.3.0-rc.1"},
+		{"^0.2.3", "0.2.3 0.2.9", "0.3.0 0.2.2"},
+		{"^0.0.3", "0.0.3", "0.0.4 0.0.2"},
+		{"^0", "0.0.0 0.9.9", "1.0.0"},
+		{"^0.0", "0.0.9", "0.1.0"},
+		{"^1.x", "1.0.0 1.9.0", "2.0.0"},
+		{"~1.2.3", "1.2.3 1.2.9", "1.3.0 1.2.2"},
+		{"~1", "1.0.0 1.9.0", "2.0.0"},
+		{"1.2.3", "1.2.3", "1.2.4"},
+		{"=1.2.3", "1.2.3", "1.2.4"},
+		{"1", "1.0.0 1.9.9", "2.0.0 0.9.0"},
+		{"1.2.x", "1.2.0 1.2.9", "1.3.0"},
+		{">1.2.3", "1.2.4", "1.2.3"},
+		{">1.2", "1.3.0", "1.2.9"},
+		{">=1.2", "1.2.0 2.0.0", "1.1.9"},
+		{"<=1.2", "1.2.9 0.1.0", "1.3.0"},
+		{"<1.2", "1.1.9", "1.2.0"},
+		{"<=1.2.3", "1.2.3", "1.2.4"},
+		{">=1.0.0 <2.0.0", "1.0.0 1.9.9", "2.0.0 0.9.9"},
+		{">= 1.0.0 < 2.0.0", "1.0.0", "2.0.0"},
+		{"^1 || ^3.0.0", "1.5.0 3.1.0", "2.0.0 4.0.0"},
+		{"^1||^3", "1.5.0 3.1.0", "2.0.0"},
+		{"*", "0.0.0 9.9.9", ""},
+		{"x", "0.0.0", ""},
+		{">=2.0.0-rc.1", "2.0.0 2.1.0", "1.9.9 2.1.0-rc.1"},
+		{"latest", "", "1.0.0"},
+	} {
+		parsed, read := parseBunRange(test.text)
+		if !read {
+			t.Errorf("%q: not read", test.text)
+			continue
+		}
+		for want, versions := range map[bool]string{true: test.in, false: test.out} {
+			for text := range strings.FieldsSeq(versions) {
+				version, valid := parseBunVersion(text)
+				if got, known := parsed.satisfiedBy(version); !valid || !known || got != want {
+					t.Errorf("%q with %s: %v, known %v, want %v", test.text, text, got, known, want)
+				}
+			}
+		}
+	}
+	for _, text := range []string{"", " ", "||", "^1 ||", "1.0.0 - 2.0.0", "1.0.0 2.0.0", "v1.0.0", "^", "<*", "1.x.3",
+		"1.2-rc.1", "01.0.0", "^1.0.0+build", "x-tag", "9007199254740991", strings.Repeat("1||", 400) + "1"} {
+		if parsed, read := parseBunRange(text); read {
+			t.Errorf("%.40q: %+v, want not read", text, parsed)
+		}
+	}
+	for text, want := range map[string]bool{"*": true, ">=0.0.0": true, ">=0": true, "x": true, "^1": false, "* || ^1": false, "latest": false} {
+		parsed, read := parseBunRange(text)
+		if star, known := parsed.star(); !read || !known || star != want {
+			t.Errorf("%q: star %v, known %v, want %v", text, star, known, want)
+		}
+	}
+	parsed, _ := parseBunRange(">=2.0.0-rc.1")
+	if _, known := parsed.satisfiedBy(bunVersion{numbers: bunNumbers{2, 0, 0}, pre: true}); known {
+		t.Error("a pre-release of the range's numbers: known, want not known")
+	}
+}
+
+// TestBunPeerWorkIsBounded: the comparisons of ranges with versions stop at the check's work, and
+// the peer they stop at is not bound.
+func TestBunPeerWorkIsBounded(t *testing.T) {
+	const versions = 1000
+	peers := []bunPeer{{name: "x", key: "x", rangeText: "<0.0.1 || <0.0.2"}}
+	check := bunPeerCheck{copies: bunPeerCopies(peers), packages: map[string][]byte{"x": []byte(`["x@1.0.0"]`)},
+		work: 3 * versions, sorted: map[string][]bunVersion{}, checked: map[bunPeer]bool{}}
+	for index := range versions {
+		check.copies.add("x", strconv.Itoa(index+1)+".0.0")
+	}
+	if !check.bound(peers[0]) || check.work != 0 {
+		t.Errorf("within the work: %d left, want bound with 0 left", check.work)
+	}
+	peers[0].rangeText = "<0.0.1"
+	if check.bound(peers[0]) {
+		t.Error("past the work: bound, want not bound")
+	}
+}
+
+// TestBunPeersOfOneLongVersion: many different ranges are compared with a version as long as the file
+// allows, of a member or at the peers' key, and it is read once.
+func TestBunPeersOfOneLongVersion(t *testing.T) {
+	long := "1.0.0+" + strings.Repeat("a", 1<<20)
+	for name, check := range map[string]*bunPeerCheck{
+		"at the key": {packages: map[string][]byte{"x": []byte(`["x@` + long + `", "", {}, ""]`)}},
+		"a member":   {packages: map[string][]byte{"x": []byte(`["x@3.0.0", "", {}, ""]`)}, members: map[string]string{"x": long}},
+	} {
+		check.work, check.sorted, check.checked = 1<<20, map[string][]bunVersion{}, map[bunPeer]bool{}
+		check.copies = bunPeerCopies([]bunPeer{{name: "x"}})
+		check.copies.add("x", "3.0.0")
+		start := time.Now()
+		for index := range 1000 {
+			peer := bunPeer{name: "x", key: "x", rangeText: ">=4.0." + strconv.Itoa(index)}
+			if !check.bound(peer) {
+				t.Fatalf("%s: %+v is not bound", name, peer)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > hangLimit {
+			t.Errorf("%s: %v", name, elapsed)
+		}
+	}
+}
+
+// TestBunPeerBesideAnUnreadVersion: a peer of a name with a version whose number is past 64 bits is
+// undecided whatever order the versions come in, also beside the highest version Bun reads.
+func TestBunPeerBesideAnUnreadVersion(t *testing.T) {
+	const highest = "18446744073709551615.18446744073709551615.18446744073709551615"
+	peer := bunPeer{name: "x", key: "x", rangeText: "*"}
+	// The versions come from a map, whose order differs from one read to the next.
+	for range 200 {
+		check := bunPeerCheck{copies: bunPeerCopies([]bunPeer{peer}), work: 100, sorted: map[string][]bunVersion{},
+			packages: map[string][]byte{"x": []byte(`["x@` + highest + `"]`)}, checked: map[bunPeer]bool{}}
+		check.copies.add("x", highest)
+		check.copies.add("x", "18446744073709551616.0.0")
+		if sorted := check.versions("x"); !sorted[0].unread || sorted[1].unread {
+			t.Fatalf("versions = %+v, want the unread one first", sorted)
+		}
+		if check.bound(peer) {
+			t.Fatal("bound, want undecided")
+		}
+	}
+}
+
+// TestBunManyPeersOfOneLongEntryCompareItOnce: each distinct required peer is checked once, so 1,000
+// or 20,000 members that each declare a peer whose key has a 7 MiB entry cost one check of it, and a
+// file of 20,000 is read.
 func TestBunManyPeersOfOneLongEntryCompareItOnce(t *testing.T) {
 	long := `["x@1.0.0", "", {"os": "` + strings.Repeat("a", 7<<20) + `"}, ""]`
 	packages := map[string][]byte{"a/x": []byte(long), "x": []byte(long)}
@@ -15389,12 +15736,16 @@ func TestBunManyPeersOfOneLongEntryCompareItOnce(t *testing.T) {
 		for index := range peers {
 			peers[index] = bunPeer{name: "x", key: "x"}
 		}
-		copies := bunPeerCopies(peers)
-		copies.add("x", packages["a/x"])
-		copies.add("x", packages["x"])
-		bound, comparisons := bunPeersBound(peers, copies, packages, func(string) bool { return false })
-		if !bound || comparisons != 1 {
-			t.Errorf("%d peers: bound %v after %d comparisons, want bound after 1", members, bound, comparisons)
+		check := bunPeerCheck{copies: bunPeerCopies(peers), packages: packages, work: 1,
+			sorted: map[string][]bunVersion{}, checked: map[bunPeer]bool{}}
+		check.copies.add("x", "1.0.0")
+		for _, peer := range peers {
+			if !check.bound(peer) {
+				t.Fatalf("%d peers: not bound", members)
+			}
+		}
+		if len(check.checked) != 1 {
+			t.Errorf("%d peers: %d checked, want 1", members, len(check.checked))
 		}
 	}
 	var data strings.Builder
@@ -16982,17 +17333,22 @@ func TestNPMLinkTargetsByPlaceAndRecord(t *testing.T) {
 			}
 		}
 	}
-	// A target in the tree that cannot be listed is counted once, however many links it has.
+	// A target in the tree that cannot be listed is counted once, however many links it has, apart
+	// from a directory inside an installed package that records nothing.
 	for _, record := range []string{`{}`, `{"version": 1}`, `{"version": "1.0.0", "name": 1}`} {
 		for _, target := range []string{"node_modules/foo", "node_modules/p/lib/foo", "packages/ws/node_modules/foo"} {
 			entries := `"node_modules/a": {"resolved": "` + target + `", "link": true}, "node_modules/b": {"resolved": "` +
 				target + `", "link": true}, "` + target + `": ` + record + `}}`
+			want := 1
+			if record == `{}` && target == "node_modules/p/lib/foo" {
+				want = 0
+			}
 			for file, result := range map[string]parseResult{
 				"regular": parseNPM([]byte(`{"lockfileVersion": 3, "packages": {"": {}, ` + entries)),
 				"hidden":  parseNPMHidden([]byte(`{"lockfileVersion": 3, "packages": {` + entries)),
 			} {
-				if result.FormUnmodeled || len(result.Entries) != 0 || result.Dropped != 1 {
-					t.Errorf("%s, %s %s: %q, %d dropped, want one dropped", file, target, record, briefs(result), result.Dropped)
+				if result.FormUnmodeled || len(result.Entries) != 0 || result.Dropped != want {
+					t.Errorf("%s, %s %s: %q, %d dropped, want %d dropped", file, target, record, briefs(result), result.Dropped, want)
 				}
 			}
 		}

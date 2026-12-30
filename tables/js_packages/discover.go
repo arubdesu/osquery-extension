@@ -10,8 +10,8 @@ import (
 )
 
 // Discovery reads the projects each client recorded for an account, then the known lockfiles in
-// each: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock and bun.lock at the
-// project root, then package.json for the package manager it pins, and the install records npm,
+// each: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, bun.lock and deno.lock at
+// the project root, then package.json for the package manager it pins, and the install records npm,
 // pnpm and Yarn Berry write when they install. It never
 // walks a directory tree. See pkg/devclients for why the project lists replace a walk, and the
 // table README for what that costs. The scan itself is pkg/projectscan's, and this file supplies
@@ -28,6 +28,7 @@ const (
 	pnpmLockFile    = "pnpm-lock.yaml"
 	yarnLockFile    = "yarn.lock"
 	bunLockFile     = "bun.lock"
+	denoLockFile    = "deno.lock"
 	// bunBinaryFile is checked for presence only: the binary format is not parsed.
 	bunBinaryFile = "bun.lockb"
 )
@@ -56,7 +57,8 @@ const pnpmModulesFile = "node_modules/.modules.yaml"
 
 // lockfiles and installRecords are the files read in a project, in order.
 var (
-	lockfiles      = []string{packageLockFile, shrinkwrapFile, pnpmLockFile, yarnLockFile, bunLockFile}
+	lockfiles = []string{packageLockFile, shrinkwrapFile, pnpmLockFile, yarnLockFile, bunLockFile,
+		denoLockFile}
 	installRecords = []string{npmHiddenLockFile, pnpmInstalledLockFile, yarnStateFile, pnpDataFile,
 		pnpScriptFile}
 )
@@ -68,14 +70,14 @@ var (
 // from them, and maxEntriesPerFile the rows a file can produce.
 const maxLockfileSize = 16 << 20
 
-// maxRows bounds the package rows one query returns across every account, so a host where users
+// maxRows bounds the package rows one scan returns across every account, so a host where users
 // control many large lockfiles cannot grow the extension's memory without limit. A project with
 // a few thousand packages produces that many rows, so the cap covers a few dozen of them.
 // Reaching it is reported, and the package rows kept from the project it stops in are marked
 // incomplete.
 const maxRows = 100000
 
-// maxOutputBytes bounds the bytes of package rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of package rows one scan returns across every account, as
 // maxRows bounds their number. A row's size is bounded by Scanner.RowBytes. A row takes about
 // 600 bytes with a project path, so this is above the output at the row cap and binds only when
 // rows are unusually long, as a crafted lockfile can make them.
@@ -120,8 +122,10 @@ var scanner = projectscan.Scanner[lockEntry, struct{}, parseResult]{
 	Publish:     publish,
 	Observe:     binaryLockAt,
 	ObserveCode: warnBinaryBunLockfile,
-	// The package managers Corepack downloaded, in its default install folders in each home.
-	HomeRows: corepackRows,
+	// The package managers Corepack downloaded and the npm packages Deno cached, each in its default
+	// folders in each home.
+	HomeRows:    homeRows,
+	HomeFolders: append(corepackFolders(), denoCachePath()),
 }
 
 // parseFile parses one lockfile or install record read in full, by its path. Each reason the
@@ -141,8 +145,12 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 			Findings: []projectscan.Warning{{Code: warnLockfileTabAmbiguous, Line: result.ErrorLine}}}
 	}
 	if result.FormUnmodeled {
+		code := warnLockfileFormUnmodeled
+		if file == denoLockFile {
+			code = warnDenoFormUnmodeled
+		}
 		return projectscan.Parsed[parseResult]{Unusable: true,
-			Findings: []projectscan.Warning{{Code: warnLockfileFormUnmodeled, Line: result.ErrorLine}}}
+			Findings: []projectscan.Warning{{Code: code, Line: result.ErrorLine}}}
 	}
 	if result.Unsupported {
 		return projectscan.Parsed[parseResult]{Unusable: true,
@@ -151,8 +159,11 @@ func parseFile(file string, data []byte) projectscan.Parsed[parseResult] {
 	var findings []projectscan.Warning
 	if result.Truncated {
 		limit := int64(maxEntriesPerFile)
-		if result.RecordCapReached {
+		switch {
+		case result.RecordCapReached:
 			limit = maxRecordsPerFile
+		case result.TextLimit > 0:
+			limit = result.TextLimit
 		}
 		findings = append(findings, projectscan.Warning{Code: warnEntriesTruncated, Limit: limit})
 	} else if result.KeyLimit > 0 {
@@ -200,12 +211,16 @@ func parseSource(file string, data []byte) parseResult {
 		return parseResult{FormUnmodeled: true, ErrorLine: line}
 	}
 	switch file {
-	case pnpmLockFile, pnpmInstalledLockFile:
+	case pnpmLockFile:
 		return parsePnpm(data)
+	case pnpmInstalledLockFile:
+		return parsePnpmInstalled(data)
 	case yarnLockFile:
 		return parseYarn(data)
 	case bunLockFile:
 		return parseBun(data)
+	case denoLockFile:
+		return parseDeno(data)
 	case npmHiddenLockFile:
 		return parseNPMHidden(data)
 	case yarnStateFile:

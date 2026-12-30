@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "terraform_providers",
     srcs = [
+        "client.go",
         "discover.go",
         "parse.go",
         "terraform_providers.go",
@@ -31,6 +32,7 @@ go_test(
         "refusal_windows_test.go",
         "terraform_providers_test.go",
     ],
+    data = ["README.md"],
     embed = [":terraform_providers"],
     deps = [
         "//pkg/fsscan",

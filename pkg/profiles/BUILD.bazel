@@ -1,0 +1,15 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "profiles",
+    srcs = ["profiles.go"],
+    importpath = "github.com/macadmins/osquery-extension/pkg/profiles",
+    visibility = ["//visibility:public"],
+    deps = ["@com_github_micromdm_plist//:plist"],
+)
+
+go_test(
+    name = "profiles_test",
+    srcs = ["profiles_test.go"],
+    embed = [":profiles"],
+)

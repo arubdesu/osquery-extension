@@ -72,12 +72,12 @@ func parseBioutil(out []byte) (map[string]string, bool) {
 	s := newLineScanner(out)
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
-		idx := strings.Index(line, ":")
-		if idx < 0 {
+		before, after, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(line[idx+1:])
+		key := strings.TrimSpace(before)
+		val := strings.TrimSpace(after)
 		if key == "" || val == "" {
 			continue
 		}
@@ -136,7 +136,7 @@ func ioregClassPresent(cmder utils.CmdRunner, class string) (bool, error) {
 		// No instances: ioreg prints nothing.
 		return false, nil
 	}
-	var nodes []map[string]interface{}
+	var nodes []map[string]any
 	if err := plist.Unmarshal(buf, &nodes); err != nil {
 		// Unexpected shape — be conservative and report not present rather than
 		// erroring the whole table.
@@ -454,15 +454,7 @@ func TouchIDUserConfigColumns() []table.ColumnDefinition {
 
 // uidConstraints extracts the values of all `uid =` constraints from the query.
 func uidConstraints(queryContext table.QueryContext) []string {
-	var uids []string
-	if c, ok := queryContext.Constraints["uid"]; ok {
-		for _, con := range c.Constraints {
-			if con.Operator == table.OperatorEquals {
-				uids = append(uids, con.Expression)
-			}
-		}
-	}
-	return uids
+	return utils.AllEqualities(queryContext, "uid")
 }
 
 // defaultPerUserRunner runs `bioutil -r` inside the target uid's login session

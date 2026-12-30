@@ -1,8 +1,8 @@
 // Package js_packages implements the js_packages table: one row per artifact a
-// project on this host pins in an npm, pnpm, Yarn or Bun lockfile at its root, one per package the
-// install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
+// project on this host pins in an npm, pnpm, Yarn, Bun or Deno lockfile at its root, one per package
+// the install record of npm, pnpm or Yarn Berry in the project lists, and one for the package manager
 // the project's package.json pins for Corepack, and one per package manager version Corepack
-// downloaded into the account's home.
+// downloaded, and per npm package version Deno cached, in the account's home.
 //
 // It is an inventory of the dependency lockfiles and install records the JavaScript package
 // managers write. It does not resolve packages or contact a registry, and its integrity records
@@ -43,7 +43,7 @@ import (
 )
 
 // JSPackagesColumns returns the table schema. The columns run in the order go_modules
-// uses: the package, how the lockfile records the project's dependence on it, where it is fetched
+// uses: the package and the namespace of its name, how the lockfile records the project's dependence on it, where it is fetched
 // from, whether it was patched and whether it runs an install script, the kind of record and the
 // file it comes from, the project and user it was found for, what the lockfile records to verify
 // it, and whether the project's listing is complete.
@@ -56,10 +56,16 @@ func JSPackagesColumns() []table.ColumnDefinition {
 	return []table.ColumnDefinition{
 		table.TextColumn("package_name", table.OptimizedColumn()),
 		table.TextColumn("version", table.OptimizedColumn()),
+		// The namespace package_name belongs to: npm, wherever the package is fetched from, jsr for
+		// a JSR package of a deno.lock, or for a tool pnpm installs from outside npm the scheme its
+		// lockfile key has, runtime, aqua, gh-release or crate. An npm advisory is about a row with
+		// npm. Every package row has one and every diagnostic row is empty.
+		table.TextColumn("ecosystem", table.OptimizedColumn()),
 		// direct_root when the project root's manifest declares the package, direct_workspace
 		// when only a workspace member does, indirect when the lockfile records the
 		// declarations and it is neither, and empty when the file cannot say (npm version 1, Yarn
-		// Classic, npm's hidden lockfile, .yarn-state.yml).
+		// Classic, npm's hidden lockfile, .yarn-state.yml), or for a Deno package that only an
+		// import or a JSR package requires.
 		table.TextColumn("relationship", table.OptimizedColumn()),
 		// prod, dev, optional or peer where the file records it, config for a pnpm
 		// configDependencies package and package_manager for the pnpm version a project pins and
@@ -73,25 +79,28 @@ func JSPackagesColumns() []table.ColumnDefinition {
 		// 1 when the package manager applied a patch to the package after fetching it, one the
 		// install stops for when it fails, so the code on disk can differ: a Yarn Berry `patch:`
 		// locator, a pnpm `(patch_hash=...)` or `patched: true`, or an entry of Bun's
-		// patchedDependencies. resolved_kind and resolved_host still name where the unpatched
-		// bytes came from. 0 when the file records no patch for the package, and NULL when it
-		// cannot say: any npm `patched` record, since no npm file shows it applied, any pnpm 9.0
-		// hash, a Yarn patch whose every patch file is optional, as Yarn's builtin compatibility
-		// patches are, which Yarn skips when it fails to apply, or whose files the Yarn majors
-		// that may have written the file read differently, a pnpm package whose snapshots or peer
-		// groups name different hashes, a pnpm 9.0 package with no snapshot of its own and no peer
-		// group in another snapshot key naming its hash, or a record cap stopping the read.
+		// patchedDependencies. resolved_kind and resolved_host still name where the unpatched bytes
+		// came from. 0 when the file records no patch for the package, and NULL when it cannot say:
+		// any npm `patched` record, since no npm file shows it applied, any pnpm 9.0 or 13.0 hash,
+		// and any in a 7.0 file with a `snapshots:` map, a Yarn patch whose every patch file is
+		// optional, as Yarn's builtin compatibility patches are, which Yarn skips when it fails to
+		// apply, or whose files the Yarn majors that may have written the file read differently, a
+		// pnpm package whose snapshots or peer groups name different hashes, a pnpm 9.0 package
+		// with no snapshot of its own and no peer group in another snapshot key naming its hash, or
+		// a record cap stopping the read.
 		table.IntegerColumn("patched", table.OptimizedColumn()),
-		// 1 when the file marks the package as running an install script (npm version 2 to 4
-		// and Bun's hasInstallScript, pnpm's requiresBuild before lockfile version 9.0), 0 when the
-		// format records that mark and the package lacks it, and NULL when the format does not
-		// record it (npm version 1, pnpm 9.0, Yarn, Plug'n'Play): an INTEGER column osquery has no
-		// value for is NULL, never an empty string. A Bun package is 1 or NULL, because Bun 1.1.39
-		// through 1.4.3 never write hasInstallScript.
+		// 1 when the file marks the package as running an install script (npm version 2 to 4 and
+		// Bun's hasInstallScript, pnpm's requiresBuild before the `snapshots:` map, Deno 5's
+		// scripts), 0 when the format records that mark and the package lacks it, and NULL when the
+		// format does not record it (npm version 1, pnpm with a `snapshots:` map or 13.0, Yarn,
+		// Plug'n'Play): an INTEGER column osquery has no value for is NULL, never an empty string. A
+		// Bun package is 1 or NULL, because Bun 1.1.39 through 1.4.3 never write hasInstallScript,
+		// and so is a Deno one, because a deno.lock made from another lockfile lacks the mark.
 		table.IntegerColumn("has_install_script", table.OptimizedColumn()),
 		// What the row's package record comes from: lockfile, for a package a lockfile pins,
 		// installed, for a package an install record lists as installed by the last install of
-		// its package manager or a package manager version Corepack downloaded, or manifest, for the package manager a project's package.json pins
+		// its package manager, a package manager version Corepack downloaded or an npm package
+		// Deno cached, or manifest, for the package manager a project's package.json pins
 		// for Corepack. Every package row has one and every diagnostic row is empty.
 		table.TextColumn("source", table.OptimizedColumn()),
 		// The lockfile or install record the row came from, and the format version it declares.
@@ -145,13 +154,14 @@ func generate(ctx context.Context, queryContext table.QueryContext,
 }
 
 // The closed sets checked before a row is reported: the file a warning or a row is about, and the
-// relationship, dependency_type, resolved_kind, patched and has_install_script columns. Every value comes
-// from a constant in this package, and the check makes that a fact rather than a claim.
+// relationship, dependency_type, resolved_kind, patched and has_install_script columns. The set of
+// the ecosystem column is allowedEcosystems. Every value comes from a constant in this package, and
+// the check makes that a fact rather than a claim.
 var (
 	allowedLockfiles = map[string]struct{}{packageLockFile: {}, shrinkwrapFile: {},
-		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}}
+		pnpmLockFile: {}, yarnLockFile: {}, bunLockFile: {}, denoLockFile: {}}
 	allowedInstallRecords = map[string]struct{}{npmHiddenLockFile: {}, pnpmInstalledLockFile: {},
-		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}}
+		yarnStateFile: {}, pnpDataFile: {}, pnpScriptFile: {}, corepackMarkerFile: {}, denoCacheFolder: {}}
 	allowedManifests = map[string]struct{}{manifestFile: {}}
 	// pnpm's .modules.yaml lists no packages, and a finding about it names it.
 	allowedSourceFiles = unionOf(allowedLockfiles, allowedInstallRecords, allowedManifests,
@@ -192,9 +202,10 @@ func publish(r row) map[string]string {
 	// this kind shares follow the rules in projectscan.PublishBase.
 	published := projectscan.PublishBase(r, warnSentences, allowedSourceFiles)
 	entry := r.Entry
-	published["package_name"], published["version"] = "", ""
-	if validName(entry.Name) && validVersion(entry.Version) {
+	published["package_name"], published["version"], published["ecosystem"] = "", "", ""
+	if validName(entry.Name) && validEcosystemVersion(entry.Ecosystem, entry.Version) {
 		published["package_name"], published["version"] = entry.Name, entry.Version
+		published["ecosystem"] = projectscan.ClosedValue(entry.Ecosystem, allowedEcosystems)
 	}
 	published["relationship"] = projectscan.ClosedValue(entry.Relationship, allowedRelationships)
 	published["dependency_type"] = projectscan.ClosedValue(entry.DependencyType,
@@ -211,7 +222,7 @@ func publish(r row) map[string]string {
 		published["source"] = sourceManifest
 	}
 	published["lockfile_version"] = ""
-	if validLockfileVersion(entry.LockfileVersion) {
+	if validLockfileVersion(entry.LockfileVersion) || entry.LockfileVersion == pnpmInlineVersion {
 		published["lockfile_version"] = entry.LockfileVersion
 	}
 	published["resolved_kind"] = projectscan.ClosedValue(entry.Kind, allowedKinds)

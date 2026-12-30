@@ -1,0 +1,3 @@
+/Users/alice/miniforge3
+/Users/alice/miniforge3/envs/ml
+/opt/miniconda3/envs/shared

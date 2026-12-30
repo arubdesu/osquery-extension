@@ -3,6 +3,8 @@ package mdm
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -11,10 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/macadmins/osquery-extension/pkg/profiles"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 type profilesOutput struct {
@@ -87,8 +89,7 @@ func MDMInfoGenerate(
 	fs := utils.OSFileSystem{}
 	// There might not be any profiles installed, but we still care if the device is DEP capable, so only fail if profiles could not be started
 	profiles, err := getMDMProfileFunc()
-	var startErr *os.PathError
-	if errors.As(err, &startErr) {
+	if _, ok := errors.AsType[*os.PathError](err); ok {
 		return nil, err
 	}
 
@@ -153,20 +154,19 @@ var getDEPStatusFunc = getDEPStatus
 func getMDMProfile() (*profilesOutput, error) {
 	out, err := runProfilesListCmd()
 	if err != nil {
-		return nil, errors.Wrap(err, "calling /usr/bin/profiles to get MDM profile payload")
+		return nil, fmt.Errorf("calling /usr/bin/profiles to get MDM profile payload: %w", err)
 	}
 
-	var profiles profilesOutput
-	if err := plist.Unmarshal(out, &profiles); err != nil {
-		return nil, errors.Wrap(err, "unmarshal profiles output")
+	var decoded profilesOutput
+	if err := profiles.DecodeXML(out, &decoded); err != nil {
+		return nil, err
 	}
 
-	return &profiles, nil
+	return &decoded, nil
 }
 
 var runProfilesListCmd = func() ([]byte, error) {
-	cmd := exec.Command("/usr/bin/profiles", "-L", "-o", "stdout-xml")
-	return cmd.Output()
+	return profiles.RunXML("-L")
 }
 
 func getMDMProfileStatus(fs utils.FileSystem) (profileStatus, error) {
@@ -175,9 +175,9 @@ func getMDMProfileStatus(fs utils.FileSystem) (profileStatus, error) {
 	}
 	out, err := runProfilesStatusCmd()
 	if err != nil {
-		return profileStatus{}, errors.Wrap(
+		return profileStatus{}, fmt.Errorf(
+			"calling /usr/bin/profiles to get MDM profile status: %w",
 			err,
-			"calling /usr/bin/profiles to get MDM profile status",
 		)
 	}
 	return parseMDMProfileStatus(out)
@@ -191,21 +191,21 @@ var runProfilesStatusCmd = func() ([]byte, error) {
 func parseMDMProfileStatus(out []byte) (profileStatus, error) {
 	lines := bytes.Split(out, []byte("\n"))
 	if len(lines) < 2 {
-		return profileStatus{}, errors.Errorf(
+		return profileStatus{}, fmt.Errorf(
 			"mdm: could not split the DEP Enrollment status %s",
 			string(out),
 		)
 	}
 	depEnrollmentParts := bytes.SplitN(lines[0], []byte(":"), 2)
 	if len(depEnrollmentParts) < 2 {
-		return profileStatus{}, errors.Errorf(
+		return profileStatus{}, fmt.Errorf(
 			"mdm: could not split the DEP Enrollment source %s",
 			string(out),
 		)
 	}
 	enrollmentStatusParts := bytes.SplitN(lines[1], []byte(":"), 2)
 	if len(enrollmentStatusParts) < 2 {
-		return profileStatus{}, errors.Errorf(
+		return profileStatus{}, fmt.Errorf(
 			"mdm: could not split the DEP Enrollment status %s",
 			string(out),
 		)
@@ -295,7 +295,7 @@ func cachedDEPStatus(fs utils.FileSystem, notFoundPath, foundPath string) bool {
 		return false
 	}
 
-	var cloudConfigRecordFound map[string]interface{}
+	var cloudConfigRecordFound map[string]any
 	plistFile, err := os.Open(foundPath)
 	if err != nil {
 		// could not open file

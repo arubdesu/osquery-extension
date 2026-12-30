@@ -154,6 +154,49 @@ trust_level = 7
 	}
 }
 
+// TestCodexProjectsThatAreNotATableAreAnError: the TOML decoder leaves the projects map nil,
+// without an error, when the value is not a table, which read as a file recording no projects.
+// Codex refuses such a file, so it is an error. An empty table records no projects.
+func TestCodexProjectsThatAreNotATableAreAnError(t *testing.T) {
+	for _, doc := range []string{`projects = "bad"`, `projects = 5`,
+		"[[projects]]\ntrust_level = \"trusted\"\n"} {
+		if _, err := CodexEntries([]byte(doc)); err == nil {
+			t.Errorf("%q: no error, want one", doc)
+		}
+	}
+	for _, doc := range []string{`projects = {}`, "[projects]\n", `model = "x"`} {
+		if entries, err := CodexEntries([]byte(doc)); err != nil || len(entries) != 0 {
+			t.Errorf("%q: entries = %+v, err = %v; want none and no error", doc, entries, err)
+		}
+	}
+}
+
+// TestCodexProjectsKeyMatchesExactly: Codex's serde reader matches the projects key exactly and
+// ignores [PROJECTS."<path>"], while the TOML decoder matches a struct field with
+// strings.EqualFold, so such a table read as the projects, and beside a projects that is not a
+// table it hid the error.
+func TestCodexProjectsKeyMatchesExactly(t *testing.T) {
+	const folded = "[PROJECTS.\"/home/alice/code\"]\ntrust_level = \"trusted\"\n"
+	if _, err := CodexEntries([]byte("projects = \"bad\"\n" + folded)); err == nil {
+		t.Error("a projects string beside PROJECTS: no error, want one")
+	}
+	recorded := func(entries []CodexEntry) []string {
+		var paths []string
+		for _, entry := range entries {
+			paths = append(paths, entry.Recorded)
+		}
+		return paths
+	}
+	if entries, err := CodexEntries([]byte(folded)); err != nil || len(entries) != 0 {
+		t.Errorf("PROJECTS alone: entries = %q, err = %v; want none and no error", recorded(entries), err)
+	}
+	entries, err := CodexEntries([]byte(folded + "[projects.\"/home/alice/other\"]\n"))
+	if err != nil || len(entries) != 1 || entries[0].Recorded != "/home/alice/other" {
+		t.Errorf("PROJECTS beside projects: entries = %q, err = %v; want only /home/alice/other",
+			recorded(entries), err)
+	}
+}
+
 // TestWorkspaceFoldersReadsEachForkAndCountsFailures builds a workspaceStorage directory for
 // two forks and checks the folders, the per-fork origin, and each counted failure.
 func TestWorkspaceFoldersReadsEachForkAndCountsFailures(t *testing.T) {
@@ -219,7 +262,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 	storage := filepath.Join(home, AppSupportFork("Code", "User", "workspaceStorage")[0])
 	total := MaxWorkspaceDirs + 3
 	base := time.Now().Add(-time.Duration(total) * time.Hour)
-	for index := 0; index < total; index++ {
+	for index := range total {
 		name := fmt.Sprintf("w%04d", index)
 		dir := filepath.Join(storage, name)
 		testutil.WriteFile(t, filepath.Join(dir, "workspace.json"),
@@ -240,7 +283,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 		t.Errorf("first folder = %q, want the newest, %q", scan.Folders[0].Recorded, newest)
 	}
 	for _, folder := range scan.Folders {
-		for index := 0; index < 3; index++ {
+		for index := range 3 {
 			if folder.Recorded == testutil.FileURL(filepath.Join(home, "code", fmt.Sprintf("w%04d", index))) {
 				t.Errorf("an older record was read: %s", folder.Recorded)
 			}
@@ -265,7 +308,7 @@ func TestNewerFilesDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 	if err := os.Chtimes(record, past, past); err != nil {
 		t.Fatal(err)
 	}
-	for index := 0; index < MaxWorkspaceDirs; index++ {
+	for index := range MaxWorkspaceDirs {
 		testutil.WriteFile(t, filepath.Join(storage, fmt.Sprintf("f%04d", index)), "")
 	}
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone, time.Now().Add(time.Minute),

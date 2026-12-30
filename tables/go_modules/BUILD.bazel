@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "go_modules",
     srcs = [
+        "client.go",
         "discover.go",
         "go_modules.go",
         "parse.go",
@@ -34,6 +35,7 @@ go_test(
         "refusal_windows_test.go",
         "scan_test.go",
     ],
+    data = ["README.md"],
     embed = [":go_modules"],
     deps = [
         "//pkg/devclients",

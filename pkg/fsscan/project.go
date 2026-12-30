@@ -1,6 +1,7 @@
 package fsscan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -77,12 +78,20 @@ var (
 // A recorded project can be the home itself, which ContainProjectPath reports as ".". That has
 // no component for OpenBeneath to open, so the home is opened directly, with the same refusal
 // of a symlinked or redirected base, and still reaches the network-filesystem check.
+//
+// The kernel's mount table is asked first, and a directory it places on a network or userspace
+// mount inside the home is refused without being opened; see refusedByMount.
 func ProbeProjectDir(home, projRel string) error {
 	var dir *os.File
 	var err error
 	if components, splitErr := splitSafeComponents(projRel); splitErr == nil && len(components) == 0 {
 		dir, err = openBaseDir(home)
 	} else {
+		if splitErr == nil {
+			if refused := refusedByMount(home, projRel); refused != nil {
+				return refused
+			}
+		}
 		dir, err = OpenBeneath(home, projRel)
 	}
 	if err != nil {
@@ -101,6 +110,17 @@ func ProbeProjectDir(home, projRel string) error {
 	// A userspace filesystem, such as sshfs or rclone on Linux, is decided here too, so a project
 	// on one costs this open and none of its files are opened.
 	return fileOnUserspaceFilesystem(dir)
+}
+
+// RefusesDirectory reports whether err from ProbeProjectDir refused the directory itself, as a
+// traversal check does: a reparse point or a file where a directory is expected
+// (ClassRefusedPath), or a reparse point a storage provider placed (ClassCloudPlaceholder). Any other error, such as a
+// directory that does not exist yet or one that could not be opened, is a failure to look, not a
+// refusal of the directory. A redirected Roaming AppData directory inside the profile is probed
+// this way, and its owner is not checked: each file read from it is.
+func RefusesDirectory(err error) bool {
+	class := ClassifyError(err)
+	return class == ClassRefusedPath || class == ClassCloudPlaceholder
 }
 
 // UnderCloudStorage reports whether a home-relative path is inside a cloud storage provider's
@@ -624,7 +644,7 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if len(names) > maxEntries {
 		return names[:maxEntries], fmt.Errorf("%w: more than %d entries", ErrTooLarge, maxEntries)
 	}
@@ -672,16 +692,14 @@ func ListDirNamesCapped(base, rel string, limit int) (names []string, truncated 
 // refusal is an error, as in ListDirNamesCapped.
 func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, older, links int,
 	truncated bool, err error) {
-	listed, links, truncated, err := listDirectories(base, rel, readLimit)
+	listed, linkNames, truncated, err := listDirectories(base, rel, readLimit)
+	links = len(linkNames)
 	if err != nil || listed == nil {
 		return nil, 0, links, truncated, err
 	}
 	// Newest first, then by name.
-	sort.Slice(listed, func(i, j int) bool {
-		if !listed[i].modified.Equal(listed[j].modified) {
-			return listed[i].modified.After(listed[j].modified)
-		}
-		return listed[i].name < listed[j].name
+	slices.SortFunc(listed, func(a, b datedName) int {
+		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.name, b.name))
 	})
 	if len(listed) > keep {
 		older = len(listed) - keep
@@ -705,6 +723,14 @@ func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, 
 // refusal is an error.
 func ListSubdirNames(base, rel string, readLimit int) (names []string, links int, truncated bool,
 	err error) {
+	names, linkNames, truncated, err := ListSubdirNamesAndLinks(base, rel, readLimit)
+	return names, len(linkNames), truncated, err
+}
+
+// ListSubdirNamesAndLinks is ListSubdirNames with the names of the symlinks and junctions in place
+// of their count, so a caller can report only the links whose names it would have read.
+func ListSubdirNamesAndLinks(base, rel string, readLimit int) (names, links []string,
+	truncated bool, err error) {
 	listed, links, truncated, err := listDirectories(base, rel, readLimit)
 	if err != nil || listed == nil {
 		return nil, links, truncated, err
@@ -713,7 +739,7 @@ func ListSubdirNames(base, rel string, readLimit int) (names []string, links int
 	for _, entry := range listed {
 		names = append(names, entry.name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, links, truncated, nil
 }
 
@@ -725,43 +751,89 @@ type datedName struct {
 
 // listDirectories reads at most readLimit entries directly inside rel and returns the ones that
 // are directories in their own right, each entry's type and time read relative to the open
-// directory without following a symlink. links counts the symlinks and junctions, and truncated
+// directory without following a symlink. links names the symlinks and junctions, and truncated
 // reports more entries than readLimit. An absent directory, or one with a regular file partway
 // down its path, returns nothing and no error.
-func listDirectories(base, rel string, readLimit int) (dirs []datedName, links int, truncated bool,
+func listDirectories(base, rel string, readLimit int) (dirs []datedName, links []string,
+	truncated bool, err error) {
+	entries, truncated, err := ListEntriesUnder(base, rel, readLimit)
+	if err != nil || entries == nil {
+		return nil, nil, truncated, err
+	}
+	dirs = make([]datedName, 0, len(entries))
+	for _, entry := range entries {
+		switch {
+		case redirectsElsewhere(entry.Kind):
+			links = append(links, entry.Name)
+		case entry.Kind.IsDir():
+			dirs = append(dirs, datedName{entry.Name, entry.Modified})
+		}
+	}
+	return dirs, links, truncated, nil
+}
+
+// ListedEntry is one entry ListEntriesUnder found: its name, its type as os.Lstat would report
+// it, its modification time, on POSIX its owner's uid in decimal, and its permission bits, all
+// read without following a symlink. Owner is empty on Windows, and Perm there is what Go derives
+// from the read-only attribute, with no execute bits.
+type ListedEntry struct {
+	Name     string
+	Kind     os.FileMode
+	Modified time.Time
+	Owner    string
+	Perm     os.FileMode
+}
+
+// ListEntriesUnder reads at most readLimit entries directly inside rel, which is relative to base,
+// and returns every entry of every type, sorted by name. The directory is opened with symlinks
+// refused at every component, and each entry's type and time are read relative to the open
+// directory without following a symlink, so a substituted entry cannot redirect the lookup out of
+// base. On Windows a junction or symbolic link has os.ModeIrregular or os.ModeSymlink, and a
+// storage provider's file is the file it holds. An entry removed since the listing is left out, and
+// any other failure to read an entry's metadata is an error.
+// truncated reports that the directory had more than readLimit entries, and the entries past it
+// are not returned. An absent directory, or one with a regular file partway down its path, returns
+// nothing and no error, and a refusal is an error, as in ListDirNamesCapped.
+//
+// It is one directory read and does not descend, so its cost is bounded by readLimit whatever
+// the directory contains.
+func ListEntriesUnder(base, rel string, readLimit int) (entries []ListedEntry, truncated bool,
 	err error) {
 	dir, err := OpenBeneath(base, rel)
 	if err != nil {
 		if ClassifyError(err) == ClassAbsent || IsNotDirectory(err) {
-			return nil, 0, false, nil
+			return nil, false, nil
 		}
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	defer func() { _ = dir.Close() }()
 	info, err := dir.Stat()
 	if err != nil {
-		return nil, 0, false, err
+		return nil, false, err
 	}
 	if !info.IsDir() {
-		return nil, 0, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
+		return nil, false, fmt.Errorf("%w: not a directory", ErrNotRegular)
 	}
-	entries, err := dir.ReadDir(readLimit + 1)
+	listed, err := dir.ReadDir(readLimit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, 0, false, err
+		return nil, false, err
 	}
-	if len(entries) > readLimit {
-		entries, truncated = entries[:readLimit], true
+	if len(listed) > readLimit {
+		listed, truncated = listed[:readLimit], true
 	}
-	dirs = make([]datedName, 0, len(entries))
-	for _, entry := range entries {
-		modified, kind, present := entryStat(dir, entry)
+	entries = make([]ListedEntry, 0, len(listed))
+	for _, entry := range listed {
+		modified, kind, owner, perm, statErr := entryStat(dir, entry)
 		switch {
-		case !present:
-		case redirectsElsewhere(kind):
-			links++
-		case kind.IsDir():
-			dirs = append(dirs, datedName{entry.Name(), modified})
+		case statErr == nil:
+			entries = append(entries, ListedEntry{Name: entry.Name(), Kind: kind, Modified: modified,
+				Owner: owner, Perm: perm})
+		case ClassifyError(statErr) != ClassAbsent:
+			// A refusal, such as EACCES once the directory loses search permission, would
+			// otherwise read as an empty directory.
+			return nil, false, statErr
 		}
 	}
-	return dirs, links, truncated, nil
+	slices.SortFunc(entries, func(a, b ListedEntry) int { return cmp.Compare(a.Name, b.Name) })
+	return entries, truncated, nil
 }

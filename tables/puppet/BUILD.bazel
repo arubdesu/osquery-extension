@@ -13,7 +13,6 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_osquery_osquery_go//plugin/table",
-        "@com_github_pkg_errors//:errors",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

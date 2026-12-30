@@ -29,3 +29,30 @@ func EqualityConstraints(qc table.QueryContext, column string) map[string]struct
 	}
 	return values
 }
+
+// LastEquality returns the value of the last `column = value` constraint and true, or "" and false
+// when column has no equality constraint. Other operators are ignored, unlike EqualityConstraints.
+// An equality against the empty string is reported as present.
+func LastEquality(qc table.QueryContext, column string) (string, bool) {
+	value := ""
+	found := false
+	for _, constraint := range qc.Constraints[column].Constraints {
+		if constraint.Operator == table.OperatorEquals {
+			value = constraint.Expression
+			found = true
+		}
+	}
+	return value, found
+}
+
+// AllEqualities returns every `column = value` constraint value in query order, duplicates
+// included, or nil when there are none. Other operators are ignored, unlike EqualityConstraints.
+func AllEqualities(qc table.QueryContext, column string) []string {
+	var values []string
+	for _, constraint := range qc.Constraints[column].Constraints {
+		if constraint.Operator == table.OperatorEquals {
+			values = append(values, constraint.Expression)
+		}
+	}
+	return values
+}

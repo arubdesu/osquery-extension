@@ -8,15 +8,28 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
+
+// quotedKey encodes a path as a JSON string, for a project key in a JSON or TOML fixture.
+// strconv.Quote writes Go escapes such as \a and \x, which neither format accepts. Every escape
+// encoding/json writes (\", \\, \b, \f, \n, \r, \t and \uXXXX) is also a TOML basic-string escape.
+func quotedKey(t *testing.T, path string) string {
+	t.Helper()
+	encoded, err := json.Marshal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
 
 // serversOnly drops the diagnostic rows, so a test asserting on the servers found does not
 // also have to account for every note the fixture happens to raise.
@@ -275,7 +288,7 @@ func TestDiscoverForHome_ProbesRecordedProjectEvenUnderNodeModules(t *testing.T)
 	for _, row := range serversOnly(discoverForTest("alice", home)) {
 		found = append(found, row.ServerName)
 	}
-	sort.Strings(found)
+	slices.Sort(found)
 	if !reflect.DeepEqual(found, []string{"good", "vendored"}) {
 		t.Errorf("found %v; a recorded project is probed wherever it sits, and an "+
 			"unrecorded one is not probed at all", found)
@@ -396,7 +409,7 @@ func TestDiscoverAll_UserFilter(t *testing.T) {
 }
 
 // fsscan.WalkTimeout is sized against osquery's watchdog on the assumption that one query
-// costs one budget. Granting it per home instead makes the cost homes x budget, so a shared
+// is one scan. Granting it per home instead makes the cost homes x budget, so a shared
 // Mac with several accounts walks for minutes and gets the extension killed, taking every
 // other table's rows with it.
 //
@@ -409,12 +422,12 @@ func TestDiscoverAll_UserFilter(t *testing.T) {
 func TestDiscoverAllSharesOneWalkBudgetAcrossHomes(t *testing.T) {
 	root := t.TempDir()
 	const homes = 4
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		user := fmt.Sprintf("user%d", homeIndex)
 		// Wide enough under a recognised dev subdir that one walk cannot finish inside the
 		// budget below. If a machine is fast enough to finish anyway, the test skips rather
 		// than failing: with no walk truncated there is no budget behaviour to compare.
-		for project := 0; project < 400; project++ {
+		for project := range 400 {
 			dir := filepath.Join(root, user, "code", fmt.Sprintf("p%d", project), "a", "b")
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
@@ -458,7 +471,7 @@ func TestDiscoverAllSharesOneWalkBudgetAcrossHomes(t *testing.T) {
 func TestDiscoverAllReportsUsersTheBudgetNeverReached(t *testing.T) {
 	root := t.TempDir()
 	const homes = 5
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		dir := filepath.Join(root, fmt.Sprintf("user%d", homeIndex), "code")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -473,7 +486,7 @@ func TestDiscoverAllReportsUsersTheBudgetNeverReached(t *testing.T) {
 		}
 		reported[row.User] = row.Warning.Code
 	}
-	for homeIndex := 0; homeIndex < homes; homeIndex++ {
+	for homeIndex := range homes {
 		user := fmt.Sprintf("user%d", homeIndex)
 		if _, ok := reported[user]; !ok {
 			t.Errorf("user %q was skipped silently; reported: %v", user, reported)
@@ -714,5 +727,327 @@ func TestHomeOpenIsChargedAgainstTheDeadline(t *testing.T) {
 		if row.Warning.empty() {
 			t.Errorf("a server row was produced after the deadline had passed: %+v", row)
 		}
+	}
+}
+
+// A query cancelled while the home was opened stops the account with cancelled_during_home,
+// whether or not the deadline has also passed, so a cancellation is never reported as an
+// exhausted budget.
+func TestACancelledHomeOpenIsReportedAsCancelled(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, budget := range []time.Duration{time.Hour, -time.Second} {
+		rows := withoutStandingNotes(discoverForHome(cancelled,
+			fsscan.UserHome{Name: "alice", ID: ownerID(), Path: t.TempDir()}, time.Now().Add(budget)))
+		if len(rows) != 1 || rows[0].Warning.Code != warnCancelledInHome {
+			t.Errorf("budget %v: rows %+v; want one cancelled_during_home", budget, rows)
+		}
+	}
+}
+
+// errAfter is a context whose Err reports nothing for its first calls and Canceled after that,
+// so a test can stop a scan between two budget checks that no other hook separates.
+type errAfter struct {
+	context.Context
+	remaining int
+}
+
+func (ctx *errAfter) Err() error {
+	if ctx.remaining > 0 {
+		ctx.remaining--
+		return nil
+	}
+	return context.Canceled
+}
+
+// A query cancelled after the last VS Code profile check does not go on to list ~/.codex: the
+// listing is another open, and the caller reports the stop. A file at ~/.codex would otherwise
+// add a profile_directory_unreadable row after the cancellation.
+func TestTheCodexProfileListingIsNotStartedAfterCancellation(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".codex"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One budget check per VS Code profile root, none of which exists, so no probe runs.
+	ctx := &errAfter{Context: context.Background(), remaining: len(vscodeProfileDirs())}
+	rows, warnings := probeGeneratedProfiles(ctx, home, ownerID(), fsscan.ClassNone, "alice", "",
+		time.Now().Add(time.Hour), map[string]struct{}{})
+	if len(rows) != 0 || len(warnings) != 0 {
+		t.Errorf("rows %+v, warnings %+v; want none after the cancellation", rows, warnings)
+	}
+}
+
+// errCounter counts the calls to Err of a context that is never cancelled.
+type errCounter struct {
+	context.Context
+	calls int
+}
+
+func (ctx *errCounter) Err() error {
+	ctx.calls++
+	return nil
+}
+
+// A cancellation reports one cancelled_during_home row for the account wherever it lands. Each
+// budget check of an uncancelled scan of a home with a recorded project is made the point of
+// cancellation in turn.
+func TestOneCancellationIsOneRow(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "svc")
+	testutil.WriteFile(t, filepath.Join(project, ".mcp.json"),
+		`{"mcpServers":{"x":{"command":"npx","args":["pkg@1.0.0"]}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{`+quotedKey(t, project)+`:{}}}`)
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	if counter.calls == 0 {
+		t.Fatal("the scan made no budget checks, so no cancellation point was tested")
+	}
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		stops := 0
+		for _, row := range rows {
+			if row.Warning.Code == warnCancelledInHome {
+				stops++
+			}
+		}
+		// Not just at most one: a scan that stops silently after a later check reports zero.
+		if stops != 1 {
+			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
+				point, counter.calls, stops)
+		}
+	}
+}
+
+// checkEveryStopAfter runs the scan of account once uncancelled, as a control, and then cancelled
+// at each of the uncancelled scan's budget checks in turn. gate reports whether a run's rows show
+// the file the test is about was read, which selects the stop points without looking at the
+// output under test. The control must pass gate. Once a stop point passes gate, every later one
+// must too, since a later stop reads at least as much. check runs on the control and on every
+// stop point that passes gate, each of which must also report the stop, and at least one stop
+// point must pass gate.
+func checkEveryStopAfter(t *testing.T, account fsscan.UserHome, gate func([]Server) bool,
+	check func(label string, rows []Server)) {
+	t.Helper()
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	control := discoverForHome(counter, account, deadline)
+	if !gate(control) {
+		t.Fatal("the uncancelled scan does not pass the gate (fixture wrong)")
+	}
+	check("uncancelled", control)
+	tested := 0
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		label := fmt.Sprintf("cancelled at budget check %d of %d", point, counter.calls)
+		if !gate(rows) {
+			if tested > 0 {
+				t.Errorf("%s: the gate failed after an earlier stop point passed it", label)
+			}
+			continue
+		}
+		tested++
+		stopped := slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnCancelledInHome
+		})
+		if !stopped {
+			t.Errorf("%s: no cancelled_during_home row", label)
+		}
+		check(label, rows)
+	}
+	if tested == 0 {
+		t.Fatal("no cancellation point came after the gate (fixture wrong)")
+	}
+}
+
+// TestARejectedProjectListSurvivesCancellation: an oversized ~/.claude.json costs the account its
+// recorded projects, and a query cancelled at any budget check after that file was read still
+// reports project_list_unreadable beside the file's own source_too_large row.
+func TestARejectedProjectListSurvivesCancellation(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"projects":{}}`+strings.Repeat(" ", devclients.ClaudeListMaxSize+1))
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	tooLarge := func(rows []Server) bool {
+		return slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnSourceTooLarge && filepath.Base(row.SourcePath) == ".claude.json"
+		})
+	}
+	checkEveryStopAfter(t, account, tooLarge, func(label string, rows []Server) {
+		listed := slices.ContainsFunc(rows, func(row Server) bool {
+			return row.Warning.Code == warnProjectListUnreadable &&
+				row.Warning.Source == devclients.OriginClaudeJSON && row.Warning.Class == fsscan.ClassTooLarge
+		})
+		if !listed {
+			t.Errorf("%s: no project_list_unreadable row for claude_json", label)
+		}
+	})
+}
+
+// TestAnUnparseableProjectListSurvivesCancellation: a project list that was read and does not
+// parse, or is null, costs the account its recorded projects as surely as an oversized one, and
+// a query cancelled at any budget check after the file was read still reports
+// project_list_unreadable beside the file's own parse_failed row.
+func TestAnUnparseableProjectListSurvivesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, rel, body string
+		source          devclients.Origin
+	}{
+		{"claude_json malformed", ".claude.json", "{", devclients.OriginClaudeJSON},
+		{"claude_json null", ".claude.json", "null", devclients.OriginClaudeJSON},
+		{"codex_toml malformed", filepath.Join(".codex", "config.toml"), "{", devclients.OriginCodexTOML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testutil.WriteFile(t, filepath.Join(home, tc.rel), tc.body)
+			account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+			parseFailed := func(rows []Server) bool {
+				return slices.ContainsFunc(rows, func(row Server) bool {
+					return row.Warning.Code == warnParseFailed &&
+						filepath.Base(row.SourcePath) == filepath.Base(tc.rel)
+				})
+			}
+			checkEveryStopAfter(t, account, parseFailed, func(label string, rows []Server) {
+				listed := slices.ContainsFunc(rows, func(row Server) bool {
+					return row.Warning.Code == warnProjectListUnreadable && row.Warning.Source == tc.source
+				})
+				if !listed {
+					t.Errorf("%s: no project_list_unreadable row for %s", label, tc.source)
+				}
+			})
+		})
+	}
+}
+
+// TestParsedListFindingsSurviveCancellation: the findings a parsed project list produced, such
+// as project_outside_home, are already computed when pass 1 ends, and a query cancelled at any
+// budget check after both lists were read still reports them, merged across the two lists into
+// one row, beside the stop row.
+func TestParsedListFindingsSurviveCancellation(t *testing.T) {
+	home := t.TempDir()
+	outside := filepath.Join(filepath.Dir(home), "elsewhere")
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"),
+		`{"mcpServers":{"a":{"command":"npx"}},"projects":{`+quotedKey(t, outside)+`:{}}}`)
+	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
+		"[mcp_servers.b]\ncommand = \"npx\"\n\n[projects."+quotedKey(t, outside+"2")+
+			"]\ntrust_level = \"trusted\"\n")
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	bothRead := func(rows []Server) bool {
+		servers := map[string]bool{}
+		for _, row := range rows {
+			servers[row.rawName] = true
+		}
+		return servers["a"] && servers["b"]
+	}
+	checkEveryStopAfter(t, account, bothRead, func(label string, rows []Server) {
+		var outsideRows []warning
+		for _, row := range rows {
+			if row.Warning.Code == warnProjectOutsideHome {
+				outsideRows = append(outsideRows, row.Warning)
+			}
+		}
+		if len(outsideRows) != 1 || outsideRows[0].Count != 2 {
+			t.Errorf("%s: project_outside_home rows %+v, want one with count 2", label, outsideRows)
+		}
+	})
+}
+
+// changeAt runs change once, at the budget check numbered remaining, and never cancels.
+type changeAt struct {
+	context.Context
+	remaining int
+	change    func()
+}
+
+func (ctx *changeAt) Err() error {
+	if ctx.remaining == 0 {
+		ctx.change()
+	}
+	ctx.remaining--
+	return nil
+}
+
+// TestTheMainCodexConfigIsReadOnce: ~/.codex/config.toml is read in pass 1, and the named-profile
+// pass, which lists ~/.codex, does not read it again although it declared no server. The file is
+// rewritten at each budget check in turn, and a server from the rewritten file is listed exactly
+// when the project list of the same version is, and some check comes before the read.
+func TestTheMainCodexConfigIsReadOnce(t *testing.T) {
+	home := t.TempDir()
+	config := filepath.Join(home, ".codex", "config.toml")
+	outside := filepath.Join(filepath.Dir(home), "elsewhere")
+	later := "[mcp_servers.later]\ncommand = \"npx\"\n\n[projects." + quotedKey(t, outside) +
+		"]\ntrust_level = \"trusted\"\n"
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	testutil.WriteFile(t, config, "model = \"x\"\n")
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	both := false
+	for point := range counter.calls {
+		testutil.WriteFile(t, config, "model = \"x\"\n")
+		ctx := &changeAt{Context: context.Background(), remaining: point,
+			change: func() { testutil.WriteFile(t, config, later) }}
+		listed, outsideRow := false, false
+		for _, row := range discoverForHome(ctx, account, deadline) {
+			if row.rawName == "later" {
+				listed = true
+			}
+			if row.Warning.Code == warnProjectOutsideHome {
+				outsideRow = true
+			}
+		}
+		// Either generation alone gives both rows or neither, so a mismatch in either direction
+		// means the servers and the project list came from two reads.
+		if listed != outsideRow {
+			t.Errorf("rewritten at budget check %d of %d: server later listed = %v, outside project "+
+				"row = %v; want both from one read of config.toml", point, counter.calls, listed, outsideRow)
+		}
+		both = both || listed
+	}
+	if !both {
+		t.Error("no budget check came before the read of config.toml (fixture wrong)")
+	}
+}
+
+// TestACancellationDuringTheLastProjectReadIsReported: a query cancelled while the only trusted
+// Codex project's config is read keeps that project's server and reports one
+// cancelled_during_home row. Each budget check is made the point of cancellation in turn, and
+// some point lists the server, so the read had begun, and also reports the stop.
+func TestACancellationDuringTheLastProjectReadIsReported(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "svc")
+	testutil.WriteFile(t, filepath.Join(project, ".codex", "config.toml"),
+		"[mcp_servers.x]\ncommand = \"npx\"\n")
+	testutil.WriteFile(t, filepath.Join(home, ".codex", "config.toml"),
+		"[projects."+quotedKey(t, project)+"]\ntrust_level = \"trusted\"\n")
+	account := fsscan.UserHome{Name: "alice", ID: ownerID(), Path: home}
+	deadline := time.Now().Add(time.Hour)
+	counter := &errCounter{Context: context.Background()}
+	discoverForHome(counter, account, deadline)
+	reported := false
+	for point := range counter.calls {
+		rows := discoverForHome(&errAfter{Context: context.Background(), remaining: point}, account,
+			deadline)
+		listed, stops := false, 0
+		for _, row := range rows {
+			if row.rawName == "x" {
+				listed = true
+			}
+			if row.Warning.Code == warnCancelledInHome {
+				stops++
+			}
+		}
+		if stops != 1 {
+			t.Errorf("cancelled at budget check %d of %d: %d cancelled_during_home rows, want one",
+				point, counter.calls, stops)
+		}
+		reported = reported || listed
+	}
+	if !reported {
+		t.Error("no cancellation after the project's config was read reported the stop")
 	}
 }

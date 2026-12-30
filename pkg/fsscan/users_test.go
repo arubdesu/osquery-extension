@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 )
 
@@ -70,7 +70,7 @@ func TestHomesFromUsers(t *testing.T) {
 	for _, home := range got.Homes {
 		homes = append(homes, home.Name)
 	}
-	sort.Strings(homes)
+	slices.Sort(homes)
 	// alice by shell, winuser by having no shell recorded at all. An empty shell must not
 	// disqualify: Windows records none, so reading it as non-login empties the table there.
 	if !reflect.DeepEqual(homes, []string{"alice", "winuser"}) {
@@ -84,7 +84,7 @@ func TestHomesFromUsers(t *testing.T) {
 		}
 		skipped = append(skipped, omission.Name)
 	}
-	sort.Strings(skipped)
+	slices.Sort(skipped)
 	// Every named, login-capable account that could not be inspected is named: bob's home
 	// is a symlink, carol's is a file, dave declares none, erin's does not exist. Silently
 	// dropping any of them reports that account as having no configuration, which is a
@@ -357,10 +357,10 @@ func (client *contextBlindClient) QueryRowsContext(_ context.Context,
 func TestListUserHomesObservesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	client := &contextBlindClient{MockOsqueryClient: utils.MockOsqueryClient{
+	client := &contextBlindClient{
 		Data: map[string][]map[string]string{
 			UsersQuery: {{"username": "alice", "uid": "501", "directory": "/Users/alice"}},
-		}}}
+		}}
 	if _, err := ListUserHomes(ctx, client, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListUserHomes with a cancelled context = %v, want context.Canceled", err)
 	}

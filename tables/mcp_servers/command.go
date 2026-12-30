@@ -388,8 +388,8 @@ func launcherNameFor(goos, exe string) string {
 	}
 	lower := strings.ToLower(name)
 	for _, suffix := range windowsExecutableSuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return strings.TrimSuffix(lower, suffix)
+		if before, ok := strings.CutSuffix(lower, suffix); ok {
+			return before
 		}
 	}
 	return lower

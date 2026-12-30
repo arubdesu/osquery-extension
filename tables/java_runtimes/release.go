@@ -1,0 +1,165 @@
+package java_runtimes
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
+)
+
+// A JDK 9 or later build writes the release file at the top of each image it makes, one
+// `KEY="value"` line each: SOURCE, IMPLEMENTOR (the --with-vendor-name configure option, "N/A"
+// unless set), IMPLEMENTOR_VERSION (the --with-vendor-version-string option, which configure
+// limits to printable characters with no space), JAVA_VERSION_DATE, JAVA_RUNTIME_VERSION (the
+// full version string, such as 21.0.2+13-LTS), OS_NAME, OS_ARCH and LIBC (create-info-file in
+// make/ReleaseFile.gmk in openjdk/jdk at jdk-25-ga). jlink then adds JAVA_VERSION, the version
+// of java.base without its pre-release and build parts, and MODULES, and writes the keys sorted,
+// with any a --release-info option adds, whose values it writes as given, so a vendor's key can
+// be unquoted (ReleaseInfoPlugin.java). The OpenJDK 8 build writes only JAVA_VERSION, as
+// 1.8.0_<update>, OS_NAME, OS_VERSION, OS_ARCH, with the legacy architecture names, SOURCE and,
+// on some platforms, SUN_ARCH_ABI (create-info-file in jdk/make/Images.gmk in openjdk/jdk8u at
+// jdk8u522-b03). Vendors add keys of their own to both, such as GraalVM's COMMIT_INFO, whose
+// value is unquoted JSON (_get_metadata in sdk/mx.sdk/mx_sdk_vm_impl.py in oracle/graal), and
+// lower-case ones, such as component_catalog.
+
+// releaseFile is the file a runtime's home has, and the source_file of a finding about it.
+const releaseFile = "release"
+
+// maxReleaseSize bounds the read of one release file: a dozen keys and a MODULES list of about
+// seventy module names, a few kilobytes.
+const maxReleaseSize = 64 << 10
+
+// maxReleaseLines bounds the lines read in one release file. The line feed that ends the last
+// line starts no line of its own.
+const maxReleaseLines = 1000
+
+// release is what this table keeps of a release file and an Info.plist.
+type release struct {
+	vendor, vendorVersion, javaVersion, runtimeVersion, osName, osArch string
+	bundleID, bundleVersion                                            string
+	// unread counts lines not in the KEY=value form, and dropped values the release file's
+	// reported keys had that fail their grammar, appear twice with different values, or contain
+	// a credential. plistDropped counts the same for the Info.plist's two keys, and a value of
+	// either that is not a string.
+	unread, dropped, plistDropped int
+	// legacy is a JAVA_VERSION in the JDK 8 form, 1.<feature>..., kept or dropped, and noVersion
+	// a file with none.
+	legacy, noVersion bool
+}
+
+// releaseKey is the form of a key before the first `=` of a line: the build's upper-case keys and
+// the ones vendors add, which can be lower case or contain a dot or a hyphen, as jlink's
+// --release-info writes any key it is given. A line with no `=` or another key is not read.
+var releaseKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
+
+// reportedValue is the form of a reported key's value: quoted with no quote inside, as the build
+// writes it, or unquoted with no quote, as jlink writes a --release-info value it was given
+// unquoted. Another key's value, such as GraalVM's unquoted JSON, is not read, so its form is not
+// checked.
+var reportedValue = regexp.MustCompile(`^(?:"([^"]*)"|([^"]*))$`)
+
+// The grammars of the reported values. Each is checked when the file is parsed and again when the
+// row is reported. IMPLEMENTOR is free text a vendor configures, such as "Azul Systems, Inc.", so
+// its grammar is the printable characters company names use. IMPLEMENTOR_VERSION is printable
+// with no space, as configure requires. JAVA_VERSION is a version number, with JDK 8's _<update>
+// and an early-access suffix allowed. JAVA_RUNTIME_VERSION is the JEP 223 version string, or JDK
+// 8's 1.8.0_<update>-b<build>. An Info.plist's bundle identifier is reverse-DNS, as Apple
+// requires, and its version a dotted version with the characters vendors add.
+var (
+	vendorGrammar         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .,&()'/+_-]{0,79}$`)
+	vendorVersionGrammar  = regexp.MustCompile(`^[!#-~]{1,80}$`)
+	javaVersionGrammar    = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,6}){0,6}(_[0-9]{1,4})?(-[A-Za-z0-9.]{1,16})?$`)
+	runtimeVersionGrammar = regexp.MustCompile(`^[0-9]{1,4}[0-9A-Za-z.+_-]{0,79}$`)
+	osNameGrammar         = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,31}$`)
+	osArchGrammar         = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+	bundleIDGrammar       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$`)
+	bundleVersionGrammar  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$`)
+)
+
+// reportedKeys maps each release key this table reports to the grammar its value must match.
+var reportedKeys = map[string]*regexp.Regexp{
+	"IMPLEMENTOR":          vendorGrammar,
+	"IMPLEMENTOR_VERSION":  vendorVersionGrammar,
+	"JAVA_VERSION":         javaVersionGrammar,
+	"JAVA_RUNTIME_VERSION": runtimeVersionGrammar,
+	"OS_NAME":              osNameGrammar,
+	"OS_ARCH":              osArchGrammar,
+}
+
+// validValue reports whether value matches grammar and contains no known credential format.
+func validValue(value string, grammar *regexp.Regexp) bool {
+	return grammar.MatchString(value) && redact.Secret(value) == value
+}
+
+// parseRelease reads a release file. ok is false for content that is not text, invalid UTF-8 or
+// a NUL byte, or has more lines than this table reads, which is not a release file the build
+// wrote, and nothing of it is used. A blank line is passed over, and so is a line whose key is
+// not reported. A line with no key, or a reported key whose value is in neither form, is counted
+// in unread, and a reported key's value that fails its grammar, or a key that appears twice with
+// different values or once more with a value in neither form, which a reader could take either
+// way, is counted in dropped and not reported.
+func parseRelease(data []byte) (found release, ok bool) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return release{}, false
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) > maxReleaseLines {
+		return release{}, false
+	}
+	values := map[string]string{}
+	conflicting := map[string]bool{}
+	for _, line := range lines {
+		// A Windows build's file can end its lines with CR LF.
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		key, raw, hasValue := strings.Cut(line, "=")
+		if !hasValue || !releaseKey.MatchString(key) {
+			found.unread++
+			continue
+		}
+		if _, reported := reportedKeys[key]; !reported {
+			continue
+		}
+		match := reportedValue.FindStringSubmatch(raw)
+		if match == nil {
+			// A reader can take this line's value for the key, so another value of it is not
+			// reported either.
+			found.unread++
+			conflicting[key] = true
+			continue
+		}
+		value := match[1] + match[2]
+		// A JDK 8 version is flagged even when the value is dropped, so the empty columns of the
+		// row are not taken as complete.
+		if key == "JAVA_VERSION" && strings.HasPrefix(value, "1.") {
+			found.legacy = true
+		}
+		if previous, seen := values[key]; seen && previous != value {
+			conflicting[key] = true
+		}
+		values[key] = value
+	}
+	fields := map[string]*string{"IMPLEMENTOR": &found.vendor,
+		"IMPLEMENTOR_VERSION": &found.vendorVersion, "JAVA_VERSION": &found.javaVersion,
+		"JAVA_RUNTIME_VERSION": &found.runtimeVersion, "OS_NAME": &found.osName,
+		"OS_ARCH": &found.osArch}
+	for key, field := range fields {
+		value, present := values[key]
+		if !present {
+			continue
+		}
+		if conflicting[key] || !validValue(value, reportedKeys[key]) {
+			found.dropped++
+			continue
+		}
+		// A copy, so the row does not keep the whole file the value was cut from.
+		*field = strings.Clone(value)
+	}
+	_, hasVersion := values["JAVA_VERSION"]
+	found.noVersion = !hasVersion
+	return found, true
+}

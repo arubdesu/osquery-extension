@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -45,7 +46,7 @@ func roster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -183,7 +184,7 @@ func modules(rows []map[string]string) []string {
 				orDash(publishedKinds(r)))
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -577,7 +578,7 @@ func TestAReplaceConflictReachesTheTable(t *testing.T) {
 	}
 }
 
-// TestRowLimitIsReported: rows past the query's limit are not returned, the project cut short
+// TestRowLimitIsReported: rows past the scan's limit are not returned, the project cut short
 // keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user the
 // limit never reached gets a row saying why.
 func TestRowLimitIsReported(t *testing.T) {
@@ -658,7 +659,7 @@ func TestADroppedValueKeepsItsRows(t *testing.T) {
 		}
 	}
 	for project, codes := range want {
-		sort.Strings(got[project])
+		slices.Sort(got[project])
 		if strings.Join(got[project], ",") != codes {
 			t.Errorf("%s: warnings = %v, want %s", filepath.Base(project), got[project], codes)
 		}
@@ -801,7 +802,7 @@ func TestTheProjectCapKeepsTheMostUsedClients(t *testing.T) {
 	storage := filepath.Join(home, devclients.AppSupportFork("Code", "User", "workspaceStorage")[0])
 	testutil.WriteFile(t, filepath.Join(storage, "abc", "workspace.json"), `{"folder":"`+testutil.FileURL(vscodeProject)+`"}`)
 	var entries strings.Builder
-	for index := 0; index < devclients.MaxProjects-1; index++ {
+	for index := range devclients.MaxProjects - 1 {
 		entries.WriteString(`<entry key="$USER_HOME$/jb/` + strconv.Itoa(index) + `"><value><RecentProjectMetaInfo /></value></entry>`)
 	}
 	testutil.WriteFile(t, filepath.Join(home, devclients.AppSupportDir(), "JetBrains", "GoLand2026.2", "options", "recentProjects.xml"),
@@ -882,7 +883,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		t.Errorf("modules = %v, want only the local project's", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[warnProjectOnNetworkFS]) ||
 		!strings.Contains(got[0], "count=1") || !strings.HasPrefix(got[1], warnSentences[warnProjectInCloudStorage]) ||
 		!strings.Contains(got[1], "count=3") {
@@ -1082,7 +1083,7 @@ func TestDescriptiveSentencesShareAPrefix(t *testing.T) {
 	}
 }
 
-// TestOutputSizeIsBounded: rows past the query's byte limit are not returned. The project cut
+// TestOutputSizeIsBounded: rows past the scan's byte limit are not returned. The project cut
 // short keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user
 // the limit never reached gets a row saying why.
 func TestOutputSizeIsBounded(t *testing.T) {
@@ -1587,23 +1588,36 @@ func TestRowBytesBoundsTheEncodedRow(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, declared as indexed and optimized columns, so a change to the declaration fails here.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see GoModulesColumns), so a
+// column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
+	found := 0
 	for _, column := range GoModulesColumns() {
-		if expected, declared := want[column.Name]; declared {
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
-			delete(want, column.Name)
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("columns %v are missing", want)
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row. source_unusable needs none: it is the
+// shared scan's fallback for a parser that refuses a file without a finding, and parseFile
+// always gives one. Nor do the codes of a Scanner with SharedRows, CompletePerSource or a file
+// below the project root, none of which this table has.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences, projectscan.WarnSourceUnusable,
+		projectscan.WarnBudgetExhaustedPreShared, projectscan.WarnCancelledPreShared,
+		projectscan.WarnRowLimitPreShared, projectscan.WarnOutputSizePreShared,
+		projectscan.WarnSourceCloudPlaceholder, projectscan.WarnSourceDirElsewhere)
 }

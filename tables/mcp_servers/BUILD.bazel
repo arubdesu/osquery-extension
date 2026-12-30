@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "allowlist.go",
         "approval.go",
+        "client.go",
+        "cline.go",
         "codexpaths.go",
         "command.go",
         "discover.go",
@@ -34,6 +36,7 @@ go_test(
     name = "mcp_servers_test",
     srcs = [
         "allowlist_test.go",
+        "approval_cancel_test.go",
         "approval_test.go",
         "bench_test.go",
         "command_test.go",
@@ -55,6 +58,7 @@ go_test(
         "toml_test.go",
         "warnings_test.go",
     ],
+    data = ["README.md"],
     embed = [":mcp_servers"],
     deps = [
         "//pkg/devclients",

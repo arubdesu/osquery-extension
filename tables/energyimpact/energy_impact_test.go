@@ -319,3 +319,31 @@ func TestTheIntervalColumnIsAdditional(t *testing.T) {
 		t.Errorf("columns %v are missing", want)
 	}
 }
+
+// The command line and error text are pinned so the shared powermetrics backend cannot change
+// what this table runs or reports.
+func TestRunPowermetricsCommandLine(t *testing.T) {
+	runner := &recordingCmdRunner{output: testPlist}
+	_, err := runPowermetrics(utils.Runner{Runner: runner}, utils.MockFileSystem{FileExists: true}, 2500)
+	assert.NoError(t, err)
+	assert.Equal(t, "/usr/bin/powermetrics", runner.name)
+	assert.Equal(t, []string{"-f", "plist", "-n", "1", "-i", "2500", "--samplers", "tasks", "--show-process-energy"},
+		runner.args)
+}
+
+func TestRunPowermetricsErrorText(t *testing.T) {
+	fs := utils.MockFileSystem{FileExists: true}
+	_, err := runPowermetrics(utils.Runner{Runner: utils.MockCmdRunner{Err: errors.New("command error")}}, fs, 1000)
+	assert.EqualError(t, err, "running powermetrics: command error")
+
+	_, err = runPowermetrics(utils.Runner{Runner: utils.MockCmdRunner{Output: "not a plist"}}, fs, 1000)
+	if assert.Error(t, err) {
+		assert.Regexp(t, "^unmarshalling powermetrics output: ", err.Error())
+	}
+
+	statErr := errors.New("stat failed")
+	runner := &recordingCmdRunner{output: testPlist}
+	_, err = runPowermetrics(utils.Runner{Runner: runner}, utils.MockFileSystem{Err: statErr}, 1000)
+	assert.Same(t, statErr, err)
+	assert.Empty(t, runner.name)
+}

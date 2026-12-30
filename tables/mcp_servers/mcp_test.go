@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -522,7 +522,7 @@ func TestEnvKeysNeverContainValues(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
 	}
-	sort.Strings(rows[0].EnvKeys)
+	slices.Sort(rows[0].EnvKeys)
 	if !reflect.DeepEqual(rows[0].EnvKeys, []string{"GITHUB_TOKEN"}) {
 		t.Errorf("env keys: %v", rows[0].EnvKeys)
 	}
@@ -1029,9 +1029,9 @@ func TestEnvelopeStates(t *testing.T) {
 				}
 				names = append(names, row.ServerName)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			want := append([]string(nil), testCase.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(names, want) {
 				t.Errorf("servers = %v, want %v", names, want)
 			}
@@ -1236,9 +1236,9 @@ func TestClaudeCodeSectionsFailIndependently(t *testing.T) {
 				}
 				gotServers = append(gotServers, row.ServerName)
 			}
-			sort.Strings(gotServers)
+			slices.Sort(gotServers)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(gotServers, want) {
 				t.Errorf("servers = %v, want %v", gotServers, want)
 			}
@@ -1322,9 +1322,9 @@ func TestEnvelopeCollisionUsesDeclaredNamesNotDecodedOnes(t *testing.T) {
 				}
 				got = append(got, row.ServerName)
 			}
-			sort.Strings(got)
+			slices.Sort(got)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("servers = %v, want %v", got, want)
 			}
@@ -1831,11 +1831,11 @@ func TestLaunchersReadTheirOwnOptions(t *testing.T) {
 	}
 }
 
-// Identity inference assigned its warning unconditionally, erasing whatever parsing or
-// materialization had already found -- an environment variable name that is not an identifier,
-// or a TOML header holding the credential itself. Those name something in the file to go and
-// change; warnUnknownLauncherOption says only that a command line could not be read. A row
-// carries one warning, so the more specific and earlier finding is the one that survives.
+// Identity inference must not erase what parsing or materialization already found, such as an
+// environment variable name that is not an identifier or a TOML header containing the
+// credential itself. Those name something in the file to go and change, while
+// warnUnknownLauncherOption says only that a command line could not be read. The earlier
+// finding stays the warning, with its details, and the launcher code is noted in Also.
 func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 	// One unrecognised option, spelled into each launcher's own grammar so that every
 	// scanner actually reaches the refusal: the npx closure assigns the warning itself and
@@ -1862,9 +1862,14 @@ func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 				Warning: earlier,
 			}
 			inferIdentity(&server)
-			if server.Warning != earlier {
+			if server.Warning.Code != earlier.Code || server.Warning.Count != earlier.Count {
 				t.Errorf("warning = %+v, want the earlier finding %+v",
 					server.Warning, earlier)
+			}
+			// Without this the launcher's finding is lost, and the row does not say the
+			// identity columns are empty because of an option this table could not read.
+			if !slices.Equal(server.Warning.Also, []warnCode{warnUnknownLauncherOption}) {
+				t.Errorf("Also = %v, want [%s]", server.Warning.Also, warnUnknownLauncherOption)
 			}
 			// The identity stays empty: keeping the earlier warning is about what the row
 			// reports, not about trusting an argument list this table cannot read.

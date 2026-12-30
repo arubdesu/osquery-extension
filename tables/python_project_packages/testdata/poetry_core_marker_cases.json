@@ -1,0 +1,2189 @@
+{
+"source": "poetry-core 2.5.0 tests/version/test_markers.py, tests/constraints/version/test_parse_constraint.py and tests/constraints/generic/test_main.py",
+"markers": [
+[
+"python_version >= \"3.6\" and python_version < \"3.9\"",
+true
+],
+[
+"python_version >= \"3.0\" and python_version < \"4.0\"",
+true
+],
+[
+"python_version >= \"3\" and python_version < \"4\"",
+true
+],
+[
+"sys_platform == \"linux\" or sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"win32\" or sys_platform == \"linux\"",
+true
+],
+[
+"sys_platform == \"linux\" or sys_platform == \"win32\" or sys_platform == \"darwin\"",
+true
+],
+[
+"python_version >= \"3.6\" and extra == \"foo\" or implementation_name == \"pypy\" and extra == \"bar\"",
+true
+],
+[
+"python_version < \"3.9\" or python_version >= \"3.10\" and sys_platform == \"linux\" or sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"win32\" and python_version < \"3.6\" or sys_platform == \"linux\" and python_version < \"3.6\" and python_version >= \"3.3\" or sys_platform == \"darwin\" and python_version < \"3.3\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\"",
+true
+],
+[
+"extra == \"a\" and extra != \"b\"",
+true
+],
+[
+"extra != \"a\" and extra == \"b\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" and extra != \"c\" and extra != \"d\"",
+true
+],
+[
+"extra == \"a\" or extra == \"b\"",
+true
+],
+[
+"extra == \"a\" or extra != \"b\"",
+true
+],
+[
+"extra != \"a\" or extra == \"b\"",
+true
+],
+[
+"extra != \"a\" or extra != \"b\"",
+true
+],
+[
+"extra == \"a\" or extra == \"b\" or extra != \"c\" or extra != \"d\"",
+true
+],
+[
+"\"tegra\" in platform_release",
+true
+],
+[
+"\"tegra\" not in platform_release",
+true
+],
+[
+"\"tegra\" in platform_release or \"rpi-v8\" in platform_release",
+true
+],
+[
+"\"tegra\" not in platform_release and \"rpi-v8\" not in platform_release",
+true
+],
+[
+"platform_release != \"1\" and \"a\" not in platform_release",
+true
+],
+[
+"\"a\" not in platform_release or platform_release != \"1\"",
+true
+],
+[
+"extra == \"in1\" or extra == \"in2\"",
+true
+],
+[
+"extra == \"in1\" and extra == \"in2\"",
+true
+],
+[
+"platform_release != \"4.9.253-tegra\"",
+true
+],
+[
+"python_version != \"4.9.253-tegra\"",
+false
+],
+[
+"sys_platform == \"darwin\"",
+true
+],
+[
+"sys_platform === \"darwin\"",
+true
+],
+[
+"python_version == \"3.9\"",
+true
+],
+[
+"python_version in \"2.7, 3.0, 3.1\"",
+true
+],
+[
+"\"2.7\" in python_version",
+true
+],
+[
+"python_version not in \"2.7, 3.0, 3.1\"",
+true
+],
+[
+"platform_machine in 'x86_64 X86_64 aarch64 AARCH64 ppc64le PPC64LE amd64 AMD64 win32 WIN32'",
+true
+],
+[
+"platform_machine not in 'x86_64 X86_64 aarch64 AARCH64 ppc64le PPC64LE amd64 AMD64 win32 WIN32'",
+true
+],
+[
+"platform_machine not in \"aarch64|loongarch64\"",
+true
+],
+[
+"\"rpi-v8\" in platform_release",
+true
+],
+[
+"\"arm\" not in platform_version",
+true
+],
+[
+"\"arm\" in platform_version",
+true
+],
+[
+"sys_platform == \"darwin\" and implementation_name == \"cpython\"",
+true
+],
+[
+"python_version >= \"3.4\"",
+true
+],
+[
+"python_version >= \"3.4\" and python_version < \"3.6\"",
+true
+],
+[
+"implementation_name == \"cpython\"",
+true
+],
+[
+"python_version < \"3.6\"",
+true
+],
+[
+"sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"linux\"",
+true
+],
+[
+"sys_platform != \"win32\"",
+true
+],
+[
+"python_version >= \"3.6\"",
+true
+],
+[
+"python_version == \"3.6\"",
+true
+],
+[
+"python_version == \"3.7\"",
+true
+],
+[
+"python_version > \"3.6\"",
+true
+],
+[
+"python_version <= \"3.6\"",
+true
+],
+[
+"python_version < \"3.7\"",
+true
+],
+[
+"python_version < \"3.4\"",
+true
+],
+[
+"implementation_name == \"cpython\" and python_version >= \"3.6\" and sys_platform == \"darwin\"",
+true
+],
+[
+"implementation_name == \"cpython\" and python_version >= \"3.6\"",
+true
+],
+[
+"python_version < \"4.0\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version < \"4.0\"",
+true
+],
+[
+"implementation_name == \"cpython\" and python_version < \"3.4\"",
+true
+],
+[
+"python_version >= \"3.7\"",
+true
+],
+[
+"python_version < \"3.6\" or python_version >= \"3.7\"",
+true
+],
+[
+"python_version < \"3.7\" or python_version >= \"3.8\"",
+true
+],
+[
+"python_version not in \"2.7, 3.0, 3.1, 3.2\"",
+true
+],
+[
+"python_version >= \"3\"",
+true
+],
+[
+"python_version < \"4\"",
+true
+],
+[
+"extra == \"a\"",
+true
+],
+[
+"extra != \"a\"",
+true
+],
+[
+"extra == \"b\"",
+true
+],
+[
+"extra != \"b\"",
+true
+],
+[
+"extra == \"c\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" and extra == \"c\"",
+true
+],
+[
+"extra != \"c\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\" and extra != \"c\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\" and extra == \"c\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" and extra != \"c\"",
+true
+],
+[
+"extra == \"b\" and extra == \"a\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" and extra == \"c\" and extra == \"d\"",
+true
+],
+[
+"extra == \"c\" and extra != \"d\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" and extra == \"c\" and extra != \"d\"",
+true
+],
+[
+"extra == \"a\" and extra == \"c\"",
+true
+],
+[
+"(extra == \"a\" or extra == \"b\") and extra == \"c\"",
+true
+],
+[
+"(extra == \"a\" or extra == \"b\") and extra != \"c\"",
+true
+],
+[
+"extra == \"b\" and extra != \"a\"",
+true
+],
+[
+"extra == \"b\" or extra == \"a\"",
+true
+],
+[
+"extra == \"a\" or extra == \"b\" or extra == \"c\"",
+true
+],
+[
+"extra == \"a\" or extra == \"b\" or extra == \"c\" or extra == \"d\"",
+true
+],
+[
+"extra == \"a\" or extra != \"c\"",
+true
+],
+[
+"(extra == \"a\" or extra == \"b\") and (extra == \"a\" or extra != \"c\")",
+true
+],
+[
+"extra == \"a\" or extra == \"c\"",
+true
+],
+[
+"extra == \"c\" and extra != \"a\" and extra != \"b\"",
+true
+],
+[
+"sys_platform == \"darwin\" or implementation_name == \"cpython\"",
+true
+],
+[
+"python_version != \"3.6\"",
+true
+],
+[
+"implementation_name == \"cpython\" and python_version >= \"3.6\" or sys_platform == \"darwin\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version >= \"3.6\"",
+true
+],
+[
+"python_version >= \"3.7\" and sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform != \"linux\" and sys_platform != \"win32\"",
+true
+],
+[
+"python_version >= \"3.6\" and sys_platform == \"win32\" or python_version >= \"3.7\"",
+true
+],
+[
+"python_version >= \"3.6\" and sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"win32\" or python_version >= \"3.6\"",
+true
+],
+[
+"python_version < \"3.6\" and sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"win32\" or sys_platform == \"linux\" or python_version >= \"3.6\"",
+true
+],
+[
+"python_version < \"3.6\" and sys_platform == \"win32\" or python_version < \"3.6\" and sys_platform == \"linux\"",
+true
+],
+[
+"implementation_name == \"cpython\" or python_version >= \"3.6\" or sys_platform == \"darwin\"",
+true
+],
+[
+"implementation_name == \"cpython\" or python_version >= \"3.6\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version >= \"3.6\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version <= \"3.6\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version < \"3.4\"",
+true
+],
+[
+"sys_platform != \"darwin\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" or extra == \"c\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\" or extra != \"c\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\" or extra == \"c\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" or extra != \"c\"",
+true
+],
+[
+"extra == \"a\" and extra == \"b\" or extra == \"c\" and extra != \"d\"",
+true
+],
+[
+"extra != \"b\" or extra == \"a\"",
+true
+],
+[
+"extra != \"a\" and extra == \"b\" or extra == \"a\" and extra == \"c\"",
+true
+],
+[
+"extra == \"a\" or extra == \"b\" or extra != \"c\"",
+true
+],
+[
+"extra == \"a\" or extra == \"c\" or extra != \"b\"",
+true
+],
+[
+"extra == \"c\" or extra == \"d\"",
+true
+],
+[
+"extra != \"a\" and extra != \"b\" or extra == \"c\" or extra == \"d\"",
+true
+],
+[
+"sys_platform == \"linux\" and python_version >= \"3.5\" and python_version < \"2.8\"",
+true
+],
+[
+"sys_platform == \"linux\" and sys_platform == \"win32\"",
+true
+],
+[
+"python_full_version >= \"3.0.0\" and python_full_version < \"3.4.0\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version < \"3.0.0\" and python_version < \"3.7\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"3.7\" and python_full_version >= \"3.5.0\"",
+true
+],
+[
+"python_version != \"3.6\" or python_version == \"3.6\"",
+true
+],
+[
+"python_version != \"3.7\" or python_version == \"3.7\"",
+true
+],
+[
+"sys_platform == \"darwin\" and implementation_name == \"cpython\" and python_version >= \"3.6\" and os_name == \"Windows\"",
+true
+],
+[
+"python_version >= \"3.6\" and os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version < \"3.6\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version <= \"3.4\" and os_name == \"Windows\"",
+true
+],
+[
+"python_version <= \"3.4\" and os_name == \"Windows\" and sys_platform == \"darwin\"",
+true
+],
+[
+"python_version < \"2\" or python_version >= \"3\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version == \"2\"",
+true
+],
+[
+"sys_platform == \"darwin\" and (python_version < \"2\" or python_version >= \"3\")",
+true
+],
+[
+"python_version >= \"2\" and python_version < \"3\"",
+true
+],
+[
+"sys_platform == \"darwin\" and implementation_name == \"cpython\" or python_version >= \"3.6\" and os_name == \"Windows\"",
+true
+],
+[
+"python_version >= \"3\" and sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform != \"win32\" and python_version >= \"3\"",
+true
+],
+[
+"python_version >= \"3\" and sys_platform != \"win32\" and sys_platform != \"linux\"",
+true
+],
+[
+"python_version >= \"3\" and sys_platform != \"linux\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"4.0\" and sys_platform == \"win32\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"4.0\"",
+true
+],
+[
+"python_version == \"3.8\" or python_version == \"3.9\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version <= \"3.9\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.10\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version <= \"3.9\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.10\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version < \"3.10\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version < \"3.10\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version <= \"3.9\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version == \"3.8\" or python_version == \"3.9\" or python_version == \"3.10\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version <= \"3.10\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version <= \"3.10\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.11\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.11\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version <= \"3.10\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version <= \"3.10\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version < \"3.11\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version > \"3.7\" and python_version < \"3.11\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version < \"3.6.2\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"3.7\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version < \"3.7.2\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"3.8\"",
+true
+],
+[
+"python_version > \"3.6\" and python_full_version < \"3.7.2\"",
+true
+],
+[
+"python_version > \"3.6\" and python_version < \"3.8\"",
+true
+],
+[
+"python_version > \"3.7\"",
+true
+],
+[
+"python_version >= \"3.8\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_full_version >= \"3.6.2\" and python_version < \"3.7\"",
+true
+],
+[
+"python_full_version >= \"3.6.2\" and python_version < \"3.8\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version <= \"3.6.2\"",
+true
+],
+[
+"python_full_version > \"3.6.2\" and python_version < \"3.7\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version <= \"3.7.2\"",
+true
+],
+[
+"python_full_version > \"3.6.2\" and python_version < \"3.8\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.9\"",
+true
+],
+[
+"python_version >= \"3.9\" and python_version < \"3.11\"",
+true
+],
+[
+"python_version >= \"3.9\" and python_version < \"3.10\"",
+true
+],
+[
+"python_version == \"3.8\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version <= \"3.6.8\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_full_version <= \"3.7.8\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version <= \"3.7\"",
+true
+],
+[
+"python_full_version >= \"3.6.2\" and python_version <= \"3.7\"",
+true
+],
+[
+"python_version == \"3.6\" and implementation_name == \"cpython\"",
+true
+],
+[
+"python_full_version == \"3.6.2\"",
+true
+],
+[
+"python_full_version == \"3.6.2\" and implementation_name == \"cpython\"",
+true
+],
+[
+"python_version == \"3.7\" and implementation_name == \"cpython\"",
+true
+],
+[
+"python_version == \"3.10\" and platform_system == \"Linux\"",
+true
+],
+[
+"python_version == \"3.11\" and platform_system != \"Darwin\" or platform_system != \"Linux\" and platform_system != \"Darwin\" and python_version <= \"3.11\" and python_full_version >= \"3.10.0\"",
+true
+],
+[
+"python_version >= \"3.10\" and python_version <= \"3.11\" and platform_system != \"Darwin\"",
+true
+],
+[
+"python_version == \"3.6\" and platform_system == \"Linux\" and platform_machine == \"aarch64\" or python_version == \"3.9\" and platform_system != \"Darwin\" or python_version == \"3.9\" and platform_machine != \"arm64\" or python_version >= \"3.8\" and platform_system == \"Linux\" and platform_machine == \"aarch64\" and python_version < \"3.10\"",
+true
+],
+[
+"python_version == \"3.7\" and platform_system == \"Linux\" and platform_machine == \"aarch64\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"3.10\" and platform_system == \"Linux\" and platform_machine == \"aarch64\" or python_version == \"3.9\" and platform_machine != \"arm64\" or python_version == \"3.9\" and platform_system != \"Darwin\"",
+true
+],
+[
+"sys_platform == \"darwin\" and implementation_name == \"cpython\" or python_version >= \"3.6\" or os_name == \"Windows\"",
+true
+],
+[
+"python_version >= \"3.6\" or os_name == \"Windows\" or sys_platform == \"darwin\" and implementation_name == \"cpython\"",
+true
+],
+[
+"python_version >= \"3.6\" or os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version == \"3\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version < \"3\" or sys_platform == \"darwin\" and python_version > \"3\"",
+true
+],
+[
+"sys_platform == \"darwin\" and (python_version < \"3\" or python_version > \"3\")",
+true
+],
+[
+"sys_platform == \"darwin\" or implementation_name == \"cpython\" or sys_platform == \"darwin\"",
+true
+],
+[
+"(sys_platform == \"darwin\" or python_version < \"3.4\") and implementation_name == \"cpython\"",
+true
+],
+[
+"sys_platform == \"darwin\" and python_version <= \"3.6\" or python_version < \"3.4\"",
+true
+],
+[
+"(sys_platform == \"darwin\" or python_version < \"3.4\") and (implementation_name == \"cpython\" or os_name == \"Windows\")",
+true
+],
+[
+"implementation_name == \"cpython\" or os_name == \"Windows\"",
+true
+],
+[
+"python_version == \"2.7\" or python_version >= \"3.4\" and python_version < \"4.0\"",
+true
+],
+[
+"python_version >= \"2.7\" and python_version < \"2.8\" or python_version >= \"3.4\" and python_version < \"4.0\"",
+true
+],
+[
+"(sys_platform == \"darwin\" or python_version < \"3.4\") and implementation_name == \"cpython\" and os_name == \"Windows\"",
+true
+],
+[
+"implementation_name == \"cpython\" and os_name == \"Windows\" and (sys_platform == \"darwin\" or python_version < \"3.4\")",
+true
+],
+[
+"implementation_name == \"cpython\" and os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version < \"3.4\" or implementation_name == \"cpython\" or os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version < \"3.4\" or os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" or python_version <= \"3.6\" or os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" or os_name == \"Windows\"",
+true
+],
+[
+"sys_platform == \"darwin\" or os_name == \"Windows\" or python_version <= \"3.6\"",
+true
+],
+[
+"python_version < \"5.0\"",
+true
+],
+[
+"sys_platform == \"win32\" and sys_platform == \"win32\"",
+true
+],
+[
+"sys_platform == \"darwin\" and implementation_name == \"cpython\" and sys_platform == \"darwin\" and implementation_name == \"cpython\"",
+true
+],
+[
+"os_name == 'foo'",
+true
+],
+[
+"'2.7' in python_version",
+true
+],
+[
+"'2.7' not in python_version",
+true
+],
+[
+"os_name == 'foo' and python_version ~= '2.7.0'",
+true
+],
+[
+"python_version ~= '2.7.0' and (os_name == 'foo' or os_name == 'bar')",
+true
+],
+[
+"sys.platform == 'win32'",
+true
+],
+[
+"platform.version in 'Ubuntu'",
+true
+],
+[
+"platform.machine=='x86_64'",
+true
+],
+[
+"platform.python_implementation=='Jython'",
+true
+],
+[
+"python_version == '2.5' and platform.python_implementation!= 'Jython'",
+true
+],
+[
+"platform_machine == 'aarch64' and 'tegra' in platform_release",
+true
+],
+[
+"platform_release != '4.9.253-tegra'",
+true
+],
+[
+"os_name != 'a' and 'b' not in os_name",
+true
+],
+[
+"platform_release >= '6.6.0+rpt-rpi-v8'",
+true
+],
+[
+"platform_release < '5.10.123-tegra' and platform_release >= '4.9.254-tegra'",
+true
+],
+[
+"extra == 'security'",
+true
+],
+[
+"extra != 'security'",
+true
+],
+[
+"extra == 'Security.1'",
+true
+],
+[
+"extra == 'a'",
+true
+],
+[
+"extra != 'a'",
+true
+],
+[
+"extra == 'a' and extra == 'b'",
+true
+],
+[
+"extra != 'b'",
+true
+],
+[
+"extra == 'a' or extra == 'b'",
+true
+],
+[
+"extra != 'a' and extra != 'b'",
+true
+],
+[
+"extra != 'a' or extra != 'b'",
+true
+],
+[
+"extra != 'a' and extra == 'b'",
+true
+],
+[
+"extra != 'a' or extra == 'b'",
+true
+],
+[
+"extra == 'in1'",
+true
+],
+[
+"extra == 'in1' or extra == 'in2'",
+true
+],
+[
+"extra == 'in1' and extra == 'in2'",
+true
+],
+[
+"python_version >= '3.8' and sys_platform == 'linux'",
+true
+],
+[
+"python_version >= '3.8'",
+true
+],
+[
+"sys_platform == 'linux'",
+true
+],
+[
+"python_version >= '3.8' or sys_platform == 'linux'",
+true
+],
+[
+"(python_version >= '3.8' or sys_platform == 'win32') and extra == 'foo'",
+true
+],
+[
+"extra == 'foo'",
+true
+],
+[
+"sys_platform == 'win32' and extra == 'foo'",
+true
+],
+[
+"platform_release >= \"9.0\" and platform_release < \"11.0\"",
+true
+],
+[
+"python_version >= \"3.6\" and extra == \"foo\"",
+true
+],
+[
+"python_version >= \"3.6\" and (extra == \"foo\" or extra == \"bar\")",
+true
+],
+[
+"python_version >= \"3.6\" and (extra == \"foo\" or extra == \"bar\") or implementation_name == \"pypy\"",
+true
+],
+[
+"python_version >= \"3.6\" or implementation_name == \"pypy\"",
+true
+],
+[
+"python_version >= \"3.6\" or extra == \"foo\" and implementation_name == \"pypy\" or extra == \"bar\"",
+true
+],
+[
+"extra == \"foo\"",
+true
+],
+[
+"extra == \"foo\" or extra == \"bar\"",
+true
+],
+[
+"platform_machine == \"aarch64\" or platform_machine == \"x86_64\" or extra == \"asyncio\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"3.11\"",
+true
+],
+[
+"extra == \"foo\" or extra == \"bar\" or implementation_name == \"pypy\"",
+true
+],
+[
+"python_version >= \"3.6\" and extra == \"foo\" or extra == \"bar\"",
+true
+],
+[
+"python_version >= \"3.6\" or extra == \"foo\" or extra == \"bar\"",
+true
+],
+[
+"extra == \"foo\" and python_version >= \"3.6\" or python_version >= \"3.6\"",
+true
+],
+[
+"python_version >= \"2.7\" and (python_version < \"2.8\" or python_version >= \"3.7\") and python_version < \"3.8\" and extra == \"foo\"",
+true
+],
+[
+"python_version == \"2.7\" or python_version == \"3.7\"",
+true
+],
+[
+"python_version >= \"3.6\" or extra == \"foo\"",
+true
+],
+[
+"extra == \"foo\" or implementation_name == \"pypy\" and extra == \"bar\"",
+true
+],
+[
+"python_version == \"3.8\" or python_version >= \"3.9\"",
+true
+],
+[
+"python_version > \"3.8\"",
+true
+],
+[
+"python_version >= \"3.8\"",
+true
+],
+[
+"python_version >= \"3.9\"",
+true
+],
+[
+"python_version <= \"3.9\"",
+true
+],
+[
+"python_version < \"3.10\"",
+true
+],
+[
+"python_version <= \"3.10\"",
+true
+],
+[
+"python_version < \"3.11\"",
+true
+],
+[
+"python_full_version >= \"3.8.0\"",
+true
+],
+[
+"python_full_version >= \"3.8.1\"",
+true
+],
+[
+"python_full_version < \"3.8.0\"",
+true
+],
+[
+"python_version >= \"3.7\" and python_version < \"4.0\"",
+true
+],
+[
+"python_full_version >= \"3.8.1\" and python_version < \"3.9\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_full_version < \"3.8.2\"",
+true
+],
+[
+"python_full_version < \"3.8.2\"",
+true
+],
+[
+"python_version >= \"3.8\" and sys_platform == \"linux\" and python_version < \"3.9\"",
+true
+],
+[
+"python_version < \"3.8\" or python_version >= \"3.9\"",
+true
+],
+[
+"python_version == \"3.7\" or python_version >= \"3.9\"",
+true
+],
+[
+"python_version == \"3.8\" or sys_platform == \"linux\"",
+true
+],
+[
+"python_version < \"3.8\" or python_version >= \"3.9\" and sys_platform == \"linux\"",
+true
+],
+[
+"python_version < \"3.8\" or sys_platform == \"linux\" or python_version >= \"3.9\"",
+true
+],
+[
+"python_version < \"3.8\" or sys_platform == \"linux\" or python_version >= \"3.9\" or sys_platform == \"win32\"",
+true
+],
+[
+"(python_version == \"3.8\" or platform_system == \"Linux\") and sys_platform == \"darwin\"",
+true
+],
+[
+"python_version >= \"2.7\"",
+true
+],
+[
+"python_version >= \"2.7\" and extra == \"foo\"",
+true
+],
+[
+"implementation_name == \"pypy\"",
+true
+],
+[
+"implementation_name != \"pypy\"",
+true
+],
+[
+"implementation_name === \"pypy\"",
+true
+],
+[
+"python_version > \"3.6\" or implementation_name == \"pypy\"",
+true
+],
+[
+"python_version <= \"3.6\" and implementation_name != \"pypy\"",
+true
+],
+[
+"python_version ~= \"3.6\"",
+true
+],
+[
+"python_version < \"3.6\" or python_version >= \"4.0\"",
+true
+],
+[
+"python_full_version ~= \"3.6.3\"",
+true
+],
+[
+"python_full_version < \"3.6.3\" or python_full_version >= \"3.7.0\"",
+true
+],
+[
+"python_version >= \"3.6\" or python_version < \"3.7\" or python_version < \"3.6\"",
+true
+],
+[
+"python_version >= \"3.6\" or python_version < \"3.7\"",
+true
+],
+[
+"sys_platform != \"win32\" and sys_platform != \"linux\"",
+true
+],
+[
+"sys_platform != \"win32\" and sys_platform != \"darwin\"",
+true
+],
+[
+"platform_machine != \"arm64\" and platform_machine != \"aarch64\"",
+true
+],
+[
+"platform_machine != \"darwin\" and platform_machine != \"x86_64\"",
+true
+],
+[
+"platform_machine != \"arm64\" and platform_machine != \"x86_64\"",
+true
+],
+[
+"platform_machine != \"arm64\"",
+true
+],
+[
+"implementation_name != \"pypy\" and python_version <= \"3.6\"",
+true
+],
+[
+"python_version >= \"3.6\" and python_version < \"4.0\" and implementation_name == \"cpython\"",
+true
+],
+[
+"implementation_name == \"cpython\" and python_version == \"3.6\"",
+true
+],
+[
+"(platform_system != \"Windows\" or platform_machine != \"x86\") and python_version == \"3.8\"",
+true
+],
+[
+"platform_system == \"Windows\" and platform_machine == \"x86\"",
+true
+],
+[
+"python_version >= \"3.8\" and python_version < \"3.11\" and (python_version > \"3.9\" or platform_system != \"Windows\" or platform_machine != \"x86\") or python_version >= \"3.11\" and python_version < \"3.12\"",
+true
+],
+[
+"python_version == \"3.8\" and platform_system == \"Windows\" and platform_machine == \"x86\" or python_version == \"3.9\" and platform_system == \"Windows\" and platform_machine == \"x86\"",
+true
+],
+[
+"(python_implementation != \"pypy\" or python_version != \"3.6\") and ((python_implementation != \"pypy\" and python_version != \"3.6\") or (python_implementation == \"pypy\" and python_version == \"3.6\")) and (python_implementation == \"pypy\" or python_version == \"3.6\")",
+true
+],
+[
+"platform_system == \"Darwin\" and platform_machine == \"arm64\" and python_version >= \"3.6\" or python_version >= \"3.10\"",
+true
+],
+[
+"python_version < \"3.7\" and python_version >= \"3.6\" and platform_system == \"Darwin\" and platform_machine == \"arm64\"",
+true
+],
+[
+"python_version >= \"3.10\" or python_version >= \"3.9\" and platform_system == \"Darwin\" and platform_machine == \"arm64\"",
+true
+],
+[
+"python_version >= \"3.8\" and platform_system == \"Darwin\" and platform_machine == \"arm64\" and python_version < \"3.9\"",
+true
+],
+[
+"python_version >= \"3.7\" and platform_system == \"Darwin\" and platform_machine == \"arm64\" and python_version < \"3.8\"",
+true
+],
+[
+"(python_version > \"3.9\" or platform_system != \"Windows\" or platform_machine != \"x86\") and (python_version != \"3.10\" or platform_system != \"Windows\" or platform_python_implementation == \"PyPy\")",
+true
+],
+[
+"(platform_system != \"Windows\" or platform_machine != \"x86\" or python_version >= \"3.10\" and python_version < \"3.12\") and (sys_platform != \"darwin\" or platform_machine != \"arm64\") and python_version <= \"3.11\" and (platform_system != \"Windows\" or platform_python_implementation == \"PyPy\" or python_version == \"3.9\" or python_version == \"3.11\") and python_version >= \"3.9\" and (platform_system != \"Windows\" or platform_python_implementation == \"PyPy\" or platform_machine != \"x86\" or python_version == \"3.11\")",
+true
+],
+[
+"(python_version > \"3.9\" or platform_system != \"Windows\" or platform_machine != \"x86\") and (python_version != \"3.10\" or platform_system != \"Windows\" or platform_python_implementation == \"PyPy\") and (platform_system != \"Windows\" or platform_machine != \"x86\" or python_version >= \"3.10\") and python_version <= \"3.11\" and (sys_platform != \"darwin\" or platform_machine != \"arm64\") and (platform_system != \"Windows\" or platform_python_implementation == \"PyPy\" or python_version == \"3.9\" or python_version == \"3.11\") and python_version >= \"3.9\" and (platform_system != \"Windows\" or platform_python_implementation == \"PyPy\" or platform_machine != \"x86\" or python_version == \"3.11\")",
+true
+],
+[
+"sys_platform != \"darwin\" and python_version >= \"3.12\" and platform_system != \"Emscripten\" and (python_version < \"4.0\" and sys_platform == \"linux\" and extra == \"stretch\" or platform_system == \"Windows\" or extra == \"test\" and sys_platform == \"win32\")",
+true
+],
+[
+"sys_platform == \"linux\" and python_version >= \"3.12\" and platform_system == \"Emscripten\" and python_version < \"4.0\" and extra == \"stretch\" or sys_platform == \"win32\" and python_version >= \"3.12\" and platform_system == \"Emscripten\" and extra == \"test\"",
+true
+],
+[
+"python_version >= \"3.12\" and platform_system == \"Windows\" and sys_platform != \"darwin\" or sys_platform == \"linux\" and python_version >= \"3.12\" and python_version < \"4.0\" and extra == \"stretch\" or sys_platform == \"win32\" and python_version >= \"3.12\" and extra == \"test\" or (sys_platform == \"linux\" or sys_platform == \"win32\") and python_version >= \"3.12\" and extra == \"stretch\" and extra == \"test\" and python_version < \"4.0\"",
+true
+],
+[
+"python_full_version >= \"3.11.0\" and python_version < \"4.0\" and (platform_machine == \"aarch64\" or platform_machine == \"ppc64le\" or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"win32\" or platform_machine == \"WIN32\")",
+true
+],
+[
+"python_full_version >= \"3.11.0\" and python_full_version < \"4.0.0\" and (platform_machine == \"aarch64\" or platform_machine == \"ppc64le\" or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"win32\" or platform_machine == \"WIN32\")",
+true
+],
+[
+"python_full_version >= \"3.11.0\" and python_full_version < \"4.0.0\"",
+true
+],
+[
+"python_version >= \"3\" and (platform_machine == \"aarch64\" or platform_machine == \"ppc64le\" or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"win32\" or platform_machine == \"WIN32\")",
+true
+],
+[
+"python_version >= \"3.11\" and python_full_version < \"4.0.0\" and (platform_machine == \"aarch64\" or platform_machine == \"ppc64le\" or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"win32\" or platform_machine == \"WIN32\")",
+true
+],
+[
+"python_version >= \"3.11\" and (platform_machine == \"aarch64\" or platform_machine == \"ppc64le\" or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"win32\" or platform_machine == \"WIN32\") and python_full_version < \"4.0.0\"",
+true
+],
+[
+"(python_version < \"3.9\" or extra != \"bigquery\" and extra != \"parquet\" and extra != \"motherduck\" and extra != \"athena\" and extra != \"synapse\" and extra != \"clickhouse\" and extra != \"dremio\" and extra != \"lancedb\" and extra != \"deltalake\" and extra != \"pyiceberg\" and python_version < \"3.13\") and extra != \"postgres\" and extra != \"redshift\" and extra != \"postgis\"",
+true
+],
+[
+"python_version >= \"3.12\" and python_version < \"3.13\" or extra != \"databricks\"",
+true
+],
+[
+"(python_version < \"3.9\" or extra != \"bigquery\" and extra != \"parquet\" and extra != \"motherduck\" and extra != \"athena\" and extra != \"synapse\" and extra != \"clickhouse\" and extra != \"dremio\" and extra != \"lancedb\" and extra != \"deltalake\" and extra != \"pyiceberg\") and python_version < \"3.13\" and extra != \"postgres\" and extra != \"redshift\" and extra != \"postgis\" and (python_version == \"3.12\" or extra != \"databricks\")",
+true
+],
+[
+"python_version < \"3.7\" and (python_version < \"3.6\" or platform_system != \"Darwin\" or platform_machine != \"arm64\")",
+true
+],
+[
+"(python_version < \"3.6\" or platform_system != \"Linux\" or platform_machine != \"aarch64\") and python_version < \"3.9\"",
+true
+],
+[
+"python_version < \"3.7\" and (python_version < \"3.6\" or platform_system != \"Darwin\" or platform_machine != \"arm64\") and (python_version < \"3.6\" or platform_system != \"Linux\" or platform_machine != \"aarch64\")",
+true
+]
+],
+"version": [
+[
+"*",
+true,
+true
+],
+[
+"*.*",
+true,
+true
+],
+[
+"v*.*",
+true,
+true
+],
+[
+">1.0.0",
+true,
+true
+],
+[
+"<1.2.3",
+true,
+true
+],
+[
+"<=1.2.3",
+true,
+true
+],
+[
+">=1.2.3",
+true,
+true
+],
+[
+"=1.2.3",
+true,
+true
+],
+[
+"1.2.3",
+true,
+true
+],
+[
+"1!2.3.4",
+true,
+true
+],
+[
+"=1.0",
+true,
+true
+],
+[
+"1.2.3b5",
+true,
+true
+],
+[
+"1.0.0a1.dev0",
+true,
+true
+],
+[
+">dev",
+true,
+true
+],
+[
+"v2.*",
+true,
+true
+],
+[
+"2.*.*",
+true,
+true
+],
+[
+"20.*",
+true,
+true
+],
+[
+"20.*.*",
+true,
+true
+],
+[
+"2.0.*",
+true,
+true
+],
+[
+"0.*",
+true,
+true
+],
+[
+"0.*.*",
+true,
+true
+],
+[
+"2.0.post1.*",
+true,
+true
+],
+[
+"2.0a1.*",
+true,
+true
+],
+[
+"2.0dev0.*",
+true,
+true
+],
+[
+"~v1",
+true,
+true
+],
+[
+"~1.0",
+true,
+true
+],
+[
+"~1.0.0",
+true,
+true
+],
+[
+"~1.2",
+true,
+true
+],
+[
+"~1.2.3",
+true,
+true
+],
+[
+"~1.0.0a1",
+true,
+true
+],
+[
+"~1.0.0a1.dev0",
+true,
+true
+],
+[
+"~1.2-beta",
+true,
+true
+],
+[
+"~1.2-b2",
+true,
+true
+],
+[
+"~0.3",
+true,
+true
+],
+[
+"~3.5",
+true,
+true
+],
+[
+"~=3.5",
+true,
+true
+],
+[
+"~=3.5.3",
+true,
+true
+],
+[
+"~=3.5.3rc1",
+true,
+true
+],
+[
+"~=0.0.0.5",
+true,
+true
+],
+[
+"~=1.2.3.4.5",
+true,
+true
+],
+[
+"^v1",
+true,
+true
+],
+[
+"^0",
+true,
+true
+],
+[
+"^0.0",
+true,
+true
+],
+[
+"^1.2",
+true,
+true
+],
+[
+"^1.2.3-beta.2",
+true,
+true
+],
+[
+"^1.2.3",
+true,
+true
+],
+[
+"^0.2.3",
+true,
+true
+],
+[
+"^0.2",
+true,
+true
+],
+[
+"^0.2.0",
+true,
+true
+],
+[
+"^0.0.3",
+true,
+true
+],
+[
+"^0.0.3-alpha.21",
+true,
+true
+],
+[
+"^0.1.3-alpha.21",
+true,
+true
+],
+[
+"^0.0.0-alpha.21",
+true,
+true
+],
+[
+"^1.0.0a1",
+true,
+true
+],
+[
+"^1.0.0a1.dev0",
+true,
+true
+],
+[
+">1!2,<=2!3",
+true,
+true
+],
+[
+">=1!2,<2!3",
+true,
+true
+],
+[
+"!=v2.*",
+true,
+true
+],
+[
+"!=2.*.*",
+true,
+true
+],
+[
+"!=2.0.*",
+true,
+true
+],
+[
+"!=0.*",
+true,
+true
+],
+[
+"!=0.*.*",
+true,
+true
+],
+[
+">3.7,",
+true,
+true
+],
+[
+">3.7 , ",
+true,
+true
+],
+[
+">3.7,<3.8,",
+true,
+true
+],
+[
+">3.7,||<3.6,",
+true,
+true
+],
+[
+">3.7 , || <3.6 , ",
+true,
+true
+],
+[
+">3.7, <3.8, || <3.6, >3.5",
+true,
+true
+],
+[
+"1",
+true,
+true
+],
+[
+"1.2",
+true,
+true
+],
+[
+"1.2.3",
+true,
+true
+],
+[
+"!=1",
+true,
+true
+],
+[
+"!=1.2",
+true,
+true
+],
+[
+"!=1.2.3",
+true,
+true
+],
+[
+"^1",
+true,
+true
+],
+[
+"^1.0",
+true,
+true
+],
+[
+"^1.0.0",
+true,
+true
+],
+[
+"^1.0.0-alpha.1",
+true,
+true
+],
+[
+"^0",
+true,
+true
+],
+[
+"^0.1",
+true,
+true
+],
+[
+"^0.0.2",
+true,
+true
+],
+[
+"^0.1.2",
+true,
+true
+],
+[
+"^0-alpha.1",
+true,
+true
+],
+[
+"^0.1-alpha.1",
+true,
+true
+],
+[
+"^0.0.2-alpha.1",
+true,
+true
+],
+[
+"^0.1.2-alpha.1",
+true,
+true
+],
+[
+"~1",
+true,
+true
+],
+[
+"~1.0",
+true,
+true
+],
+[
+"~1.0.0",
+true,
+true
+],
+[
+"3.8",
+true,
+true
+],
+[
+"    3.8    ",
+true,
+true
+],
+[
+"=3.8",
+true,
+true
+],
+[
+"    =    3.8    ",
+true,
+true
+],
+[
+"==3.8",
+true,
+true
+],
+[
+"    ==    3.8    ",
+true,
+true
+],
+[
+">3.8",
+true,
+true
+],
+[
+"    >    3.8    ",
+true,
+true
+],
+[
+">=3.8",
+true,
+true
+],
+[
+"    >=    3.8    ",
+true,
+true
+],
+[
+"<3.8",
+true,
+true
+],
+[
+"    <    3.8    ",
+true,
+true
+],
+[
+"<=3.8",
+true,
+true
+],
+[
+"    <=    3.8    ",
+true,
+true
+],
+[
+"^3.8",
+true,
+true
+],
+[
+"    ^    3.8    ",
+true,
+true
+],
+[
+"~3.8",
+true,
+true
+],
+[
+"    ~    3.8    ",
+true,
+true
+],
+[
+"~=3.8",
+true,
+true
+],
+[
+"    ~=    3.8    ",
+true,
+true
+],
+[
+"3.8.*",
+true,
+true
+],
+[
+"    3.8.*    ",
+true,
+true
+],
+[
+"==3.8.*",
+true,
+true
+],
+[
+"    ==    3.8.*    ",
+true,
+true
+],
+[
+"!=3.8.*",
+true,
+true
+],
+[
+"    !=    3.8.*    ",
+true,
+true
+],
+[
+">3.8,<=6.5",
+true,
+true
+],
+[
+"    >    3.8    ,    <=    6.5    ",
+true,
+true
+],
+[
+">=2.7,!=3.0.*,!=3.1.*",
+true,
+true
+],
+[
+"    >=    2.7    ,    !=    3.0.*    ,    !=    3.1.*    ",
+true,
+true
+],
+[
+"~2.7||~3.8",
+true,
+true
+],
+[
+"    ~    2.7    ||    ~    3.8    ",
+true,
+true
+],
+[
+"~2.7||~3.8|>=3.10,<3.12",
+true,
+true
+],
+[
+"    ~    2.7    ||    ~    3.8    |    >=    3.10    ,    <    3.12    ",
+true,
+true
+],
+[
+"4.9.253-tegra",
+true,
+false
+],
+[
+"2022Server",
+true,
+false
+],
+[
+"6.12.74+deb13+1-amd64",
+true,
+false
+],
+[
+"4.9.253-tegra",
+false,
+true
+],
+[
+"2022Server",
+false,
+true
+],
+[
+"6.12.74+deb13+1-amd64",
+false,
+true
+]
+],
+"generic": [
+[
+"*",
+false,
+true
+],
+[
+"win32",
+false,
+true
+],
+[
+"=win32",
+false,
+true
+],
+[
+"==win32",
+false,
+true
+],
+[
+"===win32",
+false,
+true
+],
+[
+"!=win32",
+false,
+true
+],
+[
+"!= win32",
+false,
+true
+],
+[
+"a b",
+false,
+true
+],
+[
+"== a  b",
+false,
+true
+],
+[
+"!= a b",
+false,
+true
+],
+[
+"'tegra' not in",
+false,
+true
+],
+[
+"'tegra' in",
+false,
+true
+],
+[
+"!=a b, !=c d",
+false,
+true
+],
+[
+"!=win32,!=linux",
+false,
+true
+],
+[
+"!=win32,!=linux,!=linux2",
+false,
+true
+],
+[
+"'tegra' not in,'rpi-v8' not in",
+false,
+true
+],
+[
+"a b || c d",
+false,
+true
+],
+[
+"win32 || linux",
+false,
+true
+],
+[
+"win32 || !=linux2",
+false,
+true
+],
+[
+"'tegra' in || 'rpi-v8' in",
+false,
+true
+],
+[
+"*",
+true,
+true
+],
+[
+"extra1",
+true,
+true
+],
+[
+"=extra1",
+true,
+true
+],
+[
+"==extra1",
+true,
+true
+],
+[
+"!=extra1",
+true,
+true
+],
+[
+"!= extra1",
+true,
+true
+],
+[
+"!=extra1,!=extra2",
+true,
+true
+],
+[
+"==extra1,==extra2",
+true,
+true
+],
+[
+"==extra1,!=extra2,==extra3",
+true,
+true
+],
+[
+"extra1 || extra2",
+true,
+true
+],
+[
+"extra1 || !=extra2",
+true,
+true
+]
+]
+}
