@@ -7,10 +7,12 @@ go_library(
         "limits.go",
         "lists.go",
         "named.go",
+        "nearest.go",
         "read.go",
         "row.go",
         "scan.go",
         "seams.go",
+        "shared.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/pkg/projectscan",
@@ -26,7 +28,16 @@ go_library(
 
 go_test(
     name = "projectscan_test",
-    srcs = ["projectscan_test.go"],
+    srcs = [
+        "dropped_test.go",
+        "expand_test.go",
+        "homefolders_test.go",
+        "homeonly_test.go",
+        "projectrows_test.go",
+        "projectscan_test.go",
+        "shared_test.go",
+        "stopboundary_test.go",
+    ],
     embed = [":projectscan"],
     deps = [
         "//pkg/devclients",

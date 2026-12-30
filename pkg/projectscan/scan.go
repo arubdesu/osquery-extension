@@ -3,14 +3,21 @@
 //
 // A scan reads the projects each client recorded for an account (see pkg/devclients for why those
 // lists replace a directory walk), then the named files in each project through pkg/fsscan: files
-// at the project root, or at fixed paths below it. It never walks a directory tree.
+// at the project root, or at fixed paths below it, and, for a table with Nearest, one file in
+// the nearest directory that has it, from the project root up to the home. It never walks a directory tree.
 //
 // The scan owns everything that does not depend on what the files hold: the account roster from
 // osquery's users table, the account and project_path filters, the home probe and the storage
 // classification of homes and projects, the per-query time budget and cancellation, the project,
 // row and byte caps, and the diagnostic rows that report each place the scan was short. A table
 // supplies a Scanner: the files to read at a project root, how to parse one, and how to turn one
-// project's parsed files into rows.
+// project's parsed files into rows. Optional hooks read more with the same owner, storage and
+// budget checks: Expand reads the files a project's parsed files name before Build, ProjectRows
+// lists rows read below a project root at paths that depend on what is there after Build, and
+// HomeRows reads fixed paths in each home after the projects. SharedRows lists a directory outside
+// every home once per query, after the homes. A Scanner whose rows are all
+// HomeRows', such as one for runtimes or binaries at fixed paths in each home, reads no project
+// list.
 //
 // Every diagnostic is a Warning whose code is a closed set. The scan's codes and sentences live
 // here; a table adds its own for what its parser finds and renders both from one catalogue.
@@ -68,10 +75,11 @@ type Scanner[E Entry, P, F any] struct {
 	Seams func() Seams
 	// Parse parses one source file that was read in full.
 	Parse func(file string, data []byte) Parsed[F]
-	// Build turns the parsed files of one project, in the order of Files, into its listed rows. A
-	// file that is absent or unusable is the zero F. Build leaves Home, ProjectPath and
-	// ScanComplete to the scan, which sets them: a project's rows are complete unless a finding
-	// about any of its files, or a stop before all were read, says otherwise.
+	// Build turns the parsed files of one project, in the order of Files and then the one Nearest
+	// finds, into its listed rows. A file that is absent or unusable is the zero F. Build leaves
+	// Home, ProjectPath and ScanComplete to the scan, which sets them: a project's rows are
+	// complete unless a finding about any of its files, or a stop before all were read, says
+	// otherwise.
 	// With CompletePerSource, Build sets each row's SourceFile to the file it comes from. Build
 	// can also return a diagnostic row about one of the files, with SourceFile and Warning set, and
 	// marks a row Incomplete when its listing depends on a file other than its own.
@@ -92,8 +100,8 @@ type Scanner[E Entry, P, F any] struct {
 	// file sets it, because there is nothing else the refusal could be reported beside.
 	ReportRefusedLink bool
 	// CompletePerSource makes a listed row's ScanComplete describe its own source file: a finding
-	// about one file marks only the rows Build gave that file as SourceFile, so a malformed file
-	// leaves the rows of the project's other files complete. A stop that is not about one file, such
+	// about one file marks only the rows Build or ProjectRows gave that file as SourceFile, so a
+	// malformed file leaves the rows of the project's other files complete. A stop that is not about one file, such
 	// as a cap, the time budget or a cancellation, still marks every row of the project incomplete.
 	// A table whose rows each come from one file sets it. Left false, a finding about any file
 	// marks every row of the project incomplete, for a table whose rows combine several files.
@@ -107,8 +115,90 @@ type Scanner[E Entry, P, F any] struct {
 	// no recorded project, such as a package manager's cache, after the project rows. Each row
 	// sets its ProjectPath to the directory it was read in, inside the home, and its own
 	// ScanComplete. The rows count against the output caps as project rows do, per ProjectPath,
-	// and are not listed once a cap, the time budget or a cancellation stopped the projects.
+	// and are not listed once a cap, the time budget or a cancellation stopped the projects. A
+	// Scanner that reads nothing in a project, with no Files, Nearest, Observe, Expand or ProjectRows,
+	// reads no project list, and HomeRows is its whole listing, called once per home
+	// after the home probe. A project_path constraint still applies to its rows' ProjectPath.
 	HomeRows func(scope HomeScope) []Row[E, P]
+	// HomeFolders are the directories HomeRows sets as ProjectPath, relative to the home and
+	// clean, when they are fixed. Each is HomeRows' alone: one a client records, or a project_path
+	// constraint names, is not read as a project too. A directory inside one can still be a
+	// project. A project_path constraint can name one longer than devclients.MaxProjectPathLen,
+	// since HomeRows' rows have no such limit.
+	HomeFolders []string
+	// Nearest, when set, is the name of a file looked for in the nearest directory at or above each
+	// project root, up to and including the home, as Bazelisk finds .bazeliskrc from the directory
+	// it runs in. A tool's own search can go on to the filesystem root, and a file above the home
+	// is not read. A project root the home does not contain is searched at itself only. Each
+	// directory is probed, and the file in it read, once per home scan, through the checks a
+	// project's own files pass, so projects that share a parent cost one search of it. The name
+	// matches as the filesystem matches it, in any case on a case-insensitive volume. A directory,
+	// device or FIFO with the name is passed over, and so is a link followed to nothing. Build's
+	// values then go on, after one for each of Files, with the file's; see projectRows. A stop for
+	// the time budget or a cancellation before or during its reads, the last included, marks the
+	// project's rows incomplete and ends the account's scan.
+	Nearest string
+	// Expand, when set, reads files a project's parsed files name, such as the member manifests a
+	// workspace manifest lists, after Files, Nearest and Observe and before Build. It gets a
+	// scope to read in and the values Build would get, and returns the values Build gets instead.
+	// It calls scope.Continue before each listing and read, and once that returns false it stops:
+	// the scan notes the stop, marks the project's rows incomplete and ends the account's scan.
+	// The scan checks the budget once more after it returns and before Build, so a stop during its
+	// last read does the same, and one during Build does not. The scan also checks the budget before calling it, and a stop before it, such as one
+	// while the last of Files is read, leaves it uncalled: Build gets the unexpanded
+	// values, the ones Expand would have got, so it must not rely on any that only Expand adds,
+	// and the project's rows are incomplete too.
+	Expand func(scope ProjectScope, values []F) []F
+	// ProjectRows, when set, lists rows read below each recorded project's root at paths that
+	// depend on what is there, such as the version directories of an install tree or the
+	// environments a tool keeps in the project, after Build's. It gets the values Build got, after
+	// Expand. The scan checks the budget before calling it, and it calls scope.Continue before
+	// each listing and read. Each row sets its SourceFile and its own ScanComplete, and the scan
+	// sets Home and ProjectPath to the project's. A diagnostic row it returns with Incomplete set is
+	// for a finding that only a read below the root establishes. With CompletePerSource, that row,
+	// when it has a SourceFile, and a finding about a file Files names each mark every listed row of
+	// the project with that SourceFile incomplete, Build's and its own. Left false, each marks every
+	// listed row of the project incomplete. A stop for the time
+	// budget or a cancellation while it reads, or one before it that skips it, marks every row of
+	// the project incomplete and ends the account's scan, as a stop between Files does. The scan
+	// checks the budget once more after it returns, so a stop during its last read does the same.
+	ProjectRows func(scope ProjectScope, values []F) []Row[E, P]
+	// SharedRows, when set, lists a directory outside every home once per query, after the homes,
+	// such as a package manager's prefix whose entries belong to the accounts that own them. It
+	// gets the query's context, the requested accounts whose homes the roster listed, and the
+	// deadline, and labels each row with the name, uid and user_id of the account it attributes the
+	// row to, or with none of them. It reports its own stops, under the
+	// accounts they leave rows unlisted for, as only it knows which those are:
+	// WarnBudgetExhaustedPreShared or WarnCancelledPreShared before it lists the directory, and
+	// WarnBudgetExhaustedInHome or WarnCancelledInHome part way through it. It returns no row or
+	// output cap code, which are the scan's to report, and gives a listing it cuts itself a code of
+	// the table's. The scan applies the
+	// output caps to the listed rows one account at a time, in the order each account first
+	// appears, with what the homes left of them, and reports a cap under each account it cut that
+	// neither the homes nor SharedRows had already told of a stop. It is not called when there are
+	// no accounts, or under a project_path constraint, since a directory outside every home has an
+	// empty project_path and no row of it could match. Once the query is cancelled, or the deadline
+	// or a cap is spent, it is not called either, and each account the homes had not already told
+	// of a stop gets WarnCancelledPreShared, WarnBudgetExhaustedPreShared, WarnRowLimitPreShared or
+	// WarnOutputSizePreShared, since which accounts the directory has entries for is not known
+	// without listing it.
+	SharedRows func(ctx context.Context, accounts []fsscan.UserHome, deadline time.Time) []Row[E, P]
+}
+
+// ProjectScope is what Expand and ProjectRows read in one recorded project with.
+type ProjectScope struct {
+	// Home is the account's home and Owner the account the reads must find as each file's owner,
+	// as for a project's files. A file at a path a tool fixes in the home, such as a package cache
+	// the project's files name a package in, is read relative to Home with the same checks.
+	Home, Owner string
+	// Storage is where the home is stored.
+	Storage fsscan.ErrClass
+	// Project is the recorded project, contained in the home. Every read of a project file is
+	// relative to Home and starts with Project.Rel.
+	Project devclients.Project
+	// Continue reports whether the time budget and the query allow another read, as HomeScope's
+	// does.
+	Continue func() bool
 }
 
 // HomeScope is what HomeRows reads in one home with.
@@ -206,15 +296,15 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	}
 
 	// A named path no published project_path can equal is not read for: one not written as
-	// project_path publishes it, one redaction would change, or one longer than the collector
-	// admits. namedPathRows reports the first kind. A set left empty reads nothing, which is
+	// project_path publishes it, one redaction would change, or one longer than reportableLength
+	// allows. namedPathRows reports the first kind. A set left empty reads nothing, which is
 	// different from no constraint.
 	scanFilter := pathFilter
 	if pathFilter != nil {
 		scanFilter = make(map[string]struct{}, len(pathFilter))
 		for path := range pathFilter {
 			publishedForm, redacted := namedPathForm(path)
-			if publishedForm && !redacted && len(path) <= devclients.MaxProjectPathLen {
+			if publishedForm && !redacted && scan.reportableLength(path) {
 				scanFilter[path] = struct{}{}
 			}
 		}
@@ -224,10 +314,12 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	// devclients.ScanKey.
 	scanned := make(map[string][]Row[E, P], len(enumerated.Homes))
 	remaining := limits
+	var accounts []fsscan.UserHome
 	for _, home := range enumerated.Homes {
 		if !requested(userFilter, home.Name) {
 			continue
 		}
+		accounts = append(accounts, home)
 		answered[home.Name] = struct{}{}
 		rows := scan.RowsForHome(ctx, home, deadline, remaining, limits, scanFilter, scanned)
 		remaining.Rows -= scan.listedRows(rows)
@@ -243,6 +335,11 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 			remaining.Bytes = 0
 		}
 		out = append(out, rows...)
+	}
+	// A shared row's project_path, outside every home, is reported empty, so no row SharedRows
+	// lists can match a project_path constraint.
+	if scan.SharedRows != nil && pathFilter == nil {
+		out = append(out, scan.sharedRows(ctx, accounts, deadline, remaining, limits, out)...)
 	}
 
 	// A requested name the roster never mentioned. An empty result would read as "this user
@@ -359,7 +456,7 @@ func (scan Scanner[E, P, F]) rosterRows(userFilter map[string]struct{}, w Warnin
 // when the query names project paths, once for each path a row could match, with that path as
 // project_path, so the constraint does not filter the warning out and leave an empty result
 // that reads as "no rows here". It does not say whether a path is inside any home, which the
-// scan never learned. A path redaction would change, or one longer than the collector admits,
+// scan never learned. A path redaction would change, or one longer than reportableLength allows,
 // gets none, as in namedPathRows.
 func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string]struct{},
 	w Warning) []Row[E, P] {
@@ -375,7 +472,7 @@ func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string
 	out := make([]Row[E, P], 0, len(paths)*len(rows))
 	for _, path := range paths {
 		_, redacted := namedPathForm(path)
-		if redacted || len(path) > devclients.MaxProjectPathLen {
+		if redacted || !scan.reportableLength(path) {
 			continue
 		}
 		for _, r := range rows {

@@ -133,7 +133,8 @@ func (w *workspaceFiles) add(workspace string, origin Origin, scan *ProjectListS
 	case class == fsscan.ClassNone:
 	case class == fsscan.ClassAbsent, fsscan.IsNotDirectory(err):
 		return true
-	case class == fsscan.ClassCloudPlaceholder, class == fsscan.ClassUserspaceFilesystem:
+	case class == fsscan.ClassCloudPlaceholder, class == fsscan.ClassUserspaceFilesystem,
+		class == fsscan.ClassNetworkFilesystem:
 		scan.storedElsewhere(class)
 		return true
 	default:

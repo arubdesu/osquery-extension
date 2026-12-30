@@ -49,11 +49,10 @@ func TestUserspaceFilesystemClassifies(t *testing.T) {
 	}
 }
 
-// Off Linux the check is a no-op, so nothing can regress on the platforms that answer the
-// narrower per-file question instead.
-func TestUserspaceCheckIsInertOffLinux(t *testing.T) {
+// A temporary file is on the disk, on every platform. On Linux it can be on FUSE, as in a container.
+func TestATemporaryFileIsNotOnAUserspaceFilesystem(t *testing.T) {
 	if runtime.GOOS == "linux" {
-		t.Skip("linux has the real implementation")
+		t.Skip("the temporary folder can be on FUSE")
 	}
 	file, err := os.CreateTemp(t.TempDir(), "probe")
 	if err != nil {
@@ -61,6 +60,6 @@ func TestUserspaceCheckIsInertOffLinux(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	if reason := fileOnUserspaceFilesystem(file); reason != nil {
-		t.Errorf("expected no refusal off linux, got %v", reason)
+		t.Errorf("a temporary file is refused: %v", reason)
 	}
 }

@@ -12,6 +12,10 @@ go_library(
         "cloudfile_other.go",
         "doc.go",
         "followlink.go",
+        "mounttable.go",
+        "mounttable_darwin.go",
+        "mounttable_linux.go",
+        "mounttable_other.go",
         "networkfs_darwin.go",
         "networkfs_linux.go",
         "networkfs_other.go",
@@ -22,6 +26,7 @@ go_library(
         "project.go",
         "timeout.go",
         "users.go",
+        "userspacefs_darwin.go",
         "userspacefs_linux.go",
         "userspacefs_other.go",
     ],
@@ -29,6 +34,8 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pkg/utils",
+        "@org_golang_x_text//cases",
+        "@org_golang_x_text//unicode/norm",
     ] + select({
         "@io_bazel_rules_go//go/platform:aix": [
             "@org_golang_x_sys//unix",
@@ -78,6 +85,8 @@ go_test(
         "components_test.go",
         "descriptorguard_unix_test.go",
         "errclass_test.go",
+        "mounttable_darwin_test.go",
+        "mounttable_test.go",
         "openbeneath_test.go",
         "platform_windows_test.go",
         "project_symlink_unix_test.go",

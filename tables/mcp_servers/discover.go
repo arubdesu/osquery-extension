@@ -598,7 +598,7 @@ func omissionWarning(code fsscan.OmissionReason) warning {
 		return warning{Code: warnAccountNoHome}
 	case fsscan.OmittedHomeMissing:
 		return warning{Code: warnAccountHomeMissing}
-	case fsscan.OmittedHomeUnstattable:
+	case fsscan.OmittedHomeUnstattable, fsscan.OmittedHomeNotMounted:
 		return warning{Code: warnAccountHomeUnstattable}
 	case fsscan.OmittedHomeRedirected:
 		return warning{Code: warnAccountHomeRedirected}

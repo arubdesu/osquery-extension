@@ -121,6 +121,9 @@ const (
 	// OmittedHomeUnstattable is a declared home that could not be stat'd for some other
 	// reason, typically a permission failure on a parent.
 	OmittedHomeUnstattable OmissionReason = "home_unstattable"
+	// OmittedHomeNotMounted is a declared home on an automount with nothing mounted on it. It is
+	// not looked at, because that would make the system mount it.
+	OmittedHomeNotMounted OmissionReason = "home_not_mounted"
 	// OmittedHomeRedirected is a declared home that is a symlink or a reparse point.
 	OmittedHomeRedirected OmissionReason = "home_redirected"
 	// OmittedHomeNotDirectory is a declared home that exists and is not a directory.
@@ -368,6 +371,13 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 		// redundant segment the users table happened to carry. With ".." refused above, this
 		// never moves the path to a different directory.
 		home = filepath.Clean(home)
+		if homeNotMounted(home) {
+			result.Skipped = append(result.Skipped, Omission{
+				Name: name, ID: accountID(row), UID: row["uid"], Path: home, Code: OmittedHomeNotMounted,
+				Reason: "the home directory this account declares is on an automount that is not " +
+					"mounted, so it was not looked at"})
+			continue
+		}
 		info, err := stat(home)
 		if err != nil {
 			// Reported either way, including ENOENT. An absent home is indistinguishable

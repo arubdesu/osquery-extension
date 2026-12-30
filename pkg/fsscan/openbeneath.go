@@ -125,6 +125,9 @@ const (
 	ClassUserspaceFilesystem ErrClass = "userspace_filesystem"
 	// ClassNetworkFilesystem is a project directory on a network filesystem.
 	ClassNetworkFilesystem ErrClass = "network_filesystem"
+	// ClassNotMounted is a directory on an automount with nothing mounted on it, which opening it
+	// would mount.
+	ClassNotMounted ErrClass = "not_mounted"
 	// ClassUnsupportedOrigin is a recorded location naming a filesystem that is not this
 	// one: a remote-development URL, a UNC share.
 	ClassUnsupportedOrigin ErrClass = "unsupported_origin"
@@ -165,6 +168,8 @@ func ClassifyError(err error) ErrClass {
 		return ClassUserspaceFilesystem
 	case errors.Is(err, ErrNetworkFilesystem):
 		return ClassNetworkFilesystem
+	case errors.Is(err, errNotMounted):
+		return ClassNotMounted
 	case errors.Is(err, ErrUnsupportedOrigin):
 		return ClassUnsupportedOrigin
 	case errors.Is(err, ErrNotContained):

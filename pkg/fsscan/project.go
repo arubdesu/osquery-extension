@@ -75,12 +75,24 @@ var (
 // A recorded project can be the home itself, which ContainProjectPath reports as ".". That has
 // no component for OpenBeneath to open, so the home is opened directly, with the same refusal
 // of a symlinked or redirected base, and still reaches the network-filesystem check.
+//
+// The kernel's mount table is asked first, and a directory it places on a network or userspace
+// mount inside the home, or on an automount that is not mounted, is refused without being opened;
+// see refusedByMount.
 func ProbeProjectDir(home, projRel string) error {
 	var dir *os.File
 	var err error
 	if components, splitErr := splitSafeComponents(projRel); splitErr == nil && len(components) == 0 {
+		if homeNotMounted(home) {
+			return errNotMounted
+		}
 		dir, err = openBaseDir(home)
 	} else {
+		if splitErr == nil {
+			if refused := refusedByMount(home, projRel); refused != nil {
+				return refused
+			}
+		}
 		dir, err = OpenBeneath(home, projRel)
 	}
 	if err != nil {
@@ -553,13 +565,16 @@ func ReadProjectFile(home, projRel, relFile string, opts ReadOpts) ([]byte, erro
 	// Cloud Files placeholder is a reparse point, which lstatNoReparse refuses from what
 	// os.Root.Lstat reports against the parent directory's handle, before the open. What
 	// remains is a file that carries RECALL_ON_OPEN without being a reparse point.
+	if refused := refusedFileMount(home, projRel, rel); refused != nil {
+		return nil, refused
+	}
 	file, err := OpenBeneath(home, rel)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	// Before readGuarded's per-file attribute check, because on the one platform where this
-	// fires the attribute check cannot answer at all, and because it is the cheaper call. Only
+	// Before readGuarded's per-file attribute check, because where this fires, on FUSE and FSKit,
+	// the attribute check cannot answer, and because it is the cheaper call. Only
 	// here: a file at a fixed path in a home on a userspace filesystem is where that account's
 	// configuration lives, so ReadBoundedUnder reads it.
 	if reason := fileOnUserspaceFilesystem(file); reason != nil {

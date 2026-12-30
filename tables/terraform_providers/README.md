@@ -39,7 +39,7 @@ In each recorded project the table reads `.terraform.lock.hcl` at the project ro
 - A project that the user never opened in one of the clients above. A Terraform project worked on only from a terminal is not listed, unless a query names it with `project_path`; see [Narrowing by project](#narrowing-by-project).
 - A lock file that is not at the project root.
 - A recorded project outside the account's home, on another host, or recorded as an unusable path. Each is counted in a `warning` row and not read.
-- A recorded project stored somewhere other than this machine's disk: in a cloud storage provider's folder, on a network filesystem or, on Linux, a userspace filesystem such as sshfs or rclone, or with a lock file whose content is stored by a cloud provider. Such a project is counted in a `warning` row and not read, because reading it would download its content or fetch it over the network, and its content is inventoried where it is stored. A project stored the same way as the home is read.
+- A recorded project stored somewhere other than this machine's disk: in a cloud storage provider's folder, on a network filesystem or on a userspace filesystem, such as sshfs or rclone on Linux or an FSKit volume that is not a disk on macOS, or with a lock file whose content is stored by a cloud provider. Such a project is counted in a `warning` row and not read, because reading it would download its content or fetch it over the network, and its content is inventoried where it is stored. A project stored the same way as the home is read.
 
 ## Columns
 
@@ -73,7 +73,7 @@ The columns run in the order `go_modules` uses: the provider a hunt filters on, 
 
 `scan_complete = 0` on a provider row means that project's own listing is short, for one of these reasons. A finding about the lock file is reported in a warning row that names the project and the file; a cap, the time budget or a cancelled query is reported in a warning row for the user:
 
-- the lock file could not be read, is over the size cap, is a symbolic link this scan did not follow, or was refused by a safety check (a hard link, another account's ownership, or on Linux a FUSE filesystem);
+- the lock file could not be read, is over the size cap, is a symbolic link this scan did not follow, or was refused by a safety check (a hard link, another account's ownership, or a FUSE filesystem on Linux or an FSKit volume that is not a disk on macOS);
 - a provider block or a value was dropped, or a provider was past the per-file cap (see "How a value is checked");
 - the query's row cap, byte cap or time budget, or its cancellation, stopped partway through that project.
 
@@ -216,7 +216,7 @@ The caps bound the extension's work; they are not set to fit a log pipeline. `ha
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
+One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. One that blocks holds the query until it returns. On macOS and Linux, a project's directory on a network or userspace filesystem this table does not read is recognized from the kernel's mount table and is not opened, and neither is a lock file that is a mount of its own, so a server that is gone does not block it. These can still block: a home that is itself on such a filesystem, a folder in the home where a client keeps its project list, and a local filesystem mounted below a network one, which is reached through it. So can, on Linux, a mount of a type that is not recognized, such as 9p. An automount with nothing mounted on it is not opened, so a query does not make the system mount it: a home on one has an `account_not_inspected` row with `reason=home_not_mounted`, and a project on one is counted in `project_directory_unreadable` with `reason=not_mounted`. A folder where a client keeps its project list gets no such check.
 
 ## Accounts that share a home
 

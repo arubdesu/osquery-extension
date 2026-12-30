@@ -2,6 +2,7 @@ package projectscan
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -53,6 +54,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		return out
 	}
 
+	// A Scanner that reads nothing in a project reads no project list either: what HomeRows reads
+	// at fixed paths in the home is its whole listing.
+	if !scan.readsProjects() {
+		return append(out, scan.homeRows(ctx, account, homeStorage, deadline, remaining, Limits{},
+			limits, pathFilter)...)
+	}
+
 	collector := devclients.NewCollector(home, devclients.MaxProjects)
 	// Projects, and .code-workspace files, stored somewhere other than this machine's disk,
 	// counted by the class that said so: a cloud provider's folder or content, a network
@@ -60,8 +68,11 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	storedElsewhere := map[fsscan.ErrClass]int{}
 	if pathFilter != nil {
 		// A named path goes through the same containment and caps a recorded one does.
+		// A longer one is a HomeFolders path, which is HomeRows' alone.
 		for _, path := range named {
-			collector.Add(path, devclients.OriginQuery, false)
+			if len(path) <= devclients.MaxProjectPathLen {
+				collector.Add(path, devclients.OriginQuery, false)
+			}
 		}
 	} else if !scan.AddRecordedProjects(ctx, account, homeStorage, deadline, collector,
 		storedElsewhere, note) {
@@ -96,7 +107,13 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	// macOS denies without Full Disk Access is one count rather than a row for each source file
 	// that was never reached.
 	dirUnreadable := map[fsscan.ErrClass]int{}
+	// What each directory gave a Nearest search, so projects that share a parent search it once.
+	nearestDirs := map[string]nearestDir[F]{}
 	for _, project := range projects {
+		// HomeRows lists this directory, so its rows and findings are not a project's too.
+		if scan.isHomeFolder(project.Rel) {
+			continue
+		}
 		// The checks run in order of cost, each at the first point it can be answered. The
 		// cloud-folder rule is a string comparison on the recorded path.
 		if seams.UnderCloudStorage(project.Rel) {
@@ -182,6 +199,20 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 				files[index].findings = append(files[index].findings, Warning{Code: WarnSourceLinkRefused})
 			}
 		}
+		// A file found by searching upward from the root, such as a .bazeliskrc. One a stop left
+		// unread is noted for Build. The budget is checked once more after the search, so a stop
+		// during its last read, with no check after it, marks the project's rows incomplete and
+		// ends the account's scan.
+		nearest := sourceFile[F]{unread: true}
+		if !stopped && scan.Nearest != "" {
+			var finished bool
+			nearest, finished = scan.nearestFile(ctx, deadline, home, owner, homeStorage, project,
+				nearestDirs)
+			if !finished || !fsscan.BudgetRemains(ctx, deadline) {
+				note(Warning{Code: budgetCode(ctx)})
+				stopped, partial = true, true
+			}
+		}
 		// A related file at the root that is only counted, such as a go.work: counted whether or
 		// not the root has the files read, since without them the project would look as if it
 		// had nothing to list.
@@ -193,7 +224,65 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 				observed++
 			}
 		}
-		rows := scan.projectRows(home, project, files, read)
+		// One budget check for every hook that reads in the project: once it returns false, the
+		// project's reading has stopped.
+		var scope ProjectScope
+		if scan.Expand != nil || scan.ProjectRows != nil {
+			scope = ProjectScope{Home: home, Owner: owner, Storage: homeStorage, Project: project,
+				Continue: func() bool {
+					stopped = stopped || !fsscan.BudgetRemains(ctx, deadline)
+					return !stopped
+				}}
+		}
+		// Files the parsed files name, such as a workspace's member manifests, are read before
+		// Build. The budget is checked before Expand is called, so a stop during the read before
+		// it leaves Build the values as they are rather than what a stopped Expand returns. A stop
+		// while they are read marks the project's rows incomplete, and so does a stop before, such
+		// as at Observe, that leaves them unread.
+		var expand func(values []F) []F
+		if !stopped && scan.Expand != nil && !fsscan.BudgetRemains(ctx, deadline) {
+			note(Warning{Code: budgetCode(ctx)})
+			stopped = true
+		}
+		switch {
+		case scan.Expand != nil && stopped:
+			partial = true
+		case scan.Expand != nil:
+			// Checked once more after it returns and before Build, so a stop during its last read,
+			// with no Continue after it, is told from one during Build, which reads nothing.
+			expand = func(values []F) []F {
+				values = scan.Expand(scope, values)
+				scope.Continue()
+				return values
+			}
+		}
+		wasStopped := stopped
+		rows, values := scan.projectRows(home, project, files, read, nearest, expand)
+		if stopped && !wasStopped {
+			note(Warning{Code: budgetCode(ctx)})
+			partial = true
+		}
+		// A stop during the last Parse or Build, with no check after it, is found here, so a
+		// ProjectRows that reads nothing is not run with a stopped budget.
+		if !stopped && scan.ProjectRows != nil && !fsscan.BudgetRemains(ctx, deadline) {
+			note(Warning{Code: budgetCode(ctx)})
+			stopped = true
+		}
+		// Rows read below the root at paths that depend on what is there.
+		switch {
+		case scan.ProjectRows != nil && stopped:
+			// A stop that skipped ProjectRows, such as the one before Observe, left its reads
+			// undone, so the project's rows are incomplete.
+			partial = true
+		case scan.ProjectRows != nil:
+			rows = scan.belowRootRows(home, project, files, rows, scan.ProjectRows(scope, values))
+			// Checked once more, so a stop during its last read, with no Continue after it,
+			// marks the project's rows incomplete and ends the account's scan.
+			if !scope.Continue() {
+				note(Warning{Code: budgetCode(ctx)})
+				partial = true
+			}
+		}
 		if partial {
 			for index := range rows {
 				rows[index].ScanComplete = false
@@ -255,6 +344,22 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	return out
 }
 
+// readsProjects reports whether the Scanner reads or checks anything in a recorded project: a
+// file at its root, a nearest file, an Observe check, or an Expand or ProjectRows
+// hook. A Scanner with none of them, such as one whose rows are all HomeRows', reads no project
+// list.
+func (scan Scanner[E, P, F]) readsProjects() bool {
+	return len(scan.Files) > 0 || scan.Nearest != "" || scan.Observe != nil ||
+		scan.Expand != nil || scan.ProjectRows != nil
+}
+
+// isHomeFolder reports whether rel, a path relative to a home, is one of HomeFolders.
+func (scan Scanner[E, P, F]) isHomeFolder(rel string) bool {
+	return slices.ContainsFunc(scan.HomeFolders, func(folder string) bool {
+		return fsscan.SamePathKey(folder) == fsscan.SamePathKey(rel)
+	})
+}
+
 // homeRows lists the rows HomeRows reads in one home, labeled with it, keeping those a
 // project_path constraint names, if any, and what fits in the output caps after the project rows,
 // which used is. A cap it reaches is noted, and the rows kept of a directory the cap cut are
@@ -292,33 +397,7 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 	}
 	room := Limits{Rows: remaining.Rows - used.Rows, Bytes: remaining.Bytes - used.Bytes}
 	kept, byRows, byBytes := scan.keepListedRows(rows, room, account)
-	// keepListedRows marks every row it keeps incomplete. A directory whose listed rows all fit
-	// keeps its own completeness: listed[i] is the i-th listed row, and the kept listed rows are
-	// the first of them.
-	var listed []Row[E, P]
-	total := make(map[string]int)
-	for _, r := range rows {
-		if r.Entry.Listed() {
-			listed = append(listed, r)
-			total[r.ProjectPath]++
-		}
-	}
-	keptPerPath := make(map[string]int)
-	for _, r := range kept {
-		if r.Entry.Listed() {
-			keptPerPath[r.ProjectPath]++
-		}
-	}
-	index := 0
-	for position := range kept {
-		if !kept[position].Entry.Listed() {
-			continue
-		}
-		if path := kept[position].ProjectPath; keptPerPath[path] == total[path] {
-			kept[position].ScanComplete = listed[index].ScanComplete
-		}
-		index++
-	}
+	restoreWholeDirectories(rows, kept)
 	if byRows {
 		kept = append(kept, Row[E, P]{Home: home,
 			Warning: Warning{Code: WarnRowLimitInHome, Limit: int64(limits.Rows)}})
@@ -337,10 +416,16 @@ func (scan Scanner[E, P, F]) homeRows(ctx context.Context, account fsscan.UserHo
 // file, and a listed row with no SourceFile Files names takes the project's completeness. A file
 // that is absent is not a finding: a project with no go.sum has rows with empty go.sum columns,
 // and they are complete. A row Build marks Incomplete, and a diagnostic row Build returns, is
-// incomplete whatever the findings.
+// incomplete whatever the findings. It returns the values Build got too, for ProjectRows.
+//
+// With Nearest, Build's values go on with the nearest file's. One that has a finding, was not
+// followed or not read, or that a stop left unread, is noted. Its findings are not rows: the file
+// may be no file of this project's, and Build marks what depends on it. With expand, Build gets the
+// values it returns in their place.
 func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project,
-	files []sourceFile[F], read int) []Row[E, P] {
-	values := make([]F, len(files))
+	files []sourceFile[F], read int, nearest sourceFile[F],
+	expand func(values []F) []F) ([]Row[E, P], []F) {
+	values := make([]F, len(files), len(files)+1)
 	complete, findings := true, 0
 	// sourceComplete maps each file Files names to whether it had no finding.
 	sourceComplete := make(map[string]bool, len(files))
@@ -355,6 +440,17 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 			complete = false
 			findings += len(file.findings)
 		}
+	}
+	if scan.Nearest != "" {
+		value := nearest.value
+		if scan.Noted != nil && (nearest.unread || nearest.linkRefused || nearest.cloudStored ||
+			len(nearest.findings) > 0) {
+			value = scan.Noted(value)
+		}
+		values = append(values, value)
+	}
+	if expand != nil {
+		values = expand(values)
 	}
 	listed := scan.Build(project, values)
 	rows := make([]Row[E, P], 0, len(listed)+findings)
@@ -372,5 +468,47 @@ func (scan Scanner[E, P, F]) projectRows(home string, project devclients.Project
 				SourceFile: scan.Files[index], Warning: w})
 		}
 	}
-	return rows
+	return rows, values
+}
+
+// belowRootRows appends the rows ProjectRows returned to the rows Build gave the project, built.
+// Each is labeled with the project, and is complete only when it says so and is a listed row.
+// With CompletePerSource, a finding about one of files, the project's Files as read, and a
+// diagnostic row with Incomplete and a SourceFile, each mark every listed row of the project with
+// that SourceFile incomplete, Build's and ProjectRows'. Left false, either marks every listed row
+// of the project incomplete.
+func (scan Scanner[E, P, F]) belowRootRows(home string, project devclients.Project,
+	files []sourceFile[F], built, below []Row[E, P]) []Row[E, P] {
+	marked := make(map[string]bool)
+	whole := false
+	for index, file := range files {
+		if len(file.findings) > 0 {
+			marked[scan.Files[index]] = true
+			whole = whole || !scan.CompletePerSource
+		}
+	}
+	for _, r := range below {
+		r.Home, r.ProjectPath = home, project.Abs
+		r.ScanComplete = r.ScanComplete && !r.Incomplete && r.Entry.Listed()
+		if r.Incomplete && !r.Entry.Listed() {
+			if !scan.CompletePerSource {
+				whole = true
+			} else if r.SourceFile != "" {
+				marked[r.SourceFile] = true
+			}
+		}
+		built = append(built, r)
+	}
+	if whole {
+		for index := range built {
+			built[index].ScanComplete = false
+		}
+		return built
+	}
+	for index := range built {
+		if marked[built[index].SourceFile] {
+			built[index].ScanComplete = false
+		}
+	}
+	return built
 }
