@@ -1,6 +1,7 @@
 package projectscan
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -61,6 +62,7 @@ const (
 	WarnProjectOnNetworkFS        Code = "project_on_network_filesystem"
 	WarnProjectOnUserspaceFS      Code = "project_on_userspace_filesystem"
 	WarnSourceUserspaceFS         Code = "source_userspace_filesystem"
+	WarnProjectLinked             Code = "project_link_refused"
 	WarnProjectRefused            Code = "project_read_refused"
 	WarnProjectDirUnreadable      Code = "project_directory_unreadable"
 )
@@ -97,8 +99,8 @@ var sentenceTemplates = map[Code]string{
 		"could not be attributed or inspected and this account may be it",
 	WarnAccountNotInspected: "this account was not inspected; the reason gives the roster's " +
 		"explanation",
-	WarnHomeUnreadable: "this account's home directory could not be opened, so none of its " +
-		"projects are listed",
+	WarnHomeUnreadable: "this account's home directory could not be read or was refused, " +
+		"so none of its projects are listed",
 	WarnAccountsHomeUnusable: "accounts with no usable home directory were not inspected; " +
 		"query a specific user to see which",
 	WarnAccountNotInRoster: "no account of this name is in the roster osquery returned, " +
@@ -106,7 +108,7 @@ var sentenceTemplates = map[Code]string{
 		"been removed, or it may be one the roster does not enumerate",
 
 	WarnNamedPathNotPublished: "the project_path this query names is not written as " +
-		"project_path publishes it, an absolute path with no trailing separator and no . or .. " +
+		"project_path publishes it, an absolute path of at most 1,024 bytes with no trailing separator and no . or .. " +
 		"component, so no row can match it and nothing was read for it",
 	WarnNamedPathOutsideHomes: "the project_path this query names is not inside the home of " +
 		"any account this query scanned, so nothing was read for it",
@@ -133,8 +135,8 @@ var sentenceTemplates = map[Code]string{
 		"of its projects may not be listed",
 
 	WarnAppDataUndetermined: "the roaming application data location could not be " +
-		"determined for this account, so projects its editors record may not be listed; " +
-		"the conventional location was inspected instead",
+		"determined or was refused for this account, so the conventional location is used " +
+		"in its place, and projects its editors record may not be listed",
 	WarnAppDataRedirectedOut: "roaming application data for this account is redirected " +
 		"outside the profile, which is not inspected, so projects its editors record are " +
 		"not listed",
@@ -169,6 +171,8 @@ var sentenceTemplates = map[Code]string{
 	WarnSourceUserspaceFS: "a {file} in a recorded project is on a filesystem " +
 		"implemented in userspace, where a read may fetch its contents on demand, and was " +
 		"not read",
+	WarnProjectLinked: "recorded projects are symbolic links, or are reached through one, which " +
+		"this scan does not follow, so their {files} were not read",
 	WarnProjectDirUnreadable: "project directories this account recorded could not be opened, " +
 		"so their {files} were not read",
 	WarnProjectRefused: "a {file} in a recorded project was refused by a safety check " +
@@ -194,11 +198,14 @@ func Catalogue(vocabulary Vocabulary, own map[Code]string) map[Code]string {
 	for code, template := range sentenceTemplates {
 		sentences[code] = replacer.Replace(template)
 	}
-	for code, sentence := range own {
-		sentences[code] = sentence
-	}
+	maps.Copy(sentences, own)
 	return sentences
 }
+
+// ClassEmpty is the reason a directory a project_path constraint names has no row although a file in
+// it was read: none of them lists anything. fsscan.ClassAbsent is the reason when no such file is
+// there.
+const ClassEmpty fsscan.ErrClass = "empty"
 
 // Warning is one finding: a code, and the closed-set or integer details that qualify it.
 type Warning struct {
@@ -206,7 +213,7 @@ type Warning struct {
 	Count  int
 	Limit  int64
 	Line   int
-	Class  fsscan.ErrClass       // which refusal, from fsscan's closed set
+	Class  fsscan.ErrClass       // which refusal, from fsscan's closed set, or ClassEmpty
 	Reason fsscan.OmissionReason // why the roster skipped an account, from fsscan's closed set
 	Source devclients.Origin     // which client's project list, from devclients' closed set
 }

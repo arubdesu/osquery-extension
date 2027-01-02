@@ -22,6 +22,7 @@ go_test(
     name = "devclients_test",
     srcs = [
         "devclients_test.go",
+        "fuzz_test.go",
         "jsonc_test.go",
         "listing_unix_test.go",
         "paths_test.go",

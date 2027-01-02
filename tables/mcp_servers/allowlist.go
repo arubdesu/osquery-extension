@@ -156,7 +156,7 @@ func validatedEndpoint(sanitized string) string {
 	if !found {
 		// sanitizeRemoteURL also emits the scheme-less `//host` form for a network-path
 		// reference. There is no scheme to validate, so the host is checked alone.
-		if trimmed := strings.TrimPrefix(sanitized, "//"); trimmed != sanitized {
+		if trimmed, ok := strings.CutPrefix(sanitized, "//"); ok {
 			if endpointHostRe.MatchString(trimmed) || endpointIPv6Re.MatchString(trimmed) {
 				return sanitized
 			}
@@ -367,10 +367,10 @@ const maxServerName = 256
 //
 // This column was the last free-text one left without a grammar, and it was checked only
 // negatively: empty, the redaction marker alone, a control character, or too long. Everything
-// else passed, so a configuration whose server *key* was `API_KEY=opaqueValue` or
+// else passed, so a configuration whose server *key* was `DD_KEY=opaqueValue` or
 // `Authorization: Bearer opaqueValue` published that key verbatim with no warning and
-// `scan_complete = 1`. Redaction does not catch those, because every secret pattern it knows
-// needs a leading `-` or a recognised prefix. The same reasoning that narrowed
+// `scan_complete = 1`. Redaction does not catch those: a bare or vendor
+// `KEY` counts as a credential name only after a `-`, and the header has no `=`. The same reasoning that narrowed
 // command_basename applies here and was simply not carried across.
 //
 // The shape is deliberately the same as commandBasenameRe: an alphanumeric first character,

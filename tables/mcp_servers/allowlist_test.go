@@ -408,7 +408,7 @@ func TestServerNamePlaceholder(t *testing.T) {
 	// Identical across two runs over one fixture. Map iteration is random, so an
 	// unstable assignment would swap the two placeholders between runs -- which
 	// differential logging reports as rows removed and re-added on an unchanged host.
-	for attempt := 0; attempt < 5; attempt++ {
+	for range 5 {
 		if got := render(); len(got) != len(first) {
 			t.Fatalf("placeholder set changed between runs: %v vs %v", first, got)
 		} else {

@@ -1,10 +1,12 @@
 package mcp_servers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,9 +185,7 @@ func enabledPlugins(home, owner string) (enablement map[string]bool, known bool,
 	if devclients.NullDocument(data) || json.Unmarshal(data, &doc) != nil {
 		return out, false, []warning{{Code: warnPluginSettingsUnreadable}}
 	}
-	for name, enabled := range doc.EnabledPlugins {
-		out[name] = enabled
-	}
+	maps.Copy(out, doc.EnabledPlugins)
 	return out, true, nil
 }
 
@@ -325,7 +325,7 @@ func versionSelection(home, owner, versionRel, marketplace, plugin string,
 	selected map[string]map[string]struct{}, selectionKnown bool) pluginSelection {
 	markerRel := filepath.Join(versionRel, pluginOrphanMarkerName)
 	markerOpts := probeReadOpts(maxOrphanMarker, owner)
-	if _, err := fsscan.ReadBoundedUnder(home, markerRel, markerOpts); err == nil {
+	if _, err := readOrphanMarker(home, markerRel, markerOpts); err == nil {
 		return versionSuperseded
 	} else if fsscan.ClassifyError(err) != fsscan.ClassAbsent {
 		// The marker exists and could not be read, or the read was refused. Its presence is
@@ -358,6 +358,9 @@ func versionSelection(home, owner, versionRel, marketplace, plugin string,
 	// since the cost is a qualified row and the alternative is a false `enabled`.
 	return versionSuperseded
 }
+
+// readOrphanMarker reads a version's orphan marker. Tests substitute it to count the reads.
+var readOrphanMarker = fsscan.ReadBoundedUnder
 
 // maxOrphanMarker bounds the marker read. Claude writes a timestamp; anything larger is not
 // the file this is looking for, and the read exists only to learn whether it is there.
@@ -484,14 +487,29 @@ func claudePluginRefs(ctx context.Context, home, owner string, deadline time.Tim
 					budgetReached = true
 					break
 				}
+				if !fsscan.BudgetRemains(ctx, deadline) {
+					stopped = true
+					break
+				}
 				probes++
+				// Each evidence read is checked against the budget before it starts, as every
+				// other read is: the settings, the installation records, and then the orphan
+				// marker below. A stop keeps the findings of the reads already made.
 				if !evidenceRead {
 					var settingsWarnings, recordWarnings []warning
 					enablement, enablementKnown, settingsWarnings = enabledPlugins(home, owner)
-					selected, selectionKnown, recordWarnings = selectedVersions(home, owner)
 					warnings = append(warnings, settingsWarnings...)
+					if !fsscan.BudgetRemains(ctx, deadline) {
+						stopped = true
+						break
+					}
+					selected, selectionKnown, recordWarnings = selectedVersions(home, owner)
 					warnings = append(warnings, recordWarnings...)
 					evidenceRead = true
+					if !fsscan.BudgetRemains(ctx, deadline) {
+						stopped = true
+						break
+					}
 				}
 				versionRel := filepath.Join(pluginRelPath, version)
 				selection := versionSelection(home, owner, versionRel, marketplace, plugin,
@@ -522,7 +540,7 @@ func claudePluginRefs(ctx context.Context, home, owner string, deadline time.Tim
 	// Sorted so the probe order, and therefore the row order, does not depend on readdir
 	// order. ListDirNamesUnder already sorts each level; this makes the combination explicit
 	// rather than relying on the nesting to preserve it.
-	sort.Slice(refs, func(i, j int) bool { return refs[i].Rel < refs[j].Rel })
+	slices.SortFunc(refs, func(a, b pluginRef) int { return cmp.Compare(a.Rel, b.Rel) })
 	return refs, warnings, stopped
 }
 
@@ -557,6 +575,16 @@ type manifestSource struct {
 	// path the manifest named is documented to have to exist, so its absence is a broken
 	// reference and a real loss of coverage.
 	Declared bool
+
+	// Unread stands at the position of one or more declarations the manifest's checks refused
+	// before any read: over the per-version cap, a path too long to open, or a form this table
+	// does not follow. It also stands for every declaration of a manifest that exists and could
+	// not be read or parsed. None of them is read, so any may redefine a server an earlier source
+	// declared, and the merge marks those servers there. Inline is not set. Rel is set only on
+	// an over-cap repeat of a file taken under the cap, or of the root .mcp.json, so the merge can
+	// leave earlier servers unmarked when that file's read established it is absent or declares
+	// nothing.
+	Unread bool
 }
 
 // pluginManifestSources returns the MCP configuration a plugin's manifest declares, beyond
@@ -580,13 +608,18 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	data, err := fsscan.ReadBoundedUnder(home, manifestRel, probeReadOpts(MaxFileSize, owner))
 	if err != nil {
 		// The manifest is optional: a plugin laid out conventionally needs none, and most
-		// have one with no MCP key. A genuinely missing one is silent; anything else,
-		// a refused path included, is a manifest that exists and whose declarations are
-		// therefore unlisted.
-		if fsscan.ClassifyError(err) == fsscan.ClassAbsent {
+		// have one with no MCP key. A genuinely missing one is silent, and so is one under a
+		// .claude-plugin that is a file rather than a directory, which the client cannot load
+		// either. Anything else, a refused path included, is a manifest that exists and whose
+		// declarations are therefore unlisted.
+		//
+		// Its declarations are unknown, so it stands as one unread declaration after the root
+		// source: any of them may redefine a server the root .mcp.json declares, and the merge
+		// marks those servers.
+		if establishesAbsence(err) {
 			return nil, nil
 		}
-		return nil, []warning{{
+		return []manifestSource{{Unread: true}}, []warning{{
 			Code: warnPluginManifestUnreadable, Class: fsscan.ClassifyError(err)}}
 	}
 	var doc struct {
@@ -597,7 +630,7 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	}
 	data = devclients.StripBOM(data)
 	if devclients.NullDocument(data) || json.Unmarshal(data, &doc) != nil {
-		return nil, []warning{{Code: warnPluginManifestUnreadable}}
+		return []manifestSource{{Unread: true}}, []warning{{Code: warnPluginManifestUnreadable}}
 	}
 	if len(doc.MCPServers) == 0 {
 		return nil, nil
@@ -613,7 +646,21 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 	// do not use up the eight, and the truncation count is of the usable declarations.
 	var sources []manifestSource
 	var warnings []warning
-	usable, unsupported, invalid, tooLong := 0, 0, 0, 0
+	usable, taken, unsupported, invalid, tooLong := 0, 0, 0, 0, 0
+	// unread records a refused declaration's position. A run of them with no source between is
+	// one entry, since marking the same rows twice changes nothing, which also bounds the
+	// entries by the cap however many elements the manifest has.
+	unread := func() {
+		if len(sources) == 0 || !sources[len(sources)-1].Unread || sources[len(sources)-1].Rel != "" {
+			sources = append(sources, manifestSource{Unread: true})
+		}
+	}
+	// The files taken under the cap, and those an over-cap declaration has already repeated.
+	// Each repeat is one entry however often it recurs, so the repeats add at most the cap. The
+	// root .mcp.json counts as taken, since it is read before any declaration, so an over-cap
+	// ./.mcp.json keeps its path and the merge can use what the root read found.
+	takenRels := map[string]bool{filepath.Join(versionRel, claudePluginConfigName): true}
+	repeatedRels := map[string]bool{}
 	for _, element := range elements {
 		source, kind := manifestDeclaration(home, versionRel, element)
 		switch kind {
@@ -623,12 +670,42 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			invalid++
 		case declUnsupported:
 			unsupported++
+			unread()
 		case declTooLong:
 			tooLong++
+			unread()
 		case declUsable:
 			usable++
-			if len(sources) < maxManifestSourcesPerVersion {
+			key := source.Rel
+			switch {
+			case taken < maxManifestSourcesPerVersion:
+				taken++
 				sources = append(sources, source)
+				if source.Inline == nil {
+					takenRels[key] = true
+				}
+			case source.Inline == nil && takenRels[key]:
+				// One entry per repeated file, at its last position: a later repeat of the root
+				// .mcp.json restores the root rows an unread declaration before it marked, so
+				// the earlier entry moves rather than standing in for the later one. Removing it
+				// can leave two unread markers adjacent, which become one, as unread keeps them.
+				if repeatedRels[key] {
+					at := slices.IndexFunc(sources, func(entry manifestSource) bool {
+						return entry.Unread && entry.Declared && entry.Rel == key
+					})
+					sources = slices.Delete(sources, at, at+1)
+					generic := func(index int) bool {
+						return index >= 0 && index < len(sources) && sources[index].Unread &&
+							sources[index].Rel == ""
+					}
+					if generic(at-1) && generic(at) {
+						sources = slices.Delete(sources, at, at+1)
+					}
+				}
+				repeatedRels[key] = true
+				sources = append(sources, manifestSource{Rel: source.Rel, Declared: true, Unread: true})
+			default:
+				unread()
 			}
 		}
 	}
@@ -649,6 +726,12 @@ func pluginManifestSources(home, owner, versionRel string) ([]manifestSource, []
 			Limit: devclients.MaxProjectPathLen})
 	}
 	return sources, warnings
+}
+
+// establishesAbsence reports whether a failed read shows the file is absent or sits under a path
+// component that is not a directory. The client cannot load such a file either.
+func establishesAbsence(err error) bool {
+	return err != nil && (fsscan.ClassifyError(err) == fsscan.ClassAbsent || fsscan.IsNotDirectory(err))
 }
 
 // declKind is what one `mcpServers` element turned out to be.
@@ -768,7 +851,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		sources := append([]manifestSource{{Rel: ref.Rel}}, extra...)
 
 		var rows []Server
-		interrupted, exhausted := false, false
+		// declaredFinding records a source-scope finding without a server name about a source the
+		// manifest declares, such as a parse failure or skipped entries. Every source the manifest
+		// declares belongs to each server row of the version, so the finding marks them all.
+		interrupted, exhausted, declaredFinding := false, false, false
 		latest := map[string]int{}
 		// What each file read for this version returned, failures included, so a manifest that
 		// names the same file twice pays for it once and is charged against
@@ -777,17 +863,119 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 		// survives, so dropping it would change precedence rather than just save a read. Keyed
 		// by whether the source was declared as well as by path, because the root .mcp.json is
 		// followed one hop when it is a link and a declared source is not: a manifest that
-		// declares ./.mcp.json gets its own read under the declared rules, and is charged.
+		// declares ./.mcp.json gets its own read under the declared rules, and is charged. Keyed
+		// by the path as spelled, not folded for case: a directory can be case-sensitive on any
+		// platform, Windows included, where s.json and S.json are two files. On a case-insensitive
+		// volume the two spellings of one file are two reads, each charged.
 		type cachedRead struct {
 			data []byte
 			err  error
+			// empty is set once the read data was processed and produced no row at all: no
+			// server and no finding, such as {"mcpServers":{}}.
+			empty bool
 		}
 		type readKey struct {
 			rel      string
 			declared bool
 		}
 		cache := map[readKey]cachedRead{}
-		for _, source := range sources {
+		// The findings already reported about a file this version read, by file and rendered
+		// warning. The root .mcp.json declared again by the manifest is read twice, once per link
+		// policy, and the same finding about the same file is one row. Inline declarations are
+		// not keyed: each is its own declaration in the manifest.
+		reported := map[string]bool{}
+		// The read each server row's current definition came from, by row index; an inline
+		// declaration's is the zero key.
+		origin := map[int]readKey{}
+		// Each row whose current definition came from the root .mcp.json read, as that read
+		// produced it, by row index, so a declared ./.mcp.json rootListed vouches for restores it.
+		rootRows := map[int]Server{}
+		rootRel := filepath.Join(versionRel, claudePluginConfigName)
+		rootKey := readKey{rel: rootRel}
+		// shadowEarlier marks every server row taken so far as possibly replaced by the current
+		// source, which is later and so higher precedence. Used when that source failed to parse,
+		// and when it was not read and no read established that it is absent, because either way
+		// it may redefine a name this scan already listed.
+		//
+		// A row whose definition came from the root .mcp.json read is spared when every source
+		// that may override it is a declared ./.mcp.json that rootListed vouches for: the client
+		// loads that same file at that declaration, so the row's definition is loaded again
+		// unchanged, after every earlier source. It is restored as the root read produced it,
+		// as a confirmed replacement is, so a qualification an earlier source added is cleared.
+		shadowEarlier := func(spareRoot bool) {
+			for i := range rows {
+				if spareRoot && origin[i] == rootKey {
+					rows[i] = rootRows[i]
+					continue
+				}
+				if rows[i].rawName == "" {
+					continue
+				}
+				rows[i].ScanComplete = false
+				rows[i].Warning = rows[i].Warning.note(warnPluginShadowedDecl)
+			}
+		}
+		// cannotOverride reports whether evidence this version already holds shows that source
+		// declares no server: a file it read and found absent or under a path component that is
+		// not a directory, or read and found to hold no server and no finding. Nothing is read to decide it. An inline declaration, or an
+		// unread one with no file, may declare anything. A declared ./.mcp.json also takes the
+		// root read's evidence when it has no read of its own or its read refused the path: the
+		// root read follows a link the declared read refuses, and the client loads the same file
+		// either way, so a root found absent or declaring nothing is one the declaration cannot
+		// load a server from. Any other declared read decides alone, so a file that changed
+		// between the two reads is judged by the read under the declaration's own rules.
+		cannotOverride := func(source manifestSource) bool {
+			if source.Inline != nil || source.Rel == "" {
+				return false
+			}
+			key := source.Rel
+			memo, cached := cache[readKey{key, source.Declared}]
+			if cached && establishesAbsence(memo.err) {
+				return true
+			}
+			if cached && (!source.Declared || fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath) {
+				return memo.empty
+			}
+			if !source.Declared {
+				return false
+			}
+			root, rootCached := cache[readKey{key, false}]
+			return rootCached && (establishesAbsence(root.err) || root.empty)
+		}
+		mayOverride := func(source manifestSource) bool { return !cannotOverride(source) }
+		// rootListed reports whether source is a declared ./.mcp.json with no read of its own, or
+		// one that refused the path, whose root read succeeded: the client loads the file that
+		// read followed, so a name it defined is defined again with the same definition.
+		rootListed := func(source manifestSource) bool {
+			if !source.Declared || source.Inline != nil || source.Rel != rootRel {
+				return false
+			}
+			if memo, cached := cache[readKey{source.Rel, true}]; cached &&
+				fsscan.ClassifyError(memo.err) != fsscan.ClassRefusedPath {
+				return false
+			}
+			root, rootCached := cache[readKey{source.Rel, false}]
+			return rootCached && root.err == nil
+		}
+		// shadowFor marks the rows taken so far when any of the given unread or failed sources
+		// may override them. The client loads them in declaration order, so the last one that
+		// may override a root row decides it: a declaration rootListed vouches for restores root
+		// rows, unless a later source that may override them follows it.
+		shadowFor := func(pending []manifestSource) {
+			lastRoot := -1
+			for index, source := range pending {
+				if mayOverride(source) && rootListed(source) {
+					lastRoot = index
+				}
+			}
+			if lastRoot >= 0 {
+				shadowEarlier(true)
+			}
+			if slices.ContainsFunc(pending[lastRoot+1:], mayOverride) {
+				shadowEarlier(false)
+			}
+		}
+		for at, source := range sources {
 			if !fsscan.BudgetRemains(ctx, deadline) {
 				// Breaks to the single finalization below rather than returning here, so an
 				// interrupted version's rows still get file-wide placeholder ordinals: two
@@ -795,8 +983,20 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// two, because a mid-manifest interruption cannot be provoked from a test:
 				// the budget is read from the clock, so there is no seam to stop at a chosen
 				// declaration.
+				//
+				// This source and any after it are not read, so either may redefine a server an
+				// earlier source listed, unless what this version already read shows each of them
+				// declares none.
+				shadowFor(sources[at:])
 				interrupted = true
 				break
+			}
+			// A declaration refused before any read, which may redefine an earlier server.
+			// An over-cap repeat of a file this version found absent, or found to declare
+			// nothing, is not, since the client loads no server from it either.
+			if source.Unread {
+				shadowFor([]manifestSource{source})
+				continue
 			}
 			path := manifestPath
 			data := source.Inline
@@ -805,9 +1005,10 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// failure, skipped entries -- was reported the first time, and repeating the row
 			// for each declaration says nothing new.
 			repeated := false
+			var key readKey
 			if source.Inline == nil {
 				path = filepath.Join(home, source.Rel)
-				key := readKey{fsscan.SamePathKey(source.Rel), source.Declared}
+				key = readKey{source.Rel, source.Declared}
 				memo, cached := cache[key]
 				repeated = cached
 				read, readErr := memo.data, memo.err
@@ -824,6 +1025,9 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 								warning{Code: warnPluginManifestExhausted,
 									Limit: maxManifestSourcesPerPass}))
 						}
+						// Not read, so it may exist and redefine an earlier server, unless what this
+						// version already read shows it declares none.
+						shadowFor([]manifestSource{source})
 						continue
 					}
 					declaredReads++
@@ -840,7 +1044,7 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 						read, readErr = fsscan.ReadLinkTarget(home, homeStorage, dir, name,
 							probeReadOpts(MaxFileSize, owner), linkChecks(fsscan.ReadBoundedUnder), readErr)
 					}
-					cache[key] = cachedRead{read, readErr}
+					cache[key] = cachedRead{data: read, err: readErr}
 				}
 				if readErr != nil {
 					// A plugin with no MCP configuration is the common case -- most ship
@@ -853,6 +1057,13 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 					// A path the manifest named is the opposite case: it is documented to
 					// exist, so its absence or refusal is a broken reference, reported with
 					// its own code.
+					//
+					// Either way, a file that exists and was not read may redefine a server an earlier
+					// source declared, so those servers are marked as possibly replaced. An absent file,
+					// or one under a path component that is not a directory, is not, since the client
+					// cannot load it either, and neither is a declared ./.mcp.json whose refused read
+					// follows a root read that found it absent or declaring nothing.
+					shadowFor([]manifestSource{source})
 					switch {
 					case repeated:
 					case source.Declared:
@@ -873,6 +1084,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// own slashes.
 			produced := finishProcessing(home, data, nil, path, user, "claude_code", true,
 				MaxFileSize, extractEnvelopeSimple)
+			if source.Inline == nil {
+				memo := cache[key]
+				memo.empty = len(produced) == 0
+				cache[key] = memo
+			}
 			// Everything accumulated before this source is lower precedence than it, so if
 			// this source could not be read, any of those definitions may be one the client
 			// has replaced. The merger keys on names it decoded successfully, so a later
@@ -891,15 +1107,12 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 			// qualified row and carries nothing from it, while a name this source failed to
 			// redefine keeps the qualification.
 			if hasScope(produced, scopeSource) {
-				for i := range rows {
-					if rows[i].rawName == "" {
-						continue
-					}
-					rows[i].ScanComplete = false
-					if rows[i].Warning.empty() {
-						rows[i].Warning = warning{Code: warnPluginShadowedDecl}
-					}
-				}
+				shadowEarlier(false)
+			}
+			if source.Declared && slices.ContainsFunc(produced, func(row Server) bool {
+				return row.rawName == "" && !row.Warning.empty() && row.Warning.Code.scope() == scopeSource
+			}) {
+				declaredFinding = true
 			}
 			for _, row := range produced {
 				// The original name, which is the honest test for whether this row names a
@@ -908,7 +1121,11 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				if row.rawName == "" {
 					// A diagnostic from this source, which belongs to no name and so
 					// cannot be superseded by one.
-					if !repeated {
+					finding := row.SourcePath + "\x00" + row.Warning.render()
+					if !repeated && (source.Inline != nil || !reported[finding]) {
+						if source.Inline == nil {
+							reported[finding] = true
+						}
 						rows = append(rows, row)
 					}
 					continue
@@ -920,28 +1137,36 @@ func probePlugins(ctx context.Context, home, owner string, homeStorage fsscan.Er
 				// Why the approval is unknown, when it is. Without this the row carried
 				// `unknown` with an empty warning, which reads as a scan that could not be
 				// bothered rather than as a version the client would not load. A warning
-				// already on the row wins: a parse problem in the file is a worse fact
-				// about this row than which release it came from.
-				if ref.Selection != versionSelected && row.Warning.empty() {
-					row.Warning = selectionWarning(ref.Selection)
+				// already on the row stays the warning, because a problem in the file is a
+				// worse fact about this row than which release it came from, and the
+				// selection code is noted in Also.
+				if ref.Selection != versionSelected {
+					row.Warning = row.Warning.merge(selectionWarning(ref.Selection))
 				}
 				row.rawContext = pluginSourceContext
 				row.SourceContext = pluginSourceContext
 				// Later replaces earlier, by original name. Keeping both would report one
 				// server twice with two definitions, and the client runs only the last.
-				if at, seenName := latest[row.rawName]; seenName {
-					rows[at] = row
-					continue
+				at, seenName := latest[row.rawName]
+				if !seenName {
+					at = len(rows)
+					latest[row.rawName] = at
+					rows = append(rows, row)
 				}
-				latest[row.rawName] = len(rows)
-				rows = append(rows, row)
+				rows[at] = row
+				origin[at] = key
+				if key == rootKey {
+					rootRows[at] = row
+				}
 			}
 		}
 		rows = finalizeBySource(home, rows)
-		// A plugin-scope finding, or a budget that ran out between this version's sources,
-		// means the version's servers may not all be listed, so each of its server rows is
-		// incomplete. Other plugin versions and other sources are unaffected.
-		if interrupted || hasScope(manifestRows, scopePlugin) || hasScope(rows, scopePlugin) {
+		// A plugin-scope finding, a source-scope finding about a declared source, or a budget that
+		// ran out between this version's sources, means the version's servers may not all be
+		// listed, so each of its server rows is incomplete. Other plugin versions and other
+		// sources are unaffected.
+		if interrupted || declaredFinding || hasScope(manifestRows, scopePlugin) ||
+			hasScope(rows, scopePlugin) {
 			for i := range rows {
 				if rows[i].rawName != "" {
 					rows[i].ScanComplete = false
@@ -987,11 +1212,19 @@ func finalizeBySource(home string, rows []Server) []Server {
 		// A copy per group, because assignNamePlaceholders numbers a contiguous slice and a
 		// group's rows are not contiguous. Only the two placeholder fields are read back.
 		group := make([]Server, 0, len(indices))
+		// The file's own findings, which are rows with no server name. A server row's
+		// plugin_declaration_shadowed is source scope too, but it is about that server, which
+		// the shadowing step has already marked, and a server declared after the failed
+		// source is not shadowed.
+		var fileFindings []Server
 		for _, i := range indices {
 			rows[i].PlaceholderSource, rows[i].PlaceholderIndex = "", 0
 			group = append(group, rows[i])
+			if rows[i].rawName == "" {
+				fileFindings = append(fileFindings, rows[i])
+			}
 		}
-		if hasScope(group, scopeSource) {
+		if hasScope(fileFindings, scopeSource) {
 			for _, i := range indices {
 				rows[i].ScanComplete = false
 			}

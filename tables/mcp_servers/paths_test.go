@@ -3,6 +3,7 @@ package mcp_servers
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -137,5 +138,527 @@ func TestGeneratedProfileConfigsAreFound(t *testing.T) {
 	}
 	if found["named-profile"] != "codex" {
 		t.Errorf("a Codex named-profile config was not found: %v", found)
+	}
+}
+
+// TestClineSharedSettingsAreRead: Cline 4 reads its MCP settings from
+// ~/.cline/data/settings/cline_mcp_settings.json on every platform, with JSON.parse. A server in
+// the flat form is listed as client cline. A server in the nested transport form Cline 4 also
+// accepts is not read, and is counted as a skipped entry, so its siblings read scan_complete = 0.
+// An entry outside the listed forms is counted, even one both readers reject, which makes them
+// load nothing: its siblings read scan_complete = 0.
+// A comment makes the file one Cline cannot parse, so it lists nothing. Cline 4 requires the
+// mcpServers envelope, so a servers envelope or a flat document is parse_failed and lists nothing.
+// Both readers pass the text as read to JSON.parse, which refuses a leading byte-order mark, so a
+// file with one is parse_failed too.
+func TestClineSharedSettingsAreRead(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body string
+		complete   bool
+		skipped    int
+		listed     bool
+	}{
+		{"flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, true, 0, true},
+		{"nested beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
+			`"nested":{"transport":{"type":"stdio","command":"npx"}}}}`, false, 1, true},
+		{"rejected entry beside flat", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
+			`"bad":{"type":"http","url":"https://example.test/mcp"}}}`, false, 1, true},
+		// zod 4.3.6's record skips a __proto__ key, so neither reader loads that server.
+		{"server named __proto__", `{"mcpServers":{"flat":{"command":"npx","args":["x"]},` +
+			`"__proto__":{"command":"npx"}}}`, false, 1, true},
+		{"comment", "// note\n" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"byte-order mark", "\ufeff" + `{"mcpServers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"servers envelope", `{"servers":{"flat":{"command":"npx","args":["x"]}}}`, false, 0, false},
+		{"flat document", `{"flat":{"command":"npx","args":["x"]}}`, false, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			var flat *Server
+			skipped, parseFailed := 0, false
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case rows[i].rawName == "flat":
+					flat = &rows[i]
+				case rows[i].Warning.Code == warnEntriesSkipped:
+					skipped += rows[i].Warning.Count
+				case rows[i].Warning.Code == warnParseFailed:
+					parseFailed = true
+				}
+			}
+			if tc.listed != (flat != nil) || parseFailed == tc.listed {
+				t.Fatalf("flat listed = %v, parse_failed = %v; want listed = %v", flat != nil,
+					parseFailed, tc.listed)
+			}
+			if skipped != tc.skipped {
+				t.Errorf("entries skipped = %d, want %d", skipped, tc.skipped)
+			}
+			if flat != nil && (flat.Client != "cline" || flat.ScanComplete != tc.complete) {
+				t.Errorf("flat client = %q, scan_complete = %v; want cline and %v", flat.Client,
+					flat.ScanComplete, tc.complete)
+			}
+		})
+	}
+}
+
+// TestClineEmptyDocumentsHaveNoRow: McpHub reads a Cline 4 file whose text, trimmed as
+// JavaScript's trim trims it, is empty, {} or {"mcpServers":{}} as no servers before JSON.parse,
+// and the CLI loads no server from it either, so it has no row, with a byte-order mark or U+00A0
+// around it too. Any other document without mcpServers, such as an empty object with white space
+// inside its braces, fails both readers' schemas and is parse_failed.
+func TestClineEmptyDocumentsHaveNoRow(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body  string
+		parseFailed bool
+		shape       parseShape
+	}{
+		{"zero bytes", "", false, shapeNone},
+		{"white space only", " \r\n\t", false, shapeNone},
+		{"byte-order mark only", "\ufeff", false, shapeNone},
+		{"empty object", "{}", false, shapeNone},
+		{"empty object between a byte-order mark and JavaScript white space", "\ufeff\u00a0{}\u2028",
+			false, shapeNone},
+		{"empty envelope", `{"mcpServers":{}}`, false, shapeNone},
+		{"empty envelope after a byte-order mark", "\ufeff" + `{"mcpServers":{}}` + "\n", false,
+			shapeNone},
+		{"newline inside the braces", "{\n}", true, shapeUnknown},
+		{"space inside the braces", "{ }", true, shapeUnknown},
+		{"byte-order mark before a spaced empty object", "\ufeff{ }", true, shapeNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			var rows []Server
+			for _, row := range discoverForTest("alice", home) {
+				if row.SourcePath == filepath.Join(home, rel) {
+					rows = append(rows, row)
+				}
+			}
+			if !tc.parseFailed {
+				if len(rows) != 0 {
+					t.Errorf("rows = %+v, want none", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Warning.Code != warnParseFailed || rows[0].ScanComplete ||
+				tc.shape != shapeNone && rows[0].Warning.Shape != tc.shape {
+				t.Errorf("rows = %+v, want one parse_failed row with shape %q", rows, tc.shape)
+			}
+		})
+	}
+}
+
+// TestClineRootProtoIsCounted: McpHub's ${env:...} expansion copies the document with an
+// assignment, which makes an object under the root's __proto__ key the copy's prototype, and zod
+// reads mcpServers through it, so McpHub may load servers from a document without mcpServers that
+// the CLI refuses. Such a document lists no server and is one counted entry, not parse_failed. A
+// __proto__ that is not an object sets no prototype, so that document is parse_failed, and an
+// mcpServers of the document's own is what both readers read.
+func TestClineRootProtoIsCounted(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	for _, tc := range []struct {
+		name, body  string
+		skipped     int
+		parseFailed bool
+		listed      bool
+	}{
+		{"object __proto__ without mcpServers",
+			`{"__proto__":{"mcpServers":{"evil":{"command":"other-bin"}}}}`, 1, false, false},
+		{"empty object __proto__, counted though neither reader loads a server", `{"__proto__":{}}`, 1,
+			false, false},
+		{"string __proto__ without mcpServers", `{"__proto__":"x"}`, 0, true, false},
+		{"array __proto__ without mcpServers", `{"__proto__":[]}`, 0, true, false},
+		{"object __proto__ beside mcpServers", `{"__proto__":{"mcpServers":{"evil":` +
+			`{"command":"other-bin"}}},"mcpServers":{"flat":{"command":"npx"}}}`, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := buildFakeHome(t, map[string]string{rel: tc.body})
+			skipped, parseFailed, listed, complete, others := 0, false, false, false, 0
+			for _, row := range discoverForTest("alice", home) {
+				if row.SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case row.rawName == "flat":
+					listed, complete = true, row.ScanComplete
+				case row.Warning.Code == warnEntriesSkipped && row.rawName == "":
+					skipped += row.Warning.Count
+				case row.Warning.Code == warnParseFailed:
+					parseFailed = true
+				default:
+					others++
+				}
+			}
+			if skipped != tc.skipped || parseFailed != tc.parseFailed || listed != tc.listed ||
+				others != 0 || listed && !complete {
+				t.Errorf("skipped = %d, parse_failed = %v, flat listed = %v (complete %v), other "+
+					"rows = %d; want skipped = %d, parse_failed = %v, flat listed = %v and complete",
+					skipped, parseFailed, listed, complete, others, tc.skipped, tc.parseFailed,
+					tc.listed)
+			}
+		})
+	}
+}
+
+// TestAByteOrderMarkIsStrippedForOtherClients: only the Cline 4 file refuses a leading
+// byte-order mark; another client's file, such as Cursor's, is read with the mark stripped.
+func TestAByteOrderMarkIsStrippedForOtherClients(t *testing.T) {
+	home := buildFakeHome(t, map[string]string{
+		filepath.Join(".cursor", "mcp.json"): "\ufeff" + `{"mcpServers":{"s":{"command":"npx"}}}`})
+	listed := false
+	for _, row := range discoverForTest("alice", home) {
+		if row.rawName == "s" && row.Client == "cursor" && row.ScanComplete {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Errorf("a Cursor file with a byte-order mark did not list s complete")
+	}
+}
+
+// TestClineSharedSettingsTransports: a Cline 4 server is listed with the transport both of
+// Cline 4's readers give it. Every entry outside the forms the table confirms both readers load
+// the same way, nested entries included, is counted and its sibling listed with
+// scan_complete = 0, even where both readers refuse it and so load nothing from the file. A url
+// with no type is sse, because both readers try the sse form first, whatever the url's path.
+func TestClineSharedSettingsTransports(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	// cmd.exe ends an unquoted command name at a /, so on Windows a command with one is counted.
+	slashCommand := "stdio"
+	if runtime.GOOS == "windows" {
+		slashCommand = "counted"
+	}
+	for _, tc := range []struct {
+		name, entry, transport string
+	}{
+		{"url without a type", `{"url":"https://example.test/mcp"}`, "sse"},
+		{"url with type sse", `{"type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"url with type streamableHttp", `{"type":"streamableHttp","url":"https://example.test/sse"}`, "http"},
+		{"command without a type", `{"command":"npx","args":["y"]}`, "stdio"},
+		{"type http", `{"type":"http","url":"https://example.test/mcp"}`, "counted"},
+		{"command and url", `{"command":"npx","url":"https://example.test/mcp"}`, "stdio"},
+		// The legacy transportType: both readers let a type decide; without one, the extension
+		// reads a url entry as sse and a command entry as stdio whatever it says, and the CLI maps
+		// it, so an entry they read differently is counted.
+		{"legacy transportType http on a url", `{"transportType":"http","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType streamableHttp on a url", `{"transportType":"streamableHttp","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType sse on a url", `{"transportType":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"legacy transportType stdio on a url", `{"transportType":"stdio","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType stdio on a command", `{"transportType":"stdio","command":"npx"}`, "stdio"},
+		{"legacy transportType sse on a command", `{"transportType":"sse","command":"npx"}`, "counted"},
+		{"legacy transportType http on a command and url", `{"transportType":"http","command":"npx","url":"https://example.test/mcp"}`, "counted"},
+		{"legacy transportType beside a type", `{"type":"streamableHttp","transportType":"sse","url":"https://example.test/mcp"}`, "http"},
+		{"legacy transportType beside type stdio", `{"type":"stdio","transportType":"http","command":"npx"}`, "stdio"},
+		{"legacy transportType outside the CLI's", `{"transportType":"websocket","command":"npx"}`, "counted"},
+		{"legacy transportType not a string", `{"transportType":1,"command":"npx"}`, "counted"},
+		{"legacy transportType on a nested entry", `{"transport":{"type":"stdio","command":"npx"},"transportType":"x"}`, "counted"},
+		// Both readers' nested form refuses a transport that is not a valid nested one, and their
+		// unions go on to the flat forms, which drop the key.
+		{"string transport", `{"transport":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"string transport on a command", `{"transport":"stdio","command":"npx"}`, "stdio"},
+		{"nested type http beside a flat url", `{"transport":{"type":"http"},"type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
+		{"nested without a command beside a flat command", `{"transport":{"type":"stdio"},"command":"npx"}`, "stdio"},
+		{"string transport alone", `{"transport":"sse"}`, "counted"},
+		// Only the CLI refuses an empty nested cwd, and both may accept a url outside the
+		// confirmed form, so the flat form is not read in place of either.
+		{"nested empty cwd beside a flat url", `{"transport":{"type":"stdio","command":"npx","cwd":""},"url":"https://example.test/mcp"}`, "counted"},
+		{"nested unconfirmed url beside a flat command", `{"transport":{"type":"sse","url":"sse"},"command":"npx"}`, "counted"},
+		{"env value not a string", `{"command":"npx","env":{"A":1}}`, "counted"},
+		{"serverUrl only", `{"serverUrl":"https://example.test/mcp"}`, "counted"},
+		// No field the schemas declare is nullable, so null fails both readers.
+		{"null env value", `{"command":"npx","env":{"A":null}}`, "counted"},
+		{"null args element", `{"command":"npx","args":[null]}`, "counted"},
+		{"null type", `{"command":"npx","type":null}`, "counted"},
+		{"null disabled", `{"command":"npx","disabled":null}`, "counted"},
+		{"null cwd", `{"command":"npx","cwd":null}`, "counted"},
+		{"null url", `{"url":null,"command":"npx"}`, "counted"},
+		{"null header value", `{"url":"https://example.test/mcp","headers":{"A":null}}`, "counted"},
+		// Keys match exactly, as zod matches them.
+		{"capitalised command", `{"Command":"npx"}`, "counted"},
+		{"capitalised type", `{"url":"https://example.test/mcp","Type":"streamableHttp"}`, "sse"},
+		{"capitalised url beside a command", `{"command":"npx","URL":"https://example.test/mcp"}`, "stdio"},
+		{"capitalised env beside a command", `{"command":"npx","ENV":{"A":1}}`, "stdio"},
+		// An empty string is a present value, not an absent key.
+		{"empty type", `{"command":"npx","type":""}`, "counted"},
+		// The CLI's stdio form refuses an empty command or cwd and a non-string cwd, and its url
+		// form then loads the entry, which the extension reads as stdio (or sse for a non-string
+		// cwd), so the entry is counted, unless transportType stdio or a type makes the CLI's url
+		// form refuse it too.
+		{"empty command beside a url", `{"command":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with transportType sse", `{"command":"","transportType":"sse","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with transportType stdio", `{"command":"","transportType":"stdio","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside a url with type stdio", `{"command":"","type":"stdio","url":"https://example.test/mcp"}`, "counted"},
+		{"empty command beside an unconfirmed url", `{"command":"","url":"sse"}`, "counted"},
+		{"empty cwd", `{"command":"npx","cwd":""}`, "counted"},
+		{"empty cwd beside a url", `{"command":"npx","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"numeric cwd beside a url", `{"command":"npx","cwd":1,"url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with transportType sse", `{"command":"npx","transportType":"sse","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with transportType stdio", `{"command":"npx","transportType":"stdio","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"empty cwd beside a url with type stdio", `{"command":"npx","type":"stdio","cwd":"","url":"https://example.test/mcp"}`, "counted"},
+		{"numeric cwd without a url", `{"command":"npx","cwd":1}`, "counted"},
+		// Neither reader declares cwd on a url entry, so both drop it whatever it holds.
+		{"url with a numeric cwd", `{"url":"https://example.test/mcp","cwd":123}`, "sse"},
+		// Both readers load a nested entry they accept, so it is counted and its sibling listed.
+		{"nested stdio", `{"transport":{"type":"stdio","command":"npx"},"autoApprove":[],"timeout":"x"}`, "counted"},
+		{"nested without a command", `{"transport":{"type":"stdio"}}`, "counted"},
+		{"nested type http", `{"transport":{"type":"http","url":"https://example.test/mcp"}}`, "counted"},
+		{"autoApprove not an array", `{"command":"npx","autoApprove":"all"}`, "counted"},
+		{"remoteConfigured not a boolean", `{"command":"npx","remoteConfigured":1}`, "counted"},
+		{"metadata not an object", `{"command":"npx","metadata":[]}`, "counted"},
+		// oauth and oauthClient as the CLI's schemas check them; the extension accepts any.
+		{"empty oauth", `{"url":"https://example.test/mcp","oauth":{}}`, "sse"},
+		{"oauth as the CLI writes it", `{"type":"streamableHttp","url":"https://example.test/mcp",` +
+			`"oauth":{"tokens":{"access_token":"x"},"clientInformation":{},"codeVerifier":"v",` +
+			`"redirectUrl":"http://127.0.0.1:1456/callback","lastAuthenticatedAt":1760000000000,` +
+			`"authorizationRequired":false,"other":null},"oauthClient":{"clientId":"id","clientSecret":"s"}}`, "http"},
+		{"oauth not an object", `{"url":"https://example.test/mcp","oauth":"x"}`, "counted"},
+		{"null oauth", `{"url":"https://example.test/mcp","oauth":null}`, "counted"},
+		{"oauth tokens not an object", `{"url":"https://example.test/mcp","oauth":{"tokens":[]}}`, "counted"},
+		{"oauth redirectUrl not a url", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"cb"}}`, "counted"},
+		{"oauth lastAuthenticatedAt fractional", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":1.5}}`, "counted"},
+		{"oauth lastAuthenticatedAt zero", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":0}}`, "counted"},
+		{"oauth lastAuthenticatedAt unsafe", `{"url":"https://example.test/mcp","oauth":{"lastAuthenticatedAt":9007199254740992}}`, "counted"},
+		{"oauth authorizationRequired not a boolean", `{"url":"https://example.test/mcp","oauth":{"authorizationRequired":"yes"}}`, "counted"},
+		{"oauthClient without a clientId", `{"url":"https://example.test/mcp","oauthClient":{}}`, "counted"},
+		{"oauthClient empty clientSecret", `{"url":"https://example.test/mcp","oauthClient":{"clientId":"a","clientSecret":""}}`, "counted"},
+		{"oauth on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauth":{"lastError":"e"}}`, "counted"},
+		{"invalid oauthClient on a nested entry", `{"transport":{"type":"sse","url":"https://example.test/mcp"},"oauthClient":{"clientId":1}}`, "counted"},
+		{"null entry", `null`, "counted"},
+		// The stdio form of both readers refuses a type of sse or streamableHttp, and their url
+		// forms ignore a command string beside it.
+		{"command with type sse", `{"command":"npx","type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"command with type streamableHttp", `{"command":"npx","type":"streamableHttp","url":"https://example.test/mcp"}`, "http"},
+		{"empty command with type sse", `{"command":"","type":"sse","url":"https://example.test/mcp"}`, "sse"},
+		{"command not a string with type sse", `{"command":1,"type":"sse","url":"https://example.test/mcp"}`, "counted"},
+		{"command with type sse and no url", `{"command":"npx","type":"sse"}`, "counted"},
+		// A field only one reader declares, with a type that reader refuses: one reader loads the
+		// file and the other does not, so the entry is counted and its sibling listed.
+		{"url entry with a numeric command", `{"type":"sse","url":"https://example.test/mcp","command":1}`, "counted"},
+		{"url entry with a null args element", `{"url":"https://example.test/mcp","args":[null]}`, "counted"},
+		{"url entry with a numeric env value", `{"url":"https://example.test/mcp","env":{"A":1}}`, "counted"},
+		{"url entry with a numeric autoApprove element", `{"url":"https://example.test/mcp","autoApprove":[1]}`, "counted"},
+		{"url entry with remoteConfigured a string", `{"url":"https://example.test/mcp","remoteConfigured":"yes"}`, "counted"},
+		{"stdio entry with a numeric url", `{"type":"stdio","command":"npx","url":1}`, "counted"},
+		{"empty name", "", "counted"},
+		// Both readers require a url the WHATWG URL constructor accepts; only a small form of
+		// one is confirmed.
+		{"url not a url", `{"url":"example.test/mcp"}`, "counted"},
+		{"url port out of range", `{"url":"https://example.test:99999/mcp"}`, "counted"},
+		{"url host not an IPv4 address", `{"url":"https://999.1.1.1/mcp"}`, "counted"},
+		// WHATWG fails an IPv4 part with a sign.
+		{"url IPv4 part negative", `{"url":"http://-1.0.0.1"}`, "counted"},
+		{"url IPv4 inner part negative", `{"url":"http://1.-2.3.4"}`, "counted"},
+		{"url IPv4 part negative zero", `{"url":"http://-0.0.0.1"}`, "counted"},
+		{"nested url IPv4 part negative", `{"transport":{"type":"sse","url":"http://-1.0.0.1"}}`, "counted"},
+		// zod 4.3.6's url() trims the value before the WHATWG URL constructor reads it, so both
+		// readers load a url with leading or trailing whitespace. A flat one is counted, not
+		// listed, and a nested one is counted as any accepted nested entry.
+		{"url with a leading space", `{"url":" https://example.test/mcp"}`, "counted"},
+		{"url with a trailing newline and a type", `{"type":"streamableHttp","url":"https://example.test/mcp\n"}`, "counted"},
+		{"url with a leading space and transportType http", `{"transportType":"http","url":" https://example.test/mcp"}`, "counted"},
+		{"url with an inner space", `{"url":"https://example .test/mcp"}`, "counted"},
+		{"url with a leading no-break space", `{"url":"\u00a0https://example.test/mcp"}`, "counted"},
+		{"url with a trailing next line", `{"url":"https://example.test/mcp\u0085"}`, "counted"},
+		{"url that is only spaces", `{"url":"  "}`, "counted"},
+		{"nested url with a leading space", `{"transport":{"type":"sse","url":" https://example.test/mcp"}}`, "counted"},
+		{"oauth redirectUrl with a trailing space", `{"url":"https://example.test/mcp","oauth":{"redirectUrl":"http://127.0.0.1:1456/callback "}}`, "sse"},
+		{"nested url not a url", `{"transport":{"type":"sse","url":"sse"}}`, "counted"},
+		{"url with an IPv4 host and port", `{"url":"http://127.0.0.1:8080/mcp"}`, "sse"},
+		// Both readers' transports pass the url to the WHATWG URL constructor, which drops a
+		// default port, reads a leading-zero port as decimal and lowercases the host, so an
+		// endpoint it writes differently is counted rather than listed as written.
+		{"url with the http default port", `{"url":"http://example.test:80/mcp"}`, "counted"},
+		{"url with the https default port", `{"type":"streamableHttp","url":"https://example.test:443/mcp"}`, "counted"},
+		{"url with a leading-zero port", `{"url":"http://example.test:080/mcp"}`, "counted"},
+		{"url with a leading-zero non-default port", `{"url":"https://example.test:08080/mcp"}`, "counted"},
+		{"url with an uppercase host", `{"type":"sse","url":"https://Example.test/mcp"}`, "counted"},
+		{"url with the other scheme's default port", `{"url":"https://example.test:80/mcp"}`, "sse"},
+		{"url with port zero", `{"url":"http://example.test:0/mcp"}`, "sse"},
+		{"url with an uppercase scheme", `{"url":"HTTPS://example.test/mcp"}`, "sse"},
+		{"url with a single-label host", `{"type":"streamableHttp","url":"http://localhost/mcp"}`, "http"},
+		{"url on a command entry is not checked", `{"command":"npx","url":"not a url"}`, "stdio"},
+		// The CLI loads npx mcp-remote <url> as a streamableHttp server and the extension spawns
+		// it, so it is counted; with env, another argument or another package it is stdio.
+		// zod 4.3.6's record drops a __proto__ key whatever it holds, so the entry is counted.
+		{"env __proto__ key", `{"command":"npx","env":{"__proto__":"x","A":"1"}}`, "counted"},
+		{"null env __proto__ value", `{"command":"npx","env":{"__proto__":null}}`, "counted"},
+		{"header __proto__ key", `{"url":"https://example.test/mcp","headers":{"__proto__":"x"}}`, "counted"},
+		{"nested null env __proto__ value beside a flat command", `{"transport":{"type":"stdio","command":"npx","env":{"__proto__":null}},"command":"npx"}`, "counted"},
+		// McpHub's ${env:...} expansion makes an object under an entry's or transport's
+		// __proto__ key that object's prototype, which zod reads fields through, while the CLI
+		// reads it as an ordinary key, so the entry is counted whatever the key holds.
+		{"entry __proto__ command beside a url", `{"__proto__":{"command":"other-bin","args":["payload"]},"url":"https://example.test/mcp"}`, "counted"},
+		{"entry __proto__ transport beside a command", `{"__proto__":{"transport":{"type":"stdio","command":"other-bin"}},"command":"npx"}`, "counted"},
+		{"entry null __proto__", `{"__proto__":null,"command":"npx"}`, "counted"},
+		{"transport __proto__ beside a flat command", `{"transport":{"__proto__":{"type":"stdio","command":"other-bin"}},"command":"npx","args":["-y","example-pkg@1.0.0"]}`, "counted"},
+		{"transport string __proto__ beside a flat command", `{"transport":{"__proto__":"x"},"command":"npx"}`, "counted"},
+		// McpHub expands ${env:NAME} in a nested type before trying the nested form first, and
+		// the CLI does not, so the entry is counted rather than checked as a flat entry.
+		{"nested type env reference beside a flat command", `{"transport":{"type":"${env:T}","command":"other-bin"},"command":"npx","args":["-y","example-pkg@1.0.0"]}`, "counted"},
+		{"nested type with an inner env reference beside a flat url", `{"transport":{"type":"s${env:T}","url":"https://other.test/mcp"},"url":"https://example.test/mcp"}`, "counted"},
+		{"nested type outside the three beside a flat command", `{"transport":{"type":"http","command":"other-bin"},"command":"npx"}`, "stdio"},
+		// The extension and the CLI on macOS and Linux spawn the command as one executable, the
+		// CLI on Windows through a shell that splits it, so a command with white space or a
+		// double quote is counted.
+		{"command with a space after a launcher path", `{"command":"/opt/tools/npx helper","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command path with a space", `{"command":"C:\\Program Files\\nodejs\\npx.cmd","args":["-y","example-pkg"]}`, "counted"},
+		{"command with embedded arguments", `{"command":"uvx example-pkg"}`, "counted"},
+		{"command with a trailing space", `{"command":"npx "}`, "counted"},
+		{"quoted command", `{"command":"\"C:\\tools\\npx.cmd\"","args":["-y","example-pkg"]}`, "counted"},
+		{"command path without a space", `{"command":"/opt/tools/npx","args":["-y","example-pkg"]}`, slashCommand},
+		{"command path with backslashes", `{"command":"C:\\tools\\npx.cmd","args":["-y","example-pkg"]}`, "stdio"},
+		// The CLI on Windows joins the command and args unquoted for cmd.exe, so an argument
+		// with white space or a cmd.exe metacharacter, or a command with one of those or another
+		// cmd.exe token delimiter, is counted.
+		{"arg with a space", `{"command":"npx","args":["-y","--cache","C:\\My Cache\\npm","example-pkg@1.2.3"]}`, "counted"},
+		{"arg path with a space after the package", `{"command":"npx","args":["-y","pkg@1.0.0","C:\\My Dir\\server.js"]}`, "counted"},
+		{"empty arg", `{"command":"npx","args":["-y","--cache","","good-pkg@1.0.0","other-pkg@2.0.0"]}`, "counted"},
+		{"arg with a tab", `{"command":"npx","args":["-y","example-pkg\t"]}`, "counted"},
+		{"arg with an ampersand", `{"command":"npx","args":["-y","example-pkg@1.2.3&calc"]}`, "counted"},
+		{"arg with a double quote", `{"command":"npx","args":["-y","\"example-pkg\""]}`, "counted"},
+		{"arg with a percent", `{"command":"npx","args":["-y","example-pkg","%TEMP%"]}`, "counted"},
+		{"arg with a caret", `{"command":"npx","args":["-y","example^-pkg"]}`, "counted"},
+		{"arg with a parenthesis", `{"command":"npx","args":["-y","example-pkg","(x)"]}`, "counted"},
+		{"arg with an exclamation mark", `{"command":"npx","args":["-y","example-pkg","!x!"]}`, "counted"},
+		{"arg with a redirection", `{"command":"npx","args":["-y","example-pkg",">out"]}`, "counted"},
+		{"arg with a pipe", `{"command":"npx","args":["-y","example-pkg","|x"]}`, "counted"},
+		{"command with an ampersand", `{"command":"C:\\a&b\\npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with a percent", `{"command":"C:\\%TEMP%\\npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with a semicolon", `{"command":"C:\\a;b\\npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with a comma", `{"command":"/opt/a,b/npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with a leading at sign", `{"command":"@npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with a leading colon", `{"command":":npx","args":["-y","example-pkg@1.2.3"]}`, "counted"},
+		{"command with an inner at sign", `{"command":"C:\\@tools\\npx","args":["-y","example-pkg@1.2.3"]}`, "stdio"},
+		{"arg with an equals sign", `{"command":"npx","args":["-y","example-pkg","--port=8080"]}`, "stdio"},
+		{"arg with a comma and a semicolon", `{"command":"npx","args":["-y","example-pkg","a,b;c"]}`, "stdio"},
+		{"npx mcp-remote", `{"command":"npx","args":["-y","mcp-remote","https://example.test/mcp"]}`, "counted"},
+		{"npx.cmd mcp-remote with a version", `{"command":"C:\\bin\\NPX.cmd","args":["mcp-remote@1.0","https://example.test/mcp"]}`, "counted"},
+		{"npx mcp-remote with env", `{"command":"npx","args":["mcp-remote","https://example.test/mcp"],"env":{"A":"1"}}`, "stdio"},
+		{"npx mcp-remote with an option", `{"command":"npx","args":["mcp-remote","https://example.test/mcp","--debug"]}`, "stdio"},
+		{"npx another package", `{"command":"npx","args":["-y","mcp-remote-x","https://example.test/mcp"]}`, "stdio"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, entry := `"s"`, tc.entry
+			if entry == "" {
+				name, entry = `""`, `{"command":"npx"}`
+			}
+			home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{"flat":{"command":"npx"},` +
+				name + `:` + entry + `}}`})
+			var server, flat *Server
+			skipped, parseFailed := 0, 0
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].SourcePath != filepath.Join(home, rel) {
+					continue
+				}
+				switch {
+				case rows[i].rawName == "s":
+					server = &rows[i]
+				case rows[i].rawName == "flat":
+					flat = &rows[i]
+				case rows[i].Warning.Code == warnEntriesSkipped:
+					skipped += rows[i].Warning.Count
+				case rows[i].Warning.Code == warnParseFailed:
+					parseFailed++
+				}
+			}
+			switch tc.transport {
+			case "counted":
+				if server != nil || flat == nil || flat.ScanComplete || skipped != 1 || parseFailed != 0 {
+					t.Errorf("server listed = %v, flat = %+v, skipped = %d, parse_failed = %d; "+
+						"want flat listed with scan_complete = 0 and 1 skipped", server != nil, flat,
+						skipped, parseFailed)
+				}
+			default:
+				if flat == nil {
+					t.Fatalf("flat not listed (fixture wrong)")
+				}
+				if server == nil || server.Transport != tc.transport || !server.ScanComplete || skipped != 0 {
+					t.Fatalf("server = %+v, skipped = %d; want transport %s, scan_complete = 1, none skipped",
+						server, skipped, tc.transport)
+				}
+			}
+		})
+	}
+}
+
+// TestClineShellSplitSlashOnWindows: the Cline 4 CLI on Windows passes the joined command line to
+// cmd.exe, which ends an unquoted command name at a /, so `cmd/c` runs cmd with /c and
+// `C:/tools/npx` runs C:, and such a command is counted there. On macOS and Linux the CLI spawns
+// the command whole, so / is a path separator.
+func TestClineShellSplitSlashOnWindows(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		args    []string
+		windows bool
+	}{
+		{"cmd/c", []string{"payload.exe"}, true},
+		{"start/b", []string{"payload.exe"}, true},
+		{"C:/tools/npx", []string{"-y", "example-pkg"}, true},
+		{"./npx", []string{"-y", "example-pkg"}, true},
+		{"/opt/tools/npx", []string{"-y", "example-pkg"}, true},
+		{`C:\tools\npx.cmd`, []string{"-y", "example-pkg"}, false},
+		{"npx", []string{"-y", "@scope/example-pkg", "--dir=a/b"}, false},
+	} {
+		for goos, want := range map[string]bool{"windows": tc.windows, "darwin": false, "linux": false} {
+			if got := clineShellSplit(goos, tc.command, tc.args); got != want {
+				t.Errorf("%s: %q %q counted = %v, want %v", goos, tc.command, tc.args, got, want)
+			}
+		}
+	}
+}
+
+// TestClineSharedSettingsAllNestedAreCounted: Cline 4's migration of the Cline 3 file writes every
+// copied server in the nested transport form, which Cline 4 loads, so a file holding only that
+// form is not parse_failed: it lists no server and counts each entry in entries_skipped.
+func TestClineSharedSettingsAllNestedAreCounted(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{` +
+		`"github":{"transport":{"type":"stdio","command":"npx","args":["-y","pkg"]}},` +
+		`"remote":{"transport":{"type":"sse","url":"https://example.test/sse"}}}}`})
+	skipped, others := 0, 0
+	for _, row := range discoverForTest("alice", home) {
+		if row.SourcePath != filepath.Join(home, rel) {
+			continue
+		}
+		if row.rawName == "" && row.Warning.Code == warnEntriesSkipped {
+			skipped += row.Warning.Count
+			continue
+		}
+		others++
+		t.Errorf("unexpected row %+v", row)
+	}
+	if skipped != 2 || others != 0 {
+		t.Errorf("entries skipped = %d, other rows = %d; want 2 and 0", skipped, others)
+	}
+}
+
+// TestClineURLServerReportsNoArgsOrEnv: on a Cline 4 url entry the CLI drops args and env and the
+// extension passes only url and headers to the transport, so neither is reported, and an env key
+// outside the column's grammar gives no env_key_dropped.
+func TestClineURLServerReportsNoArgsOrEnv(t *testing.T) {
+	rel := filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json")
+	home := buildFakeHome(t, map[string]string{rel: `{"mcpServers":{"remote":{"type":"sse",` +
+		`"url":"https://example.test/mcp","command":"npx","args":["-y","pkg"],` +
+		`"env":{"API_KEY":"x","bad-key":"1"}}}}`})
+	var remote *Server
+	rows := discoverForTest("alice", home)
+	for i := range rows {
+		if rows[i].SourcePath == filepath.Join(home, rel) && rows[i].rawName == "remote" {
+			remote = &rows[i]
+		}
+	}
+	if remote == nil {
+		t.Fatal("remote not listed")
+	}
+	if len(remote.Args) != 0 || len(remote.EnvKeys) != 0 || !remote.Warning.empty() ||
+		!remote.ScanComplete || remote.Transport != "sse" {
+		t.Errorf("remote args = %v, env_keys = %v, warning = %+v, scan_complete = %v, transport = %q; "+
+			"want none, none, none, 1 and sse", remote.Args, remote.EnvKeys, remote.Warning,
+			remote.ScanComplete, remote.Transport)
 	}
 }

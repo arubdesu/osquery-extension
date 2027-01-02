@@ -6,7 +6,7 @@ Core osquery has no Terraform reader.
 
 ## What a row establishes
 
-A row records what a file states, not what a plan or apply ran. Treat it as a candidate to confirm, and confirm it with `terraform providers` or `terraform version` in that project.
+A row records what a file states, not what a plan or apply ran. Treat it as a candidate to confirm. `terraform version` in that project lists the provider versions the lock file selects, and `terraform providers` lists the providers the configuration and the state require. Neither starts a provider (`version.go` and `providers.go` in `internal/command` at v1.17.3), but `terraform providers` reads the state from the backend the configuration names, which can be a host the project chose.
 
 - A lock file is written by `terraform init` and `terraform providers lock`. It can lag the configuration: a provider added to the configuration, or one whose constraints changed, appears only after the next init.
 - `version` is the version Terraform selected and will install again from this lock file. `constraints` is the version constraint the configuration had when the lock was written, empty when the configuration had none. Neither says a provider was installed on this host.
@@ -26,9 +26,9 @@ The table reads the projects that clients record, then one file in each project.
 | Client | Where it records projects |
 | --- | --- |
 | VS Code, Code - Insiders, Cursor, Windsurf, VSCodium | the `folder` of each `workspaceStorage/*/workspace.json` under the editor's application-support directory, for the 500 most recently used records, or for a multi-root workspace the `folders` of the `.code-workspace` file the record names |
-| IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory |
+| IntelliJ IDEA and every other JetBrains IDE | the keys of `RecentProjectsManager` in `JetBrains/<product><version>/options/recentProjects.xml` under the application-support directory, and for Rider of `RiderRecentProjectsManager` in `recentSolutions.xml` there |
 | Claude Code | the keys of `projects` in `~/.claude.json` |
-| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml` |
+| Codex | the `[projects."<path>"]` tables in `~/.codex/config.toml`. Codex matches keys exactly, so a table under a key such as `PROJECTS` is not read |
 
 The lists are read in that order, and the order decides which projects are dropped when the project cap is reached. The application-support directory is `~/Library/Application Support` on macOS, the account's roaming application data on Windows, and `~/.config` on Linux, plus the snap and flatpak locations for the forks that ship in those formats. The lists, their caps, the editor's workspace records and the JetBrains format are read by the same code as the [go_modules](../go_modules/README.md) table, which documents them in full: the same list that is unreadable or truncated there is a warning row here, with the same sentence.
 
@@ -75,11 +75,11 @@ The columns run in the order `go_modules` uses: the provider a hunt filters on, 
 
 - the lock file could not be read, is over the size cap, is a symbolic link this scan did not follow, or was refused by a safety check (a hard link, another account's ownership, or on Linux a FUSE filesystem);
 - a provider block or a value was dropped, or a provider was past the per-file cap (see "How a value is checked");
-- the query's row cap, byte cap or time budget, or its cancellation, stopped partway through that project.
+- the scan's row cap, byte cap or time budget, or the query's cancellation, stopped partway through that project.
 
 A file that does not parse is `terraform_lock_malformed`: it lists no provider, so the project has only that warning row. A project with no lock file is not a reason: it has no rows at all.
 
-`scan_complete` does not describe the user's other projects. A problem finding a user's projects, such as an unreadable `~/.codex/config.toml`, a project directory that could not be opened, the project cap, the time budget running out before a project was reached, or an unreadable home, is reported as a warning row for that user, with `project_path` empty. It does not change the rows of the projects that were read. So a user's inventory is complete when that user has no warning rows other than the descriptive ones (`project_outside_home`, `project_remote_origin`, `project_path_malformed`, `project_in_cloud_storage`, `project_on_network_filesystem`, `project_on_userspace_filesystem` and `workspace_records_older`), which describe what the table reads rather than something it failed to read.
+`scan_complete` does not describe the user's other projects. A problem finding a user's projects, such as an unreadable `~/.codex/config.toml`, a project directory that could not be opened, the project cap, the time budget running out before a project was reached, or an unreadable home, is reported as a warning row for that user, with `project_path` empty unless the query names a path. It does not change the rows of the projects that were read. So a user's inventory is complete when that user has no warning rows other than the descriptive ones (`project_outside_home`, `project_remote_origin`, `project_path_malformed`, `project_in_cloud_storage`, `project_on_network_filesystem`, `project_on_userspace_filesystem`, `project_link_refused` and `workspace_records_older`), which describe what the table reads rather than something it failed to read.
 
 Every descriptive sentence starts with "recorded project", and no other sentence does, so one predicate separates them. The users with an incomplete inventory, in a query with no `project_path` constraint, are:
 
@@ -107,7 +107,7 @@ A lock file Terraform writes passes these checks with two exceptions: a value pa
 
 ### Warning codes
 
-Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use; the column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.terraform.lock.hcl:` prefix. Every warning row reads `scan_complete = 0`.
+Every warning row contains one sentence from a fixed list in `warnings.go`, followed by details in brackets, such as `[count=4]` or `[reason=denied]`. The code names below are the identifiers this documentation and the source use; the column reports the sentence, so a query selects a kind of warning with `LIKE` on the sentence's opening words, or on the `.terraform.lock.hcl:` prefix. Each `Sentence` cell in the tables below is that sentence byte for byte, and a test, `TestREADMECatalogMatchesSentences`, fails when a cell differs from `warnSentences`, a code has no row, or a code has more than one row. It checks every row of each table, including a row written without the outer pipes, which GitHub-flavored Markdown still renders, or one that starts with an inline tag such as `<code>`. Only a line of spaces and tabs is blank, as in cmark-gfm, so a line of U+00A0 or a form feed does not end a table, and it and the rows after it are checked. It finds each table by its `Code`, `Sentence` and `Details` header cells, with or without outer pipes, and fails when that header is not followed at once by a three-cell delimiter row, since GitHub-flavored Markdown renders such a header as text rather than as a table. It also fails, rather than following GitHub-flavored Markdown further, when a carriage return is not part of a CRLF line ending, since cmark-gfm ends a line there, when a header does not follow a blank line, a `Code` cell is not a bare code or one code span with a single backtick on each side, a delimiter row holds a character other than a space, a tab, a pipe, a colon or a hyphen, a fenced code block sits in a block quote or a list item, is indented, or is not closed, or an HTML block, such as a comment or a `<pre>` element, starts in a block quote, after a list marker or on an indented line, since such a block ends with a list item or block quote the test does not follow. `source_unusable` has no row because this table's parser always says why it refused a file. Every warning row reads `scan_complete = 0`.
 
 **About the project's lock file.** `project_path` names the project, and the sentence starts with `.terraform.lock.hcl:` and a space. That project's provider rows read `scan_complete = 0`.
 
@@ -124,18 +124,18 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `values_dropped` | values in this lock file, a provider's constraints or hashes, are outside their grammar, longer than this table reports, or not literal strings, so they are not reported and the providers are listed without them | `count=` |
 | `entries_truncated` | this lock file lists more providers than this scan reads, so providers past the limit are not listed | `limit=` |
 
-**About finding the user's projects.** `project_path` is empty. Provider rows are unchanged, except that the project a `_during_home` code stopped partway through reads `scan_complete = 0`.
+**About finding the user's projects.** `project_path` is empty unless the query names a path, as described under [Narrowing by project](#narrowing-by-project). Provider rows are unchanged, except that the project a `_during_home` code stopped partway through reads `scan_complete = 0`.
 
 | Code | Sentence | Details |
 | --- | --- | --- |
-| `project_list_unreadable` | the list of projects this client records could not be read, so those projects are not listed | `source=`, the client's list (`claude_json`, `codex_toml` or `jetbrains_recent`); with `reason=`, the failure class, when the file could not be read, `count=` for unreadable or unfamiliar JetBrains lists, and nothing more when `~/.claude.json` or `~/.codex/config.toml` could not be parsed |
+| `project_list_unreadable` | the list of projects this client records could not be read, so those projects are not listed | `source=`, the client's list (`claude_json`, `codex_toml` or `jetbrains_recent`); with `reason=`, the failure class, when the file could not be read, `count=` for unreadable or unfamiliar JetBrains lists, and nothing more when `~/.claude.json` or `~/.codex/config.toml` could not be parsed, including a `config.toml` whose `projects` is not a table |
 | `project_list_truncated` | the list of projects this client records was longer than this scan will follow, so projects past the limit were not inspected | `count=`, `limit=`; `source=jetbrains_recent` when the JetBrains product directories were capped, and no source when the 1,000-project cap across every client was reached |
 | `project_directory_unreadable` | project directories this account recorded could not be opened, so their lock files were not read | `count=`, `reason=`: one row per reason, such as `denied` for a directory macOS protects when `osqueryd` lacks Full Disk Access |
 | `workspace_list_unreadable` | an editor's workspace list could not be read, so the projects it records are not listed | `reason=`, `source=`: `vscode_workspace`, `cursor_workspace` or `windsurf_workspace` |
 | `workspace_list_truncated` | an editor's workspace list held more entries than this scan reads, so projects past the limit are not inspected | `count=`, `limit=`, `source=`: `limit=5000` for a `workspaceStorage` directory, `limit=100` for one `.code-workspace` file's folders, `limit=1000` for every workspace file's folders together |
-| `workspace_record_unreadable` | workspace records exist and could not be read, so the projects they name are not listed | `count=` |
-| `workspace_record_malformed` | workspace records could not be parsed, so the projects they name are not listed | `count=` |
-| `appdata_undetermined` | the roaming application data location could not be determined for this account, so projects its editors record may not be listed; the conventional location was inspected instead | none |
+| `workspace_record_unreadable` | workspace records exist and could not be read, so the projects they name are not listed | `count=` and `source=`, the editor whose records they are |
+| `workspace_record_malformed` | workspace records could not be parsed, so the projects they name are not listed | `count=` and `source=`, the editor whose records they are |
+| `appdata_undetermined` | the roaming application data location could not be determined or was refused for this account, so the conventional location is used in its place, and projects its editors record may not be listed | `reason=`, when the location was read and the directory it names was refused |
 | `appdata_redirected_outside_profile` | roaming application data for this account is redirected outside the profile, which is not inspected, so projects its editors record are not listed | none |
 | `budget_exhausted_during_home` | the query budget was exhausted part way through this account, so some of its projects may not be listed | none |
 | `cancelled_during_home` | the query was cancelled part way through this account, so some of its projects may not be listed | none |
@@ -146,11 +146,11 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 
 | Code | Sentence | Details |
 | --- | --- | --- |
-| `project_path_not_published_form` | the project_path this query names is not written as project_path publishes it, an absolute path with no trailing separator and no . or .. component, so no row can match it and nothing was read for it | none; `user` is empty, or each user a `user` constraint names |
-| `project_path_without_rows` | no provider row matches the project_path this query names, which is inside this account's home: the directory has no .terraform.lock.hcl, or its lock file lists no providers or was not read; if a client records the directory as a project, the same query without the project_path constraint shows any warning about it | none |
+| `project_path_not_published_form` | the project_path this query names is not written as project_path publishes it, an absolute path of at most 1,024 bytes with no trailing separator and no . or .. component, so no row can match it and nothing was read for it | none; `user` is empty, or each user a `user` constraint names |
+| `project_path_without_rows` | no provider row matches the project_path this query names, which is inside this account's home: the directory has no .terraform.lock.hcl, or its lock file lists no providers or was not read; if a client records the directory as a project, the same query without the project_path constraint shows any warning about it | `reason=absent` when no `.terraform.lock.hcl` is there, and `reason=empty` when it was read and lists no provider. No reason when it was not read |
 | `project_path_outside_scanned_homes` | the project_path this query names is not inside the home of any account this query scanned, so nothing was read for it | none; `user` is empty, or each user a `user` constraint names |
 
-**About a user that was not scanned.** `project_path` is empty, and the user has no provider rows. The exception is `roster_account_unnamed`, which a constrained query receives under each user it asked about, whether or not that user was scanned, because the account the roster could not name may be any of them.
+**About a user that was not scanned.** `project_path` is empty unless the query names a path, as described under [Narrowing by project](#narrowing-by-project). The user has no provider rows. The exception is `roster_account_unnamed`, which a constrained query receives under each user it asked about, whether or not that user was scanned, because the account the roster could not name may be any of them.
 
 | Code | Sentence | Details |
 | --- | --- | --- |
@@ -160,13 +160,13 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `account_not_inspected` | this account was not inspected; the reason gives the roster's explanation | `reason=`, the roster's reason |
 | `accounts_home_unusable` | accounts with no usable home directory were not inspected; query a specific user to see which | `count=` |
 | `account_not_in_roster` | no account of this name is in the roster osquery returned, so nothing was scanned for it: the name may be misspelled, the account may have been removed, or it may be one the roster does not enumerate | none |
-| `home_unreadable` | this account's home directory could not be opened, so none of its projects are listed | `reason=`, the failure class |
+| `home_unreadable` | this account's home directory could not be read or was refused, so none of its projects are listed | `reason=`, the failure class |
 | `budget_exhausted_before_home` | the query budget was exhausted before this account was scanned, so none of its projects are listed | none |
 | `cancelled_before_home` | the query was cancelled before this account was scanned, so none of its projects are listed | none; when the query was cancelled before the roster was read, `user` is empty, or each user a `user` constraint names |
 | `row_limit_reached_before_home` | the query reached the number of provider rows this table returns before this account was scanned, so none of its providers are listed | `limit=` |
 | `output_size_reached_before_home` | the query reached the number of bytes this table returns before this account was scanned, so none of its providers are listed | `limit=`, in bytes |
 
-**Descriptive: what the table reads.** `project_path` is empty. These describe the scope of the table, not a failure, so a user whose only warnings are these has a complete inventory.
+**Descriptive: what the table reads.** `project_path` is empty unless the query names a path, as described under [Narrowing by project](#narrowing-by-project). These describe the scope of the table, not a failure, so a user whose only warnings are these has a complete inventory.
 
 | Code | Sentence | Details |
 | --- | --- | --- |
@@ -176,13 +176,14 @@ Every warning row contains one sentence from a fixed list in `warnings.go`, foll
 | `project_in_cloud_storage` | recorded projects are stored with a cloud storage provider rather than on this machine's disk and were not read, so nothing was downloaded | `count=` |
 | `project_on_network_filesystem` | recorded projects are on a network filesystem, unlike this account's home, and were not read, so nothing was read over the network | `count=` |
 | `project_on_userspace_filesystem` | recorded projects are on a filesystem implemented in userspace, unlike this account's home, where a read may fetch their contents on demand, and were not read | `count=` |
+| `project_link_refused` | recorded projects are symbolic links, or are reached through one, which this scan does not follow, so their lock files were not read | `count=` |
 | `workspace_records_older` | recorded project records older than the most recently used ones this scan reads were not inspected | `count=`, the records not read, summed across the directories one editor has; `limit=500`; `source=` |
 
 ## What reaches a column
 
 Every column has a value from a closed set, an integer, a value checked against the provider address, version, constraints or hash grammar above, the account's name and identifiers as osquery's `users` table reports them, or the project path. Each grammar is checked when the file is parsed and again when the row is reported.
 
-- **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose option name announces a credential, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read, so no row has a longer one. A directory that a user names after an opaque secret still reaches the column. The redaction and the emptying mean `project_path` is not a unique key: two projects whose paths redact to the same text, or that are both emptied, report the same value. The one exception is the three warning rows about a path a `project_path` constraint names, which contain that path as the query wrote it: it is the query writer's own text, not a byte any scanned account chose.
+- **The project path** is the one value with no grammar, because a user names their directories. It is redacted for issuer token formats and for assignments whose name announces a credential (`--token=xyz`, `API_KEY=xyz`) or is one of those tokens, and it is emptied unless it is absolute, clean and inside the home it was found in. A recorded project whose absolute path is longer than 1,024 bytes is counted in `project_path_malformed` and not read. A directory that a user names after an opaque secret still reaches the column. The redaction and the emptying mean `project_path` is not a unique key: two projects whose paths redact to the same text, or that are both emptied, report the same value. The one exception is a warning row about a path a `project_path` constraint names, which contains that path as the query wrote it, whatever its length: it is the query writer's own text, not a byte any scanned account chose.
 - **The grammars are not a guarantee against free text.** A namespace or a pre-release identifier can still be an opaque string a user chose, and only the distinctive credential formats are dropped.
 - **The warning column** contains a fixed sentence the table defines for each kind of problem, integers, values from closed sets, and the file-name prefix, which is `.terraform.lock.hcl`. No parser or filesystem error text reaches it, because that text can quote the file or the path.
 
@@ -192,6 +193,7 @@ The lock file is read the way every file in this family of tables is: from the a
 
 - A recorded project outside the home is not read, and containment folds case on macOS and Windows.
 - A `.terraform.lock.hcl` that is a symbolic link is followed one hop on macOS and Linux when its target is a regular file in the same home, which covers a lock file shared between checkouts; a link that is not followed, such as one to another account's file, a link to a link, or any link on Windows, is a `source_link_refused` row. A table that reads one file has nothing to report the refusal beside, so the row is always given.
+- On Windows the home is the profile directory the `ProfileList` registry key records, and, as on macOS and Linux, the home's own owner is not checked: a profile another account owns, such as one two accounts share or one a migration tool copied, is scanned, and each file in it that another account owns is refused with `reason=owner_mismatch`, as any such file is, so none is listed as this account's. The table reports no row for the profile itself. An admin sees, with `reason=owner_mismatch`, a `project_list_unreadable` row for `~/.claude.json` or `~/.codex/config.toml` if that account owns it, and a `project_read_refused` row for each lock file it owns. The `recentProjects.xml` files it owns are counted in one `project_list_unreadable` row with `count=` and `source=jetbrains_recent` and no `reason=`. A VS Code `workspace.json` it owns is counted in `workspace_record_unreadable`, which has a `count=`, the editor in `source=` and no `reason=`. A file owned by SYSTEM, Administrators or TrustedInstaller is read, as one owned by the account is. A redirected roaming directory inside the profile is checked before it is used. A redirected directory inside the profile is opened as a recorded project is, and refused when it, or a directory on the way to it, is a reparse point, or when a file is in its place: the account then gets an `appdata_undetermined` row with the refusal's `reason=`, and the conventional location is used in its place. Its owner is not checked, because each file read from it is. Any other failure, such as a redirected directory that does not exist yet or cannot be opened, is not a refusal: its files are looked for there, each read reports what it finds, so a missing file is absent as any is, and nothing is read from the conventional location. These checks start at the profile directory, so a reparse point above it, such as a junction at `D:\Profiles` for a profile at `D:\Profiles\alice`, is followed and not refused. Every read opens the profile directory without following a reparse point and holds it, so it cannot be renamed or replaced, while the read opens the path beneath it, refuses a reparse point at every component from the home down, and re-checks each component's identity after opening it.
 - A lock file another account owns is refused and reported as `project_read_refused` with `reason=owner_mismatch`. A file owned by the home's account, or by root on POSIX or SYSTEM, Administrators or TrustedInstaller on Windows, is read, because a file the account's own sudo or a root container wrote is still that account's inventory. The account is identified by its uid on POSIX and by its whole SID on Windows, and a Windows file whose owner cannot be read is refused.
 - A project in a cloud storage provider's folder, on a network or userspace filesystem the home is not on, or whose lock file's content a provider stores, is counted and not read, so reading never downloads or fetches over the network.
 
@@ -204,8 +206,8 @@ The lock file is read the way every file in this family of tables is: from the a
 | tokens in one file other than names, quoted strings, `=`, commas, comments, braces and brackets | 32 | the file is not parsed, because the parser can recurse on each one and running out of stack ends the extension; a `terraform_lock_malformed` row |
 | providers from one file | 500 | the rest of the file is not listed; an `entries_truncated` row, and the file's rows are incomplete |
 | hashes per provider | 256 | the rest are not listed; counted in `values_dropped` |
-| provider rows in one query, one per provider per project | 20,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
-| bytes of provider rows in one query, each row measured as the table reports it, its column names and its values after redaction, at the most they take as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home`; when both caps are spent at once, both are reported |
+| provider rows in one scan, one per provider per project | 20,000 | the user being read stops: the project it stops in keeps the rows that fit, marked incomplete, a `row_limit_reached_during_home` row reports it, and each user after it gets a `row_limit_reached_before_home` row |
+| bytes of provider rows in one scan, each row measured as the table reports it, its column names and its values after redaction, at the most they take as a JSON object | 32 MiB | as for the row cap, reported as `output_size_reached_during_home` and `output_size_reached_before_home`; when both caps are spent at once, both are reported |
 | `~/.claude.json` | 4 MiB | the list is not read; a `project_list_unreadable` row |
 | `~/.codex/config.toml`, each `workspace.json`, each `recentProjects.xml`, each `.code-workspace` | 1 MiB | the file is not read; a `project_list_unreadable` row for `config.toml` or a `recentProjects.xml`, or a `workspace_record_unreadable` count for a `workspace.json` or a `.code-workspace` |
 | a recorded project's absolute path | 1,024 bytes | the project is counted in `project_path_malformed` and not read |
@@ -216,7 +218,9 @@ The caps bound the extension's work; they are not set to fit a log pipeline. `ha
 
 ## Query budget
 
-One time budget covers every account in a query, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
+One time budget covers every account in a scan, set by `MACADMINS_EXTENSION_WALK_TIMEOUT` and 60 seconds by default. An account the budget does not reach gets a row saying so rather than no rows. The budget is cooperative: it is checked before each list read, directory probe and file read, and it does not interrupt an operation already under way. A read that blocks, such as one on a hung network mount, holds the query until it returns.
+
+A query that scans the table more than once, as an `IN` list on `user` or `project_path` or a join can (see [Joining with `users`](#joining-with-users)), has the budget and the row and byte caps for each scan.
 
 ## Accounts that share a home
 
@@ -226,15 +230,46 @@ Two accounts in osquery's `users` table can have the same home directory, such a
 
 `WHERE user = 'alice'` reaches the table as an equality constraint and only that account is read. A query that mixes `=` with another operator on `user` reads every account and lets SQLite filter. A requested account that the roster does not contain gets an `account_not_in_roster` row. `user = ''` selects the rows that belong to no account, such as `accounts_home_unusable`, so it reads every account.
 
+`user IN ('alice', 'bob')` runs one scan per name, and each scan reads only that account.
+
+Only `user` and `project_path` narrow the scan. A constraint on any other column, such as `version IN (...)`, does not narrow the scan or add one, and SQLite filters the rows. A scan covers every account only when no `user` or `project_path` constraint narrows it.
+
 ## Narrowing by project
 
 `WHERE project_path = '/Users/alice/code/infra'` reaches the table as an equality constraint, and only the named directory is read. No client's list is read, so a project opened only from a terminal, which no list records, is listed when it is named. A home that contains none of the named paths is not opened. A named path goes through the checks a recorded project does: containment in the home, the 1,024-byte path cap, the storage checks, and the caps on rows and bytes.
 
 - Only the reported form matches. SQLite still compares each row's `project_path` with the literal, so the literal has to be what the column reports: absolute, clean, with no trailing separator, using the roster's spelling of the home in its exact case, on Windows without a `\\?\` or `\\.\` prefix, and unchanged by redaction.
-- Rows about the user, such as an unreadable list, have an empty `project_path`, so a `project_path` constraint drops them. `project_path = ''` selects exactly those rows, so it reads every list.
+- Rows about the user, such as an unreadable list, have an empty `project_path`, so a `project_path` constraint drops them, unless one is why the named path has no rows, as below. `project_path = ''` selects exactly those rows, so it reads every list.
 - A finding about the named project's lock file keeps its `project_path`, so it is returned with the project's rows.
-- A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. A path not written in the reported form gets `project_path_not_published_form`. A path that redaction would change, or one longer than 1,024 bytes, gets no row and is not read for.
+- A named path in the reported form that no row matches gets a warning row that contains the path exactly as the query wrote it, so the filter keeps it: `project_path_without_rows` under each account whose home contains the path and has no row at it, and `project_path_outside_scanned_homes` for any other path. When the scan has a reason for that account or that project, the row has that reason in place of either, such as `home_unreadable`, `account_not_in_roster`, `project_directory_unreadable` or `project_link_refused`. A stop part way through that project, such as `row_limit_reached_during_home`, is returned with the path beside the rows the project has. A path not written in the reported form, or longer than 1,024 bytes, gets `project_path_not_published_form`. A path that redaction would change gets no row and is not read for.
 - Equality only, and all of it or none, as for `user`.
+- `project_path IN (...)` runs one scan per path it names, and each scan reads only that path. An empty string in the list adds a scan that reads every list.
+
+## Matching without regard to case
+
+`COLLATE NOCASE` and `COLLATE RTRIM` do not widen a `user` or `project_path` equality. osquery passes the table the value without the collation, so the table reads for exactly the text the query wrote, as for a plain `=`, and SQLite applies the collation only to the rows the table returns.
+
+- `user = 'Alice' COLLATE NOCASE` returns an `account_not_in_roster` row and none of the rows of the account `alice`. `user = 'alice ' COLLATE RTRIM` does the same.
+- `project_path = '/Users/Alice/code/infra' COLLATE NOCASE` returns a `project_path_outside_scanned_homes` row and none of the rows of a project in the home `/Users/alice`. A difference below the home depends on the disk: one that ignores case opens the directory and the rows have the query's spelling, and a case-sensitive one gives a `project_path_without_rows` row.
+- When an account or project has exactly the text the query wrote, only that one is listed, without any other that differs in case or trailing spaces.
+
+To match without regard to case, compare `lower()` of the column. For trailing spaces, use `rtrim()` in the same way. SQLite does not pass a comparison on a function of a column to the table, so the table reads every account and SQLite filters the rows:
+
+```sql
+SELECT * FROM terraform_providers
+WHERE lower(project_path) = lower('/Users/Alice/code/infra')
+  OR (warning != '' AND project_path = '');
+
+SELECT * FROM terraform_providers
+WHERE lower(user) = lower('Alice')
+  OR (warning != '' AND user = '');
+```
+
+- The second condition of each query keeps the warnings that explain a missing row. Without it, the first query drops every warning with an empty `project_path`, such as an unreadable project list or a cap or time budget that stopped the scan, and the second drops those with an empty `user`, such as a roster that could not be read. With it, the first query also returns such warnings about other accounts.
+- The table does not learn which name the query asks for, so a name that matches nothing gets no `account_not_in_roster`, `project_path_without_rows` or `project_path_outside_scanned_homes` row. An empty result can mean a misspelled name.
+- Only projects a client records are found. A project opened only from a terminal is listed only when a `project_path` equality names it.
+- The cost is one scan of every account. The time budget and the caps on rows and bytes cover all of them together, so another account's projects can use them up before the one the query wants.
+- `lower()` changes only the ASCII letters `A` to `Z`, as `COLLATE NOCASE` does, so `É` and `é` stay different.
 
 ## Joining with `users`
 
@@ -248,11 +283,14 @@ FROM terraform_providers t LEFT JOIN users u USING (uid);
 On Windows, `uid` is the last component of the SID, which two accounts can share, so join on the whole SID, which `user_id` has and osquery's `users` table reports as `uuid`:
 
 ```sql
+WITH u AS MATERIALIZED (SELECT uuid, username, description FROM users WHERE uuid != '')
 SELECT u.username, u.description, t.*
-FROM terraform_providers t LEFT JOIN users u ON u.uuid = t.user_id;
+FROM terraform_providers t LEFT JOIN u ON u.uuid = t.user_id;
 ```
 
-A plain `JOIN` also scans once, and drops the rows that have no `uid`: `uid` is declared so that osquery does not index it, so SQLite reads the table once and matches `uid` itself, as in [go_modules](../go_modules/README.md).
+`MATERIALIZED` lists the accounts once. Without it, a system where osquery cannot look an account up by `uuid`, such as macOS, lists every account again for each row of this table. The diagnostic rows about no single account have an empty `user_id`, and `WHERE uuid != ''` leaves out the accounts osquery reports with an empty `uuid`, each of which would repeat those rows: every account on Linux, and on macOS one that Open Directory lists and `getpwnam` does not find (`users.cpp` and `user_groups.mm` in osquery 5.24.0). Use the first query on macOS and Linux, because `user_id` is the uid there, and `uuid` is the account's UUID on macOS and empty on Linux.
+
+A plain `JOIN users USING (uid)` also scans once, and drops the rows that have no `uid`: osquery indexes `uid` in `users` and not here, so SQLite reads this table first and looks up each row's account, as in [go_modules](../go_modules/README.md#joining-with-users).
 
 ## Example queries
 

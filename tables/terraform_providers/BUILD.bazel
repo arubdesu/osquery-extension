@@ -25,14 +25,17 @@ go_library(
 go_test(
     name = "terraform_providers_test",
     srcs = [
+        "fuzz_test.go",
         "owner_test.go",
         "parse_test.go",
         "refusal_unix_test.go",
         "refusal_windows_test.go",
         "terraform_providers_test.go",
     ],
+    data = ["README.md"],
     embed = [":terraform_providers"],
     deps = [
+        "//pkg/devclients",
         "//pkg/fsscan",
         "//pkg/projectscan",
         "//pkg/testutil",

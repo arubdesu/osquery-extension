@@ -7,6 +7,7 @@ import (
 
 	"github.com/osquery/osquery-go/plugin/table"
 
+	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/redact"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -85,14 +86,16 @@ func PublishedProjectPath[E Entry, P any](r Row[E, P]) string {
 }
 
 // namedPathForm reports whether a path a project_path constraint names is in the form
-// project_path publishes -- absolute and clean -- and whether redaction would change it. A path
+// project_path publishes -- absolute, clean and no longer than a recorded path the collector
+// admits -- and whether redaction would change it. A path
 // that fails either test cannot equal any published project_path.
 func namedPathForm(path string) (publishedForm, redacted bool) {
 	// On Windows project_path never starts with two separators: a drive path recorded with a
 	// `\\?\` or `\\.\` prefix is published without it, and a UNC path is never read.
 	doubleSeparator := runtime.GOOS == "windows" &&
 		(strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//"))
-	publishedForm = filepath.IsAbs(path) && filepath.Clean(path) == path && !doubleSeparator
+	publishedForm = filepath.IsAbs(path) && filepath.Clean(path) == path && !doubleSeparator &&
+		len(path) <= devclients.MaxProjectPathLen
 	return publishedForm, redact.Secret(redact.Path(path)) != path
 }
 

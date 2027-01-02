@@ -77,19 +77,8 @@ func AuthDBGenerate(ctx context.Context, queryContext table.QueryContext) ([]map
 }
 
 func processContextConstraints(queryContext table.QueryContext) []string {
-	var ruleNames []string
-
 	// name is in the where clause
-	if constraintList, present := queryContext.Constraints["name"]; present {
-		for _, constraint := range constraintList.Constraints {
-			// =
-			if constraint.Operator == table.OperatorEquals {
-				ruleNames = append(ruleNames, constraint.Expression)
-			}
-		}
-	}
-
-	return ruleNames
+	return utils.AllEqualities(queryContext, "name")
 }
 
 func getRules(r utils.Runner, ruleNames []string) ([]AuthDBRight, error) {

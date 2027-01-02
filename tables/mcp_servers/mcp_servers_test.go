@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -484,10 +484,10 @@ func TestRosterFailureNamesEachRequestedUser(t *testing.T) {
 		}
 		// Asserted before sorting: these rows go straight to osquery, so a nondeterministic
 		// order makes the same query return the same rows differently each run.
-		if !sort.StringsAreSorted(users) {
+		if !slices.IsSorted(users) {
 			t.Errorf("rows are not in a deterministic order: %q", users)
 		}
-		sort.Strings(users)
+		slices.Sort(users)
 		if !reflect.DeepEqual(users, []string{"alice", "bob", "carol", "dave", "erin"}) {
 			t.Errorf("users = %q, want all five requested; an empty user here is invisible "+
 				"to the constraint that asked the question", users)
@@ -679,7 +679,7 @@ func TestEnvKeysColumnIsStableAcrossRepeatedParses(t *testing.T) {
 		"YANKEE":"5","CHARLIE":"6","XRAY":"7","DELTA":"8"}}}}`)
 
 	var first string
-	for attempt := 0; attempt < 20; attempt++ {
+	for attempt := range 20 {
 		servers, err := extractEnvelopeSimple(config)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
@@ -695,7 +695,7 @@ func TestEnvKeysColumnIsStableAcrossRepeatedParses(t *testing.T) {
 		if len(keys) != 8 {
 			t.Fatalf("got %d keys, want 8: %v", len(keys), keys)
 		}
-		if !sort.StringsAreSorted(keys) {
+		if !slices.IsSorted(keys) {
 			t.Fatalf("env_keys is not sorted: %v", keys)
 		}
 		if attempt == 0 {
@@ -1000,22 +1000,93 @@ func TestAnOmittedAccountKeepsItsUID(t *testing.T) {
 	}
 }
 
-// TestTheAccountColumnIsIndexed: user is the constraint the scan narrows by, declared as an indexed
-// and optimized column, so a change to the declaration fails here.
-func TestTheAccountColumnIsIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user": table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":  table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user, the constraint the scan narrows by, is indexed
+// only, and every other column is optimized only (see MCPServersColumns), so a column added with
+// neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true}
+	found := 0
 	for _, column := range MCPServersColumns() {
-		if expected, declared := want[column.Name]; declared {
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
-			delete(want, column.Name)
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("columns %v are missing", want)
+	if found != len(narrowing) {
+		t.Errorf("found %d user columns, want %d", found, len(narrowing))
+	}
+}
+
+// TestAnEndpointSanitizationEmptiesIsReported: a URL whose host cannot be recovered was emptied
+// during extraction, so the endpoint check at publication saw no URL and the row did not report
+// url_endpoint_dropped, alone or beside another drop, in JSON or TOML.
+func TestAnEndpointSanitizationEmptiesIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract func([]byte) ([]Server, error)
+		doc     string
+	}{
+		{"json alone", extractEnvelopeSimple,
+			`{"mcpServers":{"srv":{"url":"https://bad host/mcp"}}}`},
+		{"json beside a dropped env key", extractEnvelopeSimple,
+			`{"mcpServers":{"srv":{"url":"https://bad host/mcp","env":{"bad-name":"x"}}}}`},
+		{"toml alone", extractCodexTOML, "[mcp_servers.srv]\nurl = \"https://bad host/mcp\"\n"},
+		{"toml beside a dropped env key", extractCodexTOML,
+			"[mcp_servers.srv]\nurl = \"https://bad host/mcp\"\nenv_vars = [\"bad-name\"]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, err := tc.extract([]byte(tc.doc))
+			if err != nil || len(servers) != 1 {
+				t.Fatalf("servers %+v, err %v; want one server", servers, err)
+			}
+			row := serverToRow(servers[0])
+			if row["url_endpoint"] != "" {
+				t.Fatalf("url_endpoint = %q, want empty (fixture wrong)", row["url_endpoint"])
+			}
+			if !strings.Contains(row["warning"], "url_endpoint_dropped") &&
+				!strings.HasPrefix(row["warning"], warnSentences[warnURLEndpointDropped]) {
+				t.Errorf("warning = %q, want url_endpoint_dropped", row["warning"])
+			}
+		})
+	}
+}
+
+// TestAnEmptyServerNameIsSkippedInEveryShape: the flat JSON shape, which a plugin's root
+// .mcp.json may use, and Codex's TOML published an entry keyed by an empty name as a row with no
+// server name, which every pass reads as a diagnostic. Each now counts it as a skipped entry.
+func TestAnEmptyServerNameIsSkippedInEveryShape(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract func([]byte) ([]Server, error)
+		doc     string
+	}{
+		{"flat json", extractEnvelopeSimple, `{"":{"command":"hello"},"ok":{"command":"ok"}}`},
+		{"toml", extractCodexTOML,
+			"[mcp_servers.\"\"]\ncommand = \"hello\"\n[mcp_servers.ok]\ncommand = \"ok\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, err := tc.extract([]byte(tc.doc))
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			skipped, listed := 0, 0
+			for _, server := range servers {
+				switch {
+				case server.rawName == "ok":
+					listed++
+				case server.Warning.Code == warnEntriesSkipped:
+					skipped += server.Warning.Count
+				default:
+					t.Errorf("row %+v, want only ok and entries_skipped", server)
+				}
+			}
+			if listed != 1 || skipped != 1 {
+				t.Errorf("ok listed %d times, entries_skipped counts %d; want 1 and 1", listed, skipped)
+			}
+		})
 	}
 }

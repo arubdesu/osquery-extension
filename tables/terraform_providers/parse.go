@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,12 +153,7 @@ var constraintPriority = map[string]int{
 // formats ordinary names do not share (redact.ContainsDistinctiveToken). A value that matches is
 // dropped and counted, never reported rewritten.
 func credentialFree(values ...string) bool {
-	for _, value := range values {
-		if redact.ContainsDistinctiveToken(value) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(values, redact.ContainsDistinctiveToken)
 }
 
 // splitSource checks a provider address against its grammar and returns its parts. The length
@@ -181,7 +177,7 @@ func splitSource(source string) (registry, namespace, name string, ok bool) {
 // characters, which Terraform's host check refuses.
 func validHostLabels(registry string) bool {
 	host, _, _ := strings.Cut(registry, ":")
-	for _, label := range strings.Split(host, ".") {
+	for label := range strings.SplitSeq(host, ".") {
 		if len(label) > 4 && label[2:4] == "--" {
 			return false
 		}

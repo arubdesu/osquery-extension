@@ -30,7 +30,7 @@ var warnSentences = projectscan.Catalogue(projectscan.Vocabulary{
 	File:    "module file",
 	Files:   "module files",
 	Sources: "go.mod or go.sum",
-	Unread:  "its module files were not read",
+	Unread:  "its module files list no modules or were not read",
 }, map[warnCode]string{
 	warnWorkspaceUnsupported: "recorded projects have a go.work file, and workspace discovery " +
 		"is not supported in this version: a module at the project root is listed, and the " +

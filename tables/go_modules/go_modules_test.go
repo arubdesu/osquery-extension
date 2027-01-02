@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/projectscan"
 	"github.com/macadmins/osquery-extension/pkg/testutil"
 	"github.com/macadmins/osquery-extension/pkg/utils"
 )
@@ -45,7 +46,7 @@ func roster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -183,7 +184,7 @@ func modules(rows []map[string]string) []string {
 				orDash(publishedKinds(r)))
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -577,7 +578,7 @@ func TestAReplaceConflictReachesTheTable(t *testing.T) {
 	}
 }
 
-// TestRowLimitIsReported: rows past the query's limit are not returned, the project cut short
+// TestRowLimitIsReported: rows past the scan's limit are not returned, the project cut short
 // keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user the
 // limit never reached gets a row saying why.
 func TestRowLimitIsReported(t *testing.T) {
@@ -658,7 +659,7 @@ func TestADroppedValueKeepsItsRows(t *testing.T) {
 		}
 	}
 	for project, codes := range want {
-		sort.Strings(got[project])
+		slices.Sort(got[project])
 		if strings.Join(got[project], ",") != codes {
 			t.Errorf("%s: warnings = %v, want %s", filepath.Base(project), got[project], codes)
 		}
@@ -801,7 +802,7 @@ func TestTheProjectCapKeepsTheMostUsedClients(t *testing.T) {
 	storage := filepath.Join(home, devclients.AppSupportFork("Code", "User", "workspaceStorage")[0])
 	testutil.WriteFile(t, filepath.Join(storage, "abc", "workspace.json"), `{"folder":"`+testutil.FileURL(vscodeProject)+`"}`)
 	var entries strings.Builder
-	for index := 0; index < devclients.MaxProjects-1; index++ {
+	for index := range devclients.MaxProjects - 1 {
 		entries.WriteString(`<entry key="$USER_HOME$/jb/` + strconv.Itoa(index) + `"><value><RecentProjectMetaInfo /></value></entry>`)
 	}
 	testutil.WriteFile(t, filepath.Join(home, devclients.AppSupportDir(), "JetBrains", "GoLand2026.2", "options", "recentProjects.xml"),
@@ -882,7 +883,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		t.Errorf("modules = %v, want only the local project's", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[warnProjectOnNetworkFS]) ||
 		!strings.Contains(got[0], "count=1") || !strings.HasPrefix(got[1], warnSentences[warnProjectInCloudStorage]) ||
 		!strings.Contains(got[1], "count=3") {
@@ -1066,13 +1067,14 @@ func TestAnEmptyUserConstraintScansEveryAccount(t *testing.T) {
 	}
 }
 
-// TestDescriptiveSentencesShareAPrefix: the eight descriptive sentences, and no others, start with
+// TestDescriptiveSentencesShareAPrefix: the nine descriptive sentences, and no others, start with
 // "recorded project", which is the one predicate the README gives for a complete inventory.
 func TestDescriptiveSentencesShareAPrefix(t *testing.T) {
 	descriptive := map[warnCode]bool{
 		warnProjectOutsideHome: true, warnProjectRemoteOrigin: true, warnProjectMalformed: true,
 		warnProjectInCloudStorage: true, warnProjectOnNetworkFS: true, warnProjectOnUserspaceFS: true,
 		warnWorkspaceUnsupported: true, warnWorkspaceRecordsOlder: true,
+		projectscan.WarnProjectLinked: true,
 	}
 	for code, sentence := range warnSentences {
 		if strings.HasPrefix(sentence, "recorded project") != descriptive[code] {
@@ -1082,7 +1084,7 @@ func TestDescriptiveSentencesShareAPrefix(t *testing.T) {
 	}
 }
 
-// TestOutputSizeIsBounded: rows past the query's byte limit are not returned. The project cut
+// TestOutputSizeIsBounded: rows past the scan's byte limit are not returned. The project cut
 // short keeps the rows that fit, marked incomplete, with a row saying so for the user, and a user
 // the limit never reached gets a row saying why.
 func TestOutputSizeIsBounded(t *testing.T) {
@@ -1308,24 +1310,17 @@ func TestACompleteSharedHomeIsReusedAfterACap(t *testing.T) {
 	}
 }
 
-// TestAProjectRecordedInTwoCases: on Windows, where Codex records every project in lowercase, a
-// project recorded as `Code\Repo` and as `code\repo` is one project, and its modules are listed
-// once. Elsewhere the spellings stay two projects, because a case-sensitive volume can hold both
-// as directories: on a case-insensitive volume, macOS's default, the modules are listed twice,
-// and on a case-sensitive one the second spelling names nothing.
+// TestAProjectRecordedInTwoCases: a project recorded as `Code/Repo` and as `code/repo` has its
+// modules listed once. On a volume that ignores case, macOS's and Windows' default, both spellings
+// open one directory, and on a case-sensitive one the second names nothing.
 func TestAProjectRecordedInTwoCases(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	project, respelled := filepath.Join(home, "Code", "Repo"), filepath.Join(home, "code", "repo")
 	claudeList(t, home, project, respelled)
 	testutil.WriteFile(t, filepath.Join(project, "go.mod"), "module x\n\nrequire github.com/a/b v1.0.0\n")
-	want := 1
-	if runtime.GOOS != "windows" && testutil.SameFile(t, project, respelled) {
-		want = 2
-	}
-
 	rows := run(t, roster(map[string]string{"alice": home}), table.QueryContext{})
-	if got := modules(rows); len(got) != want {
-		t.Errorf("modules = %v, want the requirement listed %d times on this %s volume", got, want, runtime.GOOS)
+	if got := modules(rows); len(got) != 1 {
+		t.Errorf("modules = %v, want the requirement listed once on this %s volume", got, runtime.GOOS)
 	}
 }
 
@@ -1412,7 +1407,7 @@ func TestANamedPathOutsideEveryHomeReadsNothing(t *testing.T) {
 // TestANamedPathWithNoRowsIsReported: a named path inside a home that yields no module row, here a
 // directory with no module files, gets a row for the owning account carrying the path as written.
 // A named path outside every home is reported under each user a user constraint names, so that
-// constraint keeps the row too.
+// constraint keeps the row too. bob has no home directory, so bob's row says that.
 func TestANamedPathWithNoRowsIsReported(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "alice")
@@ -1429,29 +1424,29 @@ func TestANamedPathWithNoRowsIsReported(t *testing.T) {
 		}
 	}
 	if len(reported) != 1 || reported[0]["user"] != "alice" || reported[0]["uid"] == "" ||
-		reported[0]["warning"] != warnSentences[warnNamedPathNoRows] {
+		reported[0]["warning"] != warnSentences[warnNamedPathNoRows]+" [reason=absent]" {
 		t.Errorf("rows carrying the named path = %v, want one project_path_without_rows row for alice",
 			reported)
 	}
 
 	qc := onPath(filepath.Join(root, "elsewhere"))
 	qc.Constraints["user"] = onUser("alice", "bob").Constraints["user"]
-	users := map[string]bool{}
+	users := map[string]string{}
 	for _, r := range run(t, clienter, qc) {
-		if r["warning"] == warnSentences[warnNamedPathOutsideHomes] {
-			users[r["user"]] = true
+		if r["project_path"] == filepath.Join(root, "elsewhere") {
+			users[r["user"]] += r["warning"]
 		}
 	}
-	if !users["alice"] || !users["bob"] || len(users) != 2 {
-		t.Errorf("outside-every-home rows under %v, want one under each requested user", users)
+	if len(users) != 2 || users["alice"] != warnSentences[warnNamedPathOutsideHomes] ||
+		!strings.HasPrefix(users["bob"], warnSentences[projectscan.WarnAccountNotInspected]) {
+		t.Errorf("rows with the path = %v, want one under each requested user", users)
 	}
 }
 
 // TestANamedPathIsAnsweredPerAccount: two accounts share a home, and a one-row cap stops the first
 // one's scan of the named project, so the second is not scanned and its cap row has an empty
 // project_path, which SQLite's filter drops. The second account still gets a row carrying the
-// path. A match for the first account suppressed it, and the second account's incomplete answer
-// disappeared from the path-constrained query.
+// path, with the cap as its reason.
 func TestANamedPathIsAnsweredPerAccount(t *testing.T) {
 	shared := filepath.Join(t.TempDir(), "shared")
 	project := filepath.Join(shared, "svc")
@@ -1466,11 +1461,13 @@ func TestANamedPathIsAnsweredPerAccount(t *testing.T) {
 			kept[published["user"]] = append(kept[published["user"]], published["module_path"]+published["warning"])
 		}
 	}
-	if len(kept["alice"]) != 1 || !strings.HasPrefix(kept["alice"][0], "github.com/") {
-		t.Errorf("alice = %v, want her one module row", kept["alice"])
+	if got := kept["alice"]; len(got) != 2 || !strings.HasPrefix(got[0], "github.com/") ||
+		!strings.HasPrefix(got[1], warnSentences[projectscan.WarnRowLimitInHome]) {
+		t.Errorf("alice = %v, want her one module row and one row_limit_reached_during_home row", got)
 	}
-	if got := kept["bob"]; len(got) != 1 || got[0] != warnSentences[warnNamedPathNoRows] {
-		t.Errorf("bob = %v, want one project_path_without_rows row", got)
+	if got := kept["bob"]; len(got) != 1 ||
+		!strings.HasPrefix(got[0], warnSentences[projectscan.WarnRowLimitPreHome]) {
+		t.Errorf("bob = %v, want one row_limit_reached_before_home row", got)
 	}
 }
 
@@ -1505,8 +1502,8 @@ func TestANamedPathInAnotherCaseIsNotRead(t *testing.T) {
 
 // TestANamedPathNoPublishedPathCanEqualIsNotRead: a named path that is not absolute and clean,
 // that redaction would change, or that is longer than the collector admits, cannot equal any
-// published project_path, so nothing is opened for it. The first kind gets a project_path_not_published_form row carrying the path as written; the
-// second gets no row, because carrying it would publish what redaction removes, though the
+// published project_path, so nothing is opened for it. The first and the last get a
+// project_path_not_published_form row carrying the path as written; the second gets no row, because carrying it would publish what redaction removes, though the
 // project it names has module rows under the redacted path.
 func TestANamedPathNoPublishedPathCanEqualIsNotRead(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
@@ -1547,8 +1544,9 @@ func TestANamedPathNoPublishedPathCanEqualIsNotRead(t *testing.T) {
 	// Longer than any project_path the collector admits, so the home is not opened for it.
 	opened = 0
 	long := filepath.Join(home, strings.Repeat("d", devclients.MaxProjectPathLen))
-	if rows := run(t, clienter, onPath(long)); len(rows) != 0 || opened != 0 {
-		t.Errorf("an overlong path: rows = %v after %d opens, want none and no open", rows, opened)
+	if rows := run(t, clienter, onPath(long)); len(rows) != 1 || opened != 0 ||
+		rows[0]["project_path"] != long || rows[0]["warning"] != warnSentences[warnNamedPathNotPublished] {
+		t.Errorf("an overlong path: rows = %v after %d opens, want one project_path_not_published_form row and no open", rows, opened)
 	}
 }
 
@@ -1558,7 +1556,12 @@ func TestANamedPathNoPublishedPathCanEqualIsNotRead(t *testing.T) {
 // redaction expanded by half again, and the column names it approximated, were undercounted.
 func TestRowBytesBoundsTheEncodedRow(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
-	expanding := filepath.Join(home, strings.Repeat("--key=x ", 100))
+	assignments := 100
+	if runtime.GOOS == "windows" {
+		// A backslash comes before the first value, so the rest of the path is redacted with it.
+		assignments = 1
+	}
+	expanding := filepath.Join(home, strings.Repeat("--key=x ", assignments))
 	for name, testCase := range map[string]struct {
 		r       row
 		account fsscan.UserHome
@@ -1587,23 +1590,32 @@ func TestRowBytesBoundsTheEncodedRow(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, declared as indexed and optimized columns, so a change to the declaration fails here.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := map[string]table.ColumnDefinition{
-		"user":         table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn()),
-		"project_path": table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn()),
-		"uid":          table.BigIntColumn("uid", table.OptimizedColumn()),
-	}
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see GoModulesColumns), so a
+// column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
+	found := 0
 	for _, column := range GoModulesColumns() {
-		if expected, declared := want[column.Name]; declared {
-			if column != expected {
-				t.Errorf("%s column = %+v, want %+v", column.Name, column, expected)
-			}
-			delete(want, column.Name)
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
+			found++
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if len(want) != 0 {
-		t.Errorf("columns %v are missing", want)
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row. source_unusable needs none: it is the
+// shared scan's fallback for a parser that refuses a file without a finding, and parseFile
+// always gives one.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences, projectscan.WarnSourceUnusable)
 }

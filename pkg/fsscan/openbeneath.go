@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -67,6 +68,10 @@ var (
 	// before the read finished, so what was read is not the whole file.
 	ErrGrewDuringRead = errors.New("fsscan: file grew past the size cap during the read")
 
+	// ErrChangedDuringRead means the file was written while it was read, so what was read can be
+	// part of one version and part of another.
+	ErrChangedDuringRead = errors.New("fsscan: file changed during the read")
+
 	// ErrHardLink means the file has more than one link and ReadOpts.RefuseHardLinks was
 	// set. One of those links is the path that was opened; the others can be anywhere the
 	// linking user could write, which is what makes the count worth refusing on.
@@ -111,6 +116,8 @@ const (
 	ClassTooLarge ErrClass = "too_large"
 	// ClassGrewDuringRead is a file that outgrew the cap mid-read.
 	ClassGrewDuringRead ErrClass = "grew_during_read"
+	// ClassChangedDuringRead is a file that was written while it was read.
+	ClassChangedDuringRead ErrClass = "changed_during_read"
 	// ClassHardLink is a multiply-linked file refused by RefuseHardLinks.
 	ClassHardLink ErrClass = "hard_link"
 	// ClassOwnerMismatch is a file owned by an account other than the one expected.
@@ -153,6 +160,8 @@ func ClassifyError(err error) ErrClass {
 		return ClassTooLarge
 	case errors.Is(err, ErrGrewDuringRead):
 		return ClassGrewDuringRead
+	case errors.Is(err, ErrChangedDuringRead):
+		return ClassChangedDuringRead
 	case errors.Is(err, ErrHardLink):
 		return ClassHardLink
 	case errors.Is(err, ErrOwnerMismatch):
@@ -326,13 +335,26 @@ func readGuarded(f *os.File, opts ReadOpts) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes exceeds the %d byte cap",
 			ErrTooLarge, info.Size(), opts.MaxSize)
 	}
+	return readUnchanged(f, info, opts.MaxSize)
+}
+
+// readUnchanged reads the open file info describes, at most maxSize bytes, and refuses it when it
+// was written meanwhile.
+func readUnchanged(f *os.File, info os.FileInfo, maxSize int64) ([]byte, error) {
 	// LimitReader+1 lets us detect post-Stat growth (e.g., a log being appended to).
-	buf, err := io.ReadAll(io.LimitReader(f, opts.MaxSize+1))
+	buf, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(buf)) > opts.MaxSize {
+	if int64(len(buf)) > maxSize {
 		return nil, fmt.Errorf("%w", ErrGrewDuringRead)
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(buf)) != info.Size() || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return nil, fmt.Errorf("%w", ErrChangedDuringRead)
 	}
 	return buf, nil
 }
@@ -404,10 +426,8 @@ func splitSafeComponents(relPath string) ([]string, error) {
 	// nothing, and Clean then collapsed the "..", so the guard passed and the interior ".."
 	// the contract rejects was accepted. os.IsPathSeparator is the platform's own answer to
 	// what separates a component, and on Unix it still admits only "/".
-	for _, part := range strings.FieldsFunc(relPath, isPathSeparator) {
-		if part == ".." {
-			return nil, errors.New("openbeneath: '..' not permitted")
-		}
+	if slices.Contains(strings.FieldsFunc(relPath, isPathSeparator), "..") {
+		return nil, errors.New("openbeneath: '..' not permitted")
 	}
 	cleaned := filepath.Clean(relPath)
 	parts := strings.FieldsFunc(cleaned, isPathSeparator)
@@ -497,11 +517,12 @@ func ResolveBeneath(base, relDir, target string) (string, error) {
 				ErrMalformedPath, target)
 		}
 		if part == ".." {
-			if climbs++; climbs > len(components) {
-				return "", fmt.Errorf("%w: target %q climbs above the base", ErrNotContained, target)
-			}
+			climbs++
 		}
 		named = named || (part != "." && part != "..")
+	}
+	if climbs > len(components) {
+		return "", fmt.Errorf("%w: target %q climbs above the base", ErrNotContained, target)
 	}
 	resolved := target
 	if !filepath.IsAbs(target) {

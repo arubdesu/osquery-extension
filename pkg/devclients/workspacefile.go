@@ -61,6 +61,8 @@ type workspaceFiles struct {
 type workspaceFile struct {
 	folders   []ListedFolder
 	truncated bool
+	// unreadable and malformed say why a file that exists has no folders.
+	unreadable, malformed bool
 }
 
 type workspaceEmission struct {
@@ -125,8 +127,7 @@ func (w *workspaceFiles) add(workspace string, origin Origin, scan *ProjectListS
 	case storage == fsscan.ClassAbsent, fsscan.IsNotDirectory(probeErr):
 		return true
 	default:
-		scan.UnreadableRecords++
-		return true
+		return w.keep(key, rel, workspaceFile{unreadable: true}, origin, scan)
 	}
 	data, err := fsscan.ReadProjectFile(w.home, dir, filepath.Base(rel), w.opts)
 	switch class := fsscan.ClassifyError(err); {
@@ -137,8 +138,7 @@ func (w *workspaceFiles) add(workspace string, origin Origin, scan *ProjectListS
 		scan.storedElsewhere(class)
 		return true
 	default:
-		scan.UnreadableRecords++
-		return true
+		return w.keep(key, rel, workspaceFile{unreadable: true}, origin, scan)
 	}
 	stripped, terminated := StripJSONC(StripBOM(data))
 	// Only the folders are decoded. The file also carries the workspace's settings, which can
@@ -146,13 +146,12 @@ func (w *workspaceFiles) add(workspace string, origin Origin, scan *ProjectListS
 	// a file with no folders array, or a null one, is told apart from an empty array.
 	var file struct {
 		Folders *[]struct {
-			Path string `json:"path"`
-			URI  string `json:"uri"`
+			Path *string `json:"path"`
+			URI  string  `json:"uri"`
 		} `json:"folders"`
 	}
 	if !terminated || json.Unmarshal(stripped, &file) != nil || file.Folders == nil {
-		scan.MalformedRecords++
-		return true
+		return w.keep(key, rel, workspaceFile{malformed: true}, origin, scan)
 	}
 	entries := *file.Folders
 	var read workspaceFile
@@ -163,15 +162,27 @@ func (w *workspaceFiles) add(workspace string, origin Origin, scan *ProjectListS
 	// file is opened only while the total has room, so what is held stays within the total plus
 	// one file's cap.
 	for _, entry := range entries {
-		read.folders = append(read.folders, workspaceFileFolder(w.home, dir, entry.Path,
-			entry.URI, ""))
+		// VS Code reads an entry's uri only when it has no path, and an empty path is one.
+		path, uri := "", entry.URI
+		if entry.Path != nil {
+			path, uri = *entry.Path, ""
+		}
+		read.folders = append(read.folders, workspaceFileFolder(w.home, dir, path, uri, ""))
 	}
-	w.read[key] = read
-	w.emit(rel, read, origin, scan)
+	return w.keep(key, rel, read, origin, scan)
+}
+
+// keep holds what a file contributed for the other records that name it, and passes it on. It
+// returns true, as add does for a file that was dealt with.
+func (w *workspaceFiles) keep(key, rel string, file workspaceFile, origin Origin,
+	scan *ProjectListScan) bool {
+	w.read[key] = file
+	w.emit(rel, file, origin, scan)
 	return true
 }
 
-// emit passes a read file's folders on under origin, once per file and origin, each counted
+// emit passes a file's folders, or that it could not be read or parsed, on under origin, once per
+// file and origin, each folder counted
 // against MaxWorkspaceFileFoldersTotal. The file's own truncation is reported only when every
 // folder it kept was taken: a file the total cut short is reported by the total's listing, and
 // a per-file row would claim MaxWorkspaceFileFolders folders were taken from it.
@@ -182,6 +193,12 @@ func (w *workspaceFiles) emit(rel string, file workspaceFile, origin Origin,
 		return
 	}
 	w.emitted[key] = struct{}{}
+	if file.unreadable {
+		scan.UnreadableRecords.add(origin, 1)
+	}
+	if file.malformed {
+		scan.MalformedRecords.add(origin, 1)
+	}
 	for _, folder := range file.folders {
 		if w.taken >= MaxWorkspaceFileFoldersTotal {
 			w.totalReached(origin, scan)
@@ -224,6 +241,15 @@ func workspaceFileFolder(home, dirRel, path, uri string, origin Origin) ListedFo
 		return ListedFolder{Origin: origin}
 	}
 	rel, err := fsscan.ResolveBeneath(home, dirRel, path)
+	if fsscan.ClassifyError(err) == fsscan.ClassNotContained {
+		// Passed on so the collector counts it as outside the home. A climb that comes back into
+		// the home is refused like any other, because the home's own path was not opened one
+		// component at a time.
+		outside := filepath.Join(home, dirRel, path)
+		if _, err := fsscan.ContainProjectPath(home, outside, false); fsscan.ClassifyError(err) == fsscan.ClassNotContained {
+			return ListedFolder{Recorded: boundedRecorded(outside), Origin: origin}
+		}
+	}
 	if err != nil {
 		return ListedFolder{Origin: origin}
 	}

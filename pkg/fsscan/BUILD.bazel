@@ -75,6 +75,7 @@ go_test(
     name = "fsscan_test",
     srcs = [
         "appdata_other_test.go",
+        "changed_test.go",
         "components_test.go",
         "descriptorguard_unix_test.go",
         "errclass_test.go",
@@ -83,6 +84,7 @@ go_test(
         "project_symlink_unix_test.go",
         "project_test.go",
         "readlink_unix_test.go",
+        "socket_unix_test.go",
         "timeout_test.go",
         "users_test.go",
         "userspacefs_test.go",

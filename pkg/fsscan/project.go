@@ -1,6 +1,7 @@
 package fsscan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -83,6 +84,9 @@ func ProbeProjectDir(home, projRel string) error {
 	} else {
 		dir, err = OpenBeneath(home, projRel)
 	}
+	if errors.Is(err, ErrNotRegular) {
+		return fmt.Errorf("fsscan: recorded project %q is a socket: %w", projRel, errNotDirectory)
+	}
 	if err != nil {
 		return err
 	}
@@ -99,6 +103,17 @@ func ProbeProjectDir(home, projRel string) error {
 	// A userspace filesystem, such as sshfs or rclone on Linux, is decided here too, so a project
 	// on one costs this open and none of its files are opened.
 	return fileOnUserspaceFilesystem(dir)
+}
+
+// RefusesDirectory reports whether err from ProbeProjectDir refused the directory itself, as a
+// traversal check does: a reparse point or a file where a directory is expected
+// (ClassRefusedPath), or a reparse point a storage provider placed (ClassCloudPlaceholder). Any other error, such as a
+// directory that does not exist yet or one that could not be opened, is a failure to look, not a
+// refusal of the directory. A redirected Roaming AppData directory inside the profile is probed
+// this way, and its owner is not checked: each file read from it is.
+func RefusesDirectory(err error) bool {
+	class := ClassifyError(err)
+	return class == ClassRefusedPath || class == ClassCloudPlaceholder
 }
 
 // UnderCloudStorage reports whether a home-relative path is inside a cloud storage provider's
@@ -202,6 +217,16 @@ func containProjectPathFor(goos, home, recorded string, allowFileURL bool) (stri
 	return rel, nil
 }
 
+// unparseableURL is the refusal of a URL url.Parse could not read, such as one with a bad percent
+// escape or a control byte. A file URL names no usable path then, and any other scheme is still
+// another origin.
+func unparseableURL(raw string) error {
+	if scheme, _, _ := strings.Cut(raw, "://"); strings.EqualFold(scheme, "file") {
+		return fmt.Errorf("%w: unparseable file URL", ErrMalformedPath)
+	}
+	return fmt.Errorf("%w: unparseable URL", ErrUnsupportedOrigin)
+}
+
 // localPathFromFileURL decodes a file:// URL into a local path, refusing every other origin.
 //
 // sanitizeRemoteURL in the mcp_servers table looks like it should be reusable here and is
@@ -212,7 +237,7 @@ func containProjectPathFor(goos, home, recorded string, allowFileURL bool) (stri
 func localPathFromFileURL(goos, raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("%w: unparseable URL", ErrUnsupportedOrigin)
+		return "", unparseableURL(raw)
 	}
 	// Exactly "file". Not a prefix test and not a case-folded family: vscode-remote,
 	// ssh-remote, wsl+ubuntu, docker and http(s) all name a filesystem that is not this
@@ -257,7 +282,7 @@ func localPathFromFileURL(goos, raw string) (string, error) {
 	//
 	// There is no ErrMalformedPath return for a bad encoding because there is nothing left to
 	// fail: url.Parse rejects a genuinely malformed escape itself, and that is the
-	// ErrUnsupportedOrigin "unparseable URL" above.
+	// unparseableURL above.
 	//
 	// driveLetterPath only runs when a file:// scheme was actually present. A bare recorded
 	// path never reaches here and is taken literally, because a directory genuinely named
@@ -381,8 +406,7 @@ func relFor(goos, base, target string) (string, error) {
 //
 // Elsewhere the key is the path. A case-sensitive APFS volume can hold `Code/Repo` and
 // `code/repo` as two directories, and merging them would read only the first and attach the
-// second's client records to it, so on the default case-insensitive volume a project recorded
-// in two cases is read twice instead.
+// second's client records to it. pkg/projectscan compares the open directories instead.
 func SamePathKey(rel string) string {
 	return samePathKeyFor(runtime.GOOS, rel)
 }
@@ -622,7 +646,7 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	if len(names) > maxEntries {
 		return names[:maxEntries], fmt.Errorf("%w: more than %d entries", ErrTooLarge, maxEntries)
 	}
@@ -638,8 +662,8 @@ func ListDirNamesUnder(base, rel string, maxEntries int) ([]string, error) {
 //
 // truncated separates "the listing was short" from "the listing failed". Absence is neither,
 // and is reported as a nil error with no names, because most directories a client might
-// create do not exist on most hosts. A regular file partway down the path is absence too,
-// because nothing beneath it can exist. A symlink anywhere on the path is a refusal and is
+// create do not exist on most hosts. A regular file at the path or partway down it is absence
+// too, because nothing beneath it can exist. A symlink anywhere on the path is a refusal and is
 // returned as an error: the directory exists, and the names in it are lost.
 func ListDirNamesCapped(base, rel string, limit int) (names []string, truncated bool, err error) {
 	names, err = ListDirNamesUnder(base, rel, limit)
@@ -648,7 +672,7 @@ func ListDirNamesCapped(base, rel string, limit int) (names []string, truncated 
 		return names, false, nil
 	case errors.Is(err, ErrTooLarge):
 		return names, true, nil
-	case ClassifyError(err) == ClassAbsent, IsNotDirectory(err):
+	case ClassifyError(err) == ClassAbsent, IsNotDirectory(err), ClassifyError(err) == ClassNotRegular:
 		return nil, false, nil
 	default:
 		return nil, false, err
@@ -675,11 +699,8 @@ func ListRecentDirNames(base, rel string, keep, readLimit int) (names []string, 
 		return nil, 0, links, truncated, err
 	}
 	// Newest first, then by name.
-	sort.Slice(listed, func(i, j int) bool {
-		if !listed[i].modified.Equal(listed[j].modified) {
-			return listed[i].modified.After(listed[j].modified)
-		}
-		return listed[i].name < listed[j].name
+	slices.SortFunc(listed, func(a, b datedName) int {
+		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.name, b.name))
 	})
 	if len(listed) > keep {
 		older = len(listed) - keep
@@ -711,7 +732,7 @@ func ListSubdirNames(base, rel string, readLimit int) (names []string, links int
 	for _, entry := range listed {
 		names = append(names, entry.name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, links, truncated, nil
 }
 

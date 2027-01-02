@@ -3,8 +3,10 @@ package projectscan
 import (
 	"context"
 	"errors"
+	"maps"
+	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,7 +37,7 @@ func fixtureScanner() Scanner[testEntry, struct{}, []string] {
 		MaxOutputBytes: 1 << 20,
 		Parse: func(_ string, data []byte) Parsed[[]string] {
 			var parsed Parsed[[]string]
-			for _, line := range strings.Fields(string(data)) {
+			for line := range strings.FieldsSeq(string(data)) {
 				if line == "bad" {
 					parsed.Findings = append(parsed.Findings, Warning{Code: "fixture_bad_line"})
 					continue
@@ -67,7 +69,7 @@ func fixtureRoster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -239,6 +241,215 @@ func TestScanReportsANamedPathItReadNothingFor(t *testing.T) {
 	if len(found) != 1 || found[0].Warning.Code != WarnNamedPathNoRows || found[0].ProjectPath != empty ||
 		!found[0].NamedPath {
 		t.Errorf("rows = %+v, want one %s row for %s", found, WarnNamedPathNoRows, empty)
+	}
+}
+
+// TestANamedPathKeepsTheReasonItWasNotRead: a finding about the account or the project is returned
+// under the path the query names, because the filter drops a row with no project_path. Without the
+// filter, projects are counted in one row.
+func TestANamedPathKeepsTheReasonItWasNotRead(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	linked := filepath.Join(home, "linked")
+	if err := os.Symlink(project, linked); err != nil {
+		t.Skipf("creating a symlink needs a privilege here: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strconv.Quote(linked)+`:{},`+
+		strconv.Quote(filepath.Join(linked, "sub"))+`:{},`+strconv.Quote(filepath.Join(project, fixtureFile))+`:{}}}`)
+	testutil.WriteFile(t, filepath.Join(home, "observed", "other.txt"), "x")
+	probe := func(failing string, failure error) func() Seams {
+		return func() Seams {
+			seams := DefaultSeams()
+			real := seams.ProbeProject
+			seams.ProbeProject = func(home, rel string) error {
+				if rel == failing {
+					return failure
+				}
+				return real(home, rel)
+			}
+			return seams
+		}
+	}
+	bob := map[string]struct{}{"bob": {}}
+	for name, tc := range map[string]struct {
+		seams func() Seams
+		path  string
+		users map[string]struct{}
+		want  Code
+	}{
+		"a linked project":            {DefaultSeams, linked, nil, WarnProjectLinked},
+		"a project behind a link":     {DefaultSeams, filepath.Join(linked, "sub"), nil, WarnProjectLinked},
+		"a project that is a file":    {DefaultSeams, filepath.Join(project, fixtureFile), nil, WarnNamedPathNoRows},
+		"a project that is denied":    {probe("svc", os.ErrPermission), project, nil, WarnProjectDirUnreadable},
+		"a project on a server":       {probe("svc", fsscan.ErrNetworkFilesystem), project, nil, WarnProjectOnNetworkFS},
+		"a home that is denied":       {probe(".", os.ErrPermission), project, nil, WarnHomeUnreadable},
+		"an account that is not here": {DefaultSeams, project, bob, WarnAccountNotInRoster},
+		"a home that is gone":         {DefaultSeams, filepath.Join(home+"-gone", "x"), nil, WarnAccountNotInspected},
+		"an observed project":         {DefaultSeams, filepath.Join(home, "observed"), nil, "fixture_observed"},
+	} {
+		scan := fixtureScanner()
+		scan.Seams = tc.seams
+		scan.ObserveCode = "fixture_observed"
+		scan.Observe = func(_ string, _ fsscan.ErrClass, rel string) bool { return rel == "observed" }
+		var kept []Code
+		for _, r := range scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home, "carol": home + "-gone"}),
+			tc.users, map[string]struct{}{tc.path: {}}) {
+			if PublishedProjectPath(r) == tc.path {
+				kept = append(kept, r.Warning.Code)
+			}
+		}
+		if !slices.Equal(kept, []Code{tc.want}) {
+			t.Errorf("%s: rows with the path = %v, want %v", name, kept, tc.want)
+		}
+	}
+	found := fixtureScanner().DiscoverAll(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil, nil)
+	if len(found) != 1 || found[0].Warning != (Warning{Code: WarnProjectLinked, Count: 2}) {
+		t.Errorf("rows = %+v, want one %s row with a count of 2", found, WarnProjectLinked)
+	}
+}
+
+// TestANamedPathTakesNoReasonFromAnotherAccount: two accounts share a name, and one has no home,
+// and a third has no name. A path in the other's home is answered for that one alone.
+func TestANamedPathTakesNoReasonFromAnotherAccount(t *testing.T) {
+	home, _ := fixtureHome(t, "one")
+	empty := filepath.Join(home, "empty")
+	testutil.WriteFile(t, filepath.Join(empty, "other.txt"), "x")
+	uid, uuid := testutil.Account()
+	account := func(uid, uuid, home string) map[string]string {
+		return map[string]string{"uid": uid, "uuid": uuid, "username": "alice", "directory": home, "shell": "/bin/zsh"}
+	}
+	unnamed := account("4243", "S-1-5-21-4243", filepath.Join(filepath.Dir(home), "ghost"))
+	unnamed["username"] = ""
+	clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: {
+		unnamed, account("4242", "S-1-5-21-4242", filepath.Join(filepath.Dir(home), "gone")), account(uid, uuid, home)}}}
+	var kept []Row[testEntry, struct{}]
+	for _, r := range fixtureScanner().DiscoverAll(context.Background(), clienter,
+		map[string]struct{}{"alice": {}}, map[string]struct{}{empty: {}}) {
+		if r.ProjectPath == empty {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) != 1 || kept[0].UID != uid || kept[0].Warning.Code != WarnNamedPathNoRows {
+		t.Errorf("rows with the path = %+v, want one %s row for uid %s", kept, WarnNamedPathNoRows, uid)
+	}
+}
+
+// TestANamedPathAnswersEachAccountByIdentity: an account with no uid keeps its own answer beside
+// another of its name, a home written with .. owns no path, and an observed project that a cap left
+// without rows still says so.
+func TestANamedPathAnswersEachAccountByIdentity(t *testing.T) {
+	home, project := fixtureHome(t, "one two")
+	empty := filepath.Join(home, "empty")
+	testutil.WriteFile(t, filepath.Join(empty, "other.txt"), "x")
+	uid, uuid := testutil.Account()
+	account := func(name, uid, uuid, home string) map[string]string {
+		return map[string]string{"uid": uid, "uuid": uuid, "username": name, "directory": home, "shell": "/bin/zsh"}
+	}
+	gone := filepath.Join(filepath.Dir(home), "gone")
+	const observation = Code("fixture_observed")
+	for name, tc := range map[string]struct {
+		roster []map[string]string
+		user   string
+		path   string
+		bytes  int
+		want   []Code
+	}{
+		"no uid": {[]map[string]string{account("alice", "", "", home), account("alice", "4242", "S-1-5-21-4242", gone)},
+			"alice", empty, 1 << 20, []Code{WarnNamedPathNoRows}},
+		"no uid, beside an account with no name": {[]map[string]string{account("", "4243", "S-1-5-21-4243", gone),
+			account("alice", "", "", home)}, "alice", empty, 1 << 20, []Code{WarnNamedPathNoRows}},
+		"one account listed with two homes": {[]map[string]string{account("alice", uid, uuid, home),
+			account("alice", uid, uuid, gone)}, "alice", empty, 1 << 20, []Code{WarnNamedPathNoRows}},
+		"a home with ..": {[]map[string]string{account("bob", "4242", "S-1-5-21-4242", gone+"/../alice")},
+			"", empty, 1 << 20, []Code{WarnNamedPathOutsideHomes}},
+		"an observed project whose rows do not fit": {[]map[string]string{account("alice", uid, uuid, home)},
+			"", project, 1, []Code{observation, WarnOutputSizeInHome}},
+		"one of the name outside, one without a home": {[]map[string]string{account("alice", uid, uuid, home),
+			account("alice", "4242", "S-1-5-21-4242", gone)}, "alice", filepath.Join(filepath.Dir(home), "outside"),
+			1 << 20, []Code{WarnAccountNotInspected, WarnNamedPathOutsideHomes}},
+		"an observed project with rows": {[]map[string]string{account("alice", uid, uuid, home)},
+			"", project, 1 << 20, []Code{observation}},
+	} {
+		scan := fixtureScanner()
+		scan.ObserveCode = observation
+		scan.Observe = func(_ string, _ fsscan.ErrClass, rel string) bool { return rel == "svc" }
+		var users map[string]struct{}
+		if tc.user != "" {
+			users = map[string]struct{}{tc.user: {}}
+		}
+		clienter := &utils.MockOsqueryClienter{Data: map[string][]map[string]string{fsscan.UsersQuery: tc.roster}}
+		var kept []Code
+		for _, r := range scan.DiscoverWithin(context.Background(), clienter, users,
+			map[string]struct{}{tc.path: {}}, Limits{Rows: 10, Bytes: tc.bytes}) {
+			if r.ProjectPath == tc.path && !r.Warning.Empty() {
+				kept = append(kept, r.Warning.Code)
+			}
+		}
+		if !slices.Equal(kept, tc.want) {
+			t.Errorf("%s: warnings with the path = %v, want %v", name, kept, tc.want)
+		}
+	}
+}
+
+// TestAnUnreadableHomeExplainsOnlyThePathsInIt: with several named paths, one outside a home that
+// could not be opened is not explained by it.
+func TestAnUnreadableHomeExplainsOnlyThePathsInIt(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	outside := filepath.Join(filepath.Dir(home), "outside")
+	scan := fixtureScanner()
+	scan.Seams = func() Seams {
+		seams := DefaultSeams()
+		seams.ProbeProject = func(string, string) error { return os.ErrPermission }
+		return seams
+	}
+	found := map[string][]Code{}
+	for _, r := range scan.DiscoverAll(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+		map[string]struct{}{"alice": {}}, map[string]struct{}{project: {}, outside: {}}) {
+		found[r.ProjectPath] = append(found[r.ProjectPath], r.Warning.Code)
+	}
+	want := map[string][]Code{project: {WarnHomeUnreadable}, outside: {WarnNamedPathOutsideHomes}}
+	if !maps.EqualFunc(found, want, slices.Equal[[]Code]) {
+		t.Errorf("rows by path = %v, want %v", found, want)
+	}
+}
+
+// TestAStopBeforeAHomeExplainsOnlyThePathsInIt: a cap spent before a home is scanned is why a path
+// in it has no rows, and not why one outside it has none.
+func TestAStopBeforeAHomeExplainsOnlyThePathsInIt(t *testing.T) {
+	home, project := fixtureHome(t, "one")
+	outside := filepath.Join(filepath.Dir(home), "outside")
+	for path, want := range map[string]Code{project: WarnRowLimitPreHome, outside: WarnNamedPathOutsideHomes} {
+		found := fixtureScanner().DiscoverWithin(context.Background(), fixtureRoster(map[string]string{"alice": home}),
+			map[string]struct{}{"alice": {}}, map[string]struct{}{path: {}}, Limits{Rows: 0, Bytes: 1 << 20})
+		var kept []Code
+		for _, r := range found {
+			if r.ProjectPath == path {
+				kept = append(kept, r.Warning.Code)
+			}
+		}
+		if !slices.Equal(kept, []Code{want}) {
+			t.Errorf("%s: warnings with the path = %v, want %v", path, kept, want)
+		}
+	}
+}
+
+// TestAStopIsReportedUnderTheNamedPathItCut: a cap that keeps some of a named project's rows, or none
+// of the ones after it, is reported under each of those paths and not under one already read.
+func TestAStopIsReportedUnderTheNamedPathItCut(t *testing.T) {
+	home, project := fixtureHome(t, "one two three")
+	before, after := filepath.Join(home, "a-empty"), filepath.Join(home, "zzz")
+	testutil.WriteFile(t, filepath.Join(before, "other.txt"), "x")
+	testutil.WriteFile(t, filepath.Join(after, fixtureFile), "four")
+	found := map[string][]string{}
+	for _, r := range fixtureScanner().DiscoverWithin(context.Background(),
+		fixtureRoster(map[string]string{"alice": home}), nil,
+		map[string]struct{}{before: {}, project: {}, after: {}}, Limits{Rows: 2, Bytes: 1 << 20}) {
+		found[r.ProjectPath] = append(found[r.ProjectPath], r.Entry.Name+string(r.Warning.Code))
+	}
+	limit := string(WarnRowLimitInHome)
+	want := map[string][]string{before: {string(WarnNamedPathNoRows)}, project: {"one", "two", limit}, after: {limit}}
+	if !maps.EqualFunc(found, want, slices.Equal[[]string]) {
+		t.Errorf("rows by path = %v, want %v", found, want)
 	}
 }
 

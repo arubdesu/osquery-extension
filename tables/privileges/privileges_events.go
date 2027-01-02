@@ -65,14 +65,7 @@ func PrivilegesEventsGenerate(ctx context.Context, queryContext table.QueryConte
 }
 
 func generateEvents(queryContext table.QueryContext, r utils.Runner, fs utils.FileSystem) ([]map[string]string, error) {
-	last := ""
-	if constraintList, present := queryContext.Constraints["last"]; present {
-		for _, constraint := range constraintList.Constraints {
-			if constraint.Operator == table.OperatorEquals {
-				last = constraint.Expression
-			}
-		}
-	}
+	last, _ := utils.LastEquality(queryContext, "last")
 
 	rows := []map[string]string{}
 

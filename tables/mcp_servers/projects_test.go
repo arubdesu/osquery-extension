@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,7 +44,7 @@ func TestProjectSourcesCoverEveryClient(t *testing.T) {
 			t.Errorf("project probe for %q has no path", src.client)
 		}
 	}
-	sort.Strings(gotClients)
+	slices.Sort(gotClients)
 	if !reflect.DeepEqual(gotClients, wantClients) {
 		t.Errorf("project probes cover %v, want %v", gotClients, wantClients)
 	}
@@ -127,7 +127,7 @@ func TestClaudeProjectsReadsOnlyDeclaredFields(t *testing.T) {
 	for origin := range refs[0].Origins {
 		origins = append(origins, string(origin))
 	}
-	sort.Strings(origins)
+	slices.Sort(origins)
 	rendered := strings.Join([]string{
 		refs[0].Rel, refs[0].Abs, strings.Join(origins, ","),
 		strings.Join(refs[0].Approval.Certain.Enabled.sorted(), ","),
@@ -299,7 +299,7 @@ func TestAProjectRecordedInTwoCases(t *testing.T) {
 func TestProjectListCapIsReported(t *testing.T) {
 	home := testutil.AbsPath("Users", "alice")
 	collector := newProjectCollector(home)
-	for i := 0; i < devclients.MaxProjects+5; i++ {
+	for i := range devclients.MaxProjects + 5 {
 		collector.addClaude(filepath.Join(home, "p"+strconv.Itoa(i)), claudeApproval{Known: true}, false)
 	}
 	refs, warnings := collector.result()
@@ -364,7 +364,7 @@ func TestTheWorkspaceCapNamesTheForkThatReachedIt(t *testing.T) {
 func TestProjectListersAreDeterministic(t *testing.T) {
 	home := t.TempDir()
 	projects := map[string]any{}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		projects[filepath.Join(home, "p"+strconv.Itoa(i))] = map[string]any{}
 	}
 	data, err := json.Marshal(map[string]any{"projects": projects})
@@ -372,7 +372,7 @@ func TestProjectListersAreDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _ := claudeProjects(home, data)
-	for attempt := 0; attempt < 5; attempt++ {
+	for range 5 {
 		again, _ := claudeProjects(home, data)
 		if !reflect.DeepEqual(first, again) {
 			t.Fatalf("project list differed between runs over identical bytes")
@@ -402,6 +402,26 @@ func TestCodexTrustForOneProjectIsConjunctive(t *testing.T) {
 		}
 		if len(warnings) != 1 || warnings[0].Code != warnProjectUntrusted || warnings[0].Count != 1 {
 			t.Errorf("%s then %s: warnings = %v, want one untrusted project", tc.plain, tc.trailing, warnings)
+		}
+	}
+}
+
+// TestCodexTrustKeyMatchesExactly: Codex's serde reader ignores TRUST_LEVEL, which the TOML
+// decoder matches to the trust_level field with strings.EqualFold, so a project table with one
+// has unknown trust rather than the value that key holds.
+func TestCodexTrustKeyMatchesExactly(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "code", "repo")
+	for _, fields := range []string{
+		"TRUST_LEVEL = \"trusted\"\n",
+		"trust_level = \"untrusted\"\nTrust_Level = \"trusted\"\n",
+	} {
+		refs, warnings := codexProjects(home, []byte(codexProjectTable(project)+fields))
+		if len(refs) != 1 || refs[0].TrustKnown || refs[0].Trusted {
+			t.Errorf("%q: refs = %+v; want one project with unknown trust", fields, refs)
+		}
+		if len(warnings) != 1 || warnings[0].Code != warnProjectTrustUnknown || warnings[0].Count != 1 {
+			t.Errorf("%q: warnings = %v, want one project with unknown trust", fields, warnings)
 		}
 	}
 }
@@ -453,7 +473,7 @@ func TestVSCodeWorkspaceProjects(t *testing.T) {
 		rels = append(rels, ref.Rel)
 	}
 	// Records are read newest first, so the order follows the fixture's timestamps.
-	sort.Strings(rels)
+	slices.Sort(rels)
 	want := []string{filepath.Join("code", "alpha"), filepath.Join("code", "beta"),
 		filepath.Join("code", "repo")}
 	if !reflect.DeepEqual(rels, want) {
@@ -497,7 +517,7 @@ func TestAWorkspaceFileRecordedByTwoEditorsProbesBoth(t *testing.T) {
 // contract is applied.
 func TestListCappedUsesThePartialListing(t *testing.T) {
 	home := t.TempDir()
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		if err := os.MkdirAll(filepath.Join(home, "many", "d"+strconv.Itoa(i)), 0o755); err != nil {
 			t.Fatal(err)
 		}

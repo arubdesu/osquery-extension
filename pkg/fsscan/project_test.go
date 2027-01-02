@@ -625,3 +625,40 @@ func TestListSubdirNames(t *testing.T) {
 		t.Errorf("absent directory: %v %v %v", names, truncated, err)
 	}
 }
+
+// Only a traversal refusal of the directory itself counts. A redirect that is absent, denied, owned
+// by another account or failed for another reason keeps its location, so its reads report their
+// own failures.
+func TestRefusesDirectoryOnlyForTraversalRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"owner mismatch", fmt.Errorf("profile: %w", ErrOwnerMismatch), false},
+		{"a provider's reparse point", fmt.Errorf("profile: %w", ErrCloudPlaceholder), true},
+		{"not a directory", fmt.Errorf("profile: %w", errNotDirectory), true},
+		{"absent", fmt.Errorf("profile: %w", os.ErrNotExist), false},
+		{"denied", fmt.Errorf("profile: %w", os.ErrPermission), false},
+		{"other", errors.New("profile: device not ready"), false},
+		{"no error", nil, false},
+	} {
+		if got := RefusesDirectory(tc.err); got != tc.want {
+			t.Errorf("%s: RefusesDirectory(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+// TestAFileURLThatDoesNotParseIsMalformed: a file URL with a bad escape or a control byte names no
+// usable path, and another scheme that does not parse is still another origin.
+func TestAFileURLThatDoesNotParseIsMalformed(t *testing.T) {
+	for url, want := range map[string]ErrClass{
+		"file:///Users/alice/%zz":                  ClassMalformedPath,
+		"file:///Users/alice/a\x01b":               ClassMalformedPath,
+		"vscode-remote://ssh-remote%zz/home/alice": ClassUnsupportedOrigin,
+	} {
+		if _, err := ContainProjectPath("/Users/alice", url, true); ClassifyError(err) != want {
+			t.Errorf("%q: %v, want %s", url, err, want)
+		}
+	}
+}

@@ -3,13 +3,14 @@ package chromeuserprofiles
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 // Very much inspired (i.e. mostly copied, but I'm having problems importing it) by https://github.com/kolide/launcher/blob/master/pkg/osquery/table/chrome_user_profiles.go
@@ -38,8 +39,8 @@ type userFileInfo struct {
 }
 
 var chromeLocalStateDirs = map[string][]string{
-	"windows": []string{"Appdata/Local/Google/Chrome/User Data"},
-	"darwin":  []string{"Library/Application Support/Google/Chrome"},
+	"windows": {"Appdata/Local/Google/Chrome/User Data"},
+	"darwin":  {"Library/Application Support/Google/Chrome"},
 }
 
 // try the list of known linux paths if runtime.GOOS doesn't match 'darwin' or 'windows'
@@ -71,11 +72,11 @@ func generateForPath(ctx context.Context, fileInfo userFileInfo) ([]map[string]s
 	var results []map[string]string
 	data, err := os.ReadFile(fileInfo.path)
 	if err != nil {
-		return nil, errors.Wrap(err, "reading chrome local state file")
+		return nil, fmt.Errorf("reading chrome local state file: %w", err)
 	}
 	var localState chromeLocalState
 	if err := json.Unmarshal(data, &localState); err != nil {
-		return nil, errors.Wrap(err, "unmarshalling chome local state")
+		return nil, fmt.Errorf("unmarshalling chome local state: %w", err)
 	}
 
 	for profileDir, profileInfo := range localState.Profile.InfoCache {
@@ -85,7 +86,7 @@ func generateForPath(ctx context.Context, fileInfo userFileInfo) ([]map[string]s
 			// doesn't exist for whatever reason, just leave it blank
 			profilePath = ""
 		} else if err != nil {
-			return nil, errors.Wrap(err, "checking profile path exists")
+			return nil, fmt.Errorf("checking profile path exists: %w", err)
 		}
 
 		results = append(results, map[string]string{
@@ -143,7 +144,7 @@ func findFileInUserDirs(pattern string, opts ...FindFileOpt) ([]userFileInfo, er
 
 	homedirRoots, ok := homeDirLocations[runtime.GOOS]
 	if !ok {
-		return []userFileInfo{}, errors.New("No homedir location found for this GOOS")
+		return []userFileInfo{}, errors.New("no homedir location found for this GOOS")
 	}
 
 	foundPaths := []userFileInfo{}

@@ -5,6 +5,8 @@ package mcp_servers
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -171,5 +173,71 @@ func TestALinkedPluginCacheLevelIsReported(t *testing.T) {
 				t.Errorf("real plugin listed = %v, refused listings = %d; want true and 1", listed, refused)
 			}
 		})
+	}
+}
+
+// TestARefusedRootDeclarationOfAKnownEmptyLinkDoesNotShadow: a plugin's root .mcp.json that links
+// to a file in the same home is followed by the root read and refused by the read of a declared
+// ./.mcp.json. When the root read found the target declaring nothing, or the link dangling, the
+// declaration cannot redefine an earlier server, so the inline server's row is incomplete, from
+// the missing-source finding, without plugin_declaration_shadowed.
+func TestARefusedRootDeclarationOfAKnownEmptyLinkDoesNotShadow(t *testing.T) {
+	for _, tc := range []struct{ name, target string }{
+		{"declares nothing", `{"mcpServers":{}}`},
+		{"dangling", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "alice")
+			target := filepath.Join(home, "dotfiles", "plugin.json")
+			if tc.target != "" {
+				testutil.WriteFile(t, target, tc.target)
+			}
+			version := filepath.Join(home, ".claude", "plugins", "cache", "mp", "p", "1.0.0")
+			symlink(t, target, filepath.Join(version, ".mcp.json"))
+			testutil.WriteFile(t, filepath.Join(version, ".claude-plugin", "plugin.json"),
+				`{"name":"p","mcpServers":[{"s":{"command":"npx"}},"./.mcp.json"]}`)
+			testutil.WriteFile(t, filepath.Join(home, ".claude", "settings.json"),
+				`{"enabledPlugins":{"p@mp":true}}`)
+			writeInstalledPlugins(t, home, map[string]string{"p@mp": "1.0.0"})
+			var server *Server
+			missing := false
+			rows := discoverForTest("alice", home)
+			for i := range rows {
+				if rows[i].ServerName == "s" {
+					server = &rows[i]
+				}
+				if rows[i].Warning.Code == warnPluginManifestMissing &&
+					rows[i].Warning.Class == fsscan.ClassRefusedPath {
+					missing = true
+				}
+			}
+			if server == nil || !missing {
+				t.Fatalf("s listed = %v, refused plugin_manifest_missing_source = %v; want both (fixture wrong)",
+					server != nil, missing)
+			}
+			codes := append([]warnCode{server.Warning.Code}, server.Warning.Also...)
+			if server.ScanComplete || slices.Contains(codes, warnPluginShadowedDecl) {
+				t.Errorf("s scan_complete = %v, warning = %+v; want 0 and no %s", server.ScanComplete,
+					server.Warning, warnPluginShadowedDecl)
+			}
+		})
+	}
+}
+
+// TestALinkedProjectIsCounted: a recorded project that is a link, or is behind one, is not read and
+// is counted once. One that is a file, or is gone, is silent.
+func TestALinkedProjectIsCounted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	testutil.WriteFile(t, filepath.Join(home, "real", ".mcp.json"), `{"mcpServers":{"s":{"command":"npx"}}}`)
+	testutil.WriteFile(t, filepath.Join(home, "file"), "x")
+	symlink(t, filepath.Join(home, "real"), filepath.Join(home, "linked"))
+	var projects []string
+	for _, rel := range []string{"linked", "linked/sub", "file", "gone"} {
+		projects = append(projects, strconv.Quote(filepath.Join(home, rel))+":{}")
+	}
+	testutil.WriteFile(t, filepath.Join(home, ".claude.json"), `{"projects":{`+strings.Join(projects, ",")+`}}`)
+	servers, warnings := serversAndWarnings(t, withoutStandingNotes(discoverForTest("alice", home)))
+	if len(servers) != 0 || !slices.Equal(warnings, []string{"project_link_refused [count=2]"}) {
+		t.Errorf("servers %v, warnings %v, want one project_link_refused with a count of 2", servers, warnings)
 	}
 }

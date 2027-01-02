@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,29 +62,73 @@ var reparsePointRefused = errors.New("fsscan: path component is a reparse point"
 // platform; isRefusedOrNotDirectory classifies it as a refusal.
 var errNotDirectory error = windows.ERROR_DIRECTORY
 
-// openBaseDir opens baseDir itself, with the checks openBeneathComponents applies to its base:
-// a base that is a reparse point is refused, and one replaced between the check and the open
-// is refused too.
-func openBaseDir(baseDir string) (*os.File, error) {
-	before, err := os.Lstat(baseDir)
+// openNoFollow opens path itself with FILE_FLAG_OPEN_REPARSE_POINT, so a reparse point there is
+// opened as the entry it is, without contacting what it names, and the handle's mode and
+// identity describe the entry as it was when it was opened. os.Lstat cannot stand in: for an
+// entry that is not a reparse point it reads the identity os.SameFile compares only when SameFile
+// runs, by opening the path again, so an entry replaced in between would be compared with itself.
+// share decides which opens the handle permits while it is held.
+func openNoFollow(path string, access, share uint32) (*os.File, error) {
+	pathp, err := windows.UTF16PtrFromString(extendedPath(path))
 	if err != nil {
-		return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	if redirectsElsewhere(before.Mode()) {
-		return nil, fmt.Errorf("openbeneath: %w: base %q", reparsePointRefused, baseDir)
+	handle, err := windows.CreateFile(pathp, access, share, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	dir, err := os.Open(baseDir)
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+// pinBaseDir opens baseDir itself, without following a reparse point, so that the directory
+// cannot be renamed or deleted while the handle is open. A rename or delete opens the directory
+// with DELETE access, and [MS-FSA] "Algorithm to Check Sharing Access to an Existing Stream or
+// Directory" fails that open with STATUS_SHARING_VIOLATION when an existing open's SharingMode
+// lacks FILE_SHARE_DELETE, but only for an existing open whose GrantedAccess contains one of
+// FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA, FILE_APPEND_DATA or DELETE. FILE_READ_ATTRIBUTES
+// alone is none of them, so the handle also asks for FILE_LIST_DIRECTORY, which is
+// FILE_READ_DATA for a directory.
+func pinBaseDir(baseDir string) (*os.File, error) {
+	return openNoFollow(baseDir, windows.FILE_READ_ATTRIBUTES|windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+}
+
+// extendedPath gives an absolute path of 248 bytes or more the \\?\ prefix, or \\?\UNC\ for a
+// share, as the os package does before its own CreateFile calls, so a profile path longer than
+// MAX_PATH opens on a Windows version without long path support enabled. The prefix turns off
+// the system's normalization, so the path is cleaned first. A shorter, relative or already
+// prefixed path is returned unchanged.
+func extendedPath(path string) string {
+	if len(path) < 248 || !filepath.IsAbs(path) || strings.HasPrefix(path, `\\?\`) ||
+		strings.HasPrefix(path, `\??\`) || strings.HasPrefix(path, `\\.\`) {
+		return path
+	}
+	path = filepath.Clean(path)
+	if share, ok := strings.CutPrefix(path, `\\`); ok {
+		return `\\?\UNC\` + share
+	}
+	return `\\?\` + path
+}
+
+// openBaseDir opens baseDir itself, with the check openBeneathComponents applies to its base: a
+// base that is a reparse point is refused. It is checked on the handle it returns, opened
+// without following a reparse point, so nothing can be swapped in between and nothing a
+// reparse point names is contacted.
+func openBaseDir(baseDir string) (*os.File, error) {
+	dir, err := openNoFollow(baseDir, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
 	if err != nil {
 		return nil, fmt.Errorf("openbeneath: open base %q: %w", baseDir, err)
 	}
-	after, err := dir.Stat()
-	if err != nil || !os.SameFile(before, after) {
+	info, err := dir.Stat()
+	if err != nil {
 		_ = dir.Close()
-		if err != nil {
-			return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
-		}
-		return nil, fmt.Errorf("openbeneath: %w: base %q changed between check and open",
-			reparsePointRefused, baseDir)
+		return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
+	}
+	if redirectsElsewhere(info.Mode()) {
+		_ = dir.Close()
+		return nil, fmt.Errorf("openbeneath: %w: base %q", reparsePointRefused, baseDir)
 	}
 	return dir, nil
 }
@@ -110,9 +156,17 @@ func openBeneathComponents(baseDir, relPath string, components []string) (*os.Fi
 	// read, so a profile directory swapped for a junction in between would root the handle
 	// -- and every read under it -- at the junction's target. The POSIX backend never had
 	// this gap: O_NOFOLLOW on the base open refuses a swapped base in the same syscall.
-	// os.OpenRoot has no equivalent, so the check and the identity re-check around it are
-	// what close the window.
-	baseBefore, err := os.Lstat(baseDir)
+	// os.OpenRoot has no equivalent and cannot be rooted at a handle, so the base is pinned
+	// instead: opened without following a reparse point and without FILE_SHARE_DELETE, which
+	// stops the directory from being renamed or deleted, and so from being replaced, until the
+	// handle is closed. os.OpenRoot then opens the directory the pin checked, and the identity
+	// re-check confirms it.
+	pin, err := pinBaseDir(baseDir)
+	if err != nil {
+		return nil, fmt.Errorf("openbeneath: open base %q: %w", baseDir, err)
+	}
+	defer func() { _ = pin.Close() }()
+	baseBefore, err := pin.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("openbeneath: stat base %q: %w", baseDir, err)
 	}
@@ -231,8 +285,9 @@ func lstatNoReparse(root *os.Root, name string, index int, relPath string) (os.F
 // alongside ENOENT. These are the Windows counterparts of ELOOP and ENOTDIR.
 //
 // ERROR_DIRECTORY is what Windows returns for "a component of the path is not a directory".
-// ERROR_CANT_ACCESS_FILE and ERROR_INVALID_REPARSE_DATA arise when a reparse point cannot be
-// traversed.
+// ERROR_INVALID_REPARSE_DATA and ERROR_REPARSE_TAG_INVALID arise when a reparse point cannot be
+// traversed. ERROR_CANT_ACCESS_FILE is not matched: it says only that the system could not
+// access the file, so a read that gets it is reported as a failure, not as an expected absence.
 //
 // os.Root's own escape error is deliberately not matched. It is unexported and reads "path
 // escapes from parent", so recognising it would mean comparing strings; os.ErrInvalid is not
@@ -250,7 +305,6 @@ func isRefusedOrNotDirectory(err error) bool {
 	}
 	for _, errno := range []windows.Errno{
 		windows.ERROR_DIRECTORY,
-		windows.ERROR_CANT_ACCESS_FILE,
 		windows.ERROR_INVALID_REPARSE_DATA,
 		windows.ERROR_REPARSE_TAG_INVALID,
 	} {

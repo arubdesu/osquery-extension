@@ -2,10 +2,10 @@ package crowdstrike_falcon
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/macadmins/osquery-extension/pkg/utils"
-	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 )
 

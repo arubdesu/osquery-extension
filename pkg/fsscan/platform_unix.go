@@ -49,6 +49,11 @@ func openBeneathComponents(baseDir, relPath string, components []string) (*os.Fi
 		if errors.Is(err, unix.ENOTDIR) && middle && isSymlinkAt(currentFD, component) {
 			err = unix.ELOOP
 		}
+		// Opening a socket fails before there is a descriptor whose type readGuarded can check:
+		// EOPNOTSUPP on macOS and ENXIO on Linux.
+		if !middle && (errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENXIO)) {
+			err = ErrNotRegular
+		}
 		// Always close the previous fd, even on error.
 		_ = unix.Close(currentFD)
 		if err != nil {
@@ -93,8 +98,7 @@ func isRefusedOrNotDirectory(err error) bool {
 	if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
 		return true
 	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		return errors.Is(pathErr.Err, syscall.ELOOP) || errors.Is(pathErr.Err, syscall.ENOTDIR)
 	}
 	return false

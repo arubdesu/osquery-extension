@@ -1,5 +1,7 @@
 package devclients
 
+import "bytes"
+
 // StripJSONC removes // line comments and /* */ block comments from a JSON-with-comments
 // document, the format the VS Code family writes mcp.json and .code-workspace files in. The stripper is string-aware: it does not touch sequences that appear inside
 // double-quoted strings, so values like "https://example.com" or "// note" survive.
@@ -44,11 +46,12 @@ func StripJSONC(in []byte) (out []byte, terminated bool) {
 			next := in[i+1]
 			if next == '/' {
 				i += 2
-				for i < len(in) && in[i] != '\n' {
+				for i < len(in) && lineBreak(in[i:]) == 0 {
 					i++
 				}
 				if i < len(in) {
 					out = append(out, '\n')
+					i += lineBreak(in[i:]) - 1
 				}
 				continue
 			}
@@ -78,6 +81,24 @@ func StripJSONC(in []byte) (out []byte, terminated bool) {
 	return compactTrailingCommas(out), true
 }
 
+// lineBreak returns the length of the line break text starts with, or 0. It is what ends a comment in
+// VS Code (isLineBreak in src/vs/base/common/json.ts): a line feed, a carriage return with or without
+// one, U+2028 or U+2029.
+func lineBreak(text []byte) int {
+	switch {
+	case text[0] == '\n':
+		return 1
+	case text[0] == '\r':
+		if len(text) > 1 && text[1] == '\n' {
+			return 2
+		}
+		return 1
+	case bytes.HasPrefix(text, []byte("\u2028")), bytes.HasPrefix(text, []byte("\u2029")):
+		return 3
+	}
+	return 0
+}
+
 // compactTrailingCommas removes a comma that is followed, ignoring whitespace, by the close
 // of the object or array it sits in. Run after comment removal, so only whitespace can
 // separate the comma from its closer.
@@ -93,7 +114,7 @@ func compactTrailingCommas(buf []byte) []byte {
 	in := buf
 	out := buf[:0]
 	inString, escape := false, false
-	for i := 0; i < len(in); i++ {
+	for i := range in {
 		c := in[i]
 		if inString {
 			out = append(out, c)

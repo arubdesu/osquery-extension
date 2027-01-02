@@ -7,7 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -70,7 +71,7 @@ func TestHomesFromUsers(t *testing.T) {
 	for _, home := range got.Homes {
 		homes = append(homes, home.Name)
 	}
-	sort.Strings(homes)
+	slices.Sort(homes)
 	// alice by shell, winuser by having no shell recorded at all. An empty shell must not
 	// disqualify: Windows records none, so reading it as non-login empties the table there.
 	if !reflect.DeepEqual(homes, []string{"alice", "winuser"}) {
@@ -84,7 +85,7 @@ func TestHomesFromUsers(t *testing.T) {
 		}
 		skipped = append(skipped, omission.Name)
 	}
-	sort.Strings(skipped)
+	slices.Sort(skipped)
 	// Every named, login-capable account that could not be inspected is named: bob's home
 	// is a symlink, carol's is a file, dave declares none, erin's does not exist. Silently
 	// dropping any of them reports that account as having no configuration, which is a
@@ -357,10 +358,10 @@ func (client *contextBlindClient) QueryRowsContext(_ context.Context,
 func TestListUserHomesObservesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	client := &contextBlindClient{MockOsqueryClient: utils.MockOsqueryClient{
+	client := &contextBlindClient{
 		Data: map[string][]map[string]string{
 			UsersQuery: {{"username": "alice", "uid": "501", "directory": "/Users/alice"}},
-		}}}
+		}}
 	if _, err := ListUserHomes(ctx, client, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListUserHomes with a cancelled context = %v, want context.Canceled", err)
 	}
@@ -378,5 +379,37 @@ func TestOwnerID(t *testing.T) {
 	}
 	if got := (UserHome{}).OwnerID(); got == "" {
 		t.Error("an account with no identity must not yield an empty owner")
+	}
+}
+
+// TestAccountsThatCannotHaveAHomeToRead: a shell called nologin or false in any folder is no
+// login, an account listed twice with everything alike is one account, and a home below a file is
+// not a directory rather than one that could not be looked at.
+func TestAccountsThatCannotHaveAHomeToRead(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	row := func(name, home, shell string) map[string]string {
+		return map[string]string{"uid": "501", "username": name, "directory": home, "shell": shell}
+	}
+	got := homesFromUsers([]map[string]string{
+		row("alice", dir, "/bin/zsh"), row("alice", dir, "/bin/zsh"),
+		row("nix", dir, "/run/current-system/sw/bin/nologin"), row("other", dir, "/opt/false"),
+		row("below", filepath.Join(file, "home"), "/bin/zsh"),
+	}, nil, os.Lstat)
+	if len(got.Homes) != 1 || got.Homes[0].Name != "alice" {
+		t.Errorf("homes = %+v, want alice once", got.Homes)
+	}
+	if len(got.NonLogin) != 2 {
+		t.Errorf("non-login = %+v, want nix and other", got.NonLogin)
+	}
+	want := OmittedHomeNotDirectory
+	if runtime.GOOS == "windows" {
+		want = OmittedHomeMissing
+	}
+	if len(got.Skipped) != 1 || got.Skipped[0].Code != want || !got.Skipped[0].HomeUnusable {
+		t.Errorf("skipped = %+v, want one %s", got.Skipped, want)
 	}
 }

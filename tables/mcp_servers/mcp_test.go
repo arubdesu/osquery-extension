@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"sort"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -454,35 +455,12 @@ func TestRedactSecretRedactsAnAssignmentInsideALongerValue(t *testing.T) {
 	}
 }
 
-// Following a nested assignment is recursive, so it needs a bound that is about cost rather
-// than about termination -- the input shrinks by a flag name and an `=` at every level, so
-// it always ends. Each level re-scans what is left, so an unbounded descent is quadratic in
-// the number of nested assignments, and these fields come from a file a user controls: the
-// watchdog kills an extension that spends that long, taking every other table with it.
-//
-// Past the bound the value is redacted rather than followed: this file over-redacts by
-// preference, and a value nested that deep is not one a reader was going to use.
-func TestNestedAssignmentsAreBoundedAndStillRedact(t *testing.T) {
-	const secret = "opaquevalue123"
-
-	atTheLimit := strings.Repeat("-a=", redact.MaxAssignmentDepth-1) + "--token=" + secret
-	if got := redact.Secret(atTheLimit); strings.Contains(got, secret) {
-		t.Errorf("a credential within the depth bound was not redacted: %q", got)
-	}
-
-	// Far past it, and long enough that per-level recursion would not survive.
-	// Enough nesting that an unbounded descent is measurably quadratic, without making the
-	// suite pay for proving it.
-	pathological := strings.Repeat("-a=", 20000) + "--token=" + secret
-	got := redact.Secret(pathological)
-	if strings.Contains(got, secret) {
-		t.Error("deeply nested input leaked its credential")
-	}
-	if !strings.Contains(got, redact.RedactedMark) {
-		t.Errorf("deeply nested input produced no marker: %q", got)
-	}
-	if again := redact.Secret(got); again != got {
-		t.Errorf("not idempotent at the bound: %q then %q", got, again)
+// A value nested in any number of assignments is found, and the ones around it are kept.
+func TestDeeplyNestedAssignmentIsRedacted(t *testing.T) {
+	nested := strings.Repeat("-a=", 20000) + "--token="
+	got := redact.Secret(nested + "opaquevalue123")
+	if got != nested+redact.RedactedMark {
+		t.Errorf("deeply nested input gave %d bytes, want the value alone redacted", len(got))
 	}
 }
 
@@ -522,7 +500,7 @@ func TestEnvKeysNeverContainValues(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("got %d rows, want 1: %+v", len(rows), rows)
 	}
-	sort.Strings(rows[0].EnvKeys)
+	slices.Sort(rows[0].EnvKeys)
 	if !reflect.DeepEqual(rows[0].EnvKeys, []string{"GITHUB_TOKEN"}) {
 		t.Errorf("env keys: %v", rows[0].EnvKeys)
 	}
@@ -1029,9 +1007,9 @@ func TestEnvelopeStates(t *testing.T) {
 				}
 				names = append(names, row.ServerName)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			want := append([]string(nil), testCase.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(names, want) {
 				t.Errorf("servers = %v, want %v", names, want)
 			}
@@ -1236,9 +1214,9 @@ func TestClaudeCodeSectionsFailIndependently(t *testing.T) {
 				}
 				gotServers = append(gotServers, row.ServerName)
 			}
-			sort.Strings(gotServers)
+			slices.Sort(gotServers)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(gotServers, want) {
 				t.Errorf("servers = %v, want %v", gotServers, want)
 			}
@@ -1322,9 +1300,9 @@ func TestEnvelopeCollisionUsesDeclaredNamesNotDecodedOnes(t *testing.T) {
 				}
 				got = append(got, row.ServerName)
 			}
-			sort.Strings(got)
+			slices.Sort(got)
 			want := append([]string(nil), tc.wantServers...)
-			sort.Strings(want)
+			slices.Sort(want)
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("servers = %v, want %v", got, want)
 			}
@@ -1831,11 +1809,11 @@ func TestLaunchersReadTheirOwnOptions(t *testing.T) {
 	}
 }
 
-// Identity inference assigned its warning unconditionally, erasing whatever parsing or
-// materialization had already found -- an environment variable name that is not an identifier,
-// or a TOML header holding the credential itself. Those name something in the file to go and
-// change; warnUnknownLauncherOption says only that a command line could not be read. A row
-// carries one warning, so the more specific and earlier finding is the one that survives.
+// Identity inference must not erase what parsing or materialization already found, such as an
+// environment variable name that is not an identifier or a TOML header containing the
+// credential itself. Those name something in the file to go and change, while
+// warnUnknownLauncherOption says only that a command line could not be read. The earlier
+// finding stays the warning, with its details, and the launcher code is noted in Also.
 func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 	// One unrecognised option, spelled into each launcher's own grammar so that every
 	// scanner actually reaches the refusal: the npx closure assigns the warning itself and
@@ -1862,9 +1840,14 @@ func TestIdentityInferenceKeepsAnEarlierWarning(t *testing.T) {
 				Warning: earlier,
 			}
 			inferIdentity(&server)
-			if server.Warning != earlier {
+			if server.Warning.Code != earlier.Code || server.Warning.Count != earlier.Count {
 				t.Errorf("warning = %+v, want the earlier finding %+v",
 					server.Warning, earlier)
+			}
+			// Without this the launcher's finding is lost, and the row does not say the
+			// identity columns are empty because of an option this table could not read.
+			if !slices.Equal(server.Warning.Also, []warnCode{warnUnknownLauncherOption}) {
+				t.Errorf("Also = %v, want [%s]", server.Warning.Also, warnUnknownLauncherOption)
 			}
 			// The identity stays empty: keeping the earlier warning is about what the row
 			// reports, not about trusting an argument list this table cannot read.
@@ -2260,6 +2243,90 @@ func TestIdentityThroughParsing(t *testing.T) {
 		for column, value := range row {
 			if strings.Contains(value, secret) {
 				t.Errorf("%s %s: %s = %q carries the argument", testCase.command, testCase.args, column, value)
+			}
+		}
+	}
+}
+
+// TestExtractClaudeCodeMatchesKeysExactly: servers under a key in another case are ones Claude Code
+// does not load.
+func TestExtractClaudeCodeMatchesKeysExactly(t *testing.T) {
+	servers, err := extractClaudeCode([]byte(`{"mcpServers":{"real":{"command":"npx"}},` +
+		`"MCPServers":{"other":{"command":"npx"}},"Projects":{"/a":{"mcpServers":{"third":{"command":"npx"}}}},` +
+		`"projects":{"/b":{"McpServers":{"fourth":{"command":"npx"}}}}}`))
+	if err != nil || len(servers) != 1 || servers[0].ServerName != "real" {
+		t.Errorf("servers = %+v, %v, want real alone", servers, err)
+	}
+}
+
+// TestIdentityAfterACredentialInTheCommand: a command that contains its arguments names its package
+// even when a credential and a quote or backslash come before it, and never names the credential.
+func TestIdentityAfterACredentialInTheCommand(t *testing.T) {
+	cases := []struct{ command, name, version string }{
+		{`npx -y --registry "https://registry.example.com" --token=opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token="two opaque" @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= --api-key= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token=opaqueb3Bh== @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y @scope/pkg@1.2.3 --token=`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= "two opaque" @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token="" @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{"npx -y --token=\u00a0opaque @scope/pkg@1.2.3", "@scope/pkg", "1.2.3"},
+		{"npx -y --token= opaque\u00a0@scope/pkg@1.2.3", "@scope/pkg", "1.2.3"},
+		{`npx -y --token= Bearer" opaque" @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= opaque`, "", ""},
+		{`npx -y --opt=/x/--token= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= /x/API_KEY= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token=API_KEY= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`docker run --env=API_KEY= ghcr.io/org/mcp:1.2 word`, "ghcr.io/org/mcp", "1.2"},
+		{`npx -y "--token=" opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= "API_KEY=" opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= API_KEY=opaque= @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.opaque= @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y @scope/pkg@1.2.3 --token="opaque`, "", ""},
+		{`npx -y --token= opaqueb3Bh== @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= API_KEY= --yes @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`uvx 1password-mcp==1.0.0`, "1password-mcp", "1.0.0"},
+		{`uvx --token=opaque --from tiktoken==0.9.0 tiktoken`, "tiktoken", "0.9.0"},
+		{`npx -y --token= API_KEY= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --env=--token= opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`npx -y --token= --api-key opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		{`docker run --token= -p 8080:80 ghcr.io/org/mcp:1.2`, "ghcr.io/org/mcp", "1.2"},
+		{`uvx --token="" --python 3.12 real-pkg@1.0.0`, "real-pkg", "1.0.0"},
+		{`docker run -e API_KEY= ghcr.io/org/mcp:1.2`, "ghcr.io/org/mcp", "1.2"},
+		{`docker run --env=API_KEY= ghcr.io/org/mcp:1.2`, "ghcr.io/org/mcp", "1.2"},
+		{`docker run -e GITHUB_TOKEN=opaque4= ghcr.io/org/mcp:1.2`, "ghcr.io/org/mcp", "1.2"},
+		{`docker run -e NODE_ENV="production" -e GITHUB_TOKEN=opaque ghcr.io/org/mcp:1.2`, "ghcr.io/org/mcp", "1.2"},
+	}
+	if runtime.GOOS != "windows" {
+		// Windows reads the backslash as a path separator.
+		cases = append(cases, []struct{ command, name, version string }{
+			{`npx -y --token= Bearer\ opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+			{`npx -y --token= "a \"opaque\" b" @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"},
+		}...)
+	} else {
+		cases = append(cases, struct{ command, name, version string }{
+			`C:\Users\alice\bin\npx.cmd -y --token=opaque @scope/pkg@1.2.3`, "@scope/pkg", "1.2.3"})
+	}
+	for _, tc := range cases {
+		document, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"s": map[string]string{"command": tc.command}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromJSON, err := extractClaudeCode(document)
+		if err != nil || len(fromJSON) != 1 {
+			t.Fatalf("%s: %+v, %v", tc.command, fromJSON, err)
+		}
+		fromTOML := materializeTOML(map[string]tomlServerEntry{"s": {Command: tc.command}})
+		for _, server := range []Server{fromJSON[0], fromTOML[0]} {
+			inferIdentity(&server)
+			if server.PackageName != tc.name || server.PinnedVersion != tc.version {
+				t.Errorf("%s: %q %q, want %q %q", tc.command, server.PackageName, server.PinnedVersion, tc.name, tc.version)
+			}
+			for column, value := range serverToRow(server) {
+				if strings.Contains(value, "opaque") {
+					t.Errorf("%s: %s = %q", tc.command, column, value)
+				}
 			}
 		}
 	}

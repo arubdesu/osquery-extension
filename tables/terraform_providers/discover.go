@@ -22,12 +22,12 @@ const lockFile = ".terraform.lock.hcl"
 // the rows a file can produce from the bytes read.
 const maxLockFileSize = 1 << 20
 
-// maxRows bounds the provider rows one query returns across every account, so a host where users
+// maxRows bounds the provider rows one scan returns across every account, so a host where users
 // control many large lock files cannot grow the extension's memory without limit. Reaching it is
 // reported, and the provider rows kept from the project it stops in are marked incomplete.
 const maxRows = 20000
 
-// maxOutputBytes bounds the bytes of provider rows one query returns across every account, as
+// maxOutputBytes bounds the bytes of provider rows one scan returns across every account, as
 // maxRows bounds their number. A provider locked for every platform reports about 1.5 KB of
 // hashes, so the row cap alone can reach this one; it also binds when a crafted lock file makes
 // rows unusually long.

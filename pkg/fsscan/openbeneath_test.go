@@ -57,8 +57,7 @@ func TestOpenBeneath_RefusesIntermediateSymlink(t *testing.T) {
 		t.Fatal("expected error, intermediate symlink should be refused")
 	}
 	// Should be ELOOP from O_NOFOLLOW.
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		if !errors.Is(pathErr.Err, syscall.ELOOP) {
 			t.Logf("note: got non-ELOOP error (still refused, just verifying expected sentinel): %v", err)
 		}

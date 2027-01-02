@@ -486,3 +486,105 @@ func TestVersionAndConstraintGrammar(t *testing.T) {
 		}
 	}
 }
+
+// TestPartLess covers one dot-separated part, as lessThanStr in apparentlymart/go-versions
+// (commit 29863fd2ba61) compares it: digits by value, a number before a word, words as bytes.
+// An empty part, which the lock file grammar admits, counts as the shortest number there too.
+func TestPartLess(t *testing.T) {
+	for _, test := range []struct {
+		a, b string
+		want bool
+	}{
+		{"1", "2", true},
+		{"2", "10", true},
+		{"10", "2", false},
+		{"1", "01", true},
+		{"01", "1", false},
+		{"007", "008", true},
+		{"18446744073709551616", "18446744073709551617", true},
+		{"9", "a", true},
+		{"a", "9", false},
+		{"1a", "1", false},
+		{"alpha", "beta", true},
+		{"beta", "alpha", false},
+		{"Beta", "alpha", true},
+		{"", "1", true},
+		{"", "a", true},
+		{"a", "a", false},
+		{"1", "1", false},
+	} {
+		if got := partLess(test.a, test.b); got != test.want {
+			t.Errorf("partLess(%q, %q) = %v, want %v", test.a, test.b, got, test.want)
+		}
+	}
+}
+
+// TestExtraLess covers whole pre-release and metadata strings, as VersionExtra.LessThan in
+// apparentlymart/go-versions orders them, including its rule that a string with fewer parts
+// comes first whatever its earlier parts are. Distinct strings are always ordered one way only.
+func TestExtraLess(t *testing.T) {
+	for _, test := range []struct {
+		a, b string
+		want bool
+	}{
+		{"alpha", "beta", true},
+		{"alpha.1", "alpha.2", true},
+		{"alpha.2", "alpha.10", true},
+		{"alpha.10", "alpha.2", false},
+		{"alpha", "alpha.1", true},
+		{"alpha.1", "alpha", false},
+		{"beta", "alpha.1", true},
+		{"1", "alpha", true},
+		{"alpha.1", "alpha.beta", true},
+		{"rc.1.2", "rc.1.10", true},
+		{"rc..1", "rc..2", true},
+		{"rc..1", "rc.0.1", true},
+		{"", "build.1", true},
+		{"build.1", "", false},
+		{"alpha", "alpha", false},
+		{"", "", false},
+	} {
+		if got := extraLess(test.a, test.b); got != test.want {
+			t.Errorf("extraLess(%q, %q) = %v, want %v", test.a, test.b, got, test.want)
+		}
+		if reverse := extraLess(test.b, test.a); test.a != test.b && reverse == test.want {
+			t.Errorf("extraLess(%q, %q) = %v, want %v", test.b, test.a, reverse, !test.want)
+		}
+	}
+}
+
+// TestCompareBoundaries covers two clauses' versions in the order versionSelectionBoundaryCompare
+// in Terraform's internal/getproviders/providerreqs (commit ff79b3b490ca) sorts them: numbers by
+// value, a release after its pre-releases, then build metadata, and the operator ignored.
+func TestCompareBoundaries(t *testing.T) {
+	version := func(major, minor, patch uint64, prerelease, metadata string) constraintClause {
+		return constraintClause{major: major, minor: minor, patch: patch, prerelease: prerelease,
+			metadata: metadata}
+	}
+	maxNumber := ^uint64(0)
+	for _, test := range []struct {
+		name string
+		a, b constraintClause
+		want int
+	}{
+		{"major", version(1, 9, 9, "", ""), version(2, 0, 0, "", ""), -1},
+		{"minor", version(1, 2, 9, "", ""), version(1, 10, 0, "", ""), -1},
+		{"patch by value", version(1, 0, 9, "", ""), version(1, 0, 10, "", ""), -1},
+		{"largest number", version(maxNumber, 0, 0, "", ""), version(maxNumber-1, 0, 0, "", ""), 1},
+		{"release after its pre-release", version(1, 0, 0, "", ""), version(1, 0, 0, "rc.1", ""), 1},
+		{"pre-release before a lower release", version(1, 0, 1, "alpha", ""), version(1, 0, 0, "", ""), 1},
+		{"pre-releases", version(1, 0, 0, "beta.2", ""), version(1, 0, 0, "beta.10", ""), -1},
+		{"pre-release before metadata", version(1, 0, 0, "alpha", "z"), version(1, 0, 0, "beta", "a"), -1},
+		{"metadata", version(1, 0, 0, "", "build.2"), version(1, 0, 0, "", "build.10"), -1},
+		{"no metadata first", version(1, 0, 0, "rc", ""), version(1, 0, 0, "rc", "local"), -1},
+		{"equal", version(1, 2, 3, "rc.1", "local"), version(1, 2, 3, "rc.1", "local"), 0},
+		{"operator ignored", constraintClause{priority: 1, major: 1}, constraintClause{priority: 5, major: 1}, 0},
+	} {
+		if got := compareBoundaries(test.a, test.b); got != test.want {
+			t.Errorf("%s: compareBoundaries(a, b) = %d, want %d", test.name, got, test.want)
+		}
+		if got := compareBoundaries(test.b, test.a); got != -test.want {
+			t.Errorf("%s: compareBoundaries(b, a) = %d, want %d", test.name, got, -test.want)
+		}
+	}
+}

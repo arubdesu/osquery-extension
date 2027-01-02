@@ -11,6 +11,7 @@ go_library(
         "row.go",
         "scan.go",
         "seams.go",
+        "spelling.go",
         "warnings.go",
     ],
     importpath = "github.com/macadmins/osquery-extension/pkg/projectscan",
@@ -21,12 +22,18 @@ go_library(
         "//pkg/redact",
         "//pkg/utils",
         "@com_github_osquery_osquery_go//plugin/table",
+        "@org_golang_x_text//cases",
+        "@org_golang_x_text//unicode/norm",
     ],
 )
 
 go_test(
     name = "projectscan_test",
-    srcs = ["projectscan_test.go"],
+    srcs = [
+        "lists_windows_test.go",
+        "projectscan_test.go",
+        "spelling_test.go",
+    ],
     embed = [":projectscan"],
     deps = [
         "//pkg/devclients",

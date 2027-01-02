@@ -70,7 +70,7 @@ func TestARefusedWorkspaceRecordIsCounted(t *testing.T) {
 	}
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone,
 		time.Now().Add(time.Minute), fsscan.ReadOpts{MaxSize: 1 << 20})
-	if scan.UnreadableRecords != 1 || len(scan.Folders) != 0 {
+	if scan.UnreadableRecords.Total() != 1 || len(scan.Folders) != 0 {
 		t.Errorf("scan = %+v, want the symlinked record counted once", scan)
 	}
 }
@@ -89,7 +89,7 @@ func TestNewerLinksDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	elsewhere := t.TempDir()
-	for index := 0; index < MaxWorkspaceDirs; index++ {
+	for index := range MaxWorkspaceDirs {
 		if err := os.Symlink(elsewhere, filepath.Join(storage, fmt.Sprintf("l%04d", index))); err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +97,7 @@ func TestNewerLinksDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone, time.Now().Add(time.Minute),
 		fsscan.ReadOpts{MaxSize: 1 << 20})
 	if len(scan.Folders) != 1 || scan.Folders[0].Recorded != project || len(scan.Listings) != 0 ||
-		scan.UnreadableRecords != MaxWorkspaceDirs {
+		scan.UnreadableRecords.Total() != MaxWorkspaceDirs {
 		t.Errorf("scan = %+v, want the record read and every link counted", scan)
 	}
 }

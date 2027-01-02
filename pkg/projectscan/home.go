@@ -1,8 +1,9 @@
 package projectscan
 
 import (
+	"cmp"
 	"context"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -22,6 +23,16 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	seams := scan.seams()
 	var out []Row[E, P]
 	note := func(w Warning) { out = append(out, Row[E, P]{Home: home, Warning: w}) }
+	// uncounted reports a finding about one project under its own path when the query names it, so
+	// the filter keeps the reason, and says whether it did. Otherwise the caller counts it.
+	uncounted := func(project devclients.Project, w Warning) bool {
+		if pathFilter == nil {
+			return false
+		}
+		w.Count = 1
+		out = append(out, Row[E, P]{Home: home, ProjectPath: project.Abs, Warning: w})
+		return true
+	}
 
 	// A string comparison, before anything is opened.
 	var named []string
@@ -34,7 +45,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		if len(named) == 0 {
 			return nil
 		}
-		sort.Strings(named)
+		slices.Sort(named)
 	}
 
 	// The home is opened once, by the same probe as a project, with symlinks refused. A home this
@@ -49,8 +60,26 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	switch homeStorage {
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
-		note(Warning{Code: WarnHomeUnreadable, Class: homeStorage})
+		w := Warning{Code: WarnHomeUnreadable, Class: homeStorage}
+		if pathFilter == nil {
+			note(w)
+		}
+		for _, path := range named {
+			out = append(out, Row[E, P]{Home: home, ProjectPath: path, Warning: w})
+		}
 		return out
+	}
+
+	// stop reports what ended the scan before rest, the project it was in first. A query that names
+	// paths gets it under each of them, since it is why each has no rows or only some.
+	stop := func(w Warning, rest []devclients.Project) {
+		if pathFilter == nil {
+			note(w)
+			return
+		}
+		for _, project := range rest {
+			out = append(out, Row[E, P]{Home: home, ProjectPath: project.Abs, Warning: w})
+		}
 	}
 
 	collector := devclients.NewCollector(home, devclients.MaxProjects)
@@ -86,45 +115,71 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	// Sorted by path, so the row order depends on the filesystem rather than on which client
 	// recorded a project first.
 	projects := append([]devclients.Project(nil), collector.Projects()...)
-	sort.Slice(projects, func(i, j int) bool { return projects[i].Rel < projects[j].Rel })
+	slices.SortFunc(projects, func(a, b devclients.Project) int { return cmp.Compare(a.Rel, b.Rel) })
 	var used Limits
 	observed := 0
 	// Project directories that exist and could not be opened, counted by why, so a directory
 	// macOS denies without Full Disk Access is one count rather than a row for each source file
 	// that was never reached.
 	dirUnreadable := map[fsscan.ErrClass]int{}
-	for _, project := range projects {
+	linked := 0
+	// nothing is why a directory has no row: no file this table reads is there, or none lists
+	// anything.
+	nothing := map[string]fsscan.ErrClass{}
+	spelled := spellings{}
+	// elsewhere counts a project stored somewhere this scan does not read.
+	elsewhere := func(project devclients.Project, class fsscan.ErrClass) {
+		if !uncounted(project, Warning{Code: storedElsewhereCode[class]}) {
+			storedElsewhere[class]++
+		}
+	}
+	for position, project := range projects {
 		// The checks run in order of cost, each at the first point it can be answered. The
 		// cloud-folder rule is a string comparison on the recorded path.
 		if seams.UnderCloudStorage(project.Rel) {
-			storedElsewhere[fsscan.ClassCloudPlaceholder]++
+			elsewhere(project, fsscan.ClassCloudPlaceholder)
 			continue
 		}
 		if !fsscan.BudgetRemains(ctx, deadline) {
-			note(Warning{Code: budgetCode(ctx)})
+			stop(Warning{Code: budgetCode(ctx)}, projects[position:])
 			break
 		}
 		// One directory open per project. A network mount is decided here, before any file in
-		// it is opened. A missing or symlinked directory is skipped too, with the same silence
-		// the file reads would give it, and any other failure to open it is counted once by
-		// class rather than left for each read.
-		switch storage := fsscan.ClassifyError(seams.ProbeProject(home, project.Rel)); {
+		// it is opened. A missing directory, or a file in its place, is skipped too, with the
+		// same silence the file reads would give it. A symbolic link on the way to it is not
+		// followed and is counted, because the project it stands for exists as far as its user can
+		// tell. Any other failure to open it is counted once by class rather than left for each read.
+		probeErr := seams.ProbeProject(home, project.Rel)
+		switch storage := fsscan.ClassifyError(probeErr); {
 		// A directory a provider holds, which on Windows the probe reports from its reparse
 		// point, is counted with the cloud folders rather than as unreadable.
 		case storage == fsscan.ClassCloudPlaceholder:
-			storedElsewhere[storage]++
+			elsewhere(project, storage)
 			continue
 		case storage == fsscan.ClassNetworkFilesystem && homeStorage != storage:
-			storedElsewhere[storage]++
+			elsewhere(project, storage)
 			continue
 		case storage == fsscan.ClassUserspaceFilesystem && homeStorage != storage:
-			storedElsewhere[storage]++
+			elsewhere(project, storage)
 			continue
-		case storage == fsscan.ClassAbsent, storage == fsscan.ClassRefusedPath:
+		case storage == fsscan.ClassAbsent, fsscan.IsNotDirectory(probeErr):
+			nothing[project.Abs] = fsscan.ClassAbsent
+			continue
+		case storage == fsscan.ClassRefusedPath:
+			if !uncounted(project, Warning{Code: WarnProjectLinked}) {
+				linked++
+			}
 			continue
 		case storage != fsscan.ClassNone && storage != fsscan.ClassNetworkFilesystem &&
 			storage != fsscan.ClassUserspaceFilesystem:
-			dirUnreadable[storage]++
+			if !uncounted(project, Warning{Code: WarnProjectDirUnreadable, Class: storage}) {
+				dirUnreadable[storage]++
+			}
+			continue
+		}
+		// A query that names both spellings of one directory keeps both, since each is a path its
+		// filter keeps.
+		if pathFilter == nil && spelled.repeats(home, project.Rel) {
 			continue
 		}
 		files := make([]sourceFile[F], len(scan.Files))
@@ -134,7 +189,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			// is not read after the budget has run out. What the first file yielded is still
 			// listed, marked incomplete, because the project's other file was not read.
 			if !fsscan.BudgetRemains(ctx, deadline) {
-				note(Warning{Code: budgetCode(ctx)})
+				stop(Warning{Code: budgetCode(ctx)}, projects[position:])
 				stopped, partial = true, index > 0
 				break
 			}
@@ -150,7 +205,7 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		if cloudStored {
 			// A source file whose content is not on this disk: the project is stored with its
 			// provider, and a partial listing from the other file would misdescribe it.
-			storedElsewhere[fsscan.ClassCloudPlaceholder]++
+			elsewhere(project, fsscan.ClassCloudPlaceholder)
 			continue
 		}
 		// One file refused as a symbolic link beside a readable other file: the readable file's
@@ -175,9 +230,10 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 		// had nothing to list.
 		if !stopped && scan.Observe != nil {
 			if !fsscan.BudgetRemains(ctx, deadline) {
-				note(Warning{Code: budgetCode(ctx)})
+				stop(Warning{Code: budgetCode(ctx)}, projects[position:])
 				stopped = true
-			} else if scan.Observe(home, homeStorage, project.Rel) {
+			} else if scan.Observe(home, homeStorage, project.Rel) &&
+				!uncounted(project, Warning{Code: scan.ObserveCode}) {
 				observed++
 			}
 		}
@@ -195,12 +251,24 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 			kept, byRows, byBytes := scan.keepListedRows(rows, room, account)
 			out = append(out, kept...)
 			if byRows {
-				note(Warning{Code: WarnRowLimitInHome, Limit: int64(limits.Rows)})
+				stop(Warning{Code: WarnRowLimitInHome, Limit: int64(limits.Rows)}, projects[position:])
 			}
 			if byBytes {
-				note(Warning{Code: WarnOutputSizeInHome, Limit: int64(limits.Bytes)})
+				stop(Warning{Code: WarnOutputSizeInHome, Limit: int64(limits.Bytes)}, projects[position:])
 			}
 			break
+		}
+		if len(rows) == 0 && !stopped {
+			present, refused := false, false
+			for _, file := range files {
+				present, refused = present || file.present, refused || file.linkRefused
+			}
+			switch {
+			case present:
+				nothing[project.Abs] = ClassEmpty
+			case !refused:
+				nothing[project.Abs] = fsscan.ClassAbsent
+			}
 		}
 		used.Rows += scan.listedRows(rows)
 		used.Bytes += size
@@ -211,17 +279,14 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	}
 	// Counted rather than listed, like projects outside the home: where a project is stored
 	// defines what a table reads, so these leave scan_complete alone.
-	for _, stored := range []struct {
-		class fsscan.ErrClass
-		code  Code
-	}{
-		{fsscan.ClassCloudPlaceholder, WarnProjectInCloudStorage},
-		{fsscan.ClassNetworkFilesystem, WarnProjectOnNetworkFS},
-		{fsscan.ClassUserspaceFilesystem, WarnProjectOnUserspaceFS},
-	} {
-		if count := storedElsewhere[stored.class]; count > 0 {
-			note(Warning{Code: stored.code, Count: count})
+	for _, class := range []fsscan.ErrClass{fsscan.ClassCloudPlaceholder,
+		fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem} {
+		if count := storedElsewhere[class]; count > 0 {
+			note(Warning{Code: storedElsewhereCode[class], Count: count})
 		}
+	}
+	if linked > 0 {
+		note(Warning{Code: WarnProjectLinked, Count: linked})
 	}
 	if observed > 0 {
 		note(Warning{Code: scan.ObserveCode, Count: observed})
@@ -230,11 +295,26 @@ func (scan Scanner[E, P, F]) DiscoverHome(ctx context.Context, account fsscan.Us
 	for class := range dirUnreadable {
 		classes = append(classes, class)
 	}
-	sort.Slice(classes, func(i, j int) bool { return classes[i] < classes[j] })
+	slices.Sort(classes)
 	for _, class := range classes {
 		note(Warning{Code: WarnProjectDirUnreadable, Count: dirUnreadable[class], Class: class})
 	}
+	for _, path := range named {
+		if class := nothing[path]; class != "" && !slices.ContainsFunc(out, func(r Row[E, P]) bool {
+			return r.ProjectPath == path
+		}) {
+			out = append(out, Row[E, P]{Home: home, ProjectPath: path, NamedPath: true,
+				Warning: Warning{Code: WarnNamedPathNoRows, Class: class}})
+		}
+	}
 	return out
+}
+
+// storedElsewhereCode is the finding for each place a project can be stored that is not read.
+var storedElsewhereCode = map[fsscan.ErrClass]Code{
+	fsscan.ClassCloudPlaceholder:    WarnProjectInCloudStorage,
+	fsscan.ClassNetworkFilesystem:   WarnProjectOnNetworkFS,
+	fsscan.ClassUserspaceFilesystem: WarnProjectOnUserspaceFS,
 }
 
 // projectRows turns a project's parsed files into rows: the table's listed rows, followed by the

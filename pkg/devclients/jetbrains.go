@@ -43,6 +43,20 @@ const userHomePlaceholder = "$USER_HOME$"
 // and which is not a project anyone chose. Skipped silently, as the hidden flag on it says.
 const appConfigPlaceholder = "$APPLICATION_CONFIG_DIR$"
 
+// riderSolutions matches what Rider records for a project it opened as a file, a solution or an
+// Unreal project, where the other IDEs record a folder. Its folder is the project.
+var riderSolutions = regexp.MustCompile(`(?i)\.(?:sln|slnf|slnx|uproject)$`)
+
+// recentProjectsIn returns the file below a product's directory that lists its projects, and the
+// component in it. Rider keeps its own, in the same layout: versions 2021.2 to 2026.1 wrote it so
+// in eight lists published on GitHub.
+func recentProjectsIn(product string) (file, component string) {
+	if strings.HasPrefix(product, "Rider") {
+		return "recentSolutions.xml", "RiderRecentProjectsManager"
+	}
+	return "recentProjects.xml", "RecentProjectsManager"
+}
+
 // recentProjectsFile is the projection of recentProjects.xml this reader decodes. It names the
 // entry keys and the hidden flag, and the element names it needs to recognize the layout, and
 // nothing else, so the window titles, timestamps and build numbers beside them are never decoded.
@@ -78,7 +92,7 @@ type recentProjectEntry struct {
 // not the one this reader knows, so a JetBrains release that renames an element is reported
 // rather than read as a list with no projects.
 //
-// The known layout is IntelliJ's persisted state for the component named RecentProjectsManager,
+// The known layout is IntelliJ's persisted state for the component called name,
 // whose project list is the map option additionalInfo (RecentProjectsManagerBase.kt and
 // RecentProjectMetaInfo.kt in intellij-community). The state class omits a property that holds
 // its default value, and an empty map is the default, so a list with no projects has no
@@ -87,7 +101,7 @@ type recentProjectEntry struct {
 // because an omitted option and a present one in another form are different facts. A map
 // under any other option name is unfamiliar: the state holds no other map, so that is what a
 // renamed additionalInfo looks like.
-func recentEntries(file recentProjectsFile) ([]recentProjectEntry, bool) {
+func recentEntries(file recentProjectsFile, name string) ([]recentProjectEntry, bool) {
 	if file.XMLName.Local != "application" {
 		return nil, false
 	}
@@ -97,7 +111,7 @@ func recentEntries(file recentProjectsFile) ([]recentProjectEntry, bool) {
 	var entries []recentProjectEntry
 	recognized := false
 	for _, component := range file.Components {
-		if component.Name != "RecentProjectsManager" {
+		if component.Name != name {
 			continue
 		}
 		recognized = true
@@ -122,7 +136,7 @@ func recentEntries(file recentProjectsFile) ([]recentProjectEntry, bool) {
 	return entries, recognized
 }
 
-// JetBrainsProjects lists the projects recorded in each JetBrains IDE's recentProjects.xml.
+// JetBrainsProjects lists the projects recorded in each JetBrains IDE's list (recentProjectsIn).
 //
 // The result uses ProjectListScan's fields with the same meaning: Listings holds a JetBrains
 // directory that failed or was cut short, UnreadableRecords counts recentProjects.xml files
@@ -164,32 +178,37 @@ func JetBrainsProjects(ctx context.Context, home, appDataRoot string, deadline t
 			scan.Stopped = true
 			break
 		}
-		data, readErr := fsscan.ReadBoundedUnder(home,
-			filepath.Join(root, name, "options", "recentProjects.xml"), opts)
+		list, component := recentProjectsIn(name)
+		data, readErr := fsscan.ReadBoundedUnder(home, filepath.Join(root, name, "options", list), opts)
 		// A list whose content a cloud provider holds is counted as unreadable, as a
 		// workspace.json is: the projects it names may be on this disk.
 		if readErr != nil {
-			if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent {
-				scan.UnreadableRecords++
+			if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(readErr) {
+				scan.UnreadableRecords.add(OriginJetBrainsRecent, 1)
 			}
 			continue
 		}
 		var file recentProjectsFile
 		if err := xml.Unmarshal(StripBOM(data), &file); err != nil {
-			scan.MalformedRecords++
+			scan.MalformedRecords.add(OriginJetBrainsRecent, 1)
 			continue
 		}
-		entries, recognized := recentEntries(file)
+		entries, recognized := recentEntries(file, component)
 		if !recognized {
-			scan.MalformedRecords++
+			scan.MalformedRecords.add(OriginJetBrainsRecent, 1)
 			continue
 		}
 		for _, entry := range entries {
 			if entry.Value.Meta.Hidden == "true" || strings.HasPrefix(entry.Key, appConfigPlaceholder) {
 				continue
 			}
+			recorded := boundedRecorded(entry.Key)
+			if slash := strings.LastIndexByte(recorded, '/'); slash > 0 && list == "recentSolutions.xml" &&
+				riderSolutions.MatchString(recorded) {
+				recorded = recorded[:slash]
+			}
 			scan.Folders = append(scan.Folders, ListedFolder{
-				Recorded: boundedRecorded(expandUserHome(boundedRecorded(entry.Key), home)),
+				Recorded: boundedRecorded(expandUserHome(recorded, home)),
 				Origin:   OriginJetBrainsRecent})
 		}
 	}

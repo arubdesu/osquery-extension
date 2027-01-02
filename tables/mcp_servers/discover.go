@@ -2,6 +2,7 @@ package mcp_servers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 // MCP configs proper are tiny. The one file that can outgrow this is ~/.claude.json, which is
 // not only configuration: Claude Code keeps per-project state in it, and on a long-lived
 // workstation that accumulates. Raising the cap trades a bounded read for a larger one on a
-// path that runs per account per query, so the bound stays and the warning is the contract.
+// path that runs per account per scan, so the bound stays and the warning is the contract.
 const MaxFileSize = 1 << 20 // 1 MiB
 
 // Server is the normalized record emitted by the discovery pipeline.
@@ -121,15 +122,20 @@ type Server struct {
 	// Kept for the same reason rawName is, and it is the same mistake one layer out: the
 	// published SourceContext was used as the placeholder tie-break, and redaction is
 	// many-to-one, so two ~/.claude.json project sections whose paths differ only in a
-	// `--token=` value collapse to one string. The sort then compared equal keys and
-	// sort.SliceStable preserved whatever map iteration had produced, so the two servers
+	// `--token=` value collapse to one string. The sort then compared equal keys and,
+	// as a stable sort, preserved whatever map iteration had produced, so the two servers
 	// swapped their ordinals between runs over unchanged bytes. Never published.
 	rawContext string
 
 	// identityArgs are the arguments the identity scan reads: each redacted for its own content,
-	// by secretEach, and none blanked for following a credential-named option, as Args are. Nil
+	// by identityArguments, and none blanked for following a credential-named option, as Args are. Nil
 	// for a Server built without parsing, which the scan then reads from Args. Never published.
 	identityArgs []string
+
+	// urlDropped is set when the entry supplied a URL that sanitizeRemoteURL emptied, because no
+	// host could be recovered. URL is then empty, so the endpoint check at publication cannot
+	// see that one was supplied without it. Never published.
+	urlDropped bool
 
 	// PlaceholderSource and PlaceholderIndex name an unrepresentable server by position.
 	//
@@ -177,6 +183,11 @@ type probe struct {
 	relPath string
 	client  string
 	jsonc   bool
+
+	// refusesBOM is set for a source whose client parses the file with JSON.parse as read,
+	// which refuses a leading UTF-8 byte-order mark, so its extractor sees the mark that
+	// finishProcessing strips for every other source and the file is parse_failed.
+	refusesBOM bool
 
 	// maxSize is this source's own cap, or 0 for MaxFileSize.
 	//
@@ -246,8 +257,9 @@ var homeProbes = buildHomeProbes()
 
 // projectProbes lists every config found at a deterministic path inside a project directory.
 //
-// Each is probed at most once per recorded project, which bounds the work at (projects x 4)
-// component-wise opens rather than at the size of the user's disk, and makes the result a
+// Each is probed at most once per recorded project, as are the project's root and the directory
+// of each file below it, which bounds the work at (projects x 8) component-wise opens, before the
+// approval settings, rather than at the size of the user's disk, and makes the result a
 // function of the project lists rather than of how far a shared budget got.
 //
 // Four entries, one per client that keeps project-scoped MCP configuration.
@@ -334,6 +346,17 @@ var handWrittenHomeProbes = []probe{
 	// Copilot's portable config, which Microsoft documents as shared across the Agent Host
 	// and other Copilot tools. Note the hyphen, which is why it needs its own entry.
 	{relPath: ".copilot/mcp-config.json", client: "copilot", jsonc: true, extract: extractEnvelopeSimple},
+	// Cline 4's MCP settings, shared by its VS Code extension and CLI: resolveMcpSettingsPath in
+	// sdk/packages/shared/src/storage/paths.ts, which the extension's McpHub reads through
+	// SdkController, at cline/cline v4.1.26. CLINE_MCP_SETTINGS_PATH, CLINE_DATA_DIR and
+	// CLINE_DIR move it, and this table does not read another account's environment, so a moved
+	// file is not read. Strict JSON, because McpHub parses it with JSON.parse, and only the
+	// mcpServers envelope, which extractClineSettings explains. Cline 3 kept the file in each
+	// editor's extension storage, which vscodeFamilySources probes.
+	// McpHub reads it with fs.readFile, which keeps a byte-order mark, and the CLI with
+	// readFileSync, and both pass the text to JSON.parse, which refuses one, so refusesBOM.
+	{relPath: filepath.Join(".cline", "data", "settings", "cline_mcp_settings.json"), client: "cline",
+		jsonc: false, refusesBOM: true, extract: extractClineSettings},
 	// Codex's actual configuration. TOML, not JSON, so jsonc is false and the extractor is a
 	// TOML one: the probe abstraction only ever promised bytes in and Servers out, so a
 	// second format needed no change to it.
@@ -356,7 +379,7 @@ var handWrittenHomeProbes = []probe{
 // MCP server record found. userFilter, if non-empty, restricts the scan to those usernames.
 //
 // The walk budget is shared across every home rather than granted per home. fsscan.WalkTimeout
-// is sized against osquery's watchdog on the assumption that one query costs one budget; giving
+// is sized against osquery's watchdog on the assumption that one query is one scan; giving
 // each home its own turns that into homes x budget, and a shared Mac with a handful of accounts
 // then walks for minutes and gets the whole extension killed, dropping every other table's rows
 // along with ours.
@@ -390,7 +413,7 @@ func DiscoverAll(ctx context.Context, clienter utils.OsqueryClienter, userFilter
 	deadline := time.Now().Add(fsscan.WalkTimeout())
 	// The filter goes to the roster rather than being applied to its answer. Narrowing after
 	// the fact still Lstat'd every home on the host, so one dead automount belonging to an
-	// account nobody asked about could consume the budget of a query scoped to a single
+	// account nobody asked about could consume the budget of a scan narrowed to a single
 	// local user.
 	enumerated, err := fsscan.ListUserHomes(ctx, client, userFilter)
 	if err != nil {
@@ -623,7 +646,7 @@ func unanswered(userFilter, answered map[string]struct{}) []string {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -654,16 +677,25 @@ func stampUserID(rows []Server, id, uid string) []Server {
 // no hive, so they substitute it.
 var roamingAppDataFor = fsscan.RoamingAppDataFor
 
-func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
+// probeRedirectedDir probes a redirected AppData directory inside the profile as a recorded
+// project is probed. Tests substitute it to observe whether the probe runs.
+var probeRedirectedDir = fsscan.ProbeProjectDir
+
+// probeProjectDir probes the home, and a recorded project's root and the directories below it, to
+// find out where each is stored. Tests substitute it, because a test cannot mount a filesystem.
+var probeProjectDir = fsscan.ProbeProjectDir
+
+func roamingRootFor(ctx context.Context, account fsscan.UserHome,
+	deadline time.Time) (root string, note warning, stopped bool) {
 	if runtime.GOOS != "windows" {
-		return "", warning{}
+		return "", warning{}, false
 	}
 	resolved, redirected, ok := roamingAppDataFor(account.ID, account.Path)
 	if !ok {
-		return "", warning{Code: warnAppDataUndetermined}
+		return "", warning{Code: warnAppDataUndetermined}, false
 	}
 	if !redirected {
-		return "", warning{}
+		return "", warning{}, false
 	}
 	if !devclients.WithinHome(resolved, account.Path) {
 		// The redirected path is deliberately not reported. It was, through redact.Path,
@@ -672,9 +704,27 @@ func roamingRootFor(account fsscan.UserHome) (root string, note warning) {
 		// is one it did. The fact an operator needs is that the location is outside the
 		// profile and was not inspected; the path itself is in the hive they would go and
 		// read anyway.
-		return resolved, warning{Code: warnAppDataRedirectedOut}
+		return resolved, warning{Code: warnAppDataRedirectedOut}, false
 	}
-	return resolved, warning{}
+	// The hive lookup can use the rest of the budget, and the check below opens a directory.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return "", warning{Code: budgetCodeFor(ctx)}, true
+	}
+	// The hive's answer is probed as a recorded project is: a reparse point on the way, or a file
+	// in place of the directory, is refused, and the conventional location is used as for an
+	// answer that could not be read. Its owner is not checked, because each file read from it is.
+	// Any other failure, such as a directory that does not exist yet or one that could not be
+	// opened, is not a refusal: the redirect is still where the account's editors write, so it is
+	// kept, each read under it reports its own failure, and nothing is read from the conventional
+	// location the account no longer uses.
+	rel, err := filepath.Rel(account.Path, resolved)
+	if err == nil {
+		err = probeRedirectedDir(account.Path, rel)
+	}
+	if fsscan.RefusesDirectory(err) {
+		return "", warning{Code: warnAppDataUndetermined, Class: fsscan.ClassifyError(err)}, false
+	}
+	return resolved, warning{}, false
 }
 
 // copyRowsFor re-stamps a cached scan for another account sharing the same home.
@@ -707,7 +757,7 @@ func rosterDiagnostic(userFilter map[string]struct{}, path string, w warning) []
 		requested = append(requested, name)
 	}
 	// Map iteration order is random and these rows go straight to osquery.
-	sort.Strings(requested)
+	slices.Sort(requested)
 	rows := make([]Server, 0, len(requested))
 	for _, name := range requested {
 		rows = append(rows, diagnosticRow(name, path, "", w))
@@ -754,7 +804,7 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// symlinks refused. A home on a network or userspace filesystem is still read: it is where
 	// the account's configuration lives. Where the home is stored is also what a symlinked
 	// configuration file's target may share; see fsscan.FollowLink.
-	homeStorage := fsscan.ClassifyError(fsscan.ProbeProjectDir(home, "."))
+	homeStorage := fsscan.ClassifyError(probeProjectDir(home, "."))
 	switch homeStorage {
 	case fsscan.ClassNone, fsscan.ClassNetworkFilesystem, fsscan.ClassUserspaceFilesystem:
 	default:
@@ -764,11 +814,11 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	}
 
 	// Charged against the same deadline the open just ran under. Opening a home on a dead
-	// automount can consume most of a budget, and continuing afterwards spends time the
-	// query no longer has.
-	if time.Until(deadline) <= 0 {
-		return []Server{diagnosticRow(user, home, "",
-			warning{Code: warnBudgetExhaustedOpening})}
+	// automount can consume most of a budget, and continuing afterwards, into the AppData lookup
+	// and the passes, spends time the query no longer has. A query cancelled meanwhile is
+	// reported as cancelled.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return []Server{diagnosticRow(user, home, "", warning{Code: openingStopCodeFor(ctx)})}
 	}
 
 	// Where this account actually keeps roaming application data. On Windows that is a
@@ -776,10 +826,13 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// the home. An undetermined answer is reported rather than quietly assumed, because
 	// assuming the default on a redirected host is how every VS Code, Claude Desktop and
 	// Cline config for that account went missing with no warning.
-	appData, appDataNote := roamingRootFor(account)
+	appData, appDataNote, stopped := roamingRootFor(ctx, account, deadline)
 	var out []Server
 	if !appDataNote.empty() {
 		out = append(out, diagnosticRow(user, home, "", appDataNote))
+	}
+	if stopped {
+		return out
 	}
 	seen := make(map[string]struct{})
 
@@ -793,17 +846,63 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// The bytes of the two files that are also project lists are kept, so pass 4 does not
 	// read them a second time. That matters for ~/.claude.json in particular: it is the one
 	// source with a raised cap, and decoding it twice would double the largest allocation
-	// this table makes per account per query.
+	// this table makes per account per scan.
 	rows, lists, stoppedEarly := probeHome(ctx, home, owner, homeStorage, user, appData, deadline,
 		seen, homeProbes)
 	out = append(out, rows...)
+
+	// A list file that exists and could not be read costs the account every project-local
+	// configuration it records and their approval state, because the project list is that
+	// file. The read failure on the file itself is a separate row, about its own servers. One
+	// row per list, naming it, so a reader can tell which client's projects are missing.
+	//
+	// Absence is silent, which is why this is keyed on a failed read rather than on empty
+	// bytes: most homes have no Codex installed and most have no Claude Code, and a warning
+	// for every account that simply does not use a client would be noise on every host.
+	//
+	// Reported here, as soon as pass 1 has read the file, rather than in pass 4, because a
+	// query stopped before pass 4 has still lost those projects and the failure is already
+	// known.
+	if lists.claudeFailure != fsscan.ClassNone {
+		out = append(out, diagnosticRow(user, home, "", warning{Code: warnProjectListUnreadable,
+			Class: lists.claudeFailure, Source: devclients.OriginClaudeJSON}))
+	}
+	if lists.codexFailure != fsscan.ClassNone {
+		out = append(out, diagnosticRow(user, home, "", warning{Code: warnProjectListUnreadable,
+			Class: lists.codexFailure, Source: devclients.OriginCodexTOML}))
+	}
+
+	// A list that was read and does not parse, or is null, has cost the account its projects
+	// just as surely as one that could not be read, so it is reported here too rather than in
+	// pass 4. The parse is pure computation over bytes already in memory, and its result is
+	// kept for pass 4 so the list is decoded once and each finding appears once.
+	var claudeList, codexList parsedProjectList
+	if lists.claude != nil {
+		claudeList = newParsedProjectList(claudeProjects(home, lists.claude))
+	}
+	if lists.codex != nil {
+		codexList = newParsedProjectList(codexProjects(home, lists.codex))
+	}
+	for _, w := range append(claudeList.unreadable, codexList.unreadable...) {
+		out = append(out, diagnosticRow(user, home, "", w))
+	}
+	// stopBeforeProjects ends the scan before pass 4. The lists' other findings, such as
+	// project_outside_home, are already computed, so they are merged and reported with the stop
+	// row rather than dropped. Pass 4 is not reached, so each finding appears once.
+	stopBeforeProjects := func(out []Server) []Server {
+		listWarnings := append(append([]warning(nil), claudeList.warnings...), codexList.warnings...)
+		for _, w := range mergeWarnings(listWarnings) {
+			out = append(out, diagnosticRow(user, home, "", w))
+		}
+		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+	}
 
 	// One diagnostic covering both ways the budget can run out during pass 1: a break out of
 	// the loop, and the loop completing while the deadline passed during its last read. A
 	// home whose final read was slow, the network-backed case this budget exists for, would
 	// otherwise skip the remaining passes with nothing saying so.
 	if stoppedEarly || time.Until(deadline) <= 0 {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 2: the two places a generated name sits between a fixed path and a config file.
@@ -815,7 +914,7 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	}
 
 	if !fsscan.BudgetRemains(ctx, deadline) {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 3: Claude Code plugins, which declare their own servers.
@@ -832,11 +931,11 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 		out = append(out, diagnosticRow(user, home, "", w))
 	}
 	if pluginStopped || probeStopped {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	if !fsscan.BudgetRemains(ctx, deadline) {
-		return append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
+		return stopBeforeProjects(out)
 	}
 
 	// Pass 4: what the clients say the user's projects are.
@@ -845,34 +944,11 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	// list. Pass 1 already emitted the read failure for that file, and saying it twice --
 	// once as "this config could not be read" and once as "this project list could not be
 	// read" -- describes one failure as two.
-	var projectGroups [][]projectRef
-	var projectWarnings []warning
-	if lists.claude != nil {
-		refs, warnings := claudeProjects(home, lists.claude)
-		projectGroups = append(projectGroups, refs)
-		projectWarnings = append(projectWarnings, warnings...)
-	}
-	if lists.codex != nil {
-		refs, warnings := codexProjects(home, lists.codex)
-		projectGroups = append(projectGroups, refs)
-		projectWarnings = append(projectWarnings, warnings...)
-	}
-	// A list file that exists and could not be read costs the account every project-local
-	// configuration it records and their approval state, because the project list is that
-	// file. The read failure on the file itself is a separate row, about its own servers. One
-	// row per list, naming it, so a reader can tell which client's projects are missing.
 	//
-	// Absence is silent, which is why this is keyed on a failed read rather than on empty
-	// bytes: most homes have no Codex installed and most have no Claude Code, and a warning
-	// for every account that simply does not use a client would be noise on every host.
-	if lists.claudeFailure != fsscan.ClassNone {
-		projectWarnings = append(projectWarnings, warning{Code: warnProjectListUnreadable,
-			Class: lists.claudeFailure, Source: devclients.OriginClaudeJSON})
-	}
-	if lists.codexFailure != fsscan.ClassNone {
-		projectWarnings = append(projectWarnings, warning{Code: warnProjectListUnreadable,
-			Class: lists.codexFailure, Source: devclients.OriginCodexTOML})
-	}
+	// The two lists were parsed after pass 1, and their parse failures already reported.
+	projectGroups := [][]projectRef{claudeList.refs, codexList.refs}
+	projectWarnings := append(append([]warning(nil), claudeList.warnings...),
+		codexList.warnings...)
 	workspaceRefs, workspaceWarnings, workspaceStored, workspaceStopped := vscodeWorkspaceProjects(
 		ctx, home, owner, appData, homeStorage, deadline)
 	projectGroups = append(projectGroups, workspaceRefs)
@@ -894,11 +970,21 @@ func discoverHomePasses(ctx context.Context, account fsscan.UserHome, deadline t
 	projectRows, projectStopped := probeProjects(ctx, home, owner, homeStorage, user, deadline, seen,
 		projects, workspaceStored)
 	out = append(out, projectRows...)
-	if projectStopped {
+	// A stop the workspace pass already reported is one stop, so it gets one row.
+	if projectStopped && !workspaceStopped {
 		out = append(out, diagnosticRow(user, home, "", warning{Code: budgetCodeFor(ctx)}))
 	}
 
 	return out
+}
+
+// openingStopCodeFor is budgetCodeFor for a stop while the home is opened and checked, before any
+// configuration is read: a cancelled query is reported as cancelled, never as an exhausted budget.
+func openingStopCodeFor(ctx context.Context) warnCode {
+	if ctx.Err() != nil {
+		return warnCancelledInHome
+	}
+	return warnBudgetExhaustedOpening
 }
 
 // budgetCodeFor distinguishes the two ways a pass stops short, which mean different things
@@ -921,6 +1007,26 @@ func budgetCodeFor(ctx context.Context) warnCode {
 type projectLists struct {
 	claude, codex               []byte
 	claudeFailure, codexFailure fsscan.ErrClass
+}
+
+// parsedProjectList is one lister's result, parsed once after pass 1 and kept for pass 4.
+// unreadable holds the parse failure, which is reported as soon as it is known, and warnings
+// the rest, which pass 4 merges with the other listers'.
+type parsedProjectList struct {
+	refs                 []projectRef
+	unreadable, warnings []warning
+}
+
+func newParsedProjectList(refs []projectRef, warnings []warning) parsedProjectList {
+	list := parsedProjectList{refs: refs}
+	for _, w := range warnings {
+		if w.Code == warnProjectListUnreadable {
+			list.unreadable = append(list.unreadable, w)
+		} else {
+			list.warnings = append(list.warnings, w)
+		}
+	}
+	return list
 }
 
 // probeHome runs the home-rooted probe list, returning the rows, the captured project lists,
@@ -975,9 +1081,19 @@ func probeHome(ctx context.Context, home, owner string, homeStorage fsscan.ErrCl
 			lists.claude, lists.claudeFailure = capturedList(data, readErr)
 		case devclients.CodexListPath:
 			lists.codex, lists.codexFailure = capturedList(data, readErr)
+			// Seen once read, whether or not it produces rows. The named-profile pass lists
+			// ~/.codex and matches config.toml too, and a second read could list servers from
+			// a later version of the file than the one its projects came from.
+			seen[path] = struct{}{}
+		}
+		extract := src.extract
+		if src.refusesBOM {
+			// The bytes as read, mark included, which encoding/json refuses as the client does.
+			read := data
+			extract = func([]byte) ([]Server, error) { return src.extract(read) }
 		}
 		rows := finishProcessing(home, data, readErr, path, user, src.client, src.jsonc,
-			src.cap(), src.extract)
+			src.cap(), extract)
 		if rows == nil {
 			continue
 		}
@@ -990,7 +1106,7 @@ func probeHome(ctx context.Context, home, owner string, homeStorage fsscan.ErrCl
 // capturedList reports the bytes of a project list and, when reading it failed in a way that
 // matters, the failure class; ClassNone otherwise.
 //
-// Absence is not a failure: a host with no Claude Code installed has no ~/.claude.json, which
+// Absence is not a failure, and neither is a file where the list's folder would be: a host with no Claude Code installed has no ~/.claude.json, which
 // is the common case and says nothing about completeness. Anything else -- oversized,
 // permission denied, a refused hard link, or a symlink the read refuses -- means the list
 // exists and this scan could not read it, so the projects it records are missing rather than
@@ -1001,7 +1117,7 @@ func capturedList(data []byte, readErr error) ([]byte, fsscan.ErrClass) {
 	if readErr == nil {
 		return devclients.StripBOM(data), fsscan.ClassNone
 	}
-	if class := fsscan.ClassifyError(readErr); class != fsscan.ClassAbsent {
+	if class := fsscan.ClassifyError(readErr); class != fsscan.ClassAbsent && !fsscan.IsNotDirectory(readErr) {
 		return nil, class
 	}
 	return nil, fsscan.ClassNone
@@ -1068,6 +1184,11 @@ func probeGeneratedProfiles(ctx context.Context, home, owner string, homeStorage
 	// fixed path already covers. isCodexTOMLPath stays as the narrowing, for the reason it
 	// was written: `config.toml` is one of the most common basenames on a developer machine,
 	// so the `.codex` parent is what makes the match mean anything.
+	// The caller reports the stop. Checked here too, because the last VS Code probe can complete
+	// after the budget ran out, and the listing below is another open.
+	if !fsscan.BudgetRemains(ctx, deadline) {
+		return out, warnings
+	}
 	codexNames, codexTruncated, err := fsscan.ListDirNamesCapped(home, ".codex", maxProfileDirs)
 	if err != nil {
 		warnings = append(warnings, warning{
@@ -1111,6 +1232,11 @@ const maxProfileDirs = 200
 // descriptor. That is what makes containment a guarantee about the bytes rather than a string
 // comparison that happened earlier -- a project directory that was inside the home when it
 // was checked and is a symlink by the time it is opened fails the open.
+//
+// The project's root, and then the directory of each file below it, is probed once before
+// anything in it is opened. Each can be a mount on a network or userspace filesystem, and one the
+// home is not on is not read. The budget is checked before each probe and again before the read,
+// because a probe can stall on a mount.
 //
 // stored holds the counts of .code-workspace files stored somewhere other than this machine's
 // disk, which are reported in the same rows as the projects stored that way.
@@ -1165,6 +1291,34 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 		// A file in this project that a storage check refused, so the project is counted
 		// once however many of its files the check refuses.
 		storedElsewhere := map[warnCode]bool{}
+		// refuse counts a file, or a directory, of this project that is not read.
+		refuse := func(err error, maxSize int64) {
+			// Absence is silent and everything else is counted. A recorded project that
+			// was deleted, or one with no MCP configuration, is the overwhelming
+			// majority -- three of this machine's thirty recorded projects no longer
+			// exist -- and a row each would be most of this table's output.
+			refusal, report := projectRefusalWarning(err, maxSize)
+			switch {
+			case !report:
+			case refusal.Code == warnProjectCloudPlaceholder || refusal.Code == warnProjectUserspaceFS:
+				if !storedElsewhere[refusal.Code] {
+					storedElsewhere[refusal.Code] = true
+					count(refusal)
+				}
+			default:
+				count(refusal)
+			}
+		}
+		if unread := probeProjectDirStorage(home, project.Rel, homeStorage); unread != nil {
+			// A link stands for a project that exists as far as its user can tell. A file in the
+			// directory's place does not.
+			if fsscan.ClassifyError(unread) == fsscan.ClassRefusedPath && !fsscan.IsNotDirectory(unread) {
+				count(warning{Code: warnProjectLinked, Count: 1})
+				continue
+			}
+			refuse(unread, MaxFileSize)
+			continue
+		}
 		approvalRead := false
 		for _, src := range probes {
 			// Between individual probes as well as between projects. A project contributes
@@ -1178,6 +1332,23 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			if _, dup := seen[path]; dup {
 				continue
 			}
+			// One directory per file: every path in projectProbes is a file in the root or in a
+			// directory directly below it. Below one that is absent, is not a directory or is a
+			// symbolic link, the file is not looked for, and refuse says nothing, as for the read.
+			if dir := filepath.Dir(relPath); dir != "." {
+				unread := probeProjectDirStorage(home, filepath.Join(project.Rel, dir), homeStorage)
+				if unread != nil {
+					if class := fsscan.ClassifyError(unread); onOtherFilesystem(class) {
+						count(warning{Code: warnSourceDirElsewhere, Class: class, Count: 1})
+					} else {
+						refuse(unread, src.cap())
+					}
+					continue
+				}
+				if !fsscan.BudgetRemains(ctx, deadline) {
+					return append(out, aggregatedRefusals(user, home, refusals)...), true
+				}
+			}
 			data, readErr := fsscan.ReadProjectFile(home, project.Rel, relPath,
 				src.readOpts(owner))
 			// A linked project config is followed one hop, as a home config is.
@@ -1187,21 +1358,7 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 					linkChecks(nil), readErr)
 			}
 			if readErr != nil {
-				// Absence is silent and everything else is counted. A recorded project that
-				// was deleted, or one with no MCP configuration, is the overwhelming
-				// majority -- three of this machine's thirty recorded projects no longer
-				// exist -- and a row each would be most of this table's output.
-				w, report := projectRefusalWarning(readErr, src.cap())
-				switch {
-				case !report:
-				case w.Code == warnProjectCloudPlaceholder || w.Code == warnProjectUserspaceFS:
-					if !storedElsewhere[w.Code] {
-						storedElsewhere[w.Code] = true
-						count(w)
-					}
-				default:
-					count(w)
-				}
+				refuse(readErr, src.cap())
 				continue
 			}
 			rows := finishProcessing(home, data, nil, path, user, src.client, src.jsonc,
@@ -1209,6 +1366,7 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			if rows == nil {
 				continue
 			}
+			stopAfterThis := false
 			// The approval settings bear only on the servers a .mcp.json declares, so they are
 			// read once, and only after that file was read and declares one: the account-wide
 			// file once per home, and the project's own files once per project. A project with
@@ -1218,19 +1376,32 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			// precedence over them, and overlaid by the project's own files.
 			if src.client == "claude_code" && !approvalRead && declaresServers(rows) {
 				approvalRead = true
-				if !userSettingsRead {
-					userSettingsRead = true
-					var userWarnings []warning
-					userSettings, userWarnings = userApprovalSettings(home, owner)
-					for _, w := range userWarnings {
-						out = append(out, diagnosticRow(user, home, "", w))
+				// Each settings file is a read like any probe, so the budget is checked before
+				// each. A stop opens no further file and ends the scan after this .mcp.json's
+				// servers are listed: they were read in full, and their approval is what the files
+				// already read establish, so a rejection stands and an approval is unknown.
+				budgetRemains := func() bool { return fsscan.BudgetRemains(ctx, deadline) }
+				if !userSettingsRead && !budgetRemains() {
+					stopAfterThis = true
+					// userSettings is unread and so not Known: the project's recorded rejections
+					// stand and its approvals are unknown.
+					project.Approval = userSettings.merge(project.Approval)
+				} else {
+					if !userSettingsRead {
+						userSettingsRead = true
+						var userWarnings []warning
+						userSettings, userWarnings = userApprovalSettings(home, owner)
+						for _, w := range userWarnings {
+							out = append(out, diagnosticRow(user, home, "", w))
+						}
 					}
-				}
-				evidence, settingsWarnings := projectApprovalSettings(
-					home, owner, project.Rel, project.TrustDialogAccepted)
-				project.Approval = userSettings.merge(project.Approval).overlay(evidence)
-				for _, w := range settingsWarnings {
-					out = append(out, diagnosticRow(user, project.Abs, "claude_code", w))
+					evidence, settingsWarnings, stopped := projectApprovalSettings(home, owner,
+						homeStorage, project.Rel, project.TrustDialogAccepted, budgetRemains)
+					stopAfterThis = stopped
+					project.Approval = userSettings.merge(project.Approval).overlay(evidence)
+					for _, w := range settingsWarnings {
+						out = append(out, diagnosticRow(user, project.Abs, "claude_code", w))
+					}
 				}
 			}
 			// Approval is per server and comes from the project, which is why it is stamped
@@ -1252,9 +1423,15 @@ func probeProjects(ctx context.Context, home, owner string, homeStorage fsscan.E
 			}
 			seen[path] = struct{}{}
 			out = append(out, rows...)
+			if stopAfterThis {
+				return append(out, aggregatedRefusals(user, home, refusals)...), true
+			}
 		}
 	}
-	return append(out, aggregatedRefusals(user, home, refusals)...), false
+	// Checked once more after the last read, as pass 1 is: a query cancelled, or a deadline
+	// passed, during the final project's read would otherwise end with nothing saying so. The
+	// caller reports one stop when the workspace pass already reported it.
+	return append(out, aggregatedRefusals(user, home, refusals)...), !fsscan.BudgetRemains(ctx, deadline)
 }
 
 // declaresServers reports whether rows hold a server rather than only diagnostics.
@@ -1284,11 +1461,8 @@ func aggregatedRefusals(user, home string, refusals map[refusalKey]*warning) []S
 	for key := range refusals {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].code != keys[j].code {
-			return keys[i].code < keys[j].code
-		}
-		return keys[i].class < keys[j].class
+	slices.SortFunc(keys, func(a, b refusalKey) int {
+		return cmp.Or(cmp.Compare(a.code, b.code), cmp.Compare(a.class, b.class))
 	})
 	out := make([]Server, 0, len(keys))
 	for _, key := range keys {
@@ -1425,14 +1599,12 @@ func assignNamePlaceholders(home, path string, rows []Server) {
 	// equal and swapped their ordinals between runs over unchanged bytes. SourceContext
 	// carries the section -- `projects[<path>].mcpServers` -- so the pair is unique within a
 	// file. It has to be the *unredacted* section: two paths differing only in a `--token=`
-	// value redact to the same string, which reinstated the tie that sort.SliceStable then
+	// value redact to the same string, which reinstated the tie that the stable sort then
 	// resolved by input order.
-	sort.SliceStable(unrepresentable, func(a, b int) bool {
-		left, right := rows[unrepresentable[a]], rows[unrepresentable[b]]
-		if left.rawName != right.rawName {
-			return left.rawName < right.rawName
-		}
-		return left.rawContext < right.rawContext
+	slices.SortStableFunc(unrepresentable, func(a, b int) int {
+		left, right := rows[a], rows[b]
+		return cmp.Or(cmp.Compare(left.rawName, right.rawName),
+			cmp.Compare(left.rawContext, right.rawContext))
 	})
 	relative := path
 	if home != "" {
@@ -1492,11 +1664,7 @@ func extractEnvelopeSimple(data []byte) ([]Server, error) {
 		if fErr != nil || len(flat) == 0 {
 			return nil, err
 		}
-		rows, mErr := materialize(flat, "")
-		if mErr != nil {
-			return nil, mErr
-		}
-		return append(rows, skippedEntryWarning(flatSkipped)...), nil
+		return append(materialize(flat, ""), skippedEntryWarning(flatSkipped)...), nil
 	}
 	if !envelopes.Present {
 		flat, flatSkipped, fErr := extractFlat(data)
@@ -1508,22 +1676,11 @@ func extractEnvelopeSimple(data []byte) ([]Server, error) {
 			//nolint:nilerr // deliberate: a non-match is not an error
 			return nil, nil
 		}
-		rows, mErr := materialize(flat, "")
-		if mErr != nil {
-			return nil, mErr
-		}
-		return append(rows, skippedEntryWarning(flatSkipped)...), nil
+		return append(materialize(flat, ""), skippedEntryWarning(flatSkipped)...), nil
 	}
 	// Each envelope keeps its own name, so source_context describes the real location.
-	rows, err := materialize(envelopes.MCPServers, "mcpServers")
-	if err != nil {
-		return nil, err
-	}
-	serverRows, err := materialize(envelopes.Servers, "servers")
-	if err != nil {
-		return nil, err
-	}
-	rows = append(rows, serverRows...)
+	rows := append(materialize(envelopes.MCPServers, "mcpServers"),
+		materialize(envelopes.Servers, "servers")...)
 	return append(rows, skippedEntryWarning(skipped)...), nil
 }
 
@@ -1552,10 +1709,9 @@ func extractClaudeCode(data []byte) ([]Server, error) {
 	// the most servers on a real machine, and in exactly the way the per-project loop below
 	// already took care to avoid. The two sections fail independently because they are
 	// independent sources of servers.
-	var doc struct {
-		MCPServers json.RawMessage `json:"mcpServers"`
-		Projects   json.RawMessage `json:"projects"`
-	}
+	//
+	// A map matches each key exactly, as Claude Code does. A struct field matches in any case.
+	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		// The document itself is not JSON. There is nothing to recover and the caller turns
 		// this into a parse warning row.
@@ -1570,33 +1726,34 @@ func extractClaudeCode(data []byte) ([]Server, error) {
 	// servers. That understates the loss, but it matches the envelope extractor and keeps a
 	// single warning shape; either way the row set is marked incomplete, which is what the
 	// warning column exists to say.
-	globalScope, ok := decodeContainer(doc.MCPServers)
+	globalScope, ok := decodeContainer(doc["mcpServers"])
 	if !ok {
 		skipped++
 	}
 	userScope := make(map[string]rawServerEntry, len(globalScope))
 	skipped += decodeInto(userScope, globalScope)
-	if rows, err := materialize(userScope, "mcpServers"); err == nil {
-		out = append(out, rows...)
-	}
-	projects, ok := decodeContainer(doc.Projects)
+	out = append(out, materialize(userScope, "mcpServers")...)
+	projects, ok := decodeContainer(doc["projects"])
 	if !ok {
 		skipped++
 	}
 	for projPath, raw := range projects {
-		var project struct {
-			MCPServers map[string]json.RawMessage `json:"mcpServers"`
-		}
-		if err := json.Unmarshal(raw, &project); err != nil {
+		project, ok := decodeContainer(raw)
+		if !ok {
 			// This one project is unreadable; its siblings are not.
 			skipped++
 			continue
 		}
-		if len(project.MCPServers) == 0 {
+		declared, ok := decodeContainer(project["mcpServers"])
+		if !ok {
+			skipped++
 			continue
 		}
-		scoped := make(map[string]rawServerEntry, len(project.MCPServers))
-		skipped += decodeInto(scoped, project.MCPServers)
+		if len(declared) == 0 {
+			continue
+		}
+		scoped := make(map[string]rawServerEntry, len(declared))
+		skipped += decodeInto(scoped, declared)
 		// A key longer than any recorded path the collector reads is left out of the context
 		// here, so it is not carried on every server row; publication then reports the path
 		// as dropped and keeps the section name.
@@ -1604,7 +1761,7 @@ func extractClaudeCode(data []byte) ([]Server, error) {
 		if len(contextPath) > devclients.MaxRecordedPathLen {
 			contextPath = ""
 		}
-		rows, _ := materialize(scoped, "projects["+contextPath+"].mcpServers")
+		rows := materialize(scoped, "projects["+contextPath+"].mcpServers")
 		if contextPath != projPath {
 			// The private context keeps a bounded digest of the key the published one left out.
 			// assignNamePlaceholders orders rows by name and private context, and two overlong
@@ -1635,11 +1792,7 @@ func extractGeminiSettings(data []byte) ([]Server, error) {
 	}
 	entries := make(map[string]rawServerEntry, len(doc.MCPServers))
 	skipped := decodeInto(entries, doc.MCPServers)
-	rows, err := materialize(entries, "mcpServers")
-	if err != nil {
-		return nil, err
-	}
-	return append(rows, skippedEntryWarning(skipped)...), nil
+	return append(materialize(entries, "mcpServers"), skippedEntryWarning(skipped)...), nil
 }
 
 // materialize converts the parsed raw entries into normalized Server records.
@@ -1653,7 +1806,7 @@ func extractGeminiSettings(data []byte) ([]Server, error) {
 //
 // inferIdentity is not called here, that's done by the caller after stamping
 // User / SourcePath / Client, so the identity step sees a complete record.
-func materialize(in map[string]rawServerEntry, ctx string) ([]Server, error) {
+func materialize(in map[string]rawServerEntry, ctx string) []Server {
 	out := make([]Server, 0, len(in))
 	for name, e := range in {
 		dropped := 0
@@ -1672,8 +1825,9 @@ func materialize(in map[string]rawServerEntry, ctx string) ([]Server, error) {
 			ServerName:   redact.Secret(name),
 			Command:      redact.Secret(e.Command),
 			Args:         redactArgs(e.Args),
-			identityArgs: secretEach(e.Args),
+			identityArgs: identityArguments(e.Command, e.Args),
 			URL:          sanitizeRemoteURL(rawURL),
+			urlDropped:   rawURL != "" && sanitizeRemoteURL(rawURL) == "",
 			// Inferred here, from the unsanitized URL, because sanitizeRemoteURL drops the
 			// path and the /sse convention lives in it. Doing this later in inferIdentity
 			// meant https://example.test/sse was always reported as http.
@@ -1711,7 +1865,7 @@ func materialize(in map[string]rawServerEntry, ctx string) ([]Server, error) {
 		}
 		out = append(out, s)
 	}
-	return out, nil
+	return out
 }
 
 func firstNonEmpty(ss ...string) string {

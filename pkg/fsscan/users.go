@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,9 +204,11 @@ type UserHomes struct {
 // non-login would exclude every Windows account and return an empty table on the platform
 // this cannot be tested on. Unknown is not the same as disqualifying, and the cost of
 // inspecting an account that turns out to be a daemon is a few failed opens.
-var nonLoginShells = map[string]struct{}{
-	"/usr/bin/false": {}, "/bin/false": {},
-	"/usr/sbin/nologin": {}, "/sbin/nologin": {}, "/usr/bin/nologin": {},
+//
+// The name decides, in any folder: a package manager such as Nix keeps its own copy of each.
+func nonLoginShell(shell string) bool {
+	name := path.Base(shell)
+	return name == "nologin" || name == "false"
 }
 
 // errEmptyRoster reports that osquery returned no accounts, which is treated as the roster
@@ -302,7 +306,14 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 		return left["directory"] < right["directory"]
 	})
 
+	// A directory service can list one account twice with everything alike, which is one account.
+	listed := make(map[[5]string]struct{}, len(ordered))
 	for _, row := range ordered {
+		account := [5]string{row["username"], row["uid"], row["uuid"], row["directory"], row["shell"]}
+		if _, repeated := listed[account]; repeated {
+			continue
+		}
+		listed[account] = struct{}{}
 		name, home := row["username"], row["directory"]
 		if name == "" {
 			// A row with no username but a real identity and home is not nothing: it is an
@@ -328,7 +339,7 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 				continue
 			}
 		}
-		if _, nonLogin := nonLoginShells[row["shell"]]; nonLogin {
+		if nonLoginShell(row["shell"]) {
 			result.NonLogin = append(result.NonLogin, Omission{
 				Name: name, ID: accountID(row), UID: row["uid"], Path: home, Code: OmittedNonLoginShell,
 				Reason: "this account cannot log in, its shell being " + row["shell"] +
@@ -382,6 +393,11 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 					"may mean it is offline rather than absent"
 				code = OmittedHomeMissing
 			}
+			// A home below a file cannot exist while the file is there.
+			if IsNotDirectory(err) {
+				reason, code, unusable = "the home directory this account declares is below a file",
+					OmittedHomeNotDirectory, true
+			}
 			result.Skipped = append(result.Skipped, Omission{
 				Name: name, ID: accountID(row), UID: row["uid"], Path: home, Code: code,
 				Reason: reason, HomeUnusable: unusable})
@@ -412,12 +428,7 @@ func homesFromUsers(rows []map[string]string, filter map[string]struct{},
 
 // hasDotDot reports whether a path has a ".." component, with either separator on Windows.
 func hasDotDot(path string) bool {
-	for _, part := range strings.FieldsFunc(path, isPathSeparator) {
-		if part == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.FieldsFunc(path, isPathSeparator), "..")
 }
 
 // redirectsElsewhere reports whether a directory entry is a link to somewhere else rather

@@ -56,10 +56,10 @@ func inferIdentity(s *Server) {
 	// mutated; they are still surfaced verbatim to the operator.
 	exe, embedded := commandFields(s.Command, len(s.Args) > 0)
 	argTok := s.Args
-	if s.identityArgs != nil {
+	switch {
+	case s.identityArgs != nil:
 		argTok = s.identityArgs
-	}
-	if len(embedded) > 0 {
+	case len(embedded) > 0:
 		// Redacted here because these arguments never passed through materialize, which is
 		// where the declared args array gets the same treatment. Without it the two forms
 		// of the same configuration behaved differently: `{"args": ["--token", "SECRET",
@@ -101,23 +101,16 @@ func inferIdentity(s *Server) {
 //
 // Identity inference runs last, after the file has been parsed and the row materialized, so
 // anything already here came from a stage that knew more about the entry than this one can:
-// an environment variable name that is not an identifier, or an HTTP header holding the
-// credential itself rather than the name of the variable that holds it. Those name something
-// in the file an administrator has to go and change. Both sites below assigned over them
-// unconditionally, replacing that with warnUnknownLauncherOption -- which says only that this
-// table could not read a command line -- and the remediation went with it.
+// an environment variable name that is not an identifier, or an HTTP header containing the
+// credential itself rather than the name of the variable that contains it. Those name
+// something in the file an administrator has to go and change, so the earlier finding stays
+// the warning, with its sentence and details, and this one is noted in Also.
 //
-// The row also stops describing itself. scan_complete is computed from the warning one
-// statement before inference runs, so the flag reflects the warning that was erased while the
-// column reports the one that replaced it; every code reachable here today is descriptive, so
-// that inconsistency is latent rather than observed, and it is latent only by coincidence.
-//
-// A row carries one warning, so the choice is which of the two survives, and it is the
-// earlier and more specific one.
+// Displacing it would also make the row contradict itself. scan_complete is computed from the
+// warning one statement before inference runs, so the flag would describe one finding while
+// the column reported another.
 func (s *Server) noteWarning(w warning) {
-	if s.Warning.empty() {
-		s.Warning = w
-	}
+	s.Warning = s.Warning.merge(w)
 }
 
 // launcherIdentity is the one list of launchers this table understands. It dispatches
@@ -254,7 +247,7 @@ func guessRemoteTransport(u string, args []string) string {
 	default:
 		return "unknown"
 	}
-	for _, segment := range strings.Split(parsed.Path, "/") {
+	for segment := range strings.SplitSeq(parsed.Path, "/") {
 		switch strings.ToLower(segment) {
 		case "sse", "events":
 			return "sse"
@@ -339,7 +332,7 @@ func newGrammar(settings launcherGrammar, lists map[optionKind]string) launcherG
 	grammar := settings
 	grammar.options = map[string]optionKind{}
 	for kind, list := range lists {
-		for _, name := range strings.Fields(list) {
+		for name := range strings.FieldsSeq(list) {
 			grammar.options[name] = kind
 		}
 	}
@@ -1067,7 +1060,7 @@ func pinsOneVersion(ver string) bool {
 	}
 	// A component that is `x` or `X` is npm's other wildcard spelling: 1.x and 1.2.X each
 	// select a range while looking like an ordinary version.
-	for _, component := range strings.Split(digits, ".") {
+	for component := range strings.SplitSeq(digits, ".") {
 		if component == "x" || component == "X" {
 			return false
 		}
@@ -1128,8 +1121,8 @@ func splitNPMSpec(spec string) (name, ver string) {
 		}
 		return spec[:slash+at], npmPinnedOrEmpty(spec[slash+at+1:])
 	}
-	if at := strings.IndexByte(spec, '@'); at >= 0 {
-		return spec[:at], npmPinnedOrEmpty(spec[at+1:])
+	if before, after, ok := strings.Cut(spec, "@"); ok {
+		return before, npmPinnedOrEmpty(after)
 	}
 	return spec, ""
 }

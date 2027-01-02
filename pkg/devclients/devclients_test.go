@@ -154,6 +154,49 @@ trust_level = 7
 	}
 }
 
+// TestCodexProjectsThatAreNotATableAreAnError: the TOML decoder leaves the projects map nil,
+// without an error, when the value is not a table, which read as a file recording no projects.
+// Codex refuses such a file, so it is an error. An empty table records no projects.
+func TestCodexProjectsThatAreNotATableAreAnError(t *testing.T) {
+	for _, doc := range []string{`projects = "bad"`, `projects = 5`,
+		"[[projects]]\ntrust_level = \"trusted\"\n"} {
+		if _, err := CodexEntries([]byte(doc)); err == nil {
+			t.Errorf("%q: no error, want one", doc)
+		}
+	}
+	for _, doc := range []string{`projects = {}`, "[projects]\n", `model = "x"`} {
+		if entries, err := CodexEntries([]byte(doc)); err != nil || len(entries) != 0 {
+			t.Errorf("%q: entries = %+v, err = %v; want none and no error", doc, entries, err)
+		}
+	}
+}
+
+// TestCodexProjectsKeyMatchesExactly: Codex's serde reader matches the projects key exactly and
+// ignores [PROJECTS."<path>"], while the TOML decoder matches a struct field with
+// strings.EqualFold, so such a table read as the projects, and beside a projects that is not a
+// table it hid the error.
+func TestCodexProjectsKeyMatchesExactly(t *testing.T) {
+	const folded = "[PROJECTS.\"/home/alice/code\"]\ntrust_level = \"trusted\"\n"
+	if _, err := CodexEntries([]byte("projects = \"bad\"\n" + folded)); err == nil {
+		t.Error("a projects string beside PROJECTS: no error, want one")
+	}
+	recorded := func(entries []CodexEntry) []string {
+		var paths []string
+		for _, entry := range entries {
+			paths = append(paths, entry.Recorded)
+		}
+		return paths
+	}
+	if entries, err := CodexEntries([]byte(folded)); err != nil || len(entries) != 0 {
+		t.Errorf("PROJECTS alone: entries = %q, err = %v; want none and no error", recorded(entries), err)
+	}
+	entries, err := CodexEntries([]byte(folded + "[projects.\"/home/alice/other\"]\n"))
+	if err != nil || len(entries) != 1 || entries[0].Recorded != "/home/alice/other" {
+		t.Errorf("PROJECTS beside projects: entries = %q, err = %v; want only /home/alice/other",
+			recorded(entries), err)
+	}
+}
+
 // TestWorkspaceFoldersReadsEachForkAndCountsFailures builds a workspaceStorage directory for
 // two forks and checks the folders, the per-fork origin, and each counted failure.
 func TestWorkspaceFoldersReadsEachForkAndCountsFailures(t *testing.T) {
@@ -179,7 +222,7 @@ func TestWorkspaceFoldersReadsEachForkAndCountsFailures(t *testing.T) {
 	if !reflect.DeepEqual(scan.Folders, want) {
 		t.Errorf("folders = %+v, want %+v", scan.Folders, want)
 	}
-	if scan.MalformedRecords != 1 || scan.UnreadableRecords != 0 || scan.Stopped || len(scan.Listings) != 0 {
+	if scan.MalformedRecords.Total() != 1 || scan.UnreadableRecords.Total() != 0 || scan.Stopped || len(scan.Listings) != 0 {
 		t.Errorf("scan = %+v", scan)
 	}
 }
@@ -219,7 +262,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 	storage := filepath.Join(home, AppSupportFork("Code", "User", "workspaceStorage")[0])
 	total := MaxWorkspaceDirs + 3
 	base := time.Now().Add(-time.Duration(total) * time.Hour)
-	for index := 0; index < total; index++ {
+	for index := range total {
 		name := fmt.Sprintf("w%04d", index)
 		dir := filepath.Join(storage, name)
 		testutil.WriteFile(t, filepath.Join(dir, "workspace.json"),
@@ -240,7 +283,7 @@ func TestWorkspaceFoldersKeepsTheMostRecentRecords(t *testing.T) {
 		t.Errorf("first folder = %q, want the newest, %q", scan.Folders[0].Recorded, newest)
 	}
 	for _, folder := range scan.Folders {
-		for index := 0; index < 3; index++ {
+		for index := range 3 {
 			if folder.Recorded == testutil.FileURL(filepath.Join(home, "code", fmt.Sprintf("w%04d", index))) {
 				t.Errorf("an older record was read: %s", folder.Recorded)
 			}
@@ -265,13 +308,13 @@ func TestNewerFilesDoNotDisplaceAWorkspaceRecord(t *testing.T) {
 	if err := os.Chtimes(record, past, past); err != nil {
 		t.Fatal(err)
 	}
-	for index := 0; index < MaxWorkspaceDirs; index++ {
+	for index := range MaxWorkspaceDirs {
 		testutil.WriteFile(t, filepath.Join(storage, fmt.Sprintf("f%04d", index)), "")
 	}
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone, time.Now().Add(time.Minute),
 		fsscan.ReadOpts{MaxSize: 1 << 20})
 	if len(scan.Folders) != 1 || scan.Folders[0].Recorded != project || len(scan.Listings) != 0 ||
-		scan.UnreadableRecords != 0 {
+		scan.UnreadableRecords.Total() != 0 {
 		t.Errorf("scan = %+v, want the record read and nothing counted", scan)
 	}
 }
@@ -337,7 +380,7 @@ func TestJetBrainsProjects(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("folders =\n%q\nwant\n%q", got, want)
 	}
-	if scan.MalformedRecords != 1 || scan.UnreadableRecords != 0 || len(scan.Listings) != 0 || scan.Stopped {
+	if scan.MalformedRecords.Total() != 1 || scan.UnreadableRecords.Total() != 0 || len(scan.Listings) != 0 || scan.Stopped {
 		t.Errorf("scan = %+v", scan)
 	}
 
@@ -353,6 +396,35 @@ func TestJetBrainsProjects(t *testing.T) {
 	if scan := JetBrainsProjects(context.Background(), t.TempDir(), "", time.Now().Add(time.Minute),
 		fsscan.ReadOpts{MaxSize: 1 << 20}); len(scan.Folders) != 0 || len(scan.Listings) != 0 {
 		t.Errorf("a home with no JetBrains directory is silent, got %+v", scan)
+	}
+}
+
+// TestRiderProjects: Rider's list is recentSolutions.xml, with a component of its own name, and a
+// project it opened as a solution or an Unreal project is the folder that file is in.
+func TestRiderProjects(t *testing.T) {
+	home := t.TempDir()
+	options := filepath.Join(home, AppSupportDir(), "JetBrains", "Rider2026.1", "options")
+	rider := func(list string) string {
+		return strings.ReplaceAll(list, `"RecentProjectsManager"`, `"RiderRecentProjectsManager"`)
+	}
+	testutil.WriteFile(t, filepath.Join(options, "recentSolutions.xml"), rider(recentProjectsXML(
+		"$USER_HOME$/shop/src/My Shop.sln", "$USER_HOME$/game/Game.uproject", "$USER_HOME$/new/New.SLNX",
+		"$USER_HOME$/part/Part.slnf", "$USER_HOME$/folder", "$USER_HOME$/site.slnet")))
+	testutil.WriteFile(t, filepath.Join(options, "recentProjects.xml"), "<unclosed>")
+	scan := JetBrainsProjects(context.Background(), home, "", time.Now().Add(time.Minute), fsscan.ReadOpts{MaxSize: 1 << 20})
+	want := []string{filepath.Join(home, "shop", "src"), filepath.Join(home, "game"), filepath.Join(home, "new"),
+		filepath.Join(home, "part"), filepath.Join(home, "folder"), filepath.Join(home, "site.slnet")}
+	var got []string
+	for _, folder := range scan.Folders {
+		got = append(got, folder.Recorded)
+	}
+	if !reflect.DeepEqual(got, want) || scan.MalformedRecords.Total() != 0 {
+		t.Errorf("folders = %q, malformed %v, want %q", got, scan.MalformedRecords, want)
+	}
+	testutil.WriteFile(t, filepath.Join(options, "recentSolutions.xml"), recentProjectsXML("$USER_HOME$/shop"))
+	scan = JetBrainsProjects(context.Background(), home, "", time.Now().Add(time.Minute), fsscan.ReadOpts{MaxSize: 1 << 20})
+	if scan.MalformedRecords.Total() != 1 {
+		t.Errorf("a component Rider does not write: malformed %v, want 1", scan.MalformedRecords)
 	}
 }
 
@@ -393,7 +465,7 @@ func TestRecentProjectsLayout(t *testing.T) {
 			if err := xml.Unmarshal([]byte(tc.xml), &file); err != nil {
 				t.Fatal(err)
 			}
-			entries, recognized := recentEntries(file)
+			entries, recognized := recentEntries(file, "RecentProjectsManager")
 			if recognized != tc.recognized || len(entries) != tc.entries {
 				t.Errorf("recognized %v entries %d, want %v and %d", recognized, len(entries), tc.recognized, tc.entries)
 			}
@@ -404,8 +476,8 @@ func TestRecentProjectsLayout(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(home, AppSupportDir(), "JetBrains", "GoLand2026.2", "options", "recentProjects.xml"),
 		`<application><component name="RecentProjectsManagerV2"><option name="additionalInfo"><map>`+entry+`</map></option></component></application>`)
 	scan := JetBrainsProjects(context.Background(), home, "", time.Now().Add(time.Minute), fsscan.ReadOpts{MaxSize: 1 << 20})
-	if len(scan.Folders) != 0 || scan.MalformedRecords != 1 {
-		t.Errorf("an unfamiliar layout gave folders %v malformed %d, want none and 1", scan.Folders, scan.MalformedRecords)
+	if len(scan.Folders) != 0 || scan.MalformedRecords.Total() != 1 {
+		t.Errorf("an unfamiliar layout gave folders %v malformed %d, want none and 1", scan.Folders, scan.MalformedRecords.Total())
 	}
 }
 
@@ -514,11 +586,51 @@ func TestANullWorkspaceFolderIsMalformed(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(storage, "ff", "workspace.json"), `{"workspace":""}`)
 	scan := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNone, time.Now().Add(time.Minute),
 		fsscan.ReadOpts{MaxSize: 1 << 20})
-	if len(scan.Folders) != 0 || scan.MalformedRecords != 5 {
+	if len(scan.Folders) != 0 || scan.MalformedRecords.Total() != 5 {
 		t.Errorf("scan = %+v, want no folders and five malformed records: only aa is multi-root", scan)
 	}
 	entries, err := ClaudeEntries([]byte(`{"projects":{"` + strings.Repeat("a", MaxRecordedPathLen+1) + `":{}}}`))
 	if err != nil || len(entries) != 1 || entries[0].Recorded != "" {
 		t.Errorf("entries = %d, err = %v; want one entry with its overlong key blanked", len(entries), err)
+	}
+}
+
+// TestClaudeEntriesMatchesTheKeyExactly: Claude Code reads projects alone, so a key in another case
+// records nothing, alone or after the real one.
+func TestClaudeEntriesMatchesTheKeyExactly(t *testing.T) {
+	entries, err := ClaudeEntries([]byte(`{"projects":{"/a":{}},"Projects":{"/b":{}}}`))
+	if err != nil || len(entries) != 1 || entries[0].Recorded != "/a" {
+		t.Errorf("entries = %+v, %v, want /a alone", entries, err)
+	}
+	if entries, err = ClaudeEntries([]byte(`{"PROJECTS":{"/b":{}}}`)); err != nil || len(entries) != 0 {
+		t.Errorf("entries = %+v, %v, want none", entries, err)
+	}
+}
+
+// TestUnreadRecordsNameTheirEditor: records that do not parse are counted for the editor that wrote
+// them.
+func TestUnreadRecordsNameTheirEditor(t *testing.T) {
+	home := t.TempDir()
+	want := RecordCounts{}
+	for _, fork := range VSCodeFamily {
+		origin := workspaceOriginFor[fork.Client]
+		want[origin]++
+		storage := AppSupportFork(fork.Dir, "User", "workspaceStorage")[0]
+		testutil.WriteFile(t, filepath.Join(home, storage, "aa", "workspace.json"), "{")
+	}
+	scan := scanWorkspaces(home)
+	if !reflect.DeepEqual(scan.MalformedRecords, want) || len(want) < 2 {
+		t.Errorf("malformed records = %v, want %v", scan.MalformedRecords, want)
+	}
+}
+
+// TestAFileInPlaceOfAJetBrainsFolderIsNoList: a product's list cannot exist below a file called
+// options, so none is missing.
+func TestAFileInPlaceOfAJetBrainsFolderIsNoList(t *testing.T) {
+	home := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(home, AppSupportDir(), "JetBrains", "GoLand2026.2", "options"), "x")
+	scan := JetBrainsProjects(context.Background(), home, "", time.Now().Add(time.Minute), fsscan.ReadOpts{MaxSize: 1 << 20})
+	if scan.UnreadableRecords.Total() != 0 || len(scan.Listings) != 0 {
+		t.Errorf("scan = %+v, want nothing reported", scan)
 	}
 }

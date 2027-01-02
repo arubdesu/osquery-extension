@@ -3,6 +3,7 @@ package redact
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -154,5 +155,102 @@ func TestSecretAfterASeparatorIsRedacted(t *testing.T) {
 		if got := String(in); got != in {
 			t.Errorf("String(%q) = %q, an ordinary identifier was mangled", in, got)
 		}
+	}
+}
+
+// TestTokensWithNothingBetweenThem: a token that starts right after another is replaced whole, where
+// the first one's match takes its prefix and where it does not.
+func TestTokensWithNothingBetweenThem(t *testing.T) {
+	tokens := []string{
+		"ghp_" + strings.Repeat("a", 36), "sk-ant-" + strings.Repeat("b", 30), "sk-" + strings.Repeat("c", 24),
+		"AKIA" + strings.Repeat("F", 16), "AIza" + strings.Repeat("d", 35), "xoxb-" + strings.Repeat("1", 12),
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.signature",
+	}
+	for _, first := range tokens {
+		for _, second := range tokens {
+			for _, between := range []string{"", "-", "."} {
+				in := "/x/" + first + between + second + second + ".json"
+				got := strings.ReplaceAll(String(in), "[REDACTED]", "")
+				if got != "/x/"+between+".json" && got != "/x/.json" {
+					t.Errorf("String(%q) = %q", in, String(in))
+				}
+			}
+		}
+	}
+}
+
+// TestTokensWithNothingBetweenThemLeaveNothing: one, two or three tokens of any formats side by
+// side are replaced whole, one that starts inside the run of another included.
+func TestTokensWithNothingBetweenThemLeaveNothing(t *testing.T) {
+	word := "a1B2c3D4e5F6g7H8i9J0"
+	tokens := []string{"ghp_" + word, "github_pat_" + word + "_x", "glpat-" + word + "_-x", "gitlab-ci-" + word,
+		"xoxb-" + word + "-1", "sk-" + word, "sk-ant-" + word, "AKIA" + "IOSFODNN7EXAMPLE",
+		"AIza" + strings.Repeat("aB-_9", 7), "eyJa.eyJb.c", "eyJ_-.eyJ-_.-_"}
+	for _, first := range tokens {
+		for _, second := range append(tokens, "") {
+			for _, third := range append(tokens, "") {
+				text := first + second + third
+				if rest := strings.ReplaceAll(String(text), RedactedMark, ""); rest != "" {
+					t.Errorf("String(%q) leaves %q", text, rest)
+				}
+			}
+		}
+	}
+}
+
+// TestAJWTWhoseStartAFixedLengthTokenTakes: a token of a fixed length can end one or two characters
+// into the JWT behind it, which is still replaced whole.
+func TestAJWTWhoseStartAFixedLengthTokenTakes(t *testing.T) {
+	for _, short := range []string{"AIza" + strings.Repeat("0", 34), "AIza" + strings.Repeat("0", 33),
+		"ghp_" + strings.Repeat("A", 20) + "-AIza" + strings.Repeat("0", 33)} {
+		text := short + "eyJhbGci.eyJzdWIi.c2ln"
+		if rest := strings.Trim(strings.ReplaceAll(String(text), RedactedMark, ""), "-"); rest != "" {
+			t.Errorf("String(%q) leaves %q", text, rest)
+		}
+	}
+}
+
+// TestAJWTWithMorePartsIsRedactedWhole: every part that starts as a JWT's does is replaced with it,
+// and text behind its last part is kept.
+func TestAJWTWithMorePartsIsRedactedWhole(t *testing.T) {
+	for text, want := range map[string]string{
+		"eyJx.eyJa.eyJb.c": RedactedMark,
+		"ghp_" + strings.Repeat("A", 20) + "eyJa.eyJb.eyJc.eyJd.e": RedactedMark + "." + RedactedMark,
+		"eyJa.eyJb.c.json": RedactedMark + ".json",
+		"eyJa.eyJb.eyJc":   RedactedMark,
+	} {
+		if got := String(text); got != want {
+			t.Errorf("String(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// TestALongTokenRunIsRedactedWhole: a JWT whose first part is longer than maxTokenOverlap is taken
+// behind another token, and the time a long run of tokens takes grows with its length, not with its
+// square.
+func TestALongTokenRunIsRedactedWhole(t *testing.T) {
+	token := "ghp_" + strings.Repeat("A", 20)
+	for name, text := range map[string]string{
+		"a long first part":     token + "eyJ" + strings.Repeat("a", 600) + ".eyJb.c",
+		"one at the boundary":   token + "glpat-" + strings.Repeat("B", 20) + "eyJ" + strings.Repeat("C", 509) + ".eyJb.c",
+		"behind a third token":  token + "eyJgithub_pat_" + strings.Repeat("B", 20) + ".eyJb.c",
+		"with an underscore in": token + "eyJ" + strings.Repeat("a", 600) + "_b.eyJb_.c-",
+	} {
+		if got := String(text); got != RedactedMark {
+			t.Errorf("%s: String gives %.80q, want %q", name, got, RedactedMark)
+		}
+	}
+	took := func(tokens int) time.Duration {
+		text := strings.Repeat("ghp_"+strings.Repeat("A", 20)+"eyJa_", tokens)
+		best := time.Hour
+		for range 3 {
+			started := time.Now()
+			String(text)
+			best = min(best, time.Since(started))
+		}
+		return best
+	}
+	if short, long := took(500), took(4000); long > 30*short {
+		t.Errorf("4,000 tokens took %v and 500 took %v, want about 8 times as long", long, short)
 	}
 }

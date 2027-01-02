@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode"
+
+	"github.com/macadmins/osquery-extension/pkg/redact"
 )
 
 // The `command` field of an MCP config is one JSON string holding either of two shapes:
@@ -218,6 +220,11 @@ func cutQuoted(field string) (quoted, rest string, ok bool) {
 // covered only the first, and `finalPiece` -- the tail of a credential -- passed the package
 // grammar and was reported as package_name. Escaped whitespace is the same leak the quoted
 // form had, spelled differently.
+//
+// `--token= xyz` has a space typed between a credential flag and its value. xyz is taken as that
+// value and replaced by the marker, because on its own it reads as the package. With empty
+// assignments between them the value is after the last one. A next argument that starts with a dash
+// is another option, and `--token=""` is complete.
 func splitCommandFields(goos, tail string) ([]string, bool) {
 	escapes := goos != "windows"
 	var (
@@ -225,7 +232,34 @@ func splitCommandFields(goos, tail string) ([]string, bool) {
 		current strings.Builder
 		quote   rune
 		open    bool
+		// awaiting is set while the last argument is a credential flag whose value has not been
+		// read. emptyAt is the length of an argument when a quote opened after its `=`: if it is
+		// no longer than that at its end, the quotes are its empty value.
+		awaiting bool
+		emptyAt  = -1
 	)
+	finish := func() {
+		argument := current.String()
+		complete := emptyAt == len(argument)
+		current.Reset()
+		open, emptyAt = false, -1
+		if awaiting && !strings.HasPrefix(argument, "-") {
+			// An empty credential variable has its value next too. `b3Bh==` is a value.
+			awaiting = !complete && endsInEmptyAssignment(argument, redact.IsSecretName)
+			if !awaiting {
+				out[len(out)-1] += redact.RedactedMark
+			}
+			return
+		}
+		out = append(out, argument)
+		// Only a flag: an empty variable, as in `docker run -e API_KEY= image`, is complete, unless
+		// it is a credential flag's own value.
+		isSecret := redact.IsSecretFlagName
+		if flag, _, _ := strings.Cut(argument, "="); redact.IsSecretFlagName(flag) {
+			isSecret = redact.IsSecretName
+		}
+		awaiting = !complete && endsInEmptyAssignment(argument, isSecret)
+	}
 	escaped := false
 	for _, r := range tail {
 		if escaped {
@@ -261,11 +295,12 @@ func splitCommandFields(goos, tail string) ([]string, bool) {
 			// --flag="a b" is one argument rather than two.
 			quote = r
 			open = true
+			if strings.HasSuffix(current.String(), "=") {
+				emptyAt = current.Len()
+			}
 		case unicode.IsSpace(r):
 			if open || current.Len() > 0 {
-				out = append(out, current.String())
-				current.Reset()
-				open = false
+				finish()
 			}
 		default:
 			current.WriteRune(r)
@@ -283,7 +318,7 @@ func splitCommandFields(goos, tail string) ([]string, bool) {
 		return nil, false
 	}
 	if open || current.Len() > 0 {
-		out = append(out, current.String())
+		finish()
 	}
 	return out, true
 }
@@ -388,8 +423,8 @@ func launcherNameFor(goos, exe string) string {
 	}
 	lower := strings.ToLower(name)
 	for _, suffix := range windowsExecutableSuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return strings.TrimSuffix(lower, suffix)
+		if before, ok := strings.CutSuffix(lower, suffix); ok {
+			return before
 		}
 	}
 	return lower

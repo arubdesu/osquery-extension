@@ -187,7 +187,7 @@ func TestGetMDMProfileErrors(t *testing.T) {
 		profiles, err := getMDMProfile()
 		assert.Error(t, err)
 		assert.Nil(t, profiles)
-		assert.ErrorContains(t, err, "calling /usr/bin/profiles")
+		assert.EqualError(t, err, "calling /usr/bin/profiles to get MDM profile payload: profiles failed")
 	})
 
 	t.Run("invalid plist", func(t *testing.T) {
@@ -198,6 +198,7 @@ func TestGetMDMProfileErrors(t *testing.T) {
 		assert.Error(t, err)
 		assert.Nil(t, profiles)
 		assert.ErrorContains(t, err, "unmarshal profiles output")
+		assert.Regexp(t, "^unmarshal profiles output: ", err.Error())
 	})
 }
 

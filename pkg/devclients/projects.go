@@ -2,11 +2,13 @@ package devclients
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -284,21 +286,27 @@ type ClaudeEntry struct {
 // would otherwise admit a different set of projects on every run, which differential logging
 // reports as rows removed and re-added on an unchanged host.
 func ClaudeEntries(data []byte) ([]ClaudeEntry, error) {
-	var doc struct {
-		Projects map[string]json.RawMessage `json:"projects"`
-	}
+	// The top level is decoded into a map, which matches the key exactly, as Claude Code does. The
+	// decoder matches a struct field's name whatever its case, so "Projects" would read as projects.
+	var top map[string]json.RawMessage
 	data = StripBOM(data)
 	if NullDocument(data) {
 		return nil, ErrNullDocument
 	}
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, err
 	}
-	out := make([]ClaudeEntry, 0, len(doc.Projects))
-	for key, raw := range doc.Projects {
+	var projects map[string]json.RawMessage
+	if section, present := top["projects"]; present {
+		if err := json.Unmarshal(section, &projects); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ClaudeEntry, 0, len(projects))
+	for key, raw := range projects {
 		out = append(out, ClaudeEntry{Recorded: boundedRecorded(key), Raw: raw})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b ClaudeEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 
@@ -319,20 +327,37 @@ func (e CodexEntry) Decode(target any) error {
 	return e.metadata.PrimitiveDecode(e.value, target)
 }
 
+// errProjectsNotTable is a ~/.codex/config.toml whose projects key holds something other than a
+// table.
+var errProjectsNotTable = errors.New("codex projects is not a table")
+
 // CodexEntries lists the projects recorded in ~/.codex/config.toml, sorted by path.
 func CodexEntries(data []byte) ([]CodexEntry, error) {
-	var doc struct {
-		Projects map[string]toml.Primitive `toml:"projects"`
-	}
-	metadata, err := toml.Decode(string(data), &doc)
+	// The top level is decoded into a map, which matches the key exactly, as Codex's serde
+	// reader does. The decoder matches a struct field's name with strings.EqualFold, so a
+	// struct read [PROJECTS."<path>"], which Codex ignores, as projects.
+	var top map[string]toml.Primitive
+	metadata, err := toml.Decode(string(data), &top)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]CodexEntry, 0, len(doc.Projects))
-	for key, value := range doc.Projects {
+	var projects map[string]toml.Primitive
+	if section, present := top["projects"]; present {
+		if err := metadata.PrimitiveDecode(section, &projects); err != nil {
+			return nil, err
+		}
+		// A projects key that is not a table, such as `projects = "x"` or [[projects]], decodes
+		// without error into a nil map, which read as a file recording no projects. Codex
+		// refuses such a file, so it is an unparseable list.
+		if projects == nil {
+			return nil, errProjectsNotTable
+		}
+	}
+	out := make([]CodexEntry, 0, len(projects))
+	for key, value := range projects {
 		out = append(out, CodexEntry{Recorded: boundedRecorded(key), value: value, metadata: metadata})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Recorded < out[j].Recorded })
+	slices.SortFunc(out, func(a, b CodexEntry) int { return cmp.Compare(a.Recorded, b.Recorded) })
 	return out, nil
 }
 
@@ -363,6 +388,32 @@ type DirListing struct {
 	Origin Origin
 }
 
+// RecordCounts is a number of records for each client whose records they are.
+type RecordCounts map[Origin]int
+
+// add counts number more of origin's records.
+func (counts *RecordCounts) add(origin Origin, number int) {
+	if number == 0 {
+		return
+	}
+	if *counts == nil {
+		*counts = RecordCounts{}
+	}
+	(*counts)[origin] += number
+}
+
+// Total is the number of records of every client.
+func (counts RecordCounts) Total() int {
+	total := 0
+	for _, number := range counts {
+		total += number
+	}
+	return total
+}
+
+// Origins lists the clients with a count, sorted.
+func (counts RecordCounts) Origins() []Origin { return slices.Sorted(maps.Keys(counts)) }
+
 // ProjectListScan is what one editor family's project lists yielded for one home: the
 // VS Code family's workspaceStorage records, from WorkspaceFolders, or the JetBrains IDEs'
 // recentProjects.xml files, from JetBrainsProjects.
@@ -377,11 +428,11 @@ type ProjectListScan struct {
 	// and could not be read: a permission failure, the size cap, a refused hard link, content a
 	// cloud provider holds. Absence is not counted, because a workspaceStorage directory outlives
 	// the workspace it was created for and most entries have no readable record.
-	UnreadableRecords int
+	UnreadableRecords RecordCounts
 
 	// MalformedRecords counts record files that were read and did not parse. Counted apart
 	// from unreadable ones because the remedies differ.
-	MalformedRecords int
+	MalformedRecords RecordCounts
 
 	// StoredElsewhere counts the .code-workspace files not read because they are stored
 	// somewhere other than this machine's disk, by the class that said so:
@@ -471,7 +522,7 @@ forks:
 				scan.addListing(DirListing{Class: fsscan.ClassifyError(err), Origin: origin})
 				continue
 			}
-			scan.UnreadableRecords += links
+			scan.UnreadableRecords.add(origin, links)
 			if truncated || older > 0 {
 				listing := DirListing{Truncated: truncated, Limit: MaxWorkspaceEntries,
 					Older: older, Origin: origin}
@@ -495,7 +546,7 @@ forks:
 				// the project may be on this disk and is missing.
 				if readErr != nil {
 					if fsscan.ClassifyError(readErr) != fsscan.ClassAbsent && !fsscan.IsNotDirectory(readErr) {
-						scan.UnreadableRecords++
+						scan.UnreadableRecords.add(origin, 1)
 					}
 					continue
 				}
@@ -507,13 +558,13 @@ forks:
 					Workspace json.RawMessage `json:"workspace"`
 				}
 				if err := json.Unmarshal(StripBOM(data), &record); err != nil {
-					scan.MalformedRecords++
+					scan.MalformedRecords.add(origin, 1)
 					continue
 				}
 				if record.Folder == nil {
 					var workspace string
 					if json.Unmarshal(record.Workspace, &workspace) != nil || workspace == "" {
-						scan.MalformedRecords++
+						scan.MalformedRecords.add(origin, 1)
 						continue
 					}
 					if !files.add(workspace, origin, &scan) {
@@ -525,7 +576,7 @@ forks:
 				var folder string
 				if err := json.Unmarshal(record.Folder, &folder); err != nil || folder == "" ||
 					string(record.Folder) == "null" {
-					scan.MalformedRecords++
+					scan.MalformedRecords.add(origin, 1)
 					continue
 				}
 				scan.Folders = append(scan.Folders, ListedFolder{

@@ -2,6 +2,7 @@ package crowdstrike_falcon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -12,7 +13,6 @@ import (
 	"github.com/macadmins/osquery-extension/pkg/utils"
 	"github.com/micromdm/plist"
 	"github.com/osquery/osquery-go/plugin/table"
-	"github.com/pkg/errors"
 )
 
 var falconCtlPath = map[string]string{
@@ -46,7 +46,7 @@ type falconctlInfo struct {
 type falconctlBool bool
 
 // UnmarshalPlist decodes a boolean, and leaves any other plist value false.
-func (b *falconctlBool) UnmarshalPlist(unmarshal func(interface{}) error) error {
+func (b *falconctlBool) UnmarshalPlist(unmarshal func(any) error) error {
 	var value bool
 	if err := unmarshal(&value); err != nil {
 		*b = false
@@ -155,7 +155,7 @@ func runCrowdstrikeFalconLinux(ctx context.Context, r utils.Runner, fs utils.Fil
 
 	out, err := r.Runner.RunCmd(falconCtlPath["linux"], "-g", "--aid", "--cid", "--rfm-state", "--version")
 	if err != nil {
-		return output, errors.Wrap(err, falconCtlPath["linux"]+" -g --aid --cid --rfm-state --version")
+		return output, fmt.Errorf("%s -g --aid --cid --rfm-state --version: %w", falconCtlPath["linux"], err)
 	}
 
 	return HydrateCommandOutput(string(out), output), nil
@@ -205,11 +205,11 @@ func runCrowdstrikeFalconDarwin(r utils.Runner, fs utils.FileSystem) (CrowdStrik
 
 	out, err := r.Runner.RunCmd(falconCtlPath["darwin"], "info")
 	if err != nil {
-		return output, errors.Wrap(err, falconCtlPath["darwin"]+" info")
+		return output, fmt.Errorf("%s info: %w", falconCtlPath["darwin"], err)
 	}
 	var info falconctlInfo
 	if err := plist.Unmarshal(out, &info); err != nil {
-		return output, errors.Wrap(err, "unmarshalling falconctl output")
+		return output, fmt.Errorf("unmarshalling falconctl output: %w", err)
 	}
 
 	return CrowdStrikeOutput{

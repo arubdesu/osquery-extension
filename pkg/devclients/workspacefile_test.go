@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +56,7 @@ func TestWorkspaceFoldersReadsAMultiRootWorkspace(t *testing.T) {
 		{Recorded: filepath.Join(home, "mr-sample", "alpha"), Origin: OriginVSCodeWorkspace},
 		{Recorded: filepath.Join(home, "mr-sample", "beta"), Origin: OriginVSCodeWorkspace},
 	}
-	if !reflect.DeepEqual(scan.Folders, want) || scan.MalformedRecords != 0 || scan.UnreadableRecords != 0 {
+	if !reflect.DeepEqual(scan.Folders, want) || scan.MalformedRecords.Total() != 0 || scan.UnreadableRecords.Total() != 0 {
 		t.Errorf("scan = %+v, want folders %+v", scan, want)
 	}
 	collector := NewCollector(home, MaxProjects)
@@ -69,10 +69,6 @@ func TestWorkspaceFoldersReadsAMultiRootWorkspace(t *testing.T) {
 	}
 }
 
-// TestWorkspaceFileFoldersFollowTheContainmentRules: a uri goes to the collector as a URL, an
-// absolute path as recorded, and a relative path is resolved from the file's directory, with a
-// leading ".." allowed only within the home and a ".." after a named directory refused. A refused
-// entry, and one with neither field, is passed empty, which the collector counts as unusable.
 // TestRootedAndDriveRelativeFoldersAreRefusedOnWindows: `\repo` and `C:repo` are relative to a
 // current drive or directory the scan does not have, so they are passed empty rather than
 // resolved under the workspace file's directory.
@@ -88,6 +84,11 @@ func TestRootedAndDriveRelativeFoldersAreRefusedOnWindows(t *testing.T) {
 	}
 }
 
+// TestWorkspaceFileFoldersFollowTheContainmentRules: a uri goes to the collector as a URL, an
+// absolute path as recorded, and a relative path is resolved from the file's directory, with a
+// leading ".." allowed only within the home and a ".." after a named directory refused. A folder
+// outside the home is passed on for the collector to count as that. Any other refused entry, and
+// one with neither field, is passed empty, which the collector counts as unusable.
 func TestWorkspaceFileFoldersFollowTheContainmentRules(t *testing.T) {
 	home := t.TempDir()
 	other := testutil.FileURL(filepath.Join(home, "other"))
@@ -101,8 +102,10 @@ func TestWorkspaceFileFoldersFollowTheContainmentRules(t *testing.T) {
 		{"path":"."},
 		{"path":"alpha/../beta"},
 		{"path":"../../outside"},
+		{"path":"../../outside/../other"},
+		{"path":%q},
 		{"name":"no location"}
-	]}`, other, absolute))
+	]}`, other, absolute, "../../"+filepath.Base(home)+"/back"))
 	scan := scanWorkspaces(home)
 	want := []ListedFolder{
 		{Recorded: other, Origin: OriginVSCodeWorkspace, FileURL: true},
@@ -111,11 +114,25 @@ func TestWorkspaceFileFoldersFollowTheContainmentRules(t *testing.T) {
 		{Recorded: filepath.Join(home, "shared"), Origin: OriginVSCodeWorkspace},
 		{Recorded: filepath.Join(home, "ws"), Origin: OriginVSCodeWorkspace},
 		{Origin: OriginVSCodeWorkspace},
+		{Recorded: filepath.Join(filepath.Dir(home), "outside"), Origin: OriginVSCodeWorkspace},
+		{Origin: OriginVSCodeWorkspace},
 		{Origin: OriginVSCodeWorkspace},
 		{Origin: OriginVSCodeWorkspace},
 	}
 	if !reflect.DeepEqual(scan.Folders, want) {
 		t.Errorf("folders =\n%+v\nwant\n%+v", scan.Folders, want)
+	}
+}
+
+// TestAWorkspaceFolderWithAPathAndAURIIsItsPath: VS Code reads uri only in an entry with no path, and
+// opens nothing for one whose path is empty.
+func TestAWorkspaceFolderWithAPathAndAURIIsItsPath(t *testing.T) {
+	home := t.TempDir()
+	multiRootRecord(t, home, "aa", filepath.Join(home, "both.code-workspace"), fmt.Sprintf(
+		`{"folders":[{"uri":%q,"path":"real"},{"path":"","uri":%[1]q}]}`, testutil.FileURL(filepath.Join(home, "decoy"))))
+	want := []ListedFolder{{Recorded: filepath.Join(home, "real"), Origin: OriginVSCodeWorkspace}, {Origin: OriginVSCodeWorkspace}}
+	if got := scanWorkspaces(home).Folders; !reflect.DeepEqual(got, want) {
+		t.Errorf("folders = %+v, want %+v", got, want)
 	}
 }
 
@@ -140,8 +157,8 @@ func TestWorkspaceFileFailuresAreCounted(t *testing.T) {
 		`{"folders":[`+strings.Join(many, ",")+`]}`)
 
 	scan := scanWorkspaces(home)
-	if scan.MalformedRecords != 1 || scan.UnreadableRecords != 1 {
-		t.Errorf("malformed %d, unreadable %d; want one each", scan.MalformedRecords, scan.UnreadableRecords)
+	if scan.MalformedRecords.Total() != 1 || scan.UnreadableRecords.Total() != 1 {
+		t.Errorf("malformed %d, unreadable %d; want one each", scan.MalformedRecords.Total(), scan.UnreadableRecords.Total())
 	}
 	collector := NewCollector(home, MaxProjects)
 	for _, folder := range scan.Folders {
@@ -184,7 +201,7 @@ func TestWorkspaceFoldersReadsTheCursorMultiRootSample(t *testing.T) {
 		{Recorded: filepath.Join(sample, "beta"), Origin: OriginCursorWorkspace},
 		{Recorded: filepath.Join(sample, "alpha"), Origin: OriginCursorWorkspace},
 	}
-	if !reflect.DeepEqual(scan.Folders, want) || scan.MalformedRecords != 0 || scan.UnreadableRecords != 0 ||
+	if !reflect.DeepEqual(scan.Folders, want) || scan.MalformedRecords.Total() != 0 || scan.UnreadableRecords.Total() != 0 ||
 		len(scan.Listings) != 0 {
 		t.Fatalf("scan = %+v, want folders %+v", scan, want)
 	}
@@ -203,7 +220,7 @@ func TestWorkspaceFoldersReadsTheCursorMultiRootSample(t *testing.T) {
 	for _, project := range collector.Projects() {
 		rels = append(rels, project.Rel)
 	}
-	sort.Strings(rels)
+	slices.Sort(rels)
 	wantRels := []string{filepath.Join("mr-sample", "alpha"), filepath.Join("mr-sample", "beta")}
 	if !reflect.DeepEqual(rels, wantRels) {
 		t.Errorf("projects = %v, want %v", rels, wantRels)
@@ -217,7 +234,7 @@ func TestAWorkspaceFileIsReadOnceAndBounded(t *testing.T) {
 	home := t.TempDir()
 	shared := filepath.Join(home, "ws", "shared.code-workspace")
 	long := strings.Repeat("d", MaxRecordedPathLen+1)
-	for index := 0; index < 50; index++ {
+	for index := range 50 {
 		body := ""
 		if index == 0 {
 			body = `{"folders":[{"path":"` + long + `"},{"path":"alpha"}]}`
@@ -234,11 +251,11 @@ func TestAWorkspaceFileIsReadOnceAndBounded(t *testing.T) {
 
 	home = t.TempDir()
 	var hundred []string
-	for index := 0; index < MaxWorkspaceFileFolders; index++ {
+	for index := range MaxWorkspaceFileFolders {
 		hundred = append(hundred, fmt.Sprintf(`{"path":"p%d"}`, index))
 	}
 	files := MaxWorkspaceFileFoldersTotal/MaxWorkspaceFileFolders + 1
-	for index := 0; index < files; index++ {
+	for index := range files {
 		multiRootRecord(t, home, fmt.Sprintf("f%02d", index),
 			filepath.Join(home, fmt.Sprintf("w%02d", index), "x.code-workspace"),
 			`{"folders":[`+strings.Join(hundred, ",")+`]}`)
@@ -332,7 +349,7 @@ func TestAWorkspaceFileStoredElsewhereIsCountedNotRead(t *testing.T) {
 	}
 	scan := scanWorkspaces(home)
 	want := map[fsscan.ErrClass]int{fsscan.ClassCloudPlaceholder: 2, fsscan.ClassNetworkFilesystem: 1}
-	if !reflect.DeepEqual(scan.StoredElsewhere, want) || len(scan.Folders) != 0 || scan.UnreadableRecords != 0 {
+	if !reflect.DeepEqual(scan.StoredElsewhere, want) || len(scan.Folders) != 0 || scan.UnreadableRecords.Total() != 0 {
 		t.Errorf("scan = %+v, want both files counted as stored elsewhere and none read", scan)
 	}
 	sameAsHome := WorkspaceFolders(context.Background(), home, "", fsscan.ClassNetworkFilesystem,
@@ -352,7 +369,7 @@ func TestAWorkspaceFileWithNoFoldersIsMalformed(t *testing.T) {
 		multiRootRecord(t, home, fmt.Sprintf("m%d", index),
 			filepath.Join(home, fmt.Sprintf("m%d.code-workspace", index)), body)
 	}
-	if scan := scanWorkspaces(home); scan.MalformedRecords != 3 || len(scan.Folders) != 0 {
+	if scan := scanWorkspaces(home); scan.MalformedRecords.Total() != 3 || len(scan.Folders) != 0 {
 		t.Errorf("scan = %+v, want three malformed and no folders", scan)
 	}
 }
@@ -431,7 +448,7 @@ func TestAWorkspaceFileNamedByTwoEditorsKeepsBoth(t *testing.T) {
 func TestNoWorkspaceFileIsOpenedPastTheTotal(t *testing.T) {
 	home := t.TempDir()
 	var hundred []string
-	for index := 0; index < MaxWorkspaceFileFolders; index++ {
+	for index := range MaxWorkspaceFileFolders {
 		hundred = append(hundred, fmt.Sprintf(`{"path":"p%d"}`, index))
 	}
 	full := MaxWorkspaceFileFoldersTotal / MaxWorkspaceFileFolders
@@ -459,14 +476,14 @@ func TestATruncatedFileTheTotalCutShortIsReportedOnce(t *testing.T) {
 	storage := filepath.Join(home, AppSupportFork("Code", "User", "workspaceStorage")[0])
 	folders := func(count int) string {
 		var entries []string
-		for index := 0; index < count; index++ {
+		for index := range count {
 			entries = append(entries, fmt.Sprintf(`{"path":"p%d"}`, index))
 		}
 		return `{"folders":[` + strings.Join(entries, ",") + `]}`
 	}
 	sizes := map[string]int{"big": MaxWorkspaceFileFolders + 50, "half": 50}
 	full := MaxWorkspaceFileFoldersTotal/MaxWorkspaceFileFolders - 1
-	for index := 0; index < full; index++ {
+	for index := range full {
 		sizes[fmt.Sprintf("f%02d", index)] = MaxWorkspaceFileFolders
 	}
 	now := time.Now()
@@ -487,5 +504,27 @@ func TestATruncatedFileTheTotalCutShortIsReportedOnce(t *testing.T) {
 	if len(scan.Folders) != MaxWorkspaceFileFoldersTotal || !reflect.DeepEqual(scan.Listings, want) {
 		t.Errorf("%d folders, listings %+v; want %d and %+v", len(scan.Folders), scan.Listings,
 			MaxWorkspaceFileFoldersTotal, want)
+	}
+}
+
+// TestABrokenWorkspaceFileCountsForEachEditor: a workspace file that does not parse, or cannot be
+// read, is counted once for every editor whose records name it, and read once.
+func TestABrokenWorkspaceFileCountsForEachEditor(t *testing.T) {
+	for name, body := range map[string]string{"malformed": "{", "unreadable": strings.Repeat(" ", 1<<20+1)} {
+		home := t.TempDir()
+		shared := filepath.Join(home, "ws", "shared.code-workspace")
+		multiRootRecord(t, home, "aa", shared, body)
+		multiRootRecord(t, home, "bb", shared, "")
+		cursor := filepath.Join(home, AppSupportFork("Cursor", "User", "workspaceStorage")[0], "aa")
+		testutil.WriteFile(t, filepath.Join(cursor, "workspace.json"), `{"workspace":"`+testutil.FileURL(shared)+`"}`)
+		scan := scanWorkspaces(home)
+		got, other := scan.MalformedRecords, scan.UnreadableRecords
+		if name == "unreadable" {
+			got, other = other, got
+		}
+		if want := (RecordCounts{OriginVSCodeWorkspace: 1, workspaceOriginFor["cursor"]: 1}); !reflect.DeepEqual(got, want) ||
+			other.Total() != 0 {
+			t.Errorf("%s: counts %v and %v, want %v and none", name, got, other, want)
+		}
 	}
 }

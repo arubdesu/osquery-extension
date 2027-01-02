@@ -3,12 +3,14 @@ package mcp_servers
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/macadmins/osquery-extension/pkg/fsscan"
+	"github.com/macadmins/osquery-extension/pkg/testutil"
 )
 
 // Every declared code has a sentence and a completeness classification.
@@ -181,6 +183,45 @@ func TestWarningColumnCarriesNoInputBytes(t *testing.T) {
 }
 
 // The one user-chosen field that may be reported, and the grammar that lets it through.
+// A malformed Codex config.toml reports the line and the last key parsed. The decoder returns
+// toml.ParseError by value, so a match on the pointer type never fires and the row would say
+// only that the file's structure was unrecognised.
+func TestARealTOMLParseErrorReportsLineAndKey(t *testing.T) {
+	doc := []byte("[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\n")
+	_, err := extractCodexTOML(doc)
+	if err == nil {
+		t.Fatal("the fixture is wrong: this TOML must fail to parse")
+	}
+	got := parseWarning(err)
+	if got.Shape != "" || got.Line != 3 || got.Key != "mcp_servers.docs.args" {
+		t.Errorf("parseWarning(%v) = shape %q line %d key %q; want no shape, line 3, key mcp_servers.docs.args",
+			err, got.Shape, got.Line, got.Key)
+	}
+}
+
+// A bare TOML key passes the identifier grammar, so a key that is a credential is dropped by
+// the credential check, and the line is still reported.
+// Every format the output redaction replaces is dropped, including the bare sk- and
+// gitlab-<word>- forms, so the column never shows key=[REDACTED].
+func TestATOMLParseErrorDropsACredentialKey(t *testing.T) {
+	for _, key := range []string{
+		"ghp_" + strings.Repeat("A1", 18),
+		"sk-" + strings.Repeat("b2", 12),
+		"gitlab-runner-" + strings.Repeat("c3", 12),
+	} {
+		doc := []byte("[mcp_servers.docs]\n" + key + " = [\n")
+		_, err := extractCodexTOML(doc)
+		if err == nil {
+			t.Fatalf("the fixture is wrong: TOML with key %q must fail to parse", key)
+		}
+		got := parseWarning(err)
+		if got.Key != "" || got.Line != 2 || strings.Contains(got.render(), "key=") {
+			t.Errorf("parseWarning(%v) = line %d key %q, rendered %q; want line 2 and no key",
+				err, got.Line, got.Key, got.render())
+		}
+	}
+}
+
 func TestWarningKeyGrammar(t *testing.T) {
 	for _, tc := range []struct {
 		candidate string
@@ -272,8 +313,9 @@ func TestEveryWarningCodeHasASentence(t *testing.T) {
 		warnProfileListUnreadable, warnProjectListUnreadable, warnProjectListTruncated,
 		warnProjectOutsideHome, warnProjectMalformed, warnProjectRemoteOrigin,
 		warnProjectCloudPlaceholder, warnProjectUserspaceFS, warnProjectOnNetworkFS,
-		warnProjectRefused,
+		warnProjectRefused, warnProjectLinked, warnSourceDirElsewhere,
 		warnProjectUntrusted, warnProjectTrustUnknown, warnApprovalSettingsUnreadable,
+		warnApprovalSettingsElsewhere,
 		warnWorkspaceListUnreadable, warnWorkspaceListTruncated, warnWorkspaceRecordUnreadable,
 		warnWorkspaceRecordMalformed, warnWorkspaceRecordsOlder, warnPluginListUnreadable,
 		warnPluginListTruncated,
@@ -301,4 +343,98 @@ func TestEveryWarningCodeHasASentence(t *testing.T) {
 				"statement of what was lost", code)
 		}
 	}
+}
+
+// A row with one finding renders exactly as it did before also= existed.
+func TestAOneWarningRowHasNoAlsoDetail(t *testing.T) {
+	single := warning{}.note(warnEnvKeyDropped)
+	if got, want := single.render(), warnSentences[warnEnvKeyDropped]; got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	counted := warning{Code: warnEnvHeaderLiteral, Count: 2}
+	want := warnSentences[warnEnvHeaderLiteral] + " [count=2]"
+	if got := counted.render(); got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	// Noting the row's own code again adds nothing.
+	if got := counted.note(warnEnvHeaderLiteral).render(); got != want {
+		t.Errorf("render after noting the same code = %q, want %q", got, want)
+	}
+}
+
+// Every further code is listed once, sorted, after the first finding's details, and a code
+// with no sentence is not listed.
+func TestAlsoListsEachFurtherCodeOnceInSortedOrder(t *testing.T) {
+	noted := warning{Code: warnEnvHeaderLiteral, Count: 1}.
+		note(warnURLEndpointDropped).
+		note(warnEnvKeyDropped).
+		note(warnURLEndpointDropped).
+		note(warnCode("not_a_declared_code"))
+	want := warnSentences[warnEnvHeaderLiteral] +
+		" [count=1; also=env_key_dropped,url_endpoint_dropped]"
+	if got := noted.render(); got != want {
+		t.Errorf("render = %q, want %q", got, want)
+	}
+	// Two notes on copies of one warning stay separate even when its array has room.
+	base := warning{Code: warnEnvHeaderLiteral}.note(warnEnvKeyDropped)
+	base.Also = slices.Grow(base.Also, 4)
+	first := base.note(warnUserIDDropped)
+	_ = base.note(warnURLEndpointDropped)
+	if want := []warnCode{warnEnvKeyDropped, warnUserIDDropped}; !slices.Equal(first.Also, want) {
+		t.Errorf("Also = %v, want %v: a later note wrote into a shared array", first.Also, want)
+	}
+}
+
+// serverToRow kept the first column drop and discarded the rest, so a row whose env_keys and
+// endpoint were both emptied said only one of them was.
+func TestServerToRowListsEveryDroppedColumn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		warning warning
+		want    string
+	}{
+		{
+			name: "no earlier warning",
+			want: warnSentences[warnURLEndpointDropped] + " [also=env_key_dropped]",
+		},
+		{
+			name:    "an earlier warning",
+			warning: warning{Code: warnEnvHeaderLiteral, Count: 1},
+			want: warnSentences[warnEnvHeaderLiteral] +
+				" [count=1; also=env_key_dropped,url_endpoint_dropped]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := serverToRow(Server{
+				ServerName: "srv",
+				URL:        "not a url",
+				EnvKeys:    []string{"bad-name", "GOOD_NAME"},
+				Warning:    tc.warning,
+			})
+			if row["warning"] != tc.want {
+				t.Errorf("warning = %q, want %q", row["warning"], tc.want)
+			}
+		})
+	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences)
+}
+
+// warnCodes lists every declared code, for the exhaustiveness test.
+//
+// Derived from warnSentences rather than written out a second time: a hand-maintained list
+// would be the thing that drifts, and then the test proving nothing drifted would be the
+// thing that was wrong.
+func warnCodes() []warnCode {
+	out := make([]warnCode, 0, len(warnSentences))
+	for code := range warnSentences {
+		out = append(out, code)
+	}
+	slices.Sort(out)
+	return out
 }

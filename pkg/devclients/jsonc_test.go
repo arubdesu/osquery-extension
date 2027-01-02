@@ -18,6 +18,9 @@ func TestStripJSONC(t *testing.T) {
 		{"block comment", `{/* hi */ "a": 1}`, `{  "a": 1}`},
 		{"slash inside string", `{"url": "https://example.com"}`, `{"url": "https://example.com"}`},
 		{"escaped quote in string", `{"a": "he said \"hi\" // joke"}`, `{"a": "he said \"hi\" // joke"}`},
+		{"line comment before CRLF", "{// hi\r\n\"a\": 1}", "{\n\"a\": 1}"},
+		{"line comment before CR alone", "{// hi\r\"a\": 1}", "{\n\"a\": 1}"},
+		{"line comment before U+2028", "{// h\u00e9\u2028\"a\": 1}", "{\n\"a\": 1}"},
 		{"line comment at EOF", `{"a": 1} // trailing`, `{"a": 1} `},
 	}
 	for _, c := range cases {

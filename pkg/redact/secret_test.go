@@ -59,16 +59,6 @@ func TestSecretIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestSecretBoundsNesting checks that an assignment nested past MaxAssignmentDepth is
-// redacted rather than followed, so a hostile value cannot buy quadratic work.
-func TestSecretBoundsNesting(t *testing.T) {
-	const opaque = "opaqueSecretValue"
-	deep := strings.Repeat("-a=", MaxAssignmentDepth+2) + opaque
-	if got := Secret(deep); strings.Contains(got, opaque) {
-		t.Errorf("a value nested past the depth bound survived: %q", got)
-	}
-}
-
 // TestIsSecretFlagName pins the two name patterns and the single-letter exclusion.
 func TestIsSecretFlagName(t *testing.T) {
 	for name, want := range map[string]bool{

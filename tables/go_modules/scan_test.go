@@ -53,7 +53,7 @@ const (
 	warnSourceTooLarge            = projectscan.WarnSourceTooLarge
 )
 
-// outputLimits is a number of module rows and a number of bytes, as the caps on one query or as
+// outputLimits is a number of module rows and a number of bytes, as the caps on one scan or as
 // what remains of them.
 type outputLimits struct {
 	rows  int

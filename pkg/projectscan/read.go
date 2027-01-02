@@ -14,7 +14,7 @@ type sourceFile[F any] struct {
 	// than on this disk. The project is then counted and not listed.
 	cloudStored bool
 	// linkRefused is set when the file is a symbolic link that linkTarget did not follow, or
-	// that names another link. On its own that is silent, like a project behind a symlink;
+	// that names another link. On its own that is silent;
 	// beside a readable other file it is a finding, because that file's rows would otherwise
 	// read as complete.
 	linkRefused bool

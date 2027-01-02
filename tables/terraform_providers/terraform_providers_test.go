@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,7 +40,7 @@ func roster(homes map[string]string) utils.OsqueryClienter {
 	for name := range homes {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var rows []map[string]string
 	uid, uuid := testutil.Account()
 	for _, name := range names {
@@ -95,7 +95,7 @@ func providers(rows []map[string]string) []string {
 			out = append(out, r["provider_source"]+"@"+r["version"]+" ["+r["constraints"]+"] "+r["hash_count"])
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -283,7 +283,8 @@ func TestANamedProjectIsReadAlone(t *testing.T) {
 		}
 		flagged[r["project_path"]] = true
 		// Checked against the words themselves, not the catalogue that produced them.
-		if r["warning"] != warnSentences[projectscan.WarnNamedPathNoRows] ||
+		reason := map[string]string{empty: "absent", noProviders: "empty"}[r["project_path"]]
+		if r["warning"] != warnSentences[projectscan.WarnNamedPathNoRows]+" [reason="+reason+"]" ||
 			!strings.Contains(r["warning"], "no .terraform.lock.hcl") ||
 			!strings.Contains(r["warning"], "lists no providers") {
 			t.Errorf("warning for %q = %q, want project_path_without_rows naming a missing lock "+
@@ -312,7 +313,7 @@ func TestTheRowCapIsReported(t *testing.T) {
 		t.Errorf("providers = %v, want one", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnRowLimitPreHome]) ||
 		!strings.HasPrefix(got[1], warnSentences[projectscan.WarnRowLimitInHome]) {
 		t.Errorf("warnings = %v, want row_limit_reached_during_home and _before_home", got)
@@ -386,7 +387,7 @@ func TestProjectsStoredElsewhereAreCounted(t *testing.T) {
 		t.Errorf("providers = %v, want only the local project's", got)
 	}
 	got := warnings(rows)
-	sort.Strings(got)
+	slices.Sort(got)
 	if len(got) != 2 || !strings.HasPrefix(got[0], warnSentences[projectscan.WarnProjectOnNetworkFS]) ||
 		!strings.Contains(got[0], "count=1") || !strings.HasPrefix(got[1], warnSentences[projectscan.WarnProjectInCloudStorage]) ||
 		!strings.Contains(got[1], "count=2") {
@@ -433,34 +434,24 @@ func TestACancelledQueryReportsCancellationWithoutAnAccount(t *testing.T) {
 	}
 }
 
-// TestTheAccountAndPathColumnsAreIndexed: user and project_path are the constraints the scan
-// narrows by, so they are declared as indexed and optimized columns.
-func TestTheAccountAndPathColumnsAreIndexed(t *testing.T) {
-	want := table.TextColumn("user", table.IndexColumn(), table.OptimizedColumn())
-	wantPath := table.TextColumn("project_path", table.IndexColumn(), table.OptimizedColumn())
-	wantUID := table.BigIntColumn("uid", table.OptimizedColumn())
+// TestEveryColumnDeclaresHowOsqueryUsesIt: user and project_path, the constraints the scan narrows
+// by, are indexed only, and every other column is optimized only (see TerraformProvidersColumns),
+// so a column added with neither option or with both fails here.
+func TestEveryColumnDeclaresHowOsqueryUsesIt(t *testing.T) {
+	narrowing := map[string]bool{"user": true, "project_path": true}
 	found := 0
 	for _, column := range TerraformProvidersColumns() {
-		switch column.Name {
-		case "user":
+		want := table.NewColumn(column.Name, column.Type, table.OptimizedColumn())
+		if narrowing[column.Name] {
 			found++
-			if column != want {
-				t.Errorf("user column = %+v, want %+v", column, want)
-			}
-		case "project_path":
-			found++
-			if column != wantPath {
-				t.Errorf("project_path column = %+v, want %+v", column, wantPath)
-			}
-		case "uid":
-			found++
-			if column != wantUID {
-				t.Errorf("uid column = %+v, want %+v", column, wantUID)
-			}
+			want = table.NewColumn(column.Name, column.Type, table.IndexColumn())
+		}
+		if column != want {
+			t.Errorf("%s column = %+v, want %+v", column.Name, column, want)
 		}
 	}
-	if found != 3 {
-		t.Errorf("found %d of the user, project_path and uid columns, want 3", found)
+	if found != len(narrowing) {
+		t.Errorf("found %d of the user and project_path columns, want %d", found, len(narrowing))
 	}
 }
 
@@ -520,4 +511,13 @@ func TestPublicationRules(t *testing.T) {
 	if got := publish(row{Home: home, ProjectPath: filepath.Join(filepath.Dir(home), "bob", "x")})["project_path"]; got != "" {
 		t.Errorf("a project outside the home was reported as %q", got)
 	}
+}
+
+// TestREADMECatalogMatchesSentences: the README promises that each warning publishes its
+// warnSentences sentence, which queries match with LIKE, so each catalog row's Sentence cell is
+// that sentence byte for byte and every code has a row. source_unusable needs none: it is the
+// shared scan's fallback for a parser that refuses a file without a finding, and parseFile
+// always gives one.
+func TestREADMECatalogMatchesSentences(t *testing.T) {
+	testutil.CheckSentenceCatalog(t, "README.md", warnSentences, projectscan.WarnSourceUnusable)
 }

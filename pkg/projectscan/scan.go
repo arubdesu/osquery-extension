@@ -19,7 +19,7 @@ package projectscan
 import (
 	"context"
 	"errors"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/macadmins/osquery-extension/pkg/devclients"
@@ -77,7 +77,7 @@ type Scanner[E Entry, P, F any] struct {
 	Publish func(r Row[E, P]) map[string]string
 	// ReportRefusedLink makes a source file that is a symbolic link the scan did not follow a
 	// finding in every case. Left false, it is a finding only beside a readable other file, and
-	// otherwise silent, like a project behind a symlink: a table that reads several files uses
+	// otherwise silent: a table that reads several files uses
 	// it so the readable ones are not mistaken for the whole project, and a table that reads one
 	// file sets it, because there is nothing else the refusal could be reported beside.
 	ReportRefusedLink bool
@@ -167,15 +167,15 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 	}
 
 	// A named path no published project_path can equal is not read for: one not written as
-	// project_path publishes it, one redaction would change, or one longer than the collector
-	// admits. namedPathRows reports the first kind. A set left empty reads nothing, which is
+	// project_path publishes it, or one redaction would change. namedPathRows reports the first
+	// kind. A set left empty reads nothing, which is
 	// different from no constraint.
 	scanFilter := pathFilter
 	if pathFilter != nil {
 		scanFilter = make(map[string]struct{}, len(pathFilter))
 		for path := range pathFilter {
 			publishedForm, redacted := namedPathForm(path)
-			if publishedForm && !redacted && len(path) <= devclients.MaxProjectPathLen {
+			if publishedForm && !redacted {
 				scanFilter[path] = struct{}{}
 			}
 		}
@@ -215,12 +215,12 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 				missing = append(missing, name)
 			}
 		}
-		sort.Strings(missing)
+		slices.Sort(missing)
 		for _, name := range missing {
 			out = append(out, scan.diagnostic(name, "", "", Warning{Code: WarnAccountNotInRoster}))
 		}
 	}
-	return append(out, scan.namedPathRows(pathFilter, userFilter, enumerated.Homes, out)...)
+	return append(out, scan.namedPathRows(pathFilter, userFilter, enumerated, out)...)
 }
 
 // RowsForHome returns one rostered account's rows, labeled with its name and identity.
@@ -238,6 +238,11 @@ func (scan Scanner[E, P, F]) DiscoverWithin(ctx context.Context, clienter utils.
 func (scan Scanner[E, P, F]) RowsForHome(ctx context.Context, home fsscan.UserHome,
 	deadline time.Time, remaining, limits Limits, pathFilter map[string]struct{},
 	scanned map[string][]Row[E, P]) []Row[E, P] {
+	// A home that contains none of the paths the query names is not scanned, so no stop is why a
+	// path has no rows here.
+	if pathFilter != nil && !containsNamedPath(home.Path, pathFilter) {
+		return nil
+	}
 	if ctx.Err() != nil {
 		return []Row[E, P]{scan.diagnostic(home.Name, home.UID, home.ID,
 			Warning{Code: WarnCancelledPreHome})}
@@ -308,7 +313,7 @@ func (scan Scanner[E, P, F]) rosterRows(userFilter map[string]struct{}, w Warnin
 	for name := range userFilter {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	rows := make([]Row[E, P], 0, len(names))
 	for _, name := range names {
 		rows = append(rows, scan.diagnostic(name, "", "", w))
@@ -320,8 +325,7 @@ func (scan Scanner[E, P, F]) rosterRows(userFilter map[string]struct{}, w Warnin
 // when the query names project paths, once for each path a row could match, with that path as
 // project_path, so the constraint does not filter the warning out and leave an empty result
 // that reads as "no rows here". It does not say whether a path is inside any home, which the
-// scan never learned. A path redaction would change, or one longer than the collector admits,
-// gets none, as in namedPathRows.
+// scan never learned. A path redaction would change gets none, as in namedPathRows.
 func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string]struct{},
 	w Warning) []Row[E, P] {
 	rows := scan.rosterRows(userFilter, w)
@@ -332,11 +336,11 @@ func (scan Scanner[E, P, F]) rosterFailureRows(userFilter, pathFilter map[string
 	for path := range pathFilter {
 		paths = append(paths, path)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	out := make([]Row[E, P], 0, len(paths)*len(rows))
 	for _, path := range paths {
 		_, redacted := namedPathForm(path)
-		if redacted || len(path) > devclients.MaxProjectPathLen {
+		if redacted {
 			continue
 		}
 		for _, r := range rows {

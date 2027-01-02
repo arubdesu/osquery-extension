@@ -48,6 +48,33 @@ func secretEach(args []string) []string {
 	return out
 }
 
+// identityArguments returns the arguments the identity scan reads, from args or, when the command
+// contains them, from command. Those are split first and redacted one by one, because redacting the
+// whole command can remove the arguments after a credential, the package among them.
+func identityArguments(command string, args []string) []string {
+	if _, embedded := commandFields(command, len(args) > 0); len(embedded) > 0 {
+		return secretEach(embedded)
+	}
+	if args == nil {
+		// Not nil, which would have the scan split the redacted command. Redaction can remove an
+		// unclosed quote, and the arguments of a command with one are not known.
+		return []string{}
+	}
+	return secretEach(args)
+}
+
+// endsInEmptyAssignment reports whether argument ends with an `=` and, before it, a name that
+// isSecret accepts, as `--token=`, `--env=--token=` and `--out=/x/--token=` do.
+func endsInEmptyAssignment(argument string, isSecret func(string) bool) bool {
+	name, empty := strings.CutSuffix(argument, "=")
+	return empty && isSecret(name[strings.LastIndexFunc(name, notInName)+1:])
+}
+
+// notInName reports whether r ends the name of an assignment, as redact.Secret reads one.
+func notInName(r rune) bool {
+	return r != '_' && r != '-' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+}
+
 // sanitizeRemoteURL returns the scheme+host portion of a remote MCP endpoint and
 // nothing else. Path, query, fragment, and userinfo are all dropped because tokens
 // are commonly embedded in any of them (e.g., "/mcp/<token>/sse" in the path, or

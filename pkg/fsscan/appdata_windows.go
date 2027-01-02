@@ -28,6 +28,7 @@ package fsscan
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -140,10 +141,8 @@ func expandProfileVars(raw, profileDir string) string {
 	if strings.Contains(expanded, "%") || !filepath.IsAbs(expanded) {
 		return ""
 	}
-	for _, part := range strings.FieldsFunc(expanded, isPathSeparator) {
-		if part == ".." {
-			return ""
-		}
+	if slices.Contains(strings.FieldsFunc(expanded, isPathSeparator), "..") {
+		return ""
 	}
 	return filepath.Clean(expanded)
 }

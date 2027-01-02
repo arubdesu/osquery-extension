@@ -180,7 +180,7 @@ func main() {
 
 // newTable registers a table with its generate function wrapped by utils.RecoverPanics, so a
 // panic in one table becomes an error for that query instead of ending the process that serves
-// every table.
+// every table, and by utils.WithRowIDs, so a query with OR keeps every row.
 func newTable(name string, columns []table.ColumnDefinition, generate table.GenerateFunc) *table.Plugin {
-	return table.NewPlugin(name, columns, utils.RecoverPanics(name, generate))
+	return table.NewPlugin(name, columns, utils.RecoverPanics(name, utils.WithRowIDs(generate)))
 }
